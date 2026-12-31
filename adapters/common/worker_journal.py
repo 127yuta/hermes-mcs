@@ -232,9 +232,7 @@ class JournalMixin:
                       for r in rows)
         unknown = next((r.get("result") for r in reversed(rows)
                         if r.get("phase") == "receipt"), env.get("result")) == "unknown"
-        wire_rows = [r for r in rows
-                     if r.get("phase") in ("started", "result") and not r.get("part_id")]
-        resumable_hold = bool(wire_rows) and all(self._resumable_result(r) for r in wire_rows)
+        resumable_hold = not unknown and self._resumable_attempt(rows)
         if claim is not None and claim.get("attempt_id") == aid:
             await self._drop_claim(
                 claim, dead=(unknown or granted

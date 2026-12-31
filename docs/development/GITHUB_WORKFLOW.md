@@ -22,7 +22,7 @@
 |---|---|---|
 | **版**（どの版で出すか） | `即時適用`・`v1.2.0`・`v1.2.2`・`v1.3.4`〜`v1.13.0`・`版未定` | 人が1つだけ付ける。版が決まったら付け替える |
 | **対応**（誰が何をするか） | `要オーナー対応`・`要実機作業`・`要再起動`・`要トリアージ`・`安全ゲート` | 人が必要なだけ付ける。`安全ゲート` は `ci/gates.py` などの変更で自動でも付く。自動では外さず、確認後に人が解除する |
-| **状態**（Issueの進行状況） | `実装案作成済み`・`PR作成済み`・`実装済み:リリース待ち` | `実装案作成済み` はコードに基づく実装案をIssueコメントに投稿した後に付ける。`PR作成済み` は対応するPR（Draft含む）を作成したIssueに付け、`実装済み:リリース待ち` は `release/<版>` ブランチへマージ済み（`main` 未マージ）の Issue に付けて二重着手を防ぐ。いずれも Issue は開いたままにし、承認・担当割当・自動化の起動を意味しない |
+| **状態**（Issueの進行状況） | `実装案作成済み` | コードに基づく実装案をIssueコメントに投稿した後に付ける。Issueは開いたままにする。承認・担当割当・自動化の起動を意味せず、Issueフォームの既定ラベルにはしない |
 | **領域**（どこを変えるか） | `収集`・`抽出`・`患者コンテキスト`・`意味解析`・`LLM`・`通知`・`スタンプ`・`homecare`・`保存基盤`・`運用・導入`・`文書`・`CI・開発` | PR は変更したファイルから自動（[`.github/labeler.yml`](../../.github/labeler.yml)）。issue は人が付ける |
 | **大きさ** | `size: XS`〜`size: XL` | PR の変更行数から自動（50・200・500・1000行で区切る） |
 
@@ -39,12 +39,12 @@
 
 ## 作業の流れ
 
-issue の作成・編集やラベルの操作は、許可された範囲で行います。版の実装依頼で進めてよい範囲は下の「バージョン別ブランチと事前 PR の運用」で確認してください。
+issue の作成・編集やラベルの操作は、許可された範囲で行います。版の実装依頼で進めてよい範囲は下の「実装グループ」で確認してください。
 
 1. **issue を作る**: テンプレート（不具合・機能/改善）を選ぶと `要トリアージ` と仮の種別ラベル（`bug` または `enhancement`）が付きます。患者名・投稿本文・秘密値は記載せず、実データのログ・画面・スクリーンショット・添付ファイルは匿名化したものも含め掲載しません。再現例は完全合成にしてください。白紙の issue は作れません。脆弱性・秘密情報・データ取扱いの問題は issue にせず、非公開の脆弱性報告（`SECURITY.md`「報告」）を使います。
 2. **振り分ける**: `bug` は不具合、`enhancement` は新しい機能、既存機能の改善は `improvement` です。種別が違う場合は現在の種別ラベルだけを外して正しいものに付け替え、他の軸のラベルは残します。版（`版未定`を含め1つ）・領域・必要な対応を選び、分類が終わってから `要トリアージ` を外します。大きな計画は `roadmap` の issue の子 issue（sub-issue）にします。
-3. 版の実装は下の「バージョン別ブランチと事前 PR の運用」に従い、`release/<版>` 向けに 1 Issue ≒ 1 PR の Draft PR を積み上げ、完成時に `release/<版>` から既定ブランチの main へ通常の PR（非 Draft）を1本出します。
-   PR タイトル先頭に `[vX.Y.Z]`（版対象の場合）を付け、テンプレートの「概要・実装予定バージョン・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋めます。版のラベルは1つです。領域と size は自動で付きます。
+3. 版の実装は下の「実装グループ」に従い、完成時に `release/<版>` から既定ブランチの main へ通常の PR を1本だけ出します。下書きにはしません。
+   テンプレートの「概要・関連・取り込み先・利用者への影響・更新時の操作・検証」を埋め、各グループの目的と作業のチェックリスト、変更記録の識別子、検証結果をまとめます。版のラベルは1つです。領域と size は自動で付きます。
    連続した push で前の CI が取り消されるため、分かっている修正はまとめて push します。消費時間の調べ方は [VERSION_MAINTENANCE.md](VERSION_MAINTENANCE.md)「CI の消費を測る」を参照してください。
 4. main へのマージとリリースはそれぞれ承認を得てから行います。main にマージすると、PR 本文で解決を指定した issue が自動で閉じます。リリースは `release-mcs` skill と [RELEASE_NOTES.md](RELEASE_NOTES.md) の手順に従います。
 5. 配備や再起動にも別の承認が必要です。`要実機作業`・`要再起動` の付いた変更は配備後に必要な gateway・LINE WORKS アダプターの再起動まで済んだか確認します。
@@ -53,76 +53,57 @@ issue の作成・編集やラベルの操作は、許可された範囲で行�
 
 ## 修正済み issue の close
 
-- GitHub の issue は完全削除（delete）せず、履歴とコミット・PR からの参照を保つため close します。
-- main 向けの PR（`release/<版>` → `main` の最終リリース PR を含む）で全体を解決する issue ごとに、本文に `Closes #番号` を繰り返します。`release/<版>` へのマージでは自動で閉じないため、Draft PR 作成時に `PR作成済み`、`release/<版>` 合流時に `実装済み:リリース待ち` ラベルを付けて二重着手を防ぎます。
-- `release/<版>` 向けの個別 PR・補助 PR・一部対応には `Related: #番号` を使います。実機作業や再起動が残る issue も開いたままにします。
+- main 向けの PR で全体を解決する issue ごとに、本文に `Closes #番号` を繰り返します。版への直接合流や別ブランチへのマージでは自動で閉じません。
+- 補助PR・一部対応には `Related: #番号` を使います。実機作業や再起動が残る issue も開いたままにします。
 - `issue-status` の「グループへ統合済み」は既存の `group/*` 向け PR の表示です。版への直接合流は Git の履歴で確かめます。
 - 手で close するときは、修正の commit と `ファイル:行`、動作を確かめた commit をコメントに書いてから close します。
 - 一部だけ直した issue には残りをコメントします。実機作業や再起動の待ちがなく、残りを新しい issue へ切り出した場合は元の issue を閉じてもかまいません。
 - 追跡の issue は、子がすべて close されるか、別の issue へ移されたら close します。
-- リリース前にその版で開いている issue を照合し、未修正・`release/<版>` 実装済みで最終 PR の `Closes` 列挙済み・次の版へ回すと記録済み・実機作業や再起動待ちのどれに当たるか確かめます。
+- リリース前にその版で開いている issue を照合し、未修正・次の版へ回すと記録済み・実機作業や再起動待ちのどれに当たるか確かめます。
 
-## バージョン別ブランチと事前 PR の運用（旧「実装グループ」からの改定）
+## 実装グループ（グループごとの worktree とブランチ）
 
-リリース時の統合・レビュー負担を減らすため、版ごとに `release/<版>` ブランチを作り、その上で 1 Issue（または小単位）= 1 PR の Draft PR を事前に積み上げます。最終的に `release/<版>` から `main` へ通常 PR を1本開いて一括確認・公開します（所有者 2026-12-29 改定）。
+版ごとの実装は `release/<版>` に集め、すべて合流してから main 向けの PR 1本で CI を実行します（所有者 2026-12-26）。
 
-**版の実装を依頼されたとき**は、その版のブランチの作成、独立レビュー・静的検査・CI を通過した `release/<版>` 向け PR の作成および `release/<版>` へのマージ、最後の `main` 向け通常 PR 1本の作成まで進めてかまいません（所有者 2026-12-29 承認）。ローカル限定や commit・push・PR の禁止を優先します。
-`main` へのマージ、自動マージの予約、tag、Release 公開、配備、常駐サービスの再起動、本番や実データの変更、force push には別の承認が要ります。
+**版の実装を依頼されたとき**は、その版のブランチの作成、そこへの合流と push、最後の通常 PR 1本の作成まで進めてかまいません。ローカル限定や commit・push・PR の禁止を優先します。
+main へのマージ、自動マージの予約、tag、Release 公開、配備、常駐サービスの再起動、本番や実データの変更、force push には別の承認が要ります。
 
-版を待たない緊急修正（`即時適用`）と1本で済む小さな修正は、従来どおり許可を得て main 向けに個別の通常 PR を出します。他者が管理するリポジトリではその手順に従い、調査・レビューだけの依頼は読取りに限ります。
+版を待たない緊急修正（`即時適用`）と1本で済む小さな修正は、従来どおり許可を得て main 向けに個別の PR を出します。他者が管理するリポジトリではその手順に従い、調査・レビューだけの依頼は読取りに限ります。
 所有者が `担当:*` で個別に委譲した Issue は `AUTOMATION.md` に従い、その範囲だけ担当用ブランチへ push して main 向けに通常の PR を出します。版内の作業分担には使いません。`release/` に担当ブランチ用の停止や自動修復が働くとは限りません。
 
-1. **バージョンブランチと着手順を決めます。** 対象 Issue は **実装予定バージョンが数値順で最も若い版**（`即時適用` → `v1.5.3` → `v1.5.4` → `v1.7.0` → … → `v1.10.0` → … → `版未定`。文字列順ではなく `(major, minor, patch)` の数値昇順）から順に着手します。同一版内では依存順（先行差分なし優先）→ Issue 番号昇順で選び、先行版に着手可能な Issue が残っている間は原則として後続版へ飛び越えません（残りがすべて `PR作成済み`・`実装済み:リリース待ち`・`要オーナー対応`・`要実機作業`・`roadmap`・`保留`・`情報待ち`・既存 open PR でブロック中の場合のみ次版へ進みます）。
-   `release/<版>` は、直前版が公開済みなら `origin/main`、未マージの先行版に依存するなら直前の `origin/release/<前版>` から1本作ります。着手前に `.github/workflows/` の push トリガーを調べ、`release/*` への push で CI や配備が動かないことを確認します。前版が更新・マージされたら `git merge` で追従し、rebase や force-push はしません。同時に先行させる版は最大2版を目安にします。
-2. **1 Issue ≒ 1 PR の粒度で作業ブランチを切ります。** `origin/release/<版>` から worktree ごとに作業ブランチを切り、レビュー可能なサイズ（`size: S`〜`M` 目安。Devin Review 等のサイズ上限を超えない範囲）で実装します。
-   - **同一領域・共有ファイルの直列化**: 同じ画面群・SQL migration 連番（`00xx_*.sql`）・`local_chat_script_manifest` を触る Issue 同士は並列に PR を乱立させず、前の PR が `release/<版>` に合流してから次を作るか、依存 PR を base にします。独立した別領域の Issue は順に PR を作成できます。
-   - **生成物の分離**: 挙動変更がある PR は固有ファイル名（例: `changes/v154-<issue番号>-<slug>.json`）を実装と同じ commit に同梱します。`README.md` の `GENERATED:release`、`docs/development/DEVELOPMENT.md` の生成表、`deployment/sdc-release-owner.json` は個別 PR で更新せず、最終リリース PR でまとめて更新します。
-3. **手元の確認と独立レビューを通し、Draft PR を作成します。**
-   - 書き手とは別のモデル（または別会話）で先端 SHA と差分を独立レビューし、静的検査（`make lint`・`python3 ci/gates.py`・`python3 ci/mine_gates.py --check`・`python3 ci/local_chat_script_manifest.py`・`python3 scripts/development/release_notes.py check --base origin/release/<版>`・`python3 scripts/development/update_readme.py --check` 等）を通します。画面を変えた場合は完全合成データで変更前後の実画面比較と `check_design_tokens.py` を実施します。
-   - **`release/<版>` 向けの個別 PR は Draft PR として作成します。** `ci/ci_scope.py` が Draft PR のテストを省略し、`coderabbit-autofix.yml` も Draft 中は起動しないため、大量の事前 PR による CI 消費・API レート上限枯渇・Autofix 競合を防ぎます。
-   - **必須記載**: PR タイトル先頭に `[vX.Y.Z]` を付け、同名の版ラベル（例: `v1.5.4`）と、本文の「実装予定バージョン: `vX.Y.Z`」「`Related: #番号`」を必ず記載します。作成後、対象 Issue に `PR作成済み` ラベルを付けます。
-4. **独立レビューと CI の通過後に `release/<版>` へマージします。**
-   - コンフリクト渋滞を防ぐため、**現在の head SHA で①独立レビューの承認・②手元の静的検査・③GitHub Actions の CI 通過をすべて満たした PR は、AI が該当の `release/<版>` ブランチへ merge commit（`--match-head-commit`）でマージしてかまいません**（所有者 2026-12-29 承認。衝突・CI 失敗・未解決指摘がある場合はマージせず残し `PR作成済み` を付けます）。
-   - **CI 合格の厳密定義**: `agent-control.yml`（`merge-gate`・`merge-ready`）と `main-sync.yml` は `base == main` の PR のみ対象です。`release/<版>` 向け PR では、`ci.yml`（`lint`・`hygiene`・`pytest-linux`・`standalone-sdk`・`incident-gates`・`hermes-integration`・必要時の `pytest-macos`）と `release-notes.yml` が現在の head SHA で `success` であり、`failure`・`cancelled`・未完了が 0 件であること（`skipped` 許容は `ci/ci_scope.py` の対象外のみ）を直接確認してからマージします。
-   - **head SHA 変更時の再レビュー必須**: 追加 push 等で head SHA が変わった場合は、旧 head のレビュー承認や CI 結果を流用せず、新 head で独立レビューと CI 通過を再確認してからマージします（`coderabbit-autofix.yml` の自動有効化は `base == main` のみに限定）。
-   - **保護対象・安全ゲートの人間確認維持**: `安全ゲート` ラベルが付いた PR、または `.github/`・`ci/`・`SECURITY.md`・`AGENTS.md`・`deployment/`・テスト削除/skip を含む PR は、CI 通過後であっても AI が `release/<版>` へマージせず所有者の確認待ちに残します。`release/<版>` へのマージには `main` マージの承認を含めません。
-   - `release/<版>` にマージされた Issue は `PR作成済み` を外して `実装済み:リリース待ち` ラベルを付け、別作業での二重着手を防ぎます。
-5. **完成後に `release/<版>` から `main` へリリース PR を1本開きます。**
-   - 最新の `main` を `git merge origin/main` で取り込み、静的検査と生成物（`README.md` 等）を揃え、取り込んだ全 Issue の `Closes #番号` を本文に列挙して **通常 PR（非 Draft）** を1本開きます。
-   - 必須 CI 6 lane を実行し、失敗は `release/<版>` で直して再検証します。`main` へのマージ・tag・Release・配備には個別の明示承認が必要です。マージ後は不要になった worktree を片付けます。
+1. 版はユーザーの指定かリポジトリの計画に従い、どちらにもなければ確認します。着手前に `.github/workflows/`、既存の PR、外部連携を調べます。版の push やそれに伴う PR の更新で CI が動くなら完成まで push を控えます。配備が動くなら push せずに確認します。
+2. 最新の `origin/main` から `release/<版>` を1本作ります。同じ版のブランチがあれば再利用します。既存のグループや PR は基点・未統合の差分・担当の進捗・承認範囲を確認し、無断で切り替えたり閉じたり削除したりしません。担当を交代するときは旧担当の実行が終わったことを確かめ、重複した実装を避けます。
+3. 目的と領域ごとに作業を分けます。各グループは `release/<版>` から `group/<名前>` を作り、専用の worktree で作業します。通常は英小文字とハイフンで `group/notify-ui` のように名付け、整備には `group/prep-<版>` を使います。Mac での置き場所は `~/.mcs-wt/group-<名前>` です（`AGENTS.md`「コマンド」）。
+   同時に進めるグループは3本までとし、同じファイルを並行して編集しません。1週間、おおむね2,000行、10作業のいずれかを目安に進捗と分割を見直します。未完成の機能は既定で無効にするなど、挙動が変わらないようにします。途中で main へは入れません。
+4. グループごとに目的と作業のチェックリストを残し、変更を作業単位で commit します。作業別・グループ別の PR は作らず、途中の CI は起動しません。一括 CI までテストは「未実行」と報告します。再現や修正確認に必要な最小限のローカル検証は、実行環境の制約を守り、CI と分けて記録します。
+   各作業の基点と先端の差分を見て、必要な `changes/*.json` が揃っているか照合します。実行時の挙動変更は同じ commit に記録を含めます。`RELEASE_NOTES.md`「開発時の記録」の対象パスではコメントだけの変更にも記録が要ります。版全体の検査だけでは別の作業の記録で欠落が隠れます。
+5. 各グループで静的検査を通し、書き手とは別の会話で先端 SHA と差分を独立にレビューします。画面を変えたら完全合成データで変更前後の実画面を比較します。フロントエンドでは実ブラウザーでのスクリーンショットとデザイントークンの検査も必須です（`AGENTS.md`）。未確認のまま合流しません。
+6. 統合担当がレビュー済みの先端 SHA そのものを1件ずつ `release/<版>` に直接マージします。レビューした SHA と合流後の版の SHA を分けて記録します。中断後は版の履歴を調べ、合流済みの変更を重ねません。
+   追記・差し替え・競合解消で差分が変わったら、新しい SHA で独立レビューと影響箇所の検査をやり直してから合流します。main の取り込みや自動修正で内容が変わったときも同様です。
+7. 版の実装が揃ったら、一括 CI の前に最新の main を取り込みます。衝突はその日のうちに版の worktree で `git merge origin/main` を使って解消し、rebase や force push はしません。
+   版を push する前には必ず、合流後の版で `make lint`、`python3 ci/gates.py`、`python3 ci/mine_gates.py --check`、
+   `python3 ci/local_chat_script_manifest.py`、`python3 scripts/development/release_notes.py check` と、変更に応じて必要な静的検査を通します。
+8. 版の最終 PR で必須 CI をまとめて1回実行します。起動済みの検査は重複して起動しません。失敗は `release/<版>` で直し、手順5の確認と版の静的検査を経て同じ PR に反映し、失敗分と影響範囲を再検証します。リリースタグに必要な検査は別に行います。
+   PR の更新、`full-ci` の追加、main の同期、自動修正、実行環境の障害による再試行で CI が追加で動くことがあります。[`main-sync`](AUTOMATION.md#main-の取り込みと生成表main-sync) には所有者が `main-sync:priority` で指定する場合と、版ラベルなどの条件で自動選定する場合があります。
+   現在の PR の先端 SHA ごとに `ci.yml` の必須6 lane の判定と実際のテスト範囲を記録します。文書だけの `docs` 実行を全体の受入実績には数えません。チェックリストとマージ条件を満たし、所有者の承認を得てから、各 commit が残る merge commit で main に取り込みます。
 
-### 定期実行・継続 PR 作成の安全ルール
+根拠: [DORA: Trunk-based development](https://dora.dev/capabilities/trunk-based-development/)（作業ブランチは短く、同時に開くブランチは3本以下、少なくとも1日1回は統合）、
+[Martin Fowler: Patterns for Managing Source Code Branches](https://martinfowler.com/articles/branching-patterns.html)（統合の間隔が長いほど衝突の解消が重くなる）、
+[pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
+版に集める間も main との差分を早めに確認し、衝突を見つけます。
 
-スケジュールタスク等で Issue から PR を継続作成・`release/<版>` へ統合するときは、コンフリクト渋滞・API 枯渇・ディスク圧迫・空回りを防ぐため、以下を必須とします（所有者 2026-12-29）。
-
-1. **実行前ガード（ディスク容量・API 残量・先行版追従）**
-   - ローカルディスクの空き容量が **10GB 未満** なら新規 worktree を作らず警告のみ報告して停止します。
-   - `gh api rate_limit` の core 残量が **500 未満** ならスキップします（`#1358` 対策）。
-   - `git fetch origin` で直前版（`origin/release/<前版>` または公開済みの `origin/main`）に新規コミットが積まれていないか確認します。遅れている場合は、衝突のない単純 `git merge` で追従し静的検査を通せる場合のみ `release/<版>` を最新化して push し、衝突がある場合は無理に解消せず報告して停止します。
-2. **既存 PR の回収マージ・CI 失敗の修正優先（試行上限 3 回）**
-   - 新規 Issue へ進む前に、対象 `release/<版>` 向けの既存 open PR を確認します。
-   - 現在 head で独立レビュー承認・静的検査・CI 通過をすべて満たし、かつ保護対象（`安全ゲート`・`.github/`・`ci/`・`SECURITY.md`・`AGENTS.md`・`deployment/`・テスト削除/skip）に該当しない PR があれば、`--match-head-commit` で `release/<版>` へマージし、対象 Issue のラベルを `PR作成済み` → `実装済み:リリース待ち` へ付け替えます。
-   - 既存 open PR で CI が失敗している場合は、新規 PR を増やす前に失敗ログを確認して修正します。ただし **同一 PR での CI 修正は最大 3 回まで** とし、上限を超えたら `修正待ち`＋`保留` ラベルと原因コメントを付けて止まり、別 Issue へ移ります。
-3. **未マージ PR の滞留上限（安全弁）**
-   - 回収後も対象 `release/<版>` 向けの未マージ open PR が **6 本以上** 滞留している場合は新規作成を一時停止し、滞留 PR 一覧を報告して終了します。
-4. **二重着手防止とファイル衝突回避**
-   - 着手前に全 open PR の本文から `Related: #<番号>` / `Closes #<番号>` を機械抽出し、該当 Issue および `PR作成済み`・`実装済み:リリース待ち` ラベル付き Issue を必ず除外します。
-   - 同一 `release/<版>` 向け open PR の変更ファイル一覧（`gh pr view --json files`）を確認し、変更予定ファイルが重なる Issue は見送って独立した Issue を選びます（特に `pharmacy_instructions.py`・`pharmacy_prescriptions.py`・`pharmacy_lines.js`・`homecare.css`・`ci/local_chat_scripts.json`・SQL migration 連番）。
-   - PR を作成したら、対象 Issue に `PR作成済み` ラベルを付けます。
-5. **失敗・仕様不明時の撤退ルール**
-   - 1 回の定期実行で新規作成する PR は最大 1 本です。仕様不明・前提矛盾・手元テスト 3 回失敗・独立レビューで解決できない設計判断に当たった場合は、無理に PR を作らず Issue にブロック理由をコメントして `保留` ラベルを付け、作業用 worktree を片付けて終了します。
-6. **作業用 worktree の即時片付け**
-   - ブランチを push して PR を作成したあと（および修正 push・撤退時）は、未コミット変更が無いことを確認して作業用 worktree（`~/.mcs-wt/<作業名>`）を `git worktree remove` で片付けます（リモートブランチに作業内容が保持されるため安全です。他作業の worktree は触りません）。
+この方法では CI の回数が減る代わりに、試験で見つかる不具合が最後に集まります。
+そのため、合流のたびに独立レビューと静的検査を行い、最後の CI の後に修正の期間を見込みます。
 
 ### worktree の作成と片付け
 
 ```bash
-# version は対象版、base_ref は origin/main または直前の origin/release/<前版>。既存のブランチや worktree は再利用する。
+# version は対象版、group_name は作業名。既存のブランチや worktree は再利用する。
 git fetch origin
-git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" "${base_ref:-origin/main}"
-git worktree add --no-track -b "feat/v${version//./}-${issue:?}-${slug:?}" "$HOME/.mcs-wt/v${version//./}-${issue}-${slug}" "origin/release/$version"
+git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
+git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/group-$group_name" "release/$version"
 # 既存のブランチに worktree がなければ: git worktree add <保存先> <branch>
-git worktree remove "$HOME/.mcs-wt/v${version//./}-${issue}-${slug}"  # push・PR作成後。未commit変更があれば止まるので確かめてから
+git worktree remove "$HOME/.mcs-wt/group-$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
 git worktree prune  # 手で消したフォルダの登録を掃除。対象を確かめてから使う
 ```
 

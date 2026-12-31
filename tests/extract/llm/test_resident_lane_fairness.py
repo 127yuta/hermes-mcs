@@ -140,6 +140,33 @@ def test_lane2_defers_semantic_until_extraction_share_floor(monkeypatch, tmp_pat
     assert order[:3] == ["extract", "extract", "semantic"]
 
 
+@pytest.mark.parametrize("jev_only", [False, True])
+def test_lane2_floor_does_not_starve_other_work_on_an_uncommitted_row(monkeypatch, tmp_path, jev_only):
+    order = []
+
+    def prepare(module):
+        _prime_extraction_floor(module, monkeypatch, [])
+        monkeypatch.setattr(module, "_jev_only_semantic", lambda cfg: jev_only)
+        monkeypatch.setattr(module, "_extraction_pending", lambda led, **kw: True)
+
+        def extract(*args, **kwargs):
+            order.append("extract")
+            module.time.sleep(2)
+            return {**BUSY, "done": 0, "deferred": 1, "carry": []}
+
+        def semantic(*args, **kwargs):
+            assert not kwargs.get("yield_to_extraction")
+            order.append("semantic")
+            return {"errors": [], "job_metrics": []}
+
+        monkeypatch.setattr(module, "run_pending", extract)
+        monkeypatch.setattr(module, "_background_semantic", semantic)
+
+    _run_context_lane(monkeypatch, tmp_path, "2", BUSY, prepare=prepare)
+    assert order[:2] == ["extract", "semantic"]
+    assert order.count("semantic") == order.count("extract")
+
+
 def test_lane2_extraction_floor_bypasses_empty_recent_window(monkeypatch, tmp_path):
     """Below the floor lane 2 does not narrow selection to an empty recent-arrival window."""
     admitted = []
@@ -327,6 +354,25 @@ def test_semantic_patient_priority_does_not_depend_on_cloud_mode(monkeypatch, tm
     monkeypatch.setattr(semantic_drain, "run_due", run_due)
     assert extract_llm_resident._background_semantic(object(), wait_s=0) == {"errors": []}
     assert seen == [True]
+
+
+def test_resident_reserves_oldest_turns_only_on_unrestricted_passes(monkeypatch, tmp_path):
+    module = extract_llm_resident
+    priority = []
+    monkeypatch.setattr(module, "HOME", str(tmp_path))
+    monkeypatch.setattr(module, "context_lane_active", lambda: False)
+    schedule = module._LaneSchedule(None, SimpleNamespace(lane=2), None, None)
+
+    def serve(*a, **kw):
+        priority.append(kw.get("prioritize_patients", True))
+        if len(priority) == 4:
+            return {"skipped": "lock_busy"}
+        return {"job_metrics": [{"kind": "semantic", "status": "retry"}]}
+
+    monkeypatch.setattr(module, "_background_semantic", serve)
+    for n in range(8):
+        schedule.semantic_pass(yield_to_extraction=n == 2)
+    assert priority == [True, True, True, False, False, True, True, False]
 
 
 def test_fresh_extraction_goes_before_context_scan(monkeypatch, tmp_path):

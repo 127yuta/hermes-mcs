@@ -1,4 +1,5 @@
 """Read displayable pharmacy records for the care-board search, within the supplied patient scope."""
+from collections import defaultdict
 from functools import partial
 from itertools import batched, groupby
 import json
@@ -6,8 +7,13 @@ import sqlite3
 import time
 
 import homecare_documents as documents
+from mcs_util import fold_find, fold_map
 import pharmacy_coverages
 import pharmacy_episodes as episodes
+import pharmacy_hearing_evidence as evidence
+import pharmacy_hearing_origins as origins
+import pharmacy_hearing_spans as spans
+from snapshot_access import table_exists
 import pharmacy_records_reports as reports
 import pharmacy_visit_report as visit_report
 
@@ -98,21 +104,218 @@ def _prescriptions(search):
                             voided=voided)
 
 
+# A correction can bind the same statement to a new source version. Keep
+# the original adoption protected in either direction, even if offsets moved.
+# UNION bounds traversal to distinct facts in this patient's visit.
+_WISH_LINK = """EXISTS (
+    WITH RECURSIVE history(id) AS (
+        SELECT f.fact_id
+        UNION
+        SELECT n.fact_id FROM history h JOIN pharmacy_hearing_facts n ON n.supersedes=h.id
+        WHERE n.patient_id=f.patient_id AND n.visit_id=f.visit_id
+        UNION
+        SELECT n.supersedes FROM history h JOIN pharmacy_hearing_facts n ON n.fact_id=h.id
+        WHERE n.patient_id=f.patient_id AND n.visit_id=f.visit_id AND n.supersedes IS NOT NULL
+    )
+    SELECT 1 FROM history h JOIN pharmacy_wishes w ON w.fact_id=h.id AND w.patient_id=f.patient_id
+)"""
+
+
+def visit_memos(db, rows):
+    """A wish permits specific uses, never a new excerpt. Keep unrelated memo text."""
+    if not table_exists(db, "pharmacy_wishes"):
+        yield from rows
+        return
+    for batch in batched(rows, 96):
+        protected = defaultdict(list)
+        visits = [r["visit_id"] for r in batch if r["body"]]
+        if visits:
+            for fact in db.execute(
+                    "SELECT f.*,m.body AS archived FROM json_each(?) picked JOIN visits v ON v.visit_id=picked.value "
+                    "JOIN pharmacy_hearing_facts f ON f.patient_id=v.patient_id AND f.visit_id=v.visit_id "
+                    "LEFT JOIN visit_memos m ON m.memo_id=f.source_id AND m.patient_id=f.patient_id "
+                    "AND m.visit_id=f.visit_id AND m.memo_id=f.source_version "
+                    "WHERE f.source_kind='memo' "
+                    f"AND {_WISH_LINK}",
+                    (json.dumps(visits),)):
+                protected[fact["patient_id"], fact["visit_id"]].append(fact)
+        for row in batch:
+            body = row["body"]
+            quotes = []
+            for fact in protected.get((row["patient_id"], row["visit_id"]), ()):
+                original = fact["archived"]
+                if not original or not origins.matches(fact, original) or fact["end"] > len(original):
+                    body = ""
+                    break
+                quotes.extend(origins._quotes(fact, original))
+            if quotes and body:
+                hidden = sorted(origins._overlaps(fold_map(body), quotes))
+                kept, end = [], 0
+                for first, last in hidden:
+                    kept.append(body[end:first])
+                    end = max(end, last)
+                body = " ".join([*kept, body[end:]])
+            yield row if body == row["body"] else dict(row, body=body)
+
+
+def _restricted_uses(db, ids, purposes):
+    """Recheck each receipt against its correction history and overlapping original selections."""
+    if not ids:
+        return ()
+    return db.execute(
+        "SELECT u.* FROM pharmacy_hearing_uses u "
+        "LEFT JOIN pharmacy_hearing_facts f ON f.fact_id=u.fact_id AND f.patient_id=u.patient_id "
+        "AND f.visit_id=u.visit_id AND f.version=u.fact_version "
+        "WHERE u.purpose IN (SELECT value FROM json_each(?)) AND u.status='saved' "
+        "AND u.target_id IN (SELECT value FROM json_each(?)) "
+        f"AND (u.wish_id<>0 OR f.fact_id IS NULL OR {_WISH_LINK} OR EXISTS "
+        # Independent selections can also cover the same words.
+        "(SELECT 1 FROM pharmacy_hearing_facts o JOIN pharmacy_wishes w "
+        "ON w.patient_id=o.patient_id AND w.fact_id=o.fact_id "
+        "WHERE o.patient_id=f.patient_id AND o.visit_id=f.visit_id AND o.source_kind=f.source_kind "
+        "AND o.source_id=f.source_id AND o.source_version=f.source_version AND o.field=f.field "
+        "AND o.source_digest=f.source_digest AND o.start<f.start+u.end AND o.end>f.start+u.start))",
+        (json.dumps(purposes), json.dumps(ids)))
+
+
+def _report_positions(db, receipts):
+    """Replay a scoped batch once. Isolate a malformed history to its document."""
+    try:
+        return {u["use_id"]: u for u in spans.current(db, receipts, document=True)}
+    except (TypeError, ValueError, RecursionError, sqlite3.OperationalError) as exc:
+        if isinstance(exc, sqlite3.OperationalError) and str(exc) != "malformed JSON":
+            raise
+    targets = sorted({r["target_id"] for r in receipts})
+    if len(targets) < 2:
+        return {}
+    middle = targets[len(targets) // 2]
+    return (_report_positions(db, [r for r in receipts if r["target_id"] < middle])
+            | _report_positions(db, [r for r in receipts if r["target_id"] >= middle]))
+
+
+def _searchable_report(values, receipts, positions):
+    # A save may move a quote, but must not replace the original receipt with a
+    # different digest or remove the protection from an ambiguous copy.
+    values = dict(values)
+    verified = []
+    for receipt in receipts:
+        field = receipt["field"]
+        text = values.get(field)
+        use = positions.get(receipt["use_id"])
+        if (use and isinstance(text, str) and use.get("removed", False) is False
+                and type(use["offset"]) is int and type(use["length"]) is int
+                and use["length"] == receipt["length"] and use["inserted_digest"] == receipt["inserted_digest"]
+                and 0 <= use["offset"] < use["offset"] + use["length"] <= len(text)):
+            start = use["offset"]
+            end = start + spans.width(receipt)
+            # Match just the quote, without any optional addition. Matching
+            # ignores whitespace, but redaction uses the full signed span.
+            if not start < end <= start + use["length"]:
+                values.pop(field, None)
+                continue
+            match = fold_find(text, text[start:end], casefold=True)
+            if match and start <= match[0] and match[1] <= end:
+                verified.append(use)
+                continue
+        values.pop(field, None)
+    return evidence._filtered(values, (), verified)
+
+
+def _uses_by_target(receipts):
+    hidden = defaultdict(list)
+    for use in receipts:
+        hidden[use["target_id"], use["patient_id"]].append(use)
+    return hidden
+
+
+def searchable_values(db, rows, key, purposes):
+    """An approved destination is not permission to republish a wish in search.
+
+    Verify the saved span and withhold its field if edits prevent verification.
+    """
+    if not table_exists(db, "pharmacy_hearing_uses"):
+        yield from rows
+        return
+    for batch in batched(rows, 96):
+        ids = [row[key] for row, _ in batch if row[key] is not None]
+        hidden = _uses_by_target(_restricted_uses(db, ids, purposes))
+        for row, values in batch:
+            uses = hidden.get((row[key], row["patient_id"]))
+            if uses:
+                values = evidence._filtered(values, (), uses)
+            yield row, values
+
+
+def _wish_facts(db, keys):
+    """The original record and both frozen report forms share the same sources."""
+    facts = defaultdict(list)
+    wishes = {r[0] for r in db.execute(
+        "SELECT f.fact_id FROM pharmacy_visit_records r JOIN pharmacy_hearing_facts f "
+        "ON f.patient_id=r.patient_id AND f.visit_id=r.visit_id "
+        "WHERE r.record_id IN (SELECT value FROM json_each(?)) "
+        f"AND {_WISH_LINK}",
+        (json.dumps(keys),))}
+    if wishes:
+        for fact in origins.classified(db, keys):
+            if fact["fact_id"] in wishes:
+                facts[fact["record_id"]].append(fact)
+    return facts
+
+
+def searchable_records(db, rows):
+    """Filter before matching, counting or returning details in either record search."""
+    if not table_exists(db, "pharmacy_wishes"):
+        yield from rows
+        return
+    receipts = table_exists(db, "pharmacy_hearing_uses")
+    for batch in batched(rows, 96):
+        keys = [r["record_id"] for r in batch]
+        facts = _wish_facts(db, keys)
+        uses = defaultdict(list)
+        if receipts:
+            for use in spans.current(db, _restricted_uses(db, keys, ("record",))):
+                uses[use["target_id"]].append(use)
+        if not facts and not uses:
+            yield from batch
+            continue
+        for row in batch:
+            key = row["record_id"]
+            yield evidence._filtered(row, facts[key], uses[key])
+
+
 def _records(search):
     # A read-only ledger may predate the two contact columns.
     available = {row["name"] for row in search.rows("PRAGMA table_info(pharmacy_visit_records)")}
     fields = [key for key in reports.TEXT_LIMITS if key in available]
     columns = ", ".join(f"x.{key}" for key in fields)
-    for row in search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
-                                   join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id"):
+    rows = search.patient_rows("pharmacy_visit_records", "x.record_id,x.visit_id,x.status,v.visit_date," + columns,
+                               join="JOIN visits v ON v.visit_id=x.visit_id AND v.patient_id=x.patient_id")
+    for row in searchable_records(search.db, rows):
         search.patient_item("records", row, "訪問記録", row["visit_date"], *(row[k] for k in fields),
                             at=row["visit_date"], visit_id=row["visit_id"], record_id=row["record_id"],
                             status=row["status"])
 
 
+def _report_protection_columns(db):
+    """Check indexed patient-level flags in the scoped query, including on older ledgers."""
+    present = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('pharmacy_wishes','pharmacy_hearing_uses')")}
+
+    def exists(table):
+        return f"EXISTS (SELECT 1 FROM {table} h WHERE h.patient_id=x.patient_id)" if table in present else "0"
+
+    return f"{exists('pharmacy_wishes')} AS has_wishes,{exists('pharmacy_hearing_uses')} AS has_receipts"
+
+
 def _report_values(search, rows):
     # Keep the scoped order, including old reports and drafts. A bad version affects only its own result.
     for batch in batched(rows, 96):
+        keys = [r["record_id"] for r in batch if r["has_wishes"]]
+        facts = _wish_facts(search.db, keys) if keys else {}
+        targets = [r["document_id"] for r in batch if r["has_receipts"] and r["document_id"] is not None]
+        receipts = list(_restricted_uses(search.db, targets, tuple(evidence.RELATIONS.values())))
+        hidden = _uses_by_target(receipts)
+        positions = _report_positions(search.db, receipts)
         ids = {r["document_id"] for r in batch if r["document_id"] is not None and r["status"] == "confirmed"}
         read = documents.confirmed_values_reader(search.rows, ids)
         for row in batch:
@@ -128,14 +331,19 @@ def _report_values(search, rows):
             except (TypeError, ValueError, RecursionError):
                 search.results.problem("reports", "incomplete")
                 continue
+            if protected := facts.get(row["record_id"]):
+                saved = evidence._filtered(saved, protected, ())
+            if uses := hidden.get((row["document_id"], row["patient_id"])):
+                saved = _searchable_report(saved, uses, positions)
             yield row, saved
 
 
 def _reports(search):
     table = visit_report.report_rows(search.db, search=True)
     off_paper = {f.item for f in visit_report.SCHEMA.fields if f.paper == "none"}
-    rows = search.patient_rows(table, "x.report_id,x.document_id,x.recipient_kind,x.recipient,x.status,x.provided_note,"
-                               "x.snapshot_json,x.created_at,v.visit_date",
+    rows = search.patient_rows(table, "x.record_id,x.report_id,x.document_id,x.recipient_kind,x.recipient,"
+                               "x.status,x.provided_note,x.snapshot_json,x.created_at,v.visit_date,"
+                               + _report_protection_columns(search.db),
                                join="JOIN pharmacy_visit_records r ON r.record_id=x.record_id "
                                     "AND r.patient_id=x.patient_id "
                                     "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=x.patient_id",
@@ -158,11 +366,12 @@ def _reports(search):
 
 
 def _plans(search):
-    for row in search.patient_rows("pharmacy_care_plans", "x.plan_id,x.disease,x.policy,x.instructed_by,"
-                                   "x.instruction_note,x.consent_note,x.management,x.guidance,x.frequency,"
-                                   "x.valid_from,x.status,x.created_at"):
-        search.patient_item("plans", row, "薬学的管理指導計画", row["disease"], row["policy"], row["instructed_by"],
-                            row["instruction_note"], row["consent_note"], row["management"], row["guidance"],
+    rows = search.patient_rows("pharmacy_care_plans", "x.plan_id,x.disease,x.policy,x.instructed_by,"
+                               "x.instruction_note,x.consent_note,x.management,x.guidance,x.frequency,"
+                               "x.valid_from,x.status,x.created_at")
+    for row, values in searchable_values(search.db, ((r, r) for r in rows), "plan_id", ("plan",)):
+        search.patient_item("plans", row, "薬学的管理指導計画", row["disease"], values["policy"], row["instructed_by"],
+                            row["instruction_note"], row["consent_note"], values["management"], values["guidance"],
                             row["frequency"], at=row["valid_from"] or row["created_at"],
                             plan_id=row["plan_id"], status=row["status"])
 

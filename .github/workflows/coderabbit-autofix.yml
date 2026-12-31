@@ -1,9 +1,7 @@
-name: CodeRabbit autofix
+name: CodeRabbit review for bot PRs
 
-# PR ごとに CodeRabbit の継続 Autofix を有効にする（CodeRabbit の設定では常時オンにできず、PR へのコメントで有効になる）。
-# Autofix は CodeRabbit の未解決の指摘・失敗した必須 CI・マージ競合を直して同じ PR に push し続ける。止めるには PR に
-# `@coderabbitai autofix stop`、再開は `@coderabbitai autofix resume`。
-# bot が作った PR は CodeRabbit が自動レビューしない（Bot user detected）ので、先に `@coderabbitai review` を書く。
+# bot が作った PR に `@coderabbitai review` と書き、CodeRabbit のレビューを付ける（自動ではレビューされない。Bot user detected）。
+# Autofix は使わない（.coderabbit.yaml）。ファイル名は Actions event policy の対象を変えないために残している。
 # コメントの書き手は secrets.CODERABBIT_COMMENT_TOKEN（所有者の fine-grained PAT、このリポジトリの Pull requests: write）。
 # 無ければ GITHUB_TOKEN（github-actions[bot]）で書くが、CodeRabbit が bot のコメントを受け付けるかは未確認。
 # 起動は既定ブランチの定義で動く pull_request_target だけ（Actions event policy の許可が要る。AUTOMATION.md）。PR のコードは checkout も実行もしない。
@@ -15,31 +13,25 @@ on:
 permissions: {}
 
 jobs:
-  enable:
+  review:
     if: >-
       vars.AUTOMATION_ENABLED == 'true' &&
       !github.event.pull_request.draft &&
-      github.event.pull_request.base.ref == github.event.repository.default_branch &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.type == 'Bot' &&
       github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     concurrency:
-      group: coderabbit-autofix-${{ github.event.pull_request.number }}
+      group: coderabbit-review-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     permissions:
       pull-requests: write
     steps:
-      - name: Ask CodeRabbit to review and keep fixing this PR
+      - name: Ask CodeRabbit to review this PR
         env:
           GH_TOKEN: ${{ secrets.CODERABBIT_COMMENT_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-          AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
-        run: |
-          set -euo pipefail
-          if [[ "$AUTHOR_TYPE" == "Bot" ]]; then
-            gh pr comment "$PR" --body "@coderabbitai review"
-          fi
-          # The command must be the whole comment.
-          gh pr comment "$PR" --body "@coderabbitai autofix"
+        # The command must be the whole comment.
+        run: gh pr comment "$PR" --body "@coderabbitai review"

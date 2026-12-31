@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "報告書検索の時間制限と引用範囲の扱いを修正",
+  "summary": "制限時間に達した場合、確定版の照合をそこで止め、確認できた報告書までを表示します。本人の希望の引用に空白や改行があっても、引用の前後に追記した文を検索できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["検索対象の報告書をまとめて読み、照合と表示は1通ずつ行います。引用の履歴が壊れている場合、その文書の対象欄を除外し、別の文書の検索は続けます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_search.py", "tests/homecare/test_pharmacy_withdrawn_search.py", "tests/homecare/test_pharmacy_visit_report.py"]
+}

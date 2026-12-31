@@ -5,7 +5,7 @@ import io
 import json
 import subprocess
 import time
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 
 import pytest
 
@@ -54,6 +54,106 @@ def _crashed_by(tmp_path, *, dump=None, boot_at_arm=None, boot_now=None, exit_in
         row = db.db.execute("SELECT status,error FROM runs WHERE run_id=?", (run_id,)).fetchone()
         assert row[0] == "crashed"
         return row[1], interrupt, db.db.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+
+
+def test_overlapping_run_survives_until_its_own_dump_closes(tmp_path):
+    data = str(tmp_path)
+    with closing(_ledger(tmp_path)) as db:
+        tick = db.begin_run(None)
+        started = db.db.execute("SELECT started_at FROM runs").fetchone()[0]
+        ev = run_interrupt.open_evidence(data, boot_time=lambda: None, boot_session=lambda: None)
+        query = "SELECT status,finished_at,error FROM runs WHERE run_id=?"
+        try:
+            ev.bind(tick, started)
+            # A long wait can span more than the normal evidence history.
+            for _ in range(run_interrupt.SCAN_MAX):
+                run_interrupt.open_evidence(data, boot_time=lambda: None, boot_session=lambda: None).close()
+            deep = db.begin_run(None, kind="deep", interrupt_reason=run_interrupt.Classifier(data))
+            assert tuple(db.db.execute(query, (tick,)).fetchone()) == ("running", None, None)
+            run_interrupt.prune(data)
+            db.finish_run(deep, "ok")
+            db.begin_run(None, interrupt_reason=run_interrupt.Classifier(data))
+            assert tuple(db.db.execute(query, (tick,)).fetchone()) == ("running", None, None)
+        finally:
+            ev.close(exited=False)  # hard exit; the PID in the record still exists
+        db.begin_run(None, interrupt_reason=run_interrupt.Classifier(data))
+        status, finished, error = db.db.execute(query, (tick,)).fetchone()
+        assert status == "crashed" and finished is not None and error is None
+
+
+@pytest.mark.parametrize("history,during_read", [(0, True), (0, False), (run_interrupt.SCAN_MAX, False)])
+def test_overlapping_watchdog_exit_keeps_its_evidence_for_the_next_run(
+        tmp_path, monkeypatch, history, during_read):
+    import run_check
+    monkeypatch.setattr(run_check, "HOME", str(tmp_path))
+    data = tmp_path / "data"
+    data.mkdir()
+    log = io.StringIO()
+
+    def evidence():
+        return run_interrupt.open_evidence(str(data), boot_time=lambda: None, boot_session=lambda: None)
+
+    with closing(_ledger(tmp_path)) as db:
+        tick = db.begin_run(None)
+        ev = evidence()
+        ev.bind(tick, db.db.execute("SELECT started_at FROM runs").fetchone()[0])
+        for _ in range(history):  # force prune to visit the old pair
+            evidence().close()
+
+        def expire():
+            ev.dump.write(b"Timeout (0:00:01)!\n")
+            ev.close(exited=False)
+
+        if during_read:
+            read_head = run_interrupt._dump_head
+
+            def read_then_expire(folder, stem):
+                head = read_head(folder, stem)
+                if stem == ev.stem and ev.dump is not None:
+                    expire()
+                return head
+
+            monkeypatch.setattr(run_interrupt, "_dump_head", read_then_expire)
+
+        query = "SELECT status,error FROM runs WHERE run_id=?"
+        with closing(evidence()) as own:
+            interrupt = run_interrupt.Classifier(str(data), own=own.stem)
+            deep = db.begin_run(None, kind="deep", interrupt_reason=interrupt)
+            if not during_read:
+                expire()
+            assert tuple(db.db.execute(query, (tick,)).fetchone()) == ("running", None)
+            with redirect_stderr(log):
+                run_check._bind_evidence(db, own, deep, interrupt)
+            db.finish_run(deep, "ok")
+        assert log.getvalue() == ""
+        assert all((data / run_interrupt.DIR_NAME / (ev.stem + ext)).exists()
+                   for ext in (".dump", ".json"))
+        following = run_interrupt.Classifier(str(data))
+        db.begin_run(None, interrupt_reason=following)
+        assert tuple(db.db.execute(query, (tick,)).fetchone()) == ("crashed", "watchdog_exit")
+        run_interrupt.transcribe(following, log)
+        assert log.getvalue().count(f"traceback of run {tick}:") == 1
+        assert "unmatched" not in log.getvalue()
+
+
+@pytest.mark.parametrize("cause", ["watchdog_exit", "run_lock_lost", "update_preempted", "mismatch"])
+def test_dump_lock_never_overrides_stop_proof_or_row_identity(tmp_path, cause):
+    data = str(tmp_path)
+    with closing(_ledger(tmp_path)) as db, closing(run_interrupt.open_evidence(
+            data, boot_time=lambda: None, boot_session=lambda: None)) as ev:
+        tick = db.begin_run(None)
+        started = db.db.execute("SELECT started_at FROM runs").fetchone()[0]
+        ev.bind(tick, started - 1 if cause == "mismatch" else started)
+        if cause == "watchdog_exit":
+            ev.dump.write(b"Timeout (0:00:01)!\n")
+            ev.dump.flush()
+        elif cause == "run_lock_lost":
+            ev.mark_lock_lost()
+        elif cause == "update_preempted":
+            ev.mark_update_preempted()
+        db.begin_run(None, kind="deep", interrupt_reason=run_interrupt.Classifier(data))
+        row = db.db.execute("SELECT status,error FROM runs WHERE run_id=?", (tick,)).fetchone()
+        assert tuple(row) == ("crashed", None if cause == "mismatch" else cause)
 
 
 def test_no_evidence_reader_keeps_unknown(tmp_path):

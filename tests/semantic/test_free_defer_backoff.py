@@ -89,6 +89,50 @@ def _run(db, cfg=None, result=None, **kw):
                                   max_jobs=1, **kw)
 
 
+@pytest.mark.parametrize("other,free", [
+    ({"status": "PASS"}, True),
+    ({"status": "PENDING", "waiting_for_recheck": True}, True),
+    ({"status": "PENDING"}, False),
+    (None, False),
+])
+def test_only_proven_rechecks_hand_the_backlog_slot_on(jobs_db, monkeypatch, other, free):
+    from types import SimpleNamespace
+    import semantic_job_promotion as promotion
+
+    held = _job(jobs_db, 100, targets=[100, 101])
+    _job(jobs_db, 999)
+    results = {100: {"status": "PENDING", "waiting_for_recheck": True}}
+    if other is not None:
+        results[101] = other
+    run = SimpleNamespace(results=results, targets=[100, 101], guard=lambda stage: None,
+                          diagnostics={"code": None}, scfg={"loop_mode": "off"},
+                          hard_fail=False, resource_wait=True, retryable_failure=False)
+    monkeypatch.setattr(promotion, "_publish_tx", lambda *args: None)
+    assert promotion.promote(run) == "deferred"
+    served = _processor(monkeypatch, code="audit_pending", extra=run.diagnostics)
+    _run(jobs_db)
+    assert served == ([100, 999] if free else [100])
+    row = _row(jobs_db, held)
+    assert row["state"] == "pending" and row["attempts"] == 0
+    assert row["next_try"] == row["updated_at"] + (semantic_drain.NOT_SENT_BACKOFF_S if free else 60)
+
+
+@pytest.mark.parametrize("override", [
+    {"used": 1}, {"dispatched": True}, {"progressed": True}, {"lane": "realtime"},
+    {"status": "retry"}, {"unsent_settled": False}, {"unsent_settled": True},
+    {"not_sent": "cloud_unit_unresolved"},
+])
+def test_audit_wait_cannot_refund_work_or_a_cloud_refusal(override):
+    import semantic_drain_accounting as accounting
+
+    args = dict(lane="backlog", status="deferred", used=0, dispatched=False, progressed=False)
+    diagnostics = {"code": "audit_pending", "audit_wait_only": True}
+    for key, value in override.items():
+        (args if key in args else diagnostics)[key] = value
+    assert not accounting._free_hold({"kind": "semantic"}, diagnostics=diagnostics, **args)
+    assert not accounting._input_hold_recordable(diagnostics)
+
+
 @pytest.mark.parametrize('prioritize', [False, True])
 @pytest.mark.parametrize('code', ['audit_empty_unverified', 'empty_repair_candidate_binding'])
 def test_free_hold_hands_slot_on_and_waits_an_hour(jobs_db, monkeypatch, prioritize, code):

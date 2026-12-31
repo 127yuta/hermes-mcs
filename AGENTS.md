@@ -20,8 +20,8 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## 絶対ルール
 
 - 外部操作はユーザーが明示した範囲に限る。この文書だけでは承認にならない。worktree の作成・読取り・ローカルの検証は確認なしで進めてよい。
-  版の実装を依頼されたら、`release/<版>` 作成、静的検査・独立レビュー・CI 通過後の `release/<版>` 向け PR 作成と `release/<版>` へのマージ、最後の `main` 向け通常 PR 1本まで進めてよい（所有者 2026-12-26・2026-12-29改定）。ローカル限定や commit・push・PR 禁止を優先する。
-  `main` へのマージ・自動マージ予約・tag・公開・配備・サービス再起動・本番変更・force push は別に承認を得る。
+  版の実装を依頼されたら、その `release/<版>` の作成、独立レビューと静的検査を通した変更の合流、静的検査後の push、最後の main 向け通常 PR 1本の作成まで進めてよい（所有者 2026-12-26）。ローカル限定や commit・push・PR の禁止を優先する。
+  main へのマージ・自動マージの予約・tag・Release 公開・配備・常駐サービスの再起動・本番や実データの変更・force push は別に承認を得る。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
   standalone のトークンは root 配下の私有JSON（優先）か `.env`（0600）だけから読み、SDK は関数内で import し、proxy 環境変数は起動時に除去する。
@@ -52,8 +52,9 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - テストの tmpdir（`MCS_TEST_TMPDIR`）は APFS か既定の場所にする（HFS+ の RAM ディスクは不可。`docs/development/DEVELOPMENT.md`）。
 - ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-- 版の実装・定期 Draft PR 作成（若い版優先・`[vX.Y.Z]`・同時上限・二重着手/重複/容量/API/追従ガード・片付け）は `docs/development/GITHUB_WORKFLOW.md` に従う。
-- worktree は Mac では `~/.mcs-wt/<名前>` に置く。稼働 checkout `~/.mcs` 配下には作らない。
+- 版の実装は `docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」に従う。
+  版の push で CI が動くなら完成まで push を控え、配備が動くなら push せず確認する。
+- worktree は Mac では `~/.mcs-wt/<名前>` に置く。自動作成の場合は既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さない。版の対象外の修正は `origin/main`、既存の補助PRはその base を基点にする。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
   作成・削除のコマンドは `docs/development/GITHUB_WORKFLOW.md`「worktree の作成と片付け」。
@@ -62,7 +63,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
   稼働中の Mac ではローカルで pytest を回さず、GitHub Actions で確かめる（所有者 2026-12-08。原本DBのある checkout では `run_tests.sh` が止まる）。稼働環境と切り離されたクラウドの実行環境では回してよく、並列にも走らせてよい（所有者 2026-11-16）。
 - macOS の BSD `sed` は `\b` を扱わない。単語境界の置換は `perl -pi` を使う。改名後の呼出元確認は `git grep` の結果を切り詰めずに全件見る。
 - Hermes 実SDKとの統合は CI の pinned Hermes 環境で別に検証される。ローカル pytest の成功と区別する。
-- `main` 向け PR は非 Draft（所有者 2026-11-17）、`release/<版>` 向け事前 PR は Draft（2026-12-29）。「全6ジョブ」は `ci.yml` の必須6 lane（`docs/development/DEVELOPMENT.md`）。
+- PR は下書きにしない（所有者 2026-11-17）。「全6ジョブ」は `ci.yml` の6つの必須 lane を指す（構成の正本は ci.yml と `docs/development/DEVELOPMENT.md`「CIの構成と実行範囲」）。
 - `python3 mcs/ops/mcs_setup.py check` / `make setup-check` は実機診断。合成 fixture のテストの代わりに実行しない。
 - 版の実装を始める前の整備は `docs/development/VERSION_MAINTENANCE.md` の標準手順に従う。
 
@@ -106,7 +107,7 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 
 - agmsg team `devflow-mcs` と devflow の運用は廃止済み（2026-10-02）。その座席・受信コマンド・フックを使わず、中央設定を推測で再作成しない。
 - レビューの受入は技術的な受入で、merge・配備の許可ではない。
-- 修正済みの issue は削除せず close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」。`PR作成済み`→`実装済み:リリース待ち`→`Closes`）。
-- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push し PR を作る明示指示とみなす。merge・tag・Release・配備の許可は含まない。
+- 修正済みの issue は必ず close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。
+- GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。merge・tag・Release・配備の許可は含まない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること

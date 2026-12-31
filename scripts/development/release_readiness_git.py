@@ -50,6 +50,12 @@ def is_ancestor(repo: Path, older: str, newer: str) -> bool:
     return _run(repo, "merge-base", "--is-ancestor", _sha(older), _sha(newer), allow_no=True) is not None
 
 
+def parents(repo: Path, sha: str) -> tuple[str, ...]:
+    """Read the recorded parent order, including at a shallow history boundary."""
+    header = _run(repo, "cat-file", "commit", _sha(sha)).partition(b"\n\n")[0]
+    return tuple(_sha(line[7:].decode("ascii")) for line in header.split(b"\n") if line.startswith(b"parent "))
+
+
 def changed(repo: Path, older: str, newer: str) -> set[str]:
     raw = _run(repo, "diff", "--name-only", "--no-ext-diff", "--no-textconv", "--no-renames",
                "-z", _sha(older), _sha(newer), "--")

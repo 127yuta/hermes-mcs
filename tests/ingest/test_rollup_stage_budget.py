@@ -442,3 +442,50 @@ def test_rollup_source_change_is_reevaluation_pending_not_stage_error(tmp_path, 
         assert health["collection_diagnostics"]["errors"]["categories"]["reevaluate"] == 1
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("expired_before_selection", [True, False])
+def test_rollup_selection_defers_at_rebuild_deadline_and_retries(
+        tmp_path, monkeypatch, expired_before_selection):
+    ledger = _ledger(tmp_path)
+    clock = [0]
+    selections = []
+    probe = ("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<1000) "
+             "SELECT max(x) FROM n")
+
+    def scan(*args, commit_deadline, **kwargs):
+        assert commit_deadline == 20
+        if expired_before_selection:
+            clock[0] = commit_deadline
+        return rollup_scan.RollupScan((1,), (), False)
+
+    def select(db, digest):
+        selections.append(digest)
+        clock[0] = 20
+        db.execute(probe).fetchone()
+        pytest.fail("selection ran past the rollup deadline")
+
+    try:
+        monkeypatch.setattr(run_derive.time, "monotonic", lambda: clock[0])
+        monkeypatch.setattr(rollup_scan, "scan_fair_dirty_projects", scan)
+        monkeypatch.setattr(patient_list_stats, "projects_missing_current_rows", select)
+        result = {"errors": []}
+        run_derive._derive_rollups(ledger, result, 30, {})
+        assert len(selections) == int(not expired_before_selection)
+        assert result["errors"] == ["deadline_deferred:derive_rollup_selection,rollup_rebuild"]
+        assert result["rollup_source_unknown_reasons"] == {"deadline": 1}
+        assert result["rollups"] == 0
+        # The SQL deadline must not interrupt later stages on this connection.
+        assert ledger.db.execute(probe).fetchone()[0] == 1000
+
+        clock[0] = 0
+        expired_before_selection = False
+        rebuilt = []
+        monkeypatch.setattr(patient_list_stats, "projects_missing_current_rows", lambda db, digest: [2])
+        monkeypatch.setattr(rollup, "rebuild", lambda store, pid, **kwargs: rebuilt.append(pid))
+        retry = {"errors": []}
+        run_derive._derive_rollups(ledger, retry, 30, {})
+        assert retry["errors"] == []
+        assert rebuilt == [1, 2]
+    finally:
+        ledger.close()

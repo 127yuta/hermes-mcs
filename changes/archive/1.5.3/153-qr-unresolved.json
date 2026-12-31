@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "紙の処方箋で確認が必要な指示を表示",
+  "summary": "QRコードで読み取った粉砕や漸減などの指示で、何を原本と照合するかが分かります。",
+  "upgrade": "追加の設定はありません。",
+  "details": ["「差分・確認」から薬名や用法の欄に戻れます。剤を分けたときも、該当する剤に確認内容を示します。原本の指示を自動で確定することはありません。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_read_review.js", "tests/views/local_chat_dom/suites/rx_read_focus.js", "docs/guides/manual/prescriptions.md"]
+}
