@@ -1279,19 +1279,23 @@ async function checkTopicalSubset() {
 }
 
 async function checkTopicalTubes() {
-  await topicalCorrection(async ({h, grid, row, check, submit}) => {
-    h.type(grid.table, "2", row.inputs.amount);
-    await submit([{...check, comparison: "exceeds"}]);
-    assert.equal(h.updated().length, 0);
-    assert.equal(document.activeElement.name, "ix_line_4_tube_count");
-    assert.equal(document.activeElement.value, "3");
-    assert.match(content(grid.instructionPanel), /処方量 2本.*チューブ数 3本.*配合量が処方量を超え/s);
-  }, true, rx => {
-    const material = rx.instructions[1].value.components[0];
-    delete material.quantity;
-    material.tube_count = 3;
-    Object.assign(rx.lines[3].dosage, {amount: "3", unit: "本"});
-  });
+  for (const other of [null, quantity("1", "本", "product", "single"), quantity("1", "本", "ingredient")]) {
+    await topicalCorrection(async ({h, grid, row, check, submit}) => {
+      h.type(grid.table, "2", row.inputs.amount);
+      await submit([{...check, comparison: "exceeds"}]);
+      assert.equal(h.updated().length, 0);
+      assert.equal(document.activeElement.name, "ix_line_4_tube_count");
+      assert.equal(document.activeElement.value, "3");
+      assert.match(content(grid.instructionPanel), /処方量 2本.*チューブ数 3本.*配合量が処方量を超え/s);
+      if (other) assert.equal(grid.instructionPanel.querySelector('[name="ix_line_4_quantity_amount"]').value, "1");
+    }, true, rx => {
+      const material = rx.instructions[1].value.components[0];
+      if (other) material.quantity = other;
+      else delete material.quantity;
+      material.tube_count = 3;
+      Object.assign(rx.lines[3].dosage, {amount: "3", unit: "本"});
+    });
+  }
 }
 
 async function checkTopicalGroupRatio() {

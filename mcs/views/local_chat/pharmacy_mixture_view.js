@@ -68,9 +68,13 @@ function rxMixtureGroups(model, active) {
 function rxMixtureField(part, dosage) {
   if (part?.product_quantity) return "product_quantity_amount";
   if (part?.ingredient_quantity) return "ingredient_quantity_amount";
-  // A tube's contents and the number prescribed are separate inputs.
+  // A per-dose amount can also be written in tubes. Only the comparable
+  // product total can take precedence over the count or the tube size.
   const unit = dosage?.unit;
-  if (unit && part?.quantity?.unit !== unit) {
+  const quantity = part?.quantity;
+  const comparable = quantity?.unit === unit && quantity?.basis === "product" &&
+    ["preparation", "total", "container"].includes(quantity.meaning);
+  if (unit && !comparable) {
     if (unit === "本" && part?.tube_count) return "tube_count";
     if (part?.tube_size?.unit === unit) return "tube_size_amount";
   }
