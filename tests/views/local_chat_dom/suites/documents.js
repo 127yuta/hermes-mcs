@@ -2337,6 +2337,42 @@ async function checkDocumentPrintChoice() {
           assert.equal(posts.length, 1);
         });
       }
+      await wrong("別文書の提供記録による一覧更新中も印刷の送信と選択を維持", async () => {
+        (await start(31)).remove();
+        const part = run("patientDocuments")(3), view = part.node;
+        document.body.append(view);
+        await part.ready;
+        button(view, "対象を選ぶ").onclick();
+        pick(view, 2); pick(view, 31);
+        const print = button(view, "選んだ2件を印刷");
+        const preview = sandbox.showPrintPreview;
+        sandbox.showPrintPreview = (...args) => Object.assign(preview(...args), {
+          addEventListener(event, close) {assert.equal(event, "close"); this.close = close;},
+        });
+        let release;
+        postWait = new Promise(done => {release = done;});
+        const recording = print.onclick();
+        try {
+          await settle();
+          assert.equal(posts.length, 1);
+          await part.moved({documentId: 4});
+          pick(view, 3);
+          button(view, "選択をやめる").onclick();
+          assert.ok(print.isConnected && boxes(view).every(box => box.disabled));
+          assert.deepEqual(boxes(view).flatMap((box, i) => box.checked ? [i + 1] : []), [2, 31]);
+          await button(view, "選んだ2件を印刷").onclick();
+        } finally {
+          release();
+          await recording;
+          postWait = null;
+          sandbox.showPrintPreview = preview;
+        }
+        assert.deepEqual([reviews.length, posts.length, papers.length], [1, 1, 1]);
+        assert.equal(await papers[0].check(), true);
+        papers[0].close();
+        assert.ok(boxes(view).every(box => !box.disabled));
+        assert.equal(print.isConnected, false, "印刷画面を閉じたら保留した更新を反映する");
+      });
       await wrong("準備後に1件更新", async () => {
         const view = await start(31);
         button(view, "対象を選ぶ").onclick();
@@ -7204,6 +7240,32 @@ async function checkVisitReportOfficeSettingsReturn() {
       assert.match(content(returnedRecipientDrift), /事業所の設定から戻った間に宛先が変わりました。.*選び直してください/);
       assert.equal(run("hasEditors")(returnedRecipientDrift), false, "未入力のまま偽の未保存扱いにならない");
       returnedRecipientDrift.remove();
+
+      // A new source and recipient require two choices, even when the material read is delayed.
+      h.records[0].version = h.materials.record.version = 4;
+      const both = run("visitReportMaker")({patientId: 3, target: {...original}, done: id => h.opened.push(id)});
+      document.body.append(both);
+      await settle();
+      const select = named(both, "record_id");
+      assert.equal(select.value, "");
+      let release;
+      h.pending = new Promise(done => {release = done;});
+      select.value = "70";
+      await select.onchange();
+      await settle();
+      assert.equal(reportForm(both), null);
+      release();
+      await settle();
+      h.pending = null;
+      await reportForm(both).onsubmit({preventDefault() {}});
+      assert.equal(h.posts.length, 0, "訪問を選び直しただけでは新しい担当医へ下書きを作らない");
+      assert.deepEqual(boxes(both).map(box => box.checked), [false]);
+      assert.match(content(both), /宛先が変わりました/);
+      boxes(both)[0].checked = true;
+      h.write = (op, body) => ({record: {record_id: body.record_id, old_reports: [], results: []}});
+      await reportForm(both).onsubmit({preventDefault() {}});
+      assert.deepEqual(h.posts.map(([, body]) => [body.expected_record_version, body.recipients[0].contact_id]), [[4, 99]]);
+      both.remove();
     } finally {
       sandbox.api = savedSettingsApi;
       sandbox.savedResident = savedResident;

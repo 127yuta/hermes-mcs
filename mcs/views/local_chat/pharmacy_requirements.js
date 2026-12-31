@@ -70,11 +70,10 @@ function contactDocDisplay(doc) {
 // Keep the parent forms mounted. Only the contact-document status is shared by these four views.
 // One delivery per patient is saved at a time. ``reread``: something asked for the row meanwhile.
 const contactDocSaving = new Map();
-// Per patient: how many deliveries have finished saving, and the screen turn in which the last one did.
+// A completed write or an edition mismatch retires reads started in an earlier generation.
 const contactDocSaves = new Map(), contactDocReads = new Map(), contactDocAsked = new WeakMap();
-const contactDocSaved = patientId => contactDocSaves.get(patientId)?.count || 0;
-const contactDocSaveEnded = patientId =>
-  contactDocSaves.set(patientId, {count: contactDocSaved(patientId) + 1, view: hc.view});
+const contactDocSaved = patientId => contactDocSaves.get(patientId);
+const contactDocSaveEnded = patientId => contactDocSaves.set(patientId, {view: hc.view});
 // A history row identifies a reversal by the original delivery ID. It cannot identify a delivery request:
 // another operator may have recorded exactly the same thing. Hold each missing receipt until its own retry
 // succeeds. No field or request key is persisted or offered to a different operator.
@@ -92,16 +91,19 @@ function contactDocResend(patientId, templateVersion) {
   return live.filter(({actor, user, sent}) => actor === hc.actor && user === hc.user &&
     sent.values.template_version === templateVersion).map(entry => entry.sent);
 }
-// All four entries read their row through this. It notes who asked for the row and how many saves had finished by then,
-// so that an answer overtaken by a save or by another operator is read again instead of shown. The register reads its
-// first pages when its screen turn starts, before the sections exist: a save in this same turn may have overtaken them.
+// A normal register starts its read before the sections exist. A shortcut waits for expansion instead:
+// registerReads checks the operator who opened it before releasing the pages to the waiting sections.
 function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_document) {
-  let bundled = readPart !== api && contactDocSaves.get(patientId)?.view === hc.view;
+  let bundled = readPart !== api && !readPart.deferRefresh && contactDocSaved(patientId)?.view === hc.view;
   return async read => {
-    const saves = bundled ? -1 : contactDocSaved(patientId), inScope = careScopeGuard();
+    const revision = bundled ? null : contactDocSaved(patientId);
+    const requested = readPart.deferRefresh ? null : careScopeGuard();
     bundled = false;
     const answer = await read(), row = answer && rowOf(answer);
-    if (row) contactDocAsked.set(row, () => saves === contactDocSaved(patientId) && inScope());
+    if (row) {
+      const inScope = requested || careScopeGuard();
+      contactDocAsked.set(row, () => revision === contactDocSaved(patientId) && inScope());
+    }
     return answer;
   };
 }
@@ -113,6 +115,7 @@ function liveContactDocs(patientId) {
 function invalidateContactDocPeers(source, patientId, version) {
   const owner = source.closest(".contact-doc-slot")?.contact;
   if (!owner?.live() || owner.version() !== version) return;
+  contactDocSaves.set(patientId, {view: hc.view, retired: version});
   for (const contact of liveContactDocs(patientId)) {
     if (contact !== owner && contact.version() === version) contact.invalidate()(null);
   }
@@ -129,7 +132,7 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
     if (!heldOnly || contact.held()) apply.push(contact.invalidate());
   }
   if (!apply.length) return;
-  const reading = {inScope, apply, saves: contactDocSaved(patientId)};
+  const reading = {inScope, apply, revision: contactDocSaved(patientId)};
   contactDocReads.set(patientId, reading);
   const doubt = contactDocDoubts.get(patientId);
   let latest, denied, landed = false;
@@ -148,7 +151,7 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
   } catch (error) {
     if (patientReadDenied(error)) denied = error;
   }
-  const current = contactDocReads.get(patientId) === reading && reading.saves === contactDocSaved(patientId);
+  const current = contactDocReads.get(patientId) === reading && reading.revision === contactDocSaved(patientId);
   if (contactDocReads.get(patientId) === reading) contactDocReads.delete(patientId);
   if (current && doubt && latest && contactDocDoubts.get(patientId) === doubt) {
     doubt.view = hc.view;
@@ -158,7 +161,7 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
     // A row that was asked for earlier may be the one from before the write.
     if (landed || checked) contactDocSaveEnded(patientId);
   }
-  for (const update of apply) update(latest, current && inScope() ? denied : null);
+  for (const update of apply) update(current ? latest : null, current && inScope() ? denied : null);
 }
 function contactDocSlot(patientId, initial, current, render, onDenied = null) {
   const slot = el("div", null, "contact-doc-slot actor-restricted");
@@ -167,6 +170,7 @@ function contactDocSlot(patientId, initial, current, render, onDenied = null) {
   // Drawn before the entry is on the page, too.
   const recheck = text => [el("p", text, "hc-caution", {role: "alert"}), ...(current() && guard() ?
     [el("button", "交付状況を再確認", "text-button", {type: "button", onclick: () => refresh({checked: true})})] : [])];
+  const requireCheck = () => slot.replaceChildren(...recheck("交付状況は要再確認です。記録を確かめてください。"));
   const draw = () => {
     const doubt = contactDocDoubts.get(patientId), offered = !doubt || doubt.checked;
     const child = offered && render(doc, refresh);
@@ -194,7 +198,7 @@ function contactDocSlot(patientId, initial, current, render, onDenied = null) {
       if (held) {
         slot.replaceChildren(el("p", "交付の記録を確認中です。終わると交付状況を表示します。", "hc-quiet", {role: "status"}));
       } else if (!live() || !latest) {
-        slot.replaceChildren(...recheck("交付状況は要再確認です。記録を確かめてください。"));
+        requireCheck();
       } else {
         doc = latest;
         draw();
@@ -230,14 +234,18 @@ function contactDocSlot(patientId, initial, current, render, onDenied = null) {
     else invalidate()(null);
   };
   const fresh = contactDocAsked.get(initial), reading = contactDocReads.get(patientId), doubt = contactDocDoubts.get(patientId);
-  const shared = reading?.inScope() && reading.saves === contactDocSaved(patientId);
+  const shared = reading?.inScope() && reading.revision === contactDocSaved(patientId);
   // While a delivery is being saved, whatever was read may be the row from before it.
   if (contactDocSaving.has(patientId)) reread();
   // A write in doubt is looked for once in each screen turn, for all entries.
   else if ((!fresh || fresh()) && (!doubt || doubt.view === hc.view && !shared)) draw();
   // Sections of one register are drawn one after another. A later one joins the read an earlier one has started.
   else if (shared) reading.apply.push(invalidate());
-  else reread();
+  // A late parent read must not replace the open history or revive the edition it just disproved.
+  else if (!doubt && validContactDocVersion(initial.current_version) && contactDocSaved(patientId)?.retired === initial.current_version) {
+    doc = null;
+    requireCheck();
+  } else reread();
   return slot;
 }
 

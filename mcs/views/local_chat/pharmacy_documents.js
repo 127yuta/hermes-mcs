@@ -898,7 +898,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
         !Array.isArray(materials.recipients)) return;
     return materials;
   }
-  const readMaterials = trackRead(async ({notice = "", kept = null, returnedFromSettings = null} = {}) => {
+  const readMaterials = trackRead(async ({notice = "", kept = null} = {}) => {
     if (!permit()) return;
     if (actor == null && !hc.actor && canDraftClinical()) {
       const prompt = el("div", null, "actor-restricted",
@@ -912,7 +912,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       return;
     }
     actor ??= hc.actor;
-    const retry = () => readMaterials({notice, kept, returnedFromSettings});
+    const retry = () => readMaterials({notice, kept});
     const {current, active, signal} = beginRead(retry);
     const chosen = records.find(row => row.record_id === chosenId);
     // The form is temporarily absent. Its text and choices still guard a record switch or a closed page.
@@ -935,8 +935,10 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
     }
     trackEditor(area, false);
     let effectiveNotice = notice, effectiveKept = kept;
-    if (returnedFromSettings) {
-      const beforeRecipients = JSON.stringify([...(returnedFromSettings.recipientKeys || [])].sort());
+    // Keep the return snapshot through a source re-selection and any superseded material reads.
+    if (officeReturn && chosen.visit_id === officeReturn.visit && chosen.visit_created_at === officeReturn.created) {
+      const beforeRecipients = JSON.stringify([...(officeReturn.recipientKeys || [])].sort());
+      officeReturn = null;
       const afterRecipients = JSON.stringify((materials.recipients || []).map(entry => documentRecipientKey(entry)).sort());
       if (beforeRecipients !== afterRecipients) {
         effectiveNotice = "事業所の設定から戻った間に宛先が変わりました。最新の宛先を確認して選び直してください。";
@@ -973,7 +975,6 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       return;
     }
     const returned = officeReturn;
-    officeReturn = null;
     const source = visitReportSource(records, previous ? {patient: patientId, visit: previous.visit_id,
       created: previous.visit_created_at} : target);
     if (!records.length || !source.input.value) {
@@ -1027,7 +1028,7 @@ function visitReportMaker({patientId, visitId = null, target = null, readRecords
       picker.replaceChildren(source.node);
     }
     if (reselect) select.focus();
-    else return readMaterials({notice, kept, returnedFromSettings: returned});
+    else return readMaterials({notice, kept});
   });
   // Opening moves focus to the first control; while the materials are still read, it moves once they are drawn.
   box.focusEntry = () => {
