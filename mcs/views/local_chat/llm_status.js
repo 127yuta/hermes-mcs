@@ -8,7 +8,7 @@ const LLM_CLOUD_STOPS = new Map([
 
 // The office screen supplies the shared reader and key controls. Keep rendering local to this panel.
 function buildLlmStatusPanel(current, {
-  el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel,
+  el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel, onLoaded,
   LLM_CLOUD_STATES, LLM_PROVIDERS, llmKeyControls, llmPolicySummary,
 }) {
   function llmTimestamp(n) {
@@ -129,7 +129,11 @@ function buildLlmStatusPanel(current, {
 
   const panel = modelObservationPanel(current, {path: "ops/llm.status", title: "24時間の通信", action: "稼働状況を更新",
     loading: "通信記録を読み込んでいます…", failed: "稼働状況を取得できませんでした。「稼働状況を更新」を押してください。",
-    tone: "llm-status", contents: (data, open) => llmStatusContents(data, open, controls),
+    tone: "llm-status", contents: (data, open) => {
+      const nodes = llmStatusContents(data, open, controls);
+      onLoaded?.();
+      return nodes;
+    },
     onFailure: () => controls.results()});
   const controls = llmKeyControls(panel);
   return panel;

@@ -979,6 +979,18 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     assert.match(content(hc.page), /クラウドLLMの送信先と上限を表示できませんでした/);
     button(hc.page, "事業所の設定に戻る").onclick();
     assert.equal(JSON.stringify(screens.at(-1)), JSON.stringify(["office", {section: "settings"}]));
+    const missed = vm.runInContext('showLocalAI({panel: "cloud"})', sandbox);
+    const moved = find(hc.page, n => String(n.className).split(" ").includes("tab"));
+    for (const fn of [...(listeners.wheel || [])]) fn({type: "wheel", target: moved});
+    moved.focus();
+    await missed;
+    assert.equal(document.activeElement, moved);
+    assert.ok(button(hc.page, "事業所の設定に戻る"), "移動を中止しても取得失敗の案内を残す");
+    sandbox.api = otherReads;
+    await button(hc.page, "稼働状況を更新").onclick();
+    assert.ok(hc.page.querySelector(".llm-provider-details"));
+    assert.doesNotMatch(content(hc.page), /クラウドLLMの送信先と上限を表示できませんでした/);
+    assert.equal(button(hc.page, "事業所の設定に戻る"), null);
     assert.deepEqual(posts.filter(([route, body]) =>
       !["api/ops/audio.runs", "api/ops/model.runs"].includes(route) || body?.action !== "inspect"), []);
     sandbox.api = otherReads;

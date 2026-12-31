@@ -430,6 +430,7 @@ function buildAudioManagerPanel(options = {}) {
   const detailReads = panelReads(screenSignal);
   const listLimit = 50;
   let pendingPlace = initialPlace;
+  let needsSelection = Boolean(initialPlace?.needsSelection);
   let allItems = [];
   let counts = {};
   let selectedAudioId = Number.isSafeInteger(Number(initialAudio)) && Number(initialAudio) > 0 ? Number(initialAudio) : null;
@@ -684,9 +685,15 @@ function buildAudioManagerPanel(options = {}) {
       pendingPlace = null;
       const selected = allItems.find(item => item.audio_id === selectedAudioId);
       const missing = selectedAudioId != null && (!selected || (resume?.target && audioManagerTarget(selected) !== resume.target));
-      if (missing) clearDetail("指定した録音を確認できませんでした。一覧から選び直してください。");
+      if (missing) {
+        needsSelection = true;
+        clearDetail();
+      }
       renderList(hasMore);
-      if (missing) return data;
+      if (needsSelection) {
+        topStatus.textContent = "指定した録音を確認できませんでした。一覧から選び直してください。";
+        return data;
+      }
       if (selected) {
         if (!append) await loadDetail(selectedAudioId);
       } else if (!append && allItems.length) {
@@ -710,6 +717,10 @@ function buildAudioManagerPanel(options = {}) {
 
   async function selectRecording(audioId, source = null) {
     if (!Number.isSafeInteger(audioId) || audioId <= 0) return;
+    if (needsSelection) {
+      needsSelection = false;
+      topStatus.textContent = "";
+    }
     stopClipPlayback();
     stopSummaryPolling();
     selectedAudioId = audioId;
@@ -1157,6 +1168,7 @@ function buildAudioManagerPanel(options = {}) {
       context: contextSelect.value, state: stateSelect.value, patient: initialPatient,
       q: flushSearch.composing() ? appliedQuery || "" : searchInput.value.trim(),
       audio: selectedAudioId, target: row && audioManagerTarget(row), loaded: allItems.length,
+      ...(needsSelection ? {needsSelection: true} : {}),
     };
   };
   root.focusSelection = () => reveal(listHost.querySelector(`[data-audio-id="${selectedAudioId}"]`));

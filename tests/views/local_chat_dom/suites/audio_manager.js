@@ -931,6 +931,16 @@ async function checkAudioOfficeReturn() {
     assert.equal(panel().getSelectedAudioId(), null);
     assert.deepEqual(details.slice(from), [82, 82], "対象の対応が変わったら別の詳細を開かない");
     assert.match(content(panel()), /選び直してください/);
+    await button(panel(), "更新").onclick();
+    await open("system");
+    await open("recordings");
+    await button(panel(), "さらに表示").onclick();
+    assert.deepEqual(details.slice(from), [82, 82], "更新・再訪・追加取得でも明示選択まで別の録音を開かない");
+    const notice = find(panel(), n => n.getAttribute?.("role") === "status" && /選び直してください/.test(content(n)));
+    assert.ok(notice && !notice.closest(".audio-manager-grid"), "狭幅でも一覧の前で復帰失敗を伝える");
+    await item(rows[0].audio_id).onclick();
+    assert.equal(details.at(-1), rows[0].audio_id);
+    assert.doesNotMatch(content(panel()), /選び直してください/);
     await open("system");
     await open("recordings", {q: ""});
     assert.deepEqual(lists.at(-1), {limit: 50, offset: 0}, "明示条件は以前の条件より優先");

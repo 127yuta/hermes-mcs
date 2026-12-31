@@ -665,9 +665,9 @@ async function loadModelPanel(panel, current) {
   }
 }
 
-function llmStatusPanel(current) {
+function llmStatusPanel(current, onLoaded) {
   return buildLlmStatusPanel(current, {
-    el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel,
+    el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel, onLoaded,
     LLM_CLOUD_STATES, LLM_PROVIDERS, llmKeyControls, llmPolicySummary,
   });
 }
@@ -679,7 +679,14 @@ async function showLocalAI(options = {}) {
   closeDetail();
   markPatient(null);
   shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
-  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
+  const missingNotice = el("div", null, "local-ai-landing-notice", {hidden: true});
+  const models = el("div"), progress = modelProgressPanel(current);
+  const activity = llmStatusPanel(current, () => {
+    if (panel === "cloud") {
+      missingNotice.replaceChildren();
+      missingNotice.hidden = true;
+    }
+  });
   const canOperateAudio = () => !hc.readOnly && (hc.resident ? hc.staffAdmin === true : staffCanManage());
   const audioOps = typeof buildAudioOpsPanel === "function" ? buildAudioOpsPanel({
     csrf: () => hc.csrf,
@@ -693,8 +700,9 @@ async function showLocalAI(options = {}) {
     models: "ローカルAI・モデルの比較と切替",
     cloud: "クラウドLLMの送信先と上限",
   };
-  const missingNotice = el("div", null, "local-ai-landing-notice", {hidden: true});
   const showMissing = reason => {
+    const focus = !cancelled;
+    stopLanding();
     const back = el("button", "事業所の設定に戻る", "text-button", {
       type: "button",
       onclick: () => setScreen("office", {section: "settings"}),
@@ -702,6 +710,7 @@ async function showLocalAI(options = {}) {
     const note = el("p", reason, "hc-caution", {role: "status", tabIndex: -1}, " ", back);
     missingNotice.replaceChildren(note);
     missingNotice.hidden = false;
+    if (!focus) return;
     note.focus({preventScroll: true});
     note.scrollIntoView({block: "start", inline: "nearest"});
   };
@@ -728,15 +737,15 @@ async function showLocalAI(options = {}) {
     return null;
   };
   const land = (isFinal = false) => {
-    if (!panel || cancelled || !current()) return;
+    if (!panel || !current() || cancelled && (!isFinal || !missingNotice.hidden)) return;
     if (!Object.hasOwn(knownPanels, panel) || (panel === "audio-ops" && !audioOps)) {
-      stopLanding();
       const label = knownPanels[panel] || "指定された項目";
       showMissing(`${label}を表示できません。現在の構成や利用条件を事業所の設定で確認してください。`);
       return;
     }
     const target = resolveTarget();
     if (target && target.isConnected) {
+      if (cancelled) return;
       if (panel === "cloud") {
         const det = target.closest?.("details");
         if (det && !det.open) det.open = true;
@@ -758,7 +767,6 @@ async function showLocalAI(options = {}) {
         }
       }
     } else if (isFinal) {
-      stopLanding();
       showMissing(`${knownPanels[panel]}を表示できませんでした。状態を確認するか、事業所の設定に戻って確認してください。`);
     }
   };
