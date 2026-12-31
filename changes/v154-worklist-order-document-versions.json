@@ -1,0 +1,24 @@
+{
+  "category": "fixed",
+  "title": "「今日」の指図・文書遷移で版文脈を引き継ぎ、再取得明細と調剤指図で版照合できるよう修正",
+  "summary": "「今日」の変更作業一覧から処方を開く際に現行処方版（prescriptionVersion）と指図版（orderVersion）を引き継ぎ、処方側および調剤側の再照合で一覧後の版変更（転院指定のみの更新・指図のみの更新・取消・権限拒否）を検出できるようにしました。また文書を開く際には一覧時点の文書版（documentVersion）と確定版（confirmedVersion、未確定はnull）を別名で保持し、再取得した文書明細と最新の提供記録を照合して訂正や提供の差し替え・打ち消しがあれば「一覧の後に更新」と最新の確認理由を表示します。",
+  "upgrade": "追加操作は不要です。閲覧だけで指図の選択・確定や提供記録の追加は行わず、既存の権限・範囲・宛先一致ガードを維持します。",
+  "details": [
+    "pharmacy_change_worklist.js の処方遷移で current_version を prescriptionVersion、version を orderVersion として引き継ぎ、search_all.js の版照合と pharmacy_dispensing.js の handoffRead・変更作業由来照合で版不一致や権限拒否を検出する。",
+    "pharmacy_change_worklist.js と pharmacy_report_outputs.js の文書遷移で documentVersion・confirmedVersion（未確定は確定版0にせず null）を渡し、処方用 expectedVersion エラー文言を使い回さない。",
+    "patient_documents.js・document_editor.js・document_delivery.js で再取得した文書明細および最新の提供記録と一覧時点の版文脈を照合し、版更新・確定後訂正中・提供の差し替え・提供の打ち消しがある場合に「一覧の後に更新」と現在の再確認理由を表示する。",
+    "patient_documents.js で changeWork 由来の back オブジェクトが current メソッドを持たない場合に例外となる不具合をあわせて修正した。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_change_worklist.js",
+    "mcs/views/local_chat/pharmacy_report_outputs.js",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/patient_documents.js",
+    "mcs/views/local_chat/document_delivery.js",
+    "mcs/views/local_chat/document_editor.js",
+    "mcs/views/local_chat/pharmacy_dispensing.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js",
+    "tests/views/local_chat_dom/suites/documents.js",
+    "tests/views/local_chat_dom/suites/report_outputs.js"
+  ]
+}

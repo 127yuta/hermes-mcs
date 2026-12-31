@@ -6378,6 +6378,147 @@ async function checkVisitReportSetRecordsEachProvision() {
 
 // A failure names its check and the later ones still run: each check here puts back what it replaced.
 const each = check => collected(check.name, check);
+async function checkDocumentWorklistVersionReview() {
+  await withList(async h => {
+    const hc = run("hc"), before = {page: hc.page, mode: hc.mode, patientIdentity: hc.patientIdentity,
+      actor: hc.actor, readOnly: hc.readOnly};
+    const saved = {setScreen: sandbox.setScreen, hcPost: sandbox.hcPost, api: sandbox.api};
+    const focus = document.activeElement, posts = [];
+    sandbox.hcPost = async (...a) => {posts.push(a); return {record: {}};};
+    const kind = "pharmacy.visit_report";
+    Object.assign(hc, {mode: "patients", patient: 3, patientIdentity: {patient_id: 3, name: "合成 患者"}});
+    Object.assign(hc.meta, {documents: {[kind]: [1]}, drafters: {[kind]: "訪問報告書"}});
+    let docRecord = null, provisionsReply = null, denyDoc = false;
+    const baseDoc = () => synthetic({
+      document_id: 13, patient_id: 3, visit_id: 41, kind, status: "confirmed",
+      version: 5, confirmed_version: 3,
+      recipient: {organization_id: 5, contact_id: null, relation: "caremanager"},
+      header: {patient: {name: "合成 患者"}, recipient: {organization: "合成 居宅", relation: "caremanager"}},
+    });
+    const baseApi = saved.api;
+    sandbox.api = async (path, params) => {
+      h.reads.push(path);
+      if (path === "hc/document") {
+        if (denyDoc) throw Object.assign(new Error("forbidden"), {status: 403, code: "project_not_allowed"});
+        return {record: structuredClone(docRecord)};
+      }
+      if (path === "hc/document-provisions") {
+        return {provisions: structuredClone(provisionsReply), methods: {hand: "手渡し", fax: "FAX"}};
+      }
+      if (path === "hc/document-version") {
+        return {record: {...structuredClone(docRecord), current: true, digest: "a".repeat(64)}};
+      }
+      return baseApi(path, params);
+    };
+    const openFromWorklist = async (workTarget, listRowOver = {}) => {
+      h.reads.length = 0;
+      h.rows[1] = {...h.rows[1], kind, visit_id: 41, document_id: 13,
+        recipient: {organization_id: 5, contact_id: null, relation: "caremanager"}, ...listRowOver};
+      let opened;
+      sandbox.setScreen = (_, opts) => {opened = opts;};
+      run("openRegisterSearchHit")({source: "reports", patient_id: 3, document_id: 13}, "reports", {
+        caption: "訂正後の提供先を再確認", openDocument: true, workTarget,
+      });
+      const card = showReportsForSearch(hc, opened);
+      await card.registerReady;
+      await opened.onShown("edit");
+      await settle();
+      return card;
+    };
+    try {
+      // 1. Same recipient, version/confirmed_version updated (4/2 -> 5/3): shows "一覧の後に更新",
+      //    re-reads latest detail and provisions, never reuses prescription expectedVersion wording, 0 posts.
+      docRecord = baseDoc();
+      provisionsReply = [{provision_id: 1, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+        method: "hand", reversed: false, reverses: null, recipient: docRecord.header.recipient}];
+      let card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "訂正後の提供先を再確認",
+        back: {screen: "today", changeWork: true, focus: "3/document/13/4/2"},
+      }, {version: 5, confirmed_version: 3});
+      let txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /第4版[\s\S]*第5版/);
+      assert.match(txt, /第2版[\s\S]*第3版/);
+      assert.doesNotMatch(txt, /選んだ処方の版を確認できません/);
+      assert.ok(h.reads.includes("hc/document") && h.reads.includes("hc/document-provisions"));
+      assert.equal(posts.length, 0);
+      hc.page.remove();
+
+      // 2. Unconfirmed draft (confirmedVersion: null, record confirmed_version: 0): never treated as edition 0.
+      docRecord = {...baseDoc(), status: "draft", version: 2, confirmed_version: 0};
+      provisionsReply = [];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 2, confirmedVersion: null, documentReviewReason: "文書の処方を再確認",
+      }, {status: "draft", version: 2, confirmed_version: 0});
+      txt = content(card);
+      assert.doesNotMatch(txt, /一覧の後に更新/);
+      assert.doesNotMatch(txt, /確定.*第0版|確定版0/);
+      hc.page.remove();
+
+      // 3. Recipient mismatch only: rejected by matchesWorkTarget without reading hc/document.
+      docRecord = baseDoc();
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 99, contact: null, relation: "caremanager",
+        documentVersion: 5, confirmedVersion: 3, documentReviewReason: "提供先の再確認",
+      });
+      assert.equal(h.reads.includes("hc/document"), false);
+      assert.match(content(card), /現在の一覧で確認できませんでした/);
+      hc.page.remove();
+
+      // 4. Correcting after confirmation (status: "correcting"): shows "一覧の後に更新" + correction reason + provisions.
+      docRecord = {...baseDoc(), status: "correcting", version: 5, confirmed_version: 2, correction_reason: "合成の訂正理由"};
+      provisionsReply = [{provision_id: 2, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+        method: "hand", reversed: false, reverses: null, recipient: docRecord.header.recipient}];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認",
+      }, {status: "correcting", version: 5, confirmed_version: 2});
+      txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /確定後に訂正中/);
+      assert.match(txt, /合成の訂正理由/);
+      assert.ok(h.reads.includes("hc/document-provisions"));
+      hc.page.remove();
+
+      // 5. Same documentVersion/confirmedVersion (4/2), but latest provision was reversed: shows "一覧の後に更新".
+      docRecord = {...baseDoc(), status: "confirmed", version: 4, confirmed_version: 2};
+      provisionsReply = [
+        {provision_id: 4, document_id: 13, confirmed_version: 2, provided_on: "2026-12-02",
+          method: "hand", reversed: false, reverses: 3, recipient: docRecord.header.recipient},
+        {provision_id: 3, document_id: 13, confirmed_version: 2, provided_on: "2026-12-01",
+          method: "hand", reversed: true, reverses: null, recipient: docRecord.header.recipient},
+      ];
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認", listedProvidedOn: "2026-12-01",
+      }, {status: "confirmed", version: 4, confirmed_version: 2});
+      txt = content(card);
+      assert.match(txt, /一覧の後に更新/);
+      assert.match(txt, /打ち消/);
+      assert.equal(posts.length, 0);
+      hc.page.remove();
+
+      // 6. Permission change (403 project_not_allowed) fails closed without leaving stale document content.
+      denyDoc = true;
+      card = await openFromWorklist({
+        patient: 3, visit: 41, documentKind: kind, organization: 5, contact: null, relation: "caremanager",
+        documentVersion: 4, confirmedVersion: 2, documentReviewReason: "提供先の再確認",
+      });
+      assert.doesNotMatch(content(card), /一覧の後に更新|合成の訂正理由/);
+      assert.equal(posts.length, 0);
+      denyDoc = false;
+      hc.page.remove();
+    } finally {
+      if (hc.page !== before.page) hc.page?.remove();
+      Object.assign(hc, before);
+      Object.assign(sandbox, saved);
+      document.activeElement = focus;
+    }
+  });
+}
+
 module.exports = [
   each(checkDocumentPaper),
   each(checkDocumentPaperLeadAndOperationItems),
@@ -6509,4 +6650,5 @@ module.exports = [
   each(checkCorrectionSurvivesPrintReadBack),
   each(checkEditorStopsWritesForAnotherPatient),
   each(checkEarlierVersionsAreReadOnly),
+  whenPharmacy(each(checkDocumentWorklistVersionReview)),
 ];

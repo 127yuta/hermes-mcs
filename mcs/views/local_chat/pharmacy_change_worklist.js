@@ -6,6 +6,7 @@ function canReadChangeWork() {
 }
 function changeWorkKey(r) {
   return [r.patient_id, r.kind, r.id, r.version, r.kind === "handover" ? r.visit_id : "",
+    r.kind === "document" ? (r.edition ?? "") : "",
     r.inquiry_version, r.record_version, r.current_version].join("/");
 }
 function changeWorkSubject(row) {
@@ -76,11 +77,21 @@ function changeWorkAction(row, current, remember, reload, deny) {
         group.editor.area.reveal();
       } else openPatient(patient, {back, tab: "visits", section: {visit: row.visit_id}});
     } else if (row.kind === "order") {
-      pharmacyOpenRegister({patient, prescription: row.prescription, order: row.id, back}, "prescriptions");
+      pharmacyOpenRegister({
+        patient,
+        prescription: row.prescription,
+        prescriptionVersion: Number.isSafeInteger(row.current_version) && row.current_version > 0 ? row.current_version : 0,
+        order: row.id,
+        orderVersion: Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null,
+        back,
+      }, "prescriptions");
     } else if (row.kind === "document") {
+      const documentVersion = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
+      const confirmedVersion = Number.isSafeInteger(row.edition) && row.edition > 0 ? row.edition : null;
       openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.id}, "reports", {
         caption: label, openDocument: true, workTarget: {patient, visit: row.visit_id, documentKind: row.document_kind,
-          organization: row.organization, contact: row.contact, relation: row.relation, back}});
+          organization: row.organization, contact: row.contact, relation: row.relation,
+          documentVersion, confirmedVersion, documentReviewReason: row.label || "", back}});
     } else if (row.kind === "assessment") {
       for (const other of hc.page.querySelectorAll(".change-action")) {
         if (other !== group && other.details?.open && !hasEditors(other.details)) other.details.open = false;

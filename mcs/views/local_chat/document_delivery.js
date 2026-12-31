@@ -139,7 +139,7 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
 // Method names and the note limit come with the list, so the screen keeps no table of its own. The form records
 // against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
 // the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
-function documentProvisions(record, {read = api, kept = null, onChanged, onReadError} = {}) {
+function documentProvisions(record, {read = api, kept = null, onChanged, onReadError, onProvisionsLoaded = null} = {}) {
   const request = documentDeliveryReader(read, onReadError);
   const writable = canWriteNonclinical();
   const list = el("div", null, "document-provision-items", {tabIndex: -1});
@@ -180,6 +180,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged, onReadE
       return refresh({focus: true});
     }, record.patient_id, onReadError));
     list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
+    onProvisionsLoaded?.(data.provisions);
     if (!writable) return;
     if (!version) {
       list.append(readProblem("提供する確定版を照合できませんでした。", null, () => refresh()));
@@ -377,13 +378,13 @@ function documentEarlierVersion(record, item, read) {
 
 // What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
 // earlier versions to read once there is more than one.
-function documentDelivery(record, {kept, onChanged, onReadError} = {}) {
+function documentDelivery(record, {kept, onChanged, onReadError, onProvisionsLoaded = null} = {}) {
   const writable = canWriteNonclinical();
   const label = writable ? "出力と提供" : "確定版と提供の記録";
   const read = documentDeliveryReader(api, onReadError);
   const current = writable ? documentPrint(record, {closed: onChanged, onReadError}) :
     record.confirmed && documentEarlierVersion(record, record.confirmed, read);
   return el("section", null, "document-delivery", {"aria-label": label}, el("h4", label),
-    current, documentProvisions(record, {kept, onChanged, onReadError}),
+    current, documentProvisions(record, {kept, onChanged, onReadError, onProvisionsLoaded}),
     ...(record.confirmed_version > 1 ? [documentEarlierVersions(record, {read})] : []));
 }

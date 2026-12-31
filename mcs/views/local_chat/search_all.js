@@ -309,7 +309,7 @@ async function focusRegisterHit(section, record, current) {
   const candidate = matches.length === 1 ? matches[0] : null;
   // A dated instruction may refer to a superseded edition. Check the row
   // actually rendered, including one just retrieved from older history.
-  if (record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
+  if (record.field !== "document_id" && record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
       record.expectedVersion < 1 || candidate?.registerVersion !== record.expectedVersion)) {
     heading.parentNode.after(searchHitHeading(heading,
       "選んだ処方の版を確認できません。移動元に戻り、表示を更新してください。", false));

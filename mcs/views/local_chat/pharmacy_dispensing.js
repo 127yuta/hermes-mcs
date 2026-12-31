@@ -1222,6 +1222,7 @@ function showDispensingBoard(options = {}) {
     mark();
     if ((patient && !scopeAllowsPatient(patient)) || (registration && registration.local !== (resident === false)))
       return present("表示範囲を確認してください");
+    let handoffRead = false;
     try {
       const pending = pendingSchedules.get(id);
       if (pending) {
@@ -1233,10 +1234,12 @@ function showDispensingBoard(options = {}) {
       present("指図を読み込んでいます…");
       const pharmacist = () => hc.resident && rxProfession() && scopeRequest === settledScopeRequest;
       const requested = pharmacist();
-      const edition = registration?.version ?? expected?.prescriptionVersion;
-      const handoffRead = Boolean(registration || requested && expected?.orderVersion && edition && patient && prescription);
+      const rawEdition = registration?.version ?? expected?.prescriptionVersion;
+      const edition = Number.isSafeInteger(rawEdition) && rawEdition > 0 ? rawEdition : null;
+      const expectedOrderVersion = Number.isSafeInteger(expected?.orderVersion) && expected.orderVersion > 0 ? expected.orderVersion : null;
+      handoffRead = Boolean(registration || requested && expectedOrderVersion && edition && patient && prescription);
       const params = handoffRead ? {id, patient, prescription, ...(!registration?.local && {actor: hc.actor}), part: "handoff",
-        version: expected.orderVersion, prescription_version: edition} :
+        version: expectedOrderVersion, prescription_version: edition} :
         requested ? {id, patient, prescription, actor: hc.actor, part: "pharmacist-diff"} : {id};
       const {handoff, record: reply, ...rest} = await api("hc/pharmacy/dispensing.order", params);
       const {pharmacist_diff, ...record} = reply;
@@ -1273,8 +1276,10 @@ function showDispensingBoard(options = {}) {
         return present(notice, button("一覧を更新", reset));
       }
       const live = () => current() && turn === selection && sameScope() && pharmacist() && scopeAllowsPatient(record.patient_id);
-      if (handoffRead && (record.version !== expected.orderVersion || record.current_version !== edition ||
-          data.prescription.version !== edition || registration && (record.voided || data.prescription.voided_at)))
+      const verifyEdition = handoffRead || Boolean(expected?.back?.changeWork);
+      if (verifyEdition && ((expectedOrderVersion != null && record.version !== expectedOrderVersion) ||
+          (edition != null && (record.current_version !== edition || data.prescription.version !== edition)) ||
+          (registration && (record.voided || data.prescription.voided_at))))
         return changed();
       const summary = handoff?.order;
       const bound = handoffRead && handoff?.has_order === true && summary &&
@@ -1288,7 +1293,7 @@ function showDispensingBoard(options = {}) {
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
       if (error?.code === "version_conflict") return changed();
-      if (registration && patientReadDenied(error)) return present(denied);
+      if ((registration || handoffRead) && patientReadDenied(error)) return present(denied);
       if (registration && error?.code === "not_found") return present("登録した処方の指図が見つかりません");
       const notice = expected?.savedVersion != null ? "指図 " + id + " を保存しました。詳細を取得できませんでした。" :
         "指図を取得できませんでした";

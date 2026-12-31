@@ -201,9 +201,13 @@ function reportDocumentLink(row, label) {
   const {patient_id, document_id, report_id} = row;
   const title = document_id ? "文書 " + document_id : "従来の報告 " + report_id;
   const item = {source: "reports", patient_id, document_id, report_id};
+  const documentVersion = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
+  const confirmedVersion = Number.isSafeInteger(row.confirmed_version) && row.confirmed_version > 0 ? row.confirmed_version : null;
   const workTarget = document_id ? {patient: patient_id, visit: row.visit_id,
     documentKind: "pharmacy.visit_report", organization: row.organization_id, contact: row.contact_id,
-    relation: row.recipient_kind} : null;
+    relation: row.recipient_kind, documentVersion, confirmedVersion,
+    documentStatus: row.status || null, documentReviewReason: row.message || "",
+    listedProvidedOn: row.provided_on || null} : null;
   const link = el("button", label || title + " を開く", "text-button", {type: "button"});
   if (document_id) link.dataset.reportDocument = String(document_id);
   link.onclick = () => {
