@@ -55,6 +55,8 @@ async function checkProfessionalReview() {
     select(root, "update"); choose = () => null; await submit(root);
     assert.match(dialog.fields[0][1], /患者ID 7/);
     assert(dialog.fields.some(([label, text]) => label === "登録する内容" && text.includes(after.name)));
+    const reviewText = dialog.fields.map(([, text]) => text).join("\n");
+    for (const text of [registered.name, registered.organization, after.name, after.organization]) assert.ok(reviewText.includes(text), text);
     assert.equal(sends.length, 0);
     choose = () => new Promise(resolve => {pending = resolve;});
     await submit(root); await submit(root); home.actor = 2; pending(true); await settle();
