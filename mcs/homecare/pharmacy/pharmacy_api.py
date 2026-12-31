@@ -1552,6 +1552,16 @@ def _allergies_review(body):
     return body.get("expected_allergies_digest", prescriptions.UNREVIEWED)
 
 
+def _create_receipt_link(body):
+    """One receipt chosen as the origin of this registration, checked and linked in the same transaction."""
+    if "receipt" not in body and "expected_receipt_version" not in body:
+        return None
+    receipt, version = body.get("receipt"), body.get("expected_receipt_version")
+    if not positive(receipt) or not positive(version):
+        raise InvalidFields(["receipt"])
+    return receipt, version
+
+
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     if "schedule_preview" in body:
@@ -1572,7 +1582,7 @@ def _write_prescription_create(db, body, op, ctx):
         # Only the dated receipt can establish that outcome without a second write.
         values = body.get("values")
         if (body.get("read") is not None or body.get("dispensing_link") is not None
-                or registration_evidence.requested(body)
+                or registration_evidence.requested(body) or _create_receipt_link(body) is not None
                 or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
@@ -1600,6 +1610,8 @@ def _write_prescription_create(db, body, op, ctx):
         dispensing_api.recheck_combined(db, body, answer, ctx)
         # A source merge or undo does not change the prescription's version.
         result = _prescription_result(db, record)
+        if "linked_receipt" in answer:
+            result["linked_receipt"] = answer["linked_receipt"]
         if "dispensing_source" in answer:
             result["dispensing_source"] = answer["dispensing_source"]
         return result
@@ -1644,6 +1656,12 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_allergies_digest=_allergies_review(body),
                                          expected_patient_version=body.get("expected_patient_version"), read=read,
                                          evidence=evidence)
+        linked_receipt = None
+        if link := _create_receipt_link(body):
+            receipt, receipt_version = link
+            linked_receipt = receipts.link_tx(db, receipt, record["prescription_id"], expected_version=receipt_version,
+                                              actor=ctx.actor)
+            record = prescriptions.prescription(db, record["prescription_id"])
         if read and read["remember"]:
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
@@ -1656,6 +1674,9 @@ def _register_prescription(db, body, ctx, sample):
         if read is not None:
             ctx.confirmed_reads.add(read["id"])
         result = _prescription_result(db, record)
+        if linked_receipt is not None:
+            result["linked_receipt"] = {key: linked_receipt[key] for key in
+                                        ("receipt_id", "patient_id", "prescription_id", "version", "received_at")}
         if linked_source is not None:
             result["dispensing_source"] = linked_source
         return result
@@ -2340,7 +2361,8 @@ WRITES = {
     "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
     "prescription.create": homecare_registry.write(
         _write_prescription_create, level="nonclinical_write", dated_request_key=True,
-        row_refs=(("copied_from", "pharmacy_prescriptions", "prescription_id", True),)),
+        row_refs=(("copied_from", "pharmacy_prescriptions", "prescription_id", True),
+                  ("receipt", "pharmacy_rx_receipts", "receipt_id", False))),
     "prescription.preview": homecare_registry.write(
         _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
         snapshot=True),

@@ -168,6 +168,7 @@
     "GET api/hc/pharmacy/problems",
     "GET api/hc/pharmacy/read-mappings",
     "GET api/hc/pharmacy/receipts",
+    "GET api/hc/pharmacy/receipts.entry-backlog",
     "GET api/hc/pharmacy/receipts.of-prescription",
     "GET api/hc/pharmacy/receipts.pending",
     "GET api/hc/pharmacy/report-copy",

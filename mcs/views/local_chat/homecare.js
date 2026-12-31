@@ -1050,7 +1050,7 @@ hcNav.patientHeading = function(patient, tab, projectId = null) {
     const visit = origin.screen === "visits";
     chips.push(restrictToActor(el("button", origin.label || (visit ? "訪問予定に戻る" : origin.noticeId ? "お知らせに戻る" : "今日に戻る"),
       visit ? "button schedule-return" : "button notice-return", {
-      type: "button", onclick: () => current() && setScreen(origin.screen, {chartReturn: true}),
+      type: "button", onclick: () => current() && setScreen(origin.screen, {...(origin.options || {}), chartReturn: true}),
     }), current));
   }
   const actions = [];

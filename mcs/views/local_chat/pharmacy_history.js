@@ -1756,11 +1756,6 @@ function rxRegularDraft(record, item, starts) {
   return {lines, prep_groups: groups, mixes, instructions, rp_numbers: lines.map(drug => drug.rp_no)};
 }
 
-function rxSupportsMobileEntry() {
-  return globalThis.CSS?.supports?.("container-type", "inline-size") &&
-    typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function";
-}
-
 // All ways into the patient's prescription editor share the same mounted form or scan.
 // A folded entry still owns its input. A late history response only changes the choices.
 function rxEntryActions(section, patientId, allowed, openEntry) {
@@ -2023,7 +2018,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   let opening;
   // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
   // holds the list back; a newly registered one is offered on the dispensing board.
-  const saved = (rx, register = true) => {
+  const saved = (rx, register = true, sourceReceipt = null) => {
     if (!current() || !scope() || !scopeAllowsPatient(patientId)) return;
     invalidate();
     receipt.replaceChildren();
@@ -2032,15 +2027,22 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       const target = {...previous, prescription: rx.prescription_id, prescriptionVersion: rx.version, order: null, orderKind: null,
         sourceOnly: Boolean(previous.visit), registeredOrder: rx.prescription_id, current: scope};
       pharmacySelectWork(current, target);
+      const resume = sourceReceipt?.entryReturn;
+      const returning = receiptBacklogResumeValid(resume) && sourceReceipt.receipt_id === resume.receipt &&
+        sourceReceipt.patient_id === patientId;
       // The write already succeeded. Keep its destination even if the history read fails or waits for another draft.
-      const open = el("button", "登録した処方を調剤ボードで開く", "button button-primary", {type: "button", onclick: () => {
+      const open = el("button", "登録した処方を調剤ボードで開く", returning ? "button" : "button button-primary", {type: "button", onclick: () => {
         if (!open.isConnected || !current() || !scope() || !scopeAllowsPatient(patientId)) return;
         const selected = pharmacyTarget(patientId, current);
         if (selected.prescription === rx.prescription_id && selected.prescriptionVersion === rx.version)
           return pharmacyDispensingTarget({...selected, registeredOrder: rx.prescription_id});
       }});
+      const back = returning && el("button", "受取一覧へ戻る", "button button-primary", {type: "button", onclick: () => {
+        if (!back.isConnected || !current() || !scope() || !scopeAllowsPatient(patientId) || !receiptBacklogResumeValid(resume)) return;
+        return setScreen("pharmacy.office", {receiptBacklog: resume, chartReturn: true});
+      }});
       receipt.dataset.prescription = String(rx.prescription_id);
-      receipt.append(el("strong", "処方ID " + rx.prescription_id + " を登録しました"), open);
+      receipt.append(el("strong", "処方ID " + rx.prescription_id + " を登録しました"), ...(back ? [back, open] : [open]));
     }
     section.rxStart?.refresh();
     refreshBrief?.();
@@ -2101,18 +2103,21 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       notice.dataset.retryHistory = "prescription_id";
       box.replaceChildren(notice);
     } finally {if (turn === generation) reading = false;}
-  }, writable ? {label: "手入力", cls: "rx-create-entry", form: added => rxForm(patientId, null, async (rx, {remaining} = {}) => {
-    saved(rx);
-    if (remaining?.length && redraw) {
-      // This form stays mounted for the next source. Focus the receipt before the history read can lag.
-      focusReceipt(true);
-      await redraw();
-    } else {
-      await added();
-      section.rxStart.refresh();
-      focusReceipt();
-    }
-  }, {...opening, dispensingReads: versions})} : null);
+  }, writable ? {label: "手入力", cls: "rx-create-entry", form: added => {
+    const sourceReceipt = opening?.receipt || null;
+    return rxForm(patientId, null, async (rx, {remaining} = {}) => {
+      saved(rx, true, sourceReceipt);
+      if (remaining?.length && redraw) {
+        // This form stays mounted for the next source. Focus the receipt before the history read can lag.
+        focusReceipt(true);
+        await redraw();
+      } else {
+        await added();
+        section.rxStart.refresh();
+        focusReceipt();
+      }
+    }, {...opening, dispensingReads: versions});
+  }} : null);
   const versions = rxDispensingVersions(patientId, section);
   const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
   flow.after(receipt, rxMentionReview(patientId));

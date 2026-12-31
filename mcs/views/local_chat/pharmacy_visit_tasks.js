@@ -719,15 +719,16 @@ const TODAY_WORK_FILTERS = {"": ["すべて", "count", {}], overdue: ["期限超
 function todayWorkOrder() {
   const staff = hc.staff.find(row => row.staff_id === hc.actor);
   const has = code => Boolean(staff?.active && staff.qualifications?.includes(code));
-  if (has("pharmacy.pharmacist")) return ["periods", "work", "starts"];
-  return has("core.clerk") ? ["starts", "work", "periods"] : ["work", "periods", "starts"];
+  const order = has("pharmacy.pharmacist") ? ["periods", "work", "starts"] :
+    has("core.clerk") ? ["starts", "work", "periods"] : ["work", "periods", "starts"];
+  return ["receipts", ...order];
 }
 function todayVisitWork(board) {
-  const parts = {work: el("div", null, "today-work-list"), periods: el("div", null, "today-work-list"),
-    starts: el("div", null, "today-work-list")};
+  const parts = {receipts: el("div", null, "today-receipt-list"), work: el("div", null, "today-work-list"),
+    periods: el("div", null, "today-work-list"), starts: el("div", null, "today-work-list")};
   const groups = el("div", null, "today-work-lists");
   const box = el("section", null, "today-board-part", {"aria-label": "やること"}, el("h3", "やること", "", {tabIndex: -1}), groups);
-  const itemReads = panelReads(board.signal), rxReads = panelReads(board.signal);
+  const itemReads = panelReads(board.signal), rxReads = panelReads(board.signal), receiptReads = panelReads(board.signal);
   const owner = row => row.assignee_name ? scheduledStaffName({staff_id: row.assignee_staff_id, staff_name: row.assignee_name}) : "未定";
   const workItem = (row, through) => {
     if (![row.patient_id, row.visit_id, row.work_item_id].every(id => Number.isSafeInteger(id) && id > 0) ||
@@ -783,6 +784,44 @@ function todayVisitWork(board) {
     }
   }
 
+  async function readReceipts() {
+    const {signal, current} = receiptReads.begin(careScopeGuard());
+    if (!hc.actor) {
+      parts.receipts.replaceChildren();
+      return;
+    }
+    const retry = () => readReceipts();
+    try {
+      const data = await receiptBacklogPage("", 0, {signal});
+      if (!current() || !box.isConnected) return;
+      const counts = data.counts;
+      if (!counts.receipts) {
+        parts.receipts.replaceChildren();
+        return;
+      }
+      const open = filter => {
+        if (!current() || !box.isConnected) return;
+        return setScreen("pharmacy.office", {receiptBacklog: {filter, origin: "today"}});
+      };
+      const facts = [["自分", counts.mine], ["担当なし", counts.unassigned], ["訪問なし", counts.no_visit]]
+        .filter(([, count]) => count).map(([label, count]) => label + " " + count + "枚").join("・");
+      const main = el("button", null, "button button-primary rx-entry-backlog-open", {type: "button",
+        "aria-label": "入力待ち " + counts.receipts + "枚の受取一覧へ", onclick: () => open(counts.mine ? "mine" : "")},
+        el("span", "入力待ち " + counts.receipts + "枚"), facts ? el("small", facts) : null);
+      const picks = el("div", null, "today-work-filters", {role: "group", "aria-label": "入力待ちの絞り込み"});
+      for (const [filter, label] of [["mine", "自分"], ["unassigned", "担当なし"], ["no_visit", "訪問なし"]]) {
+        if (!counts[filter]) continue;
+        picks.append(el("button", label + " " + counts[filter] + "件", "chip chip-filter", {type: "button",
+          onclick: () => open(filter)}));
+      }
+      parts.receipts.replaceChildren(el("h4", "処方箋"), el("div", null, "today-board-row rx-entry-backlog-today",
+        main, picks.children.length ? picks : null));
+    } catch (error) {
+      if (!current() || !box.isConnected) return;
+      parts.receipts.replaceChildren(el("h4", "処方箋"), readProblem("入力待ちの受取を取得できませんでした。", error, retry));
+    }
+  }
+
   // One read holds both lists: a prescription without a start date cannot have its period confirmed yet.
   async function readPrescriptions() {
     const {signal, current} = rxReads.begin(careScopeGuard());
@@ -824,7 +863,7 @@ function todayVisitWork(board) {
       groups.replaceChildren(...todayWorkOrder().map(key => parts[key]));
       for (const part of Object.values(parts)) part.replaceChildren();
       parts.work.append(el("p", "訪問業務を確認しています…", "hc-quiet", {role: "status"}));
-      await Promise.all([readItems(through), readPrescriptions()]);
+      await Promise.all([readItems(through), readPrescriptions(), readReceipts()]);
       board.landed();
     },
     async finished(day, signal) {

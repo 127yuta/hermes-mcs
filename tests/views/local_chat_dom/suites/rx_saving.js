@@ -942,12 +942,67 @@ async function checkMixedRetry(pharmacist, conflict) {
   }
 }
 
+
+async function checkReceiptLinkedCreateAndListReturn() {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto, saved = [], moves = [];
+  const history = h.run("rxHistory")(1, () => true);
+  const originalSetScreen = sandbox.setScreen;
+  document.body.append(history);
+  try {
+    sandbox.crypto = {randomUUID: () => "11111111-1111-4111-8111-000000000001"};
+    sandbox.setScreen = async (key, options) => {moves.push([key, options]);};
+    const resume = {origin: "receipt-entry-backlog", receipt: 17, version: 4, filter: "", index: 0, order: [17, 18],
+      actor: 1, scope: "all"};
+    const receipt = {receipt_id: 17, patient_id: 1, version: 4, received_at: "2027-01-10T09:00", channel: "fax",
+      channelLabel: "FAX", institution: "合成医院", prescriber: "合成 医", issued_on: "2027-01-08", entryReturn: resume};
+    history.openReceipt(receipt);
+    await settle();
+    const form = history.querySelector(".rx-workspace");
+    assert.ok(form);
+    assert.equal(form.querySelector('[name="received_at"]').value, receipt.received_at);
+    h.type(form, "2027-01-08", form.querySelector('[name="issued_on"]'));
+    await rxFillLine(h, form, rxElectronicLine("合成薬D", {drug_code: "690000004"}));
+    const create = "pharmacy/prescription.create";
+    h.writes[create] = sent => {
+      assert.equal(sent.receipt, 17);
+      assert.equal(sent.expected_receipt_version, 4);
+      assert.ok(sent.request_key);
+      assert.equal(sent.values.received_at, receipt.received_at);
+      const record = {...sent.values, prescription_id: 50, patient_id: 1, version: 1,
+        lines: sent.values.lines || [], prep_groups: sent.values.prep_groups || [], mixes: sent.values.mixes || [],
+        rp_numbers: (sent.values.lines || []).map(line => line.rp_no), entry_method: "manual",
+        period_confirmed_by: null, period_confirmed_at: null};
+      return {ok: true, data: {record, linked_receipt: {receipt_id: 17, patient_id: 1, prescription_id: 50,
+        version: 5, received_at: receipt.received_at}}};
+    };
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(saved.length, 0, "rxForm itself does not own the history notice");
+    assert.equal(h.created().length, 1);
+    const back = button(history, "受取一覧へ戻る");
+    assert.ok(back, "the receipt-origin save offers the list return before the dispensing board");
+    assert.ok(button(history, "登録した処方を調剤ボードで開く"));
+    await back.onclick();
+    assert.equal(JSON.stringify(moves.at(-1)), JSON.stringify(["pharmacy.office", {receiptBacklog: resume, chartReturn: true}]));
+    assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.create")).length, 1,
+      "the receipt-origin flow writes only the one saved prescription");
+    assert.equal(h.posts.filter(([path]) => path.endsWith("receipt.link")).length, 0,
+      "the atomic create does not issue a second link write");
+  } finally {
+    if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    sandbox.setScreen = originalSetScreen;
+    history.remove();
+    h.restore();
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("1793 独立した定期を表示・選択", checkRegularDisplayOnly)),
   whenPharmacy(collected("1793 事務の再送成功", () => checkMixedRetry(false, false))),
   whenPharmacy(collected("1793 事務の再送競合", () => checkMixedRetry(false, true))),
   whenPharmacy(collected("1793 薬剤師の再送成功", () => checkMixedRetry(true, false))),
   whenPharmacy(collected("1793 薬剤師の再送競合", () => checkMixedRetry(true, true))),
+  whenPharmacy(collected("1949 receipt-linked create and list return", checkReceiptLinkedCreateAndListReturn)),
   whenPharmacy(collected("1887 checkNextRegularSave", checkNextRegularSave)),
   whenPharmacy(collected("1084-2 checkPrescriptionDailyCount", checkPrescriptionDailyCount)),
   whenPharmacy(collected("1084-2 checkPrescriptionUsageRecovery", checkPrescriptionUsageRecovery)),
