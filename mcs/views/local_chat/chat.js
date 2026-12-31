@@ -1821,6 +1821,7 @@ function chatForgetState(reason) {
   chatRoomUnits.clear();
   for (const [key, cs] of [...chatColumnState]) {
     chatStopVisitChanges(cs);
+    cs.clearPatientLookup?.();
     // An open panel starts reading immediately. Reset the previous operator's dates before drawing.
     if (everything) Object.assign(cs, chatReadingConditions());
     // Off the chat screen the column elements are stale: the panel reads again when it remounts.
@@ -3497,14 +3498,18 @@ function chatAdoptUnit(cs, unit) {
   chatColumnState.delete(cs.key);
   if (chatWorkspace.activeKey === cs.key) chatWorkspace.activeKey = key;
   if (chatWorkspace.maximized === cs.key) chatWorkspace.maximized = key;
-  cs.key = key;
-  cs.project = unit[0];
-  chatColumnState.set(key, cs);
-  if (cs.el) {cs.el.dataset.chatKey = key; cs.el.dataset.project = String(cs.project);}
+  chatSetColumnKey(cs, key);
   if (at >= 0) chatWorkspace.columns[at] = key;
   chatColumnsMoved();
   if (refocus) chatFocusHead(cs);
   return true;
+}
+function chatSetColumnKey(cs, key) {
+  cs.clearPatientLookup?.();
+  cs.key = key;
+  cs.project = Number(key.slice(1));
+  chatColumnState.set(key, cs);
+  if (cs.el) {cs.el.dataset.chatKey = key; cs.el.dataset.project = String(cs.project);}
 }
 // Take a column off the deck without the closing side effects: its reads stop and its frame goes.
 function chatDropColumn(cs) {
@@ -3561,10 +3566,7 @@ function rekeyChatColumns() {
       if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;
     } else {
       chatColumnState.delete(key);
-      cs.key = canonical;
-      cs.project = Number(canonical.slice(1));
-      chatColumnState.set(canonical, cs);
-      if (cs.el) {cs.el.dataset.chatKey = canonical; cs.el.dataset.project = String(cs.project);}
+      chatSetColumnKey(cs, canonical);
       chatWorkspace.columns[at] = canonical;
       if (chatWorkspace.activeKey === key) chatWorkspace.activeKey = canonical;
     }
@@ -4520,12 +4522,19 @@ function syncChatFlowBars({focus = false} = {}) {
 let chatOpenTurn = 0;
 function chatPatientInfoButton(cs, note) {
   const button = el("button", "患者情報", "chip chip-link chat-patient-info", {type: "button"});
+  let lookup = null;
+  cs.clearPatientLookup = () => {
+    lookup = null;
+    note.textContent = "";
+    button.disabled = false;
+  };
   button.onclick = async () => {
     if (button.disabled || !scopeAllowsProject(cs.project)) return;
     note.textContent = "";
     const turn = ++chatOpenTurn, scope = chatScopeSig(), project = cs.project, request = hc.linkRequest;
     const detail = state.detailRequest;
-    const current = () => turn === chatOpenTurn && detail === state.detailRequest && button.isConnected && chatColumnShown(cs) &&
+    lookup = turn;
+    const current = () => lookup === turn && turn === chatOpenTurn && detail === state.detailRequest && button.isConnected && chatColumnShown(cs) &&
       request === hc.linkRequest && chatScopeSig() === scope && cs.project === project && scopeAllowsProject(project);
     button.disabled = true;
     try {
@@ -4543,7 +4552,7 @@ function chatPatientInfoButton(cs, note) {
       await openPatient(id);
     } catch {
       if (current()) note.textContent = "患者情報を開けません。もう一度お試しください。";
-    } finally {button.disabled = false;}
+    } finally {if (lookup === turn) button.disabled = false;}
   };
   return button;
 }

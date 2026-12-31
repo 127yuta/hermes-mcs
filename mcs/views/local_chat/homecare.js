@@ -1869,35 +1869,42 @@ hcNav.applyScope = async function(scope, options) {
     if (request === scopeRequest) settledScopeRequest = request;
   }
 };
-async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false} = {}) {
+async function resolveScopeRequest(request, scope, {initial = false, fromPicker = false, current = null} = {}) {
   // The picker can return to the displayed scope while a previous lookup is still pending.
   const changing = !initial && (fromPicker || scope !== hc.scope);
   const assignments = assignmentRead, select = $("hc-scope");
+  const active = () => {
+    if (request !== scopeRequest) return false;
+    if (!current || current()) return true;
+    select.value = hc.scope;
+    scopeNote();
+    return false;
+  };
   let resolved = null;
   if (scope !== "all") {
     scopeNote("切り替え中です。表示は変更前の範囲です。");
     try {
       resolved = await readScope(scope);
     } catch {
-      if (request === scopeRequest) {
+      if (active()) {
         select.value = hc.scope;
         scopeNote("範囲を切り替えられませんでした。選び直してください。");
       }
       return false;
     }
   }
-  if (request !== scopeRequest) return false;
+  if (!active()) return false;
   if (hasEditors(hc.page)) {
     select.value = hc.scope;
     const review = {page: hc.page, current: hcViewReads.follow(careScopeGuard())};
     if (changing) scopeLeaveReviews.add(review);
     try {
       const proceed = await leaveEditors(review.page, () => true);
-      if (request !== scopeRequest) return false;
+      if (!active()) return false;
       if (!proceed) {scopeNote(); return false;}
     } finally {scopeLeaveReviews.delete(review);}
   }
-  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope, {initial, fromPicker});
+  if (scope === "mine" && assignments !== assignmentRead) return applyScope(scope, {initial, fromPicker, current});
   installScope(scope, resolved);
   return true;
 }

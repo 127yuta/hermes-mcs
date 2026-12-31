@@ -827,7 +827,12 @@ function coopOfferScopeReturn(back) {
   const name = [...($("hc-scope")?.options || [])].find(option => option.value === back.scope)?.textContent || "元の範囲";
   const restore = el("button", "範囲を元に戻す", "text-button", {type: "button"});
   restore.setAttribute("aria-label", `範囲を「${name}」に戻して一覧へ戻る`);
-  restore.onclick = async () => {if (await applyScope(back.scope)) await setScreen(back.screen);};
+  const view = hc.view, actor = hc.actor, user = hc.user;
+  const current = () => view === hc.view && page === hc.page && restore.isConnected &&
+    actor === hc.actor && user === hc.user && !closingSession;
+  restore.onclick = async () => {
+    if (current() && hc.scope === "all" && await applyScope(back.scope, {current}) && current()) await setScreen(back.screen);
+  };
   // Not .hc-notice: showNotice() replaces the page's .hc-notice, which belongs to saved writes.
   page.prepend(el("div", null, "hc-inline state-note coop-scope-return", {role: "status"},
     el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore));

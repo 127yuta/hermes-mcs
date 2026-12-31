@@ -3120,6 +3120,35 @@ async function checkNotificationOperationsScreen() {
 
     run('hc.staffAdmin = true; hc.user = {staff_id: 3, admin: true}; hc.actor = 3');
 
+    // The scope read belongs to the patient screen, even when the MCS view has no hc.page.
+    const beforeReturn = {api: sandbox.api, applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
+    const beforeView = {scope: home.scope, scopeResolved: home.scopeResolved, mode: home.mode, page: home.page};
+    try {
+      let resolveScope, returned = 0;
+      Object.assign(home, {scope: "all", scopeResolved: null, mode: "patients", page: null});
+      sandbox.applyScope = prevApplyScope;
+      sandbox.setScreen = () => {returned++;};
+      sandbox.api = route => {
+        assert.equal(route, "hc/scope");
+        return new Promise(resolve => {resolveScope = resolve;});
+      };
+      run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", user: home.user, actor: home.actor,
+        readOnly: home.readOnly, enabled: home.enabled});
+      const restoring = button(viewContent, "範囲を元に戻す").onclick();
+      await tick();
+      home.mode = "today";
+      resolveScope({scope: "mine", patients: [1], projects: [101]});
+      await restoring;
+      assert.equal(home.scope, "all");
+      assert.equal(home.scopeResolved, null);
+      assert.equal(returned, 0);
+      assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+    } finally {
+      run("opsClearScopeReturn")();
+      Object.assign(sandbox, beforeReturn);
+      Object.assign(home, beforeView);
+    }
+
     // retireOperationHold uses reviewAction (never prompt/alert/confirm), reuses a single status node, and guards setTimeout redraw.
     sandbox.prompt = () => {throw new Error("prompt must not be used");};
     sandbox.confirm = () => {throw new Error("confirm must not be used");};

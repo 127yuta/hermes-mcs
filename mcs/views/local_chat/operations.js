@@ -142,44 +142,48 @@ function opsOfferScopeReturn(back) {
   restore.setAttribute("aria-label", `範囲を「${name}」に戻してMCS依頼へ戻る`);
   const banner = el("div", null, "hc-inline state-note ops-scope-return", {role: "status"},
     el("span", `範囲を「全体」に切り替えて開きました（元の範囲は「${name}」）。`), restore);
-  const stillValid = () => banner.isConnected && opsSameOperator(back) && hc.scope === "all" && hc.mode === "patients";
+  const view = hc.view;
+  const sameScreen = () => hc.view === view && hc.mode === "patients" && opsSameOperator(back);
+  const stillValid = () => banner.isConnected && sameScreen() && hc.scope === "all";
   const scopeSelect = $("hc-scope");
-  const onScopeChange = () => {if (!stillValid()) opsClearScopeReturn();};
-  const onVisibility = () => {if (!stillValid()) opsClearScopeReturn();};
+  const dismiss = () => {if (opsScopeReturnCleanup === cleanup) opsClearScopeReturn();};
+  const onScopeChange = () => {if (!stillValid()) dismiss();};
+  const onVisibility = () => {if (!stillValid()) dismiss();};
   const observer = typeof MutationObserver === "function" && document.body
-    ? new MutationObserver(() => {if (!stillValid()) opsClearScopeReturn();})
+    ? new MutationObserver(() => {if (!stillValid()) dismiss();})
     : null;
-  opsScopeReturnCleanup = () => {
+  const cleanup = () => {
     observer?.disconnect();
     scopeSelect?.removeEventListener?.("change", onScopeChange);
     document.removeEventListener?.("visibilitychange", onVisibility);
     banner.remove();
   };
+  opsScopeReturnCleanup = cleanup;
   scopeSelect?.addEventListener?.("change", onScopeChange);
   document.addEventListener?.("visibilitychange", onVisibility);
   observer?.observe(document.body, {attributes: true, attributeFilter: ["data-mode", "data-view"]});
   restore.onclick = async () => {
     if (restore.disabled) return;
-    if (!stillValid()) {opsClearScopeReturn(); return;}
+    if (!stillValid()) {dismiss(); return;}
     restore.disabled = true;
     let switched = false;
-    try {switched = Boolean(await applyScope(back.scope));}
+    try {switched = Boolean(await applyScope(back.scope, {current: stillValid}));}
     catch (error) {
       if (stillValid()) restore.disabled = false;
-      else opsClearScopeReturn();
+      else dismiss();
       fail(error);
       return;
     }
     if (!switched) {
       if (stillValid()) restore.disabled = false;
-      else opsClearScopeReturn();
+      else dismiss();
       return;
     }
-    if (!opsSameOperator(back) || hc.scope !== back.scope) {
-      opsClearScopeReturn();
+    if (!sameScreen() || hc.scope !== back.scope) {
+      dismiss();
       return;
     }
-    opsClearScopeReturn();
+    dismiss();
     await setScreen("operations", {
       opsReturn: {
         tab: "requests",

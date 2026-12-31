@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "画面の移動後に以前の表示範囲や部屋の案内が戻るのを防ぐ",
+  "summary": "表示範囲を元に戻す処理の途中で別の画面へ移ったとき、遅れて届いた結果で移動先の表示範囲や画面を変えません。チャットで職員や表示範囲、代表の部屋が変わると以前の対応付けの案内を消します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "範囲を切り替える前に、元の画面と職員を確認します。共有部屋の案内を消すときに患者情報を追加で取得しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/chat.js",
+    "tests/views/local_chat_dom/suites/chat_units.js",
+    "mcs/views/local_chat/operations.js",
+    "tests/views/local_chat_dom/suites/operations_ux.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js"
+  ]
+}

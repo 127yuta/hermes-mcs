@@ -926,6 +926,19 @@ async function checkChatPatientInfo() {
     await delayed;
     assert.deepEqual(picked, [31], "a late patient link must not displace the user's review panel");
     a1Run("closeDetail()");
+    header = {kind: "facility_group", residents: 1};
+    await button.onclick();
+    assert.match(content(note), /共有部屋/);
+    const count = calls.length;
+    a1Run('chatForgetState("scope")');
+    assert.equal(content(note), "", "a new reader must not see the former room lookup");
+    assert.equal(calls.length, count);
+    header = {kind: "patient_room", patient: null};
+    await button.onclick();
+    assert.match(content(note), /対応付けを確認できません/);
+    a1Run('chatAdoptUnit(chatColumnState.get("p101"), [100, 101])');
+    assert.equal(content(note), "", "a new representative room requires its own lookup");
+    assert.equal(calls.length, count + 1);
   } finally {
     sandbox.openPatient = original;
     await a2Close(saved);
