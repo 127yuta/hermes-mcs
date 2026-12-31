@@ -667,7 +667,37 @@ async function checkOutstandingWorkLateAnswersAndReaders() {
   }, {rows: [workRow(1), workRow(2), workRow(3)], visits: [finishedVisit(61, ["report"], ["report"])]});
 }
 
+// 13: a collection review asks for the coverage of the service day, not a cached or unrelated day.
+async function checkPaymentCoverageServiceDay() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = sandbox.api, asks = [];
+  const visit = {kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-22"};
+  try {
+    sandbox.api = async (route, params) => {
+      asks.push([route, {...params}]);
+      return {billing: {state: "verified", revision: 1, reason: null, no_claim: false, collection_hold: false}};
+    };
+    const review = run("paymentReview");
+    assert.equal(await review(3, visit, visitTasksOf({collection: "pending", service_on: "2026-12-20"})), null);
+    assert.equal(await review(3, visit, visitTasksOf({collection: "pending", service_on: "2026-12-21"})), null);
+    assert.deepEqual(asks, [
+      ["hc/pharmacy/coverage-on", {patient: 3, date: "2026-12-20"}],
+      ["hc/pharmacy/coverage-on", {patient: 3, date: "2026-12-21"}],
+    ]);
+    sandbox.api = async (route, params) => {
+      asks.push([route, {...params}]);
+      return {billing: {state: "changing", revision: 2, reason: "changing", no_claim: true, collection_hold: true}};
+    };
+    const note = await review(3, visit, visitTasksOf({collection: "pending", service_on: "2026-12-21"}));
+    assert.deepEqual(asks.at(-1), ["hc/pharmacy/coverage-on", {patient: 3, date: "2026-12-21"}]);
+    assert.match(content(note), /2026-12-21分の請求と回収は保留/);
+  } finally {
+    sandbox.api = saved;
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("1965-13 payment coverage follows the service day", checkPaymentCoverageServiceDay)),
   whenPharmacy(collected("visit task summary and cancellation", checkVisitTaskSummaryAndCancellation)),
   whenPharmacy(collected("selected work must belong to this visit", checkSelectedVisitWork)),
   whenPharmacy(collected("outstanding visit list", checkOutstandingVisitList)),
