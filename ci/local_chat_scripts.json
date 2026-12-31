@@ -242,6 +242,8 @@
     "canDraftClinical",
     "canFocusCareReturn",
     "canFocusCareTarget",
+    "careOperator",
+    "careOperatorReadGuard",
     "careRangeGuard",
     "careScopeGuard",
     "chooseOperator",
@@ -6039,8 +6041,8 @@
      "KEYPERSON_ROLES",
      "PATIENT_FORM",
      "PATIENT_GROUPS",
+     "careOperatorReadGuard",
      "careRangeGuard",
-     "careScopeGuard",
      "hc",
      "hcNav",
      "loadHcPatients",
@@ -6113,6 +6115,7 @@
   {
    "name": "operations.js",
    "provides": [
+    "offerRoomScopeReturn",
     "operationErrorText",
     "operationErrors",
     "operationHoldRow",
@@ -10469,6 +10472,7 @@
      "HC_ERRORS",
      "WRITE_GUARD_MOVED",
      "applyScope",
+     "careOperatorReadGuard",
      "careScopeGuard",
      "closingSession",
      "hc",
@@ -12313,7 +12317,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "$",
      "card",
      "chip",
      "el",
@@ -12345,12 +12348,14 @@
      "registerSection",
      "scopeAllowsPatient",
      "scopeAllowsProject",
+     "scopeLabel",
      "setScreen",
      "showHcPatient"
     ],
     "app_runtime.js": [
      "acquisitionLabel",
-     "api"
+     "api",
+     "sectionReads"
     ],
     "app.js": [
      "postReadGuard",
@@ -12361,6 +12366,9 @@
      "preserveEditors",
      "recordForm",
      "sectionAdder"
+    ],
+    "operations.js": [
+     "offerRoomScopeReturn"
     ],
     "pharmacy_parts.js": [
      "pharmacyRegisterSettings",
