@@ -487,6 +487,9 @@ def schedule_interval(line, issued_on, rule, *, slots=None):
         # 段階が指定期間の途中で途切れても、その先を対象外とは断定しない。
         # 照合する範囲だけを広げ、服用日や量を補わない。
         first, last = rule.get("starts_on"), rule.get("ends_on")
+        if not first and not last:
+            # 指示の両端が空でも、薬品行か全段階の明記から分かる起点は照合に使う。
+            first = start
         if first and not last and end:
             end = max(end, _calendar_boundary(first, None, value["calendar_days"]))
         elif last and not first and start:

@@ -252,6 +252,18 @@ class CompanionDoseDaysTest(TestCase):
                 self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
                                  [(day, "schedule_unknown") for day in DAYS[2:2 + span]])
 
+    def test_titration_without_instruction_dates_covers_the_remaining_calendar_days(self):
+        steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
+                      quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
+                 for i, amount in ((1, "2"), (3, "1"))]
+        rule = _schedule(dict(pattern="titration", direction="decrease", steps=steps, calendar_days=7), 2)
+        del rule["starts_on"], rule["ends_on"]
+        self.course(rule, b_prn=True, b_prn_end=None)
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(()))
+        self.assertEqual([(row["day"], row["reason"]) for row in result["pending"]],
+                         [(day, "schedule_unknown") for day in DAYS[1:8]])
+
     def test_an_evening_instruction_cannot_end_morning_checks_on_an_untimed_line(self):
         rule = dict(_schedule(dict(pattern="daily"), 2), ends_on=DAYS[1])
         self.course(rule, b_days=14, a_timings=(AM, PM), b_timings=())
