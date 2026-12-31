@@ -133,7 +133,7 @@ async function checkBoardParts() {
     const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
     assert.equal(late.querySelector(".today-item-open").querySelector(".chip-link").textContent, "訪問の用件・集金を開く");
     assert.match(content(late), /合成 患者1（患者ID 1）[\s\S]*合成の作業1[\s\S]*監査　期限[\s\S]*優先度 緊急[\s\S]*期限超過[\s\S]*未着手[\s\S]*詳細/);
-    assert.match(content(open), /期限 なし　担当 未定/);
+    assert.match(content(open), /期限 なし　業務担当 未定/);
     assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
     assert.equal(tasks.querySelectorAll(".card-actions").length, 0, "a line of work only opens its record");
     const finished = page.querySelector(".today-board-finished");
