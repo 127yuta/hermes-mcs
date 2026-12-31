@@ -250,15 +250,24 @@ function rxMedicationSameDirections(left, right) {
   const reviewed = line => line && {...line, dosage: rxReviewedDosage(line.dosage)};
   return rxMedicationLineMatches(reviewed(left), reviewed(right));
 }
-function rxMedicationResolve(row, rows) {
+function rxMedicationResolve(row, rows, item) {
   if (!row || row.prescription_id) return row;
   const found = rows.find(r => r.key === row.key);
+  if (!found) return null;
   // RP numbers change during a move. Compare the actual directions instead.
-  return found && rxMedicationSameDirections({...row.line, rp_no: found.rp}, found.line) ? found : null;
+  const source = {...row.line, rp_no: found.rp};
+  if (rxMedicationSameDirections(source, found.line)) return found;
+  if (item?.relation !== "care_transfer") return null;
+  // A transfer follows its original row through a period correction or an Rp
+  // split only if the drug and directions identify it uniquely on both sides.
+  const sameDrug = line => rxMedicationSameDirections(source, {...line, rp_no: found.rp,
+    days: source.days, started_on: source.started_on, ended_on: source.ended_on});
+  return sameDrug(found.line) && row.rx.lines.filter(sameDrug).length === 1 &&
+    rows.filter(r => sameDrug(r.line)).length === 1 ? found : null;
 }
 function rxMedicationValue(entry, rows) {
   const {item, before, after} = entry;
-  const old = rxMedicationResolve(before, rows), next = rxMedicationResolve(after, rows);
+  const old = rxMedicationResolve(before, rows), next = rxMedicationResolve(after, rows, item);
   if (item.position && !next || item.previous && !old) return null;
   return {...item, ...(next && {position: next.position}), ...(old && {previous: rxMedicationRef(old)})};
 }
@@ -499,7 +508,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     if (original.item.relation === "care_transfer") {
       // Undo replaces this decision's own correction, never another transfer on the same row.
       const correction = entries.find(entry => entry.corrects === number);
-      const row = rxMedicationResolve(original.after, rxMedicationRows(grid));
+      const row = rxMedicationResolve(original.after, rxMedicationRows(grid), original.item);
       const conflict = row && otherTransfer(row, correction);
       if (conflict || !row && !correction) {
         restoreNotice.textContent = conflict ?
@@ -646,7 +655,7 @@ function rxMedicationEditor(grid, patient, current, prescriptionKind) {
     const allowed = grid.changeScope(), sameEdition = grid.editionScope();
     if (!allowed() || !canWriteNonclinical() || grid.prepInput || grid.instructionInput) return;
     const rows = rxMedicationRows(grid);
-    const after = entry ? rxMedicationResolve(entry.after, rows) || entry.after : rows.find(row => row.source === source);
+    const after = entry ? rxMedicationResolve(entry.after, rows, entry.item) || entry.after : rows.find(row => row.source === source);
     if (source && !after) return;
     const item = entry?.item || {};
     const oldOnly = entry ? !item.position : !after;

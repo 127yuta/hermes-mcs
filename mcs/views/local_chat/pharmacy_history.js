@@ -404,6 +404,24 @@ function rxCopyButtons(rx, reload) {
 function rxCanDraftFrom(rx) {
   return rx.void_kind !== "wrong_patient" && (rx.voided_at == null || Object.hasOwn(rxVoidKinds(), rx.void_kind));
 }
+
+// A transfer is a reminder for the next prescription. It neither changes
+// the course of treatment nor becomes a new decision when copying all rows.
+function rxWholeTransferNotes(source) {
+  const notices = [];
+  for (const item of source?.medication_changes || []) {
+    if (item.relation !== "care_transfer") continue;
+    const drug = Number.isInteger(item.position) && source.lines?.[item.position - 1]?.drug_name;
+    if (!drug || item.confirmation !== "confirmed" || item.evidence !== "pharmacist" ||
+        !rxDoseValidDay(item.starts_on) || item.previous || item.role || item.timings?.length) {
+      notices.push("写し元の転院の指定を照合できません。処方の履歴を確認してください。");
+      continue;
+    }
+    notices.push(`${rxMedicationLabel(item)}　元の${item.position}行目 ${drug}　${rxMedicationTerms(item)}`);
+  }
+  return notices;
+}
+
 function rxDraftFrom(rx, reload) {
   const box = el("div", null, "rx-draft");
   if (!rxCanDraftFrom(rx)) {
@@ -417,6 +435,7 @@ function rxDraftFrom(rx, reload) {
   const infusion = rx.instructions?.some(rxIsInfusion) ? "持続注射と麻薬PCAの設定は写さず、前回の指示を参考に表示します。" : "";
   box.append(el("p", `履歴で選んだ処方ID ${rx.prescription_id}・第${rx.version}版の全行を写します。臨時薬、調剤の指示、コメントも対象です。処方日と服用期間は空欄になり、` +
     infusion + "元の処方は変わりません。", "hc-quiet"));
+  for (const notice of rxWholeTransferNotes(rx)) box.append(el("p", notice, "hc-caution"));
   go.onclick = async () => {
     if (go.disabled) return;
     const start = box.closest(".rx-register")?.rxStart;
@@ -657,7 +676,8 @@ function rxMedicationLabel(item) {
 }
 
 function rxMedicationTerms(item) {
-  if (item.relation === "care_transfer") return `発効日 ${item.starts_on}　薬剤師が指定`;
+  if (item.relation === "care_transfer") return item.confirmation === "confirmed" && item.evidence === "pharmacist" &&
+    rxDoseValidDay(item.starts_on) ? `発効日 ${item.starts_on}　薬剤師が指定` : "転院の指定を確認してください。";
   const source = item.evidence === "prescription" ? "今回の処方" : item.evidence === "change_reason" ?
     `変更理由${item.reason_id}・第${item.reason_version}版` : "根拠不明";
   const start = item.starts_on ? item.starts_on + (RX_TIMINGS[item.first_timing] || "") + "から" : "開始日未確認";
@@ -1449,15 +1469,45 @@ const rxRegularIssue = issue => [issue.issued_on && dayLabel(issue.issued_on),
 const rxRegularUnresolved = issues => issues.map(issue => el("div",
   ["前回の定期を保留", (issue.institution || issue.department) && rxDoSourceTitle(issue),
     rxRegularIssue(issue)].filter(Boolean).join("　"), "hc-caution"));
+// These lines belong to separate prescriptions. They never enter the copy's
+// row numbers, eligibility counts or mapping of start dates.
+function rxRegularIntervening(item) {
+  const editions = new Map();
+  if (item.skipped === undefined && item.skipped_count === undefined) return editions;
+  if (!Array.isArray(item.skipped) || item.skipped.length !== item.skipped_count) throw new Error();
+  for (const row of item.skipped) {
+    if (![row.prescription_id, row.version, row.position].every(n => Number.isSafeInteger(n) && n > 0) ||
+        row.prescription_id === item.prescription_id || !rxDoseValidDay(row.issued_on) || !row.line?.drug_name ||
+        !["temporary_prescription", "kind_unknown"].includes(row.reason)) throw new Error();
+    const key = rxSourceEdition(row);
+    if (!editions.has(key)) editions.set(key, {date: row.issued_on, reason: row.reason, lines: new Map()});
+    const group = editions.get(key);
+    if (group.date !== row.issued_on || group.reason !== row.reason || group.lines.has(row.position)) throw new Error();
+    group.lines.set(row.position, row.line.drug_name);
+  }
+  return editions;
+}
 function rxRegularExceptions(item) {
-  const issues = item.issues.map(rxRegularIssue);
+  const other = rxRegularIntervening(item);
+  const issues = item.issues.filter(issue => other.get(rxSourceEdition(issue))?.reason !== issue.reason).map(rxRegularIssue);
   const shared = new Set(item.issues.map(issue => issue.reason));
   for (const row of item.rows || []) {
     if (row.status === "eligible") continue;
     const reasons = new Set(row.checks.flatMap(check => check.reasons).filter(reason => !shared.has(reason)));
     if (!reasons.size && shared.size) continue;
     const label = row.status === "excluded" ? "除外" : "保留";
-    issues.push(`${label}　元の${row.position}行目 ${row.line.drug_name}（${[...reasons].map(rxRegularReason).join("・")}）`);
+    const detail = [...reasons].map(reason => {
+      const text = rxRegularReason(reason);
+      return reason === "care_transfer" && row.status === "review" && row.transfer_evidence === "pharmacist" &&
+        rxDoseValidDay(row.transfer_on) ? `${text}　発効日 ${row.transfer_on}　薬剤師が指定` : text;
+    });
+    issues.push(`${label}　元の${row.position}行目 ${row.line.drug_name}（${detail.join("・")}）`);
+  }
+  if (other.size) issues.push(`間にある別処方 ${item.skipped_count}行`);
+  for (const [edition, group] of other) {
+    const kind = group.reason === "temporary_prescription" ? "臨時" : "区分未入力";
+    const rows = [...group.lines].map(([position, name]) => `${position}行目 ${name}`);
+    issues.push([dayLabel(group.date), edition, kind, rows.join("、")].join("　"));
   }
   return issues;
 }
@@ -1483,6 +1533,7 @@ async function rxReadRegular(patient, issued, used, on = issued, through = on) {
       if (item.positions.length) throw new Error();
       continue;
     }
+    rxRegularIntervening(item);
     if (item.issued_on >= issued || !/^[0-9a-f]{64}$/.test(item.revision) || !Array.isArray(item.rows) ||
         item.rows.length !== item.drug_count || item.rows.some((row, i) => row.position !== i + 1 || row.issued_on !== item.issued_on ||
           row.prescription_id !== item.prescription_id || row.version !== item.version || !row.line?.drug_name ||

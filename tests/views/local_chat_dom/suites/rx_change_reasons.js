@@ -2114,6 +2114,42 @@ async function medicationTransfer() {
   } finally {done();}
 }
 
+async function medicationTransferPeriod() {
+  const drug = rxElectronicLine("合成薬Ａ", {rp_no: 1, days: 28, timings: ["morning"]});
+  const second = {...drug, rp_no: 2, days: 14};
+  const {h, form, grid, med, field, set, submit, done} =
+    medicationCase([transfer], true, [drug, {...second, drug_code: "690000002"}]);
+  try {
+    await settle();
+    const first = grid.rps()[0].inputs;
+    h.type(form, "21", first.days);
+    h.type(form, "2027-01-12", first.started_on);
+    assert.deepEqual(structuredClone(med.collect().medication_changes), [transfer]);
+    med.targets()[0].click();
+    assert.equal(field("transfer_on").value, transfer.starts_on);
+    assert.match(content(med.panel.querySelector(".rx-med-pair")), /21日/);
+    set({transfer_on: "2027-01-23"});
+    button(med.panel, "訂正して反映").click();
+    med.targets()[0].click();
+    button(med.panel, "この訂正を取り消す").click();
+    assert.deepEqual(structuredClone(med.collect().medication_changes), [transfer]);
+    h.type(form, "9", grid.rows()[0].inputs.amount);
+    assert.equal(med.collect().medication_changes[0], null);
+    await submit();
+    assert.equal(h.updated().length, 0);
+  } finally {done();}
+  for (const [items, lines] of [[[transfer], [drug, second]], [[medPlan], [drug]]]) {
+    const test = medicationCase(items, true, lines);
+    try {
+      await settle();
+      test.h.type(test.form, "21", test.grid.rps()[0].inputs.days);
+      assert.equal(test.med.collect().medication_changes[0], null);
+      await test.submit();
+      assert.equal(test.h.updated().length, 0);
+    } finally {test.done();}
+  }
+}
+
 async function medicationTransferCorrection() {
   const {h, form, grid, med, set, field, submit, done} = medicationCase([transfer]);
   try {
@@ -2278,6 +2314,18 @@ async function medicationTransferHistory() {
     const held = row(0, "review", ["care_transfer"]);
     assert.deepEqual(Array.from(exceptions({...rx, issues: [], rows: [held, row(1, "eligible", [])]})),
       ["保留　元の1行目 合成薬Ａ（転院のため次回要確認）"]);
+    held.transfer_on = "2027-01-20";
+    held.checks.push({...held.checks[0], timing: "evening"});
+    const transferNotice = () => exceptions({...rx, issues: [], rows: [held, row(1, "eligible", [])]}).join(" ");
+    assert.doesNotMatch(transferNotice(), /発効日|薬剤師が指定/);
+    held.transfer_evidence = "pharmacist";
+    assert.equal(transferNotice(), "保留　元の1行目 合成薬Ａ（転院のため次回要確認　発効日 2027-01-20　薬剤師が指定）");
+    held.transfer_on = "2027-02-30";
+    assert.doesNotMatch(transferNotice(), /発効日|薬剤師が指定/);
+    for (const bad of [{starts_on: "2027-02-30"}, {evidence: null}, {confirmation: "pending"}]) {
+      assert.doesNotMatch(h.run("rxMedicationTerms")({relation: "care_transfer", starts_on: "2027-01-20",
+        evidence: "pharmacist", confirmation: "confirmed", ...bad}), /発効日|薬剤師が指定/);
+    }
     assert.deepEqual(Array.from(exceptions({...rx, issues: [], rows: [row(0, "excluded", ["temporary"]), row(1, "excluded", ["stop"])]})),
       ["除外　元の1行目 合成薬Ａ（臨時薬）", "除外　元の2行目 合成薬Ｂ（中止）"]);
     assert.deepEqual(h.posts, []);
@@ -2320,6 +2368,7 @@ async function medicationTransferOutlook(inherited = false) {
 module.exports = [
   whenPharmacy(collected("1871 転院を明示した薬だけを並べ替え後の行と発効日で登録する", medicationTransfer)),
   whenPharmacy(collected("1871 転院の発効日を訂正し、対象を失った指定は別の薬へ移さず撤回する", medicationTransferCorrection)),
+  whenPharmacy(collected("1871 日数・期間の訂正後も一意な薬の転院だけを保持する", medicationTransferPeriod)),
   whenPharmacy(collected("1871 撤回後に同じ行へ加えた転院の指定を残し、元に戻す手順を示す", () => medicationTransferRestore(false))),
   whenPharmacy(collected("1871 別行の同名薬の転院を残して元の指定に戻す", () => medicationTransferRestore(true))),
   whenPharmacy(collected("1871 転院の撤回を取り消す前に版・権限・画面・対象を照合する", medicationTransferRestoreScope)),
