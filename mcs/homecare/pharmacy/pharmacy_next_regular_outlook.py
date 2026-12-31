@@ -161,12 +161,12 @@ def _event_effects(events, draft, prods, name_folds, sources):
             if has_name:
                 add(kinds, [p for p in all_p if name_folds[p - 1] == _name(ev)], kind)
     return kinds, rechecks
-
 def _without_moves(rx):
-    """包装の照合へ渡す写し。転院の指定は、未確定でもほかの薬の包装を変えない。"""
-    if not isinstance(rx, dict) or not isinstance(changes := rx.get("medication_changes"), (list, tuple)):
+    """包装の照合へ渡す写し。読み取り専用の発効日は真正な印の照合に入れず、転院の指定でほかの薬の包装を変えない。"""
+    if not isinstance(rx, dict):
         return rx
-    return {**rx, "medication_changes": [c for c in changes if not (isinstance(c, dict) and c.get("relation") in _MOVES)]}
+    lines, changes = rx.get("lines"), rx.get("medication_changes")
+    return {**rx, **({"lines": [{k: v for k, v in ln.items() if k != "care_transfer_on"} if isinstance(ln, dict) else ln for ln in lines]} if isinstance(lines, list) else {}), **({"medication_changes": [c for c in changes if not (isinstance(c, dict) and c.get("relation") in _MOVES)]} if isinstance(changes, (list, tuple)) else {})}
 def _care_transfer_date(line, stated):
     """発効日と確認要否を返す。今回の指定は過去の根拠より優先し、不備や複数指定は日付を出さず保留する。"""
     if stated:
