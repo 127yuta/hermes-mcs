@@ -1357,9 +1357,10 @@ function residualFollowUp(info, patient, reference) {
 function residualDecisionFacts(basis, line, check) {
   const choice = check.course_decision, {action, inquiry_id: id, inquiry_version: version, supply, course} = choice;
   const reasons = {course_unselected: "残薬を使う順序と服用期間が未選択です。",
-    course_changed: "選択後の薬や期間を確認してください。", answer_changed: "照会の回答が変わっています。",
+    course_changed: "選択後の薬や期間を確認してください。", answer_changed: "照会の回答か反映先を確認してください。",
     inquiry_conflict: "複数の照会の回答を確認してください。"};
-  const hold = reason => [el("p", "服用期間は要確認です。" + (reasons[reason] || "訂正元と照会の回答を照合してください。"), "hc-caution")];
+  const hold = reason => ({items: [el("p", "服用期間は要確認です。" +
+    (reasons[reason] || "訂正元と照会の回答を照合してください。"), "hc-caution")]});
   if (choice.status !== "selected") return hold(choice.reason);
   const answers = basis.inquiries?.items?.filter(a => a.inquiry_id === id) || [], [answer] = answers;
   if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(version) || version < 1 || answers.length !== 1 ||
@@ -1367,9 +1368,9 @@ function residualDecisionFacts(basis, line, check) {
       check.planned_days !== course.days || check.started_on !== course.started_on || check.ended_on !== course.ended_on) return hold();
   const pending = answer.status === "sent" && answer.version === version;
   if (!pending && !(["partial", "reflected"].includes(answer.status) && answer.version === version + 1)) return hold();
-  return [el("strong", "訂正時の選択　" + residualActions[action]), el("p", residualPeriodText(choice)),
+  return {pending, items: [el("strong", "訂正時の選択　" + residualActions[action]), el("p", residualPeriodText(choice)),
     el("p", "照会" + id + "・第" + version + "版の回答　" + (pending ? "照会の反映は未記録" :
-      answer.status === "partial" ? "一部反映の記録あり" : "反映の記録あり"))];
+      answer.status === "partial" ? "一部反映の記録あり" : "反映の記録あり"))]};
 }
 
 function residualCorrectionFacts(data, line, previous, reference) {
@@ -1398,9 +1399,18 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const regimen = reasons.has("regimen_changed") || reasons.has("regimen_unconfirmed");
   const prior = check.route === "prior_inquiry" || zero || reasons.has("regimen_changed");
   const uncertain = contradictory || zero || regimen || prior && !check.prior_inquiry_id;
-  const canEstimate = !conflict && !uncertain && !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard &&
-    !check.course_decision && !delivery && plan.days === line.days && !check.reasons.length;
-  if (canEstimate && !check.follow_up)
+  // The paper instruction can require checks before a reduction, even before anyone has asked for one.
+  // Keep those checks visible. Only the read-only estimate may run while they are outstanding.
+  const instruction = basis.original_instructions?.status;
+  const beforeInquiry = instruction === "inquiry" && check.route === "prior_inquiry" && !reasons.size;
+  const beforeReport = instruction === "reduce_inform" && check.route === "review" &&
+    effective.regimen_unconfirmed === false && check.reasons.every(reason => ["medication_history_unconfirmed",
+      "residual_condition_unconfirmed", "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"].includes(reason));
+  const clear = !uncertain && !reasons.size;
+  const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
+    !linked.length && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
+    plan.days === line.days && (clear || beforeInquiry || beforeReport);
+  if (canEstimate && clear && !check.follow_up)
     return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")], canEstimate};
   const record = linked[0];
   const items = record ? data.counts.filter(c => c.item_key === record.item_key) : [];
@@ -1418,7 +1428,10 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
   const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
   const add = (label, ...values) => facts.push(el("p", label + "　" + (values.filter(Boolean).join("・") || "未確認")));
-  const unconfirmed = reasons.has("residual_item_unconfirmed");
+  const decision = check.course_decision;
+  const selection = decision && residualDecisionFacts(basis, line, check);
+  // A verified choice awaiting its reflection receipt also carries the double-reduction guard.
+  const unconfirmed = reasons.has("residual_item_unconfirmed") && !(selection?.pending && !conflict && !linked.length);
   const warnings = [];
   if (contradictory) warnings.push("交付と非交付の記録が一致しません。交付実績と調剤資料を確認してください。");
   else if (check.not_dispensed) warnings.push("非交付の記録があります。照会状況を確認してください。");
@@ -1439,8 +1452,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
   if (check.reasons.some(reason => !explained.includes(reason)) || (!conflict && !unconfirmed && !byName && linked.length && !stock)) {
     facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
-  const decision = check.course_decision;
-  if (decision) facts.push(...residualDecisionFacts(basis, line, check));
+  if (selection) facts.push(...selection.items);
   if (prior || check.prior_inquiry_id || decision)
     facts.push(rxInquiryLinks(data, {...reference, id: check.prior_inquiry_id || decision?.inquiry_id}));
   add(line.days == null && line.times == null ? "処方日数" : "処方", days(line.days), line.times != null && line.times + "回分");

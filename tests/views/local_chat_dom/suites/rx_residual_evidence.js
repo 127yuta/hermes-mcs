@@ -386,23 +386,49 @@ function splitEvidence(h, rx) {
   return reads;
 }
 
+async function checkEstimateWithInstruction() {
+  const estimate = /残薬から依頼日数を試算/;
+  const instruction = (status, flags = {}) => basis => {
+    basis.original_instructions = {status};
+    Object.assign(basis.effective_after_inquiry.lines[0], {regimen_changed: false, regimen_unconfirmed: false, ...flags});
+  };
+  const inquiry = {route: "prior_inquiry"};
+  const inform = {route: "review", reasons: ["medication_history_unconfirmed", "residual_condition_unconfirmed",
+    "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"]};
+  await checkDeliveryReview(inquiry, /この薬の照会状況を確認.*残薬から依頼日数を試算/s,
+    /調整の記録は見つかりません/, null, instruction("inquiry"));
+  await checkDeliveryReview(inform, /用法・用量の変更は未確認.*残薬の記録と処方を照合.*残薬から依頼日数を試算/s,
+    /調整の記録は見つかりません/, null, instruction("reduce_inform"));
+  for (const flags of [{zero_delivery_check: true}, {delivery_conflict: true}, {double_reduction_guard: true},
+    {reasons: ["regimen_changed"]}, {reasons: ["residual_item_unconfirmed"]}, {reasons: ["unknown"]}]) {
+    await checkDeliveryReview({...inquiry, ...flags}, /確認/, estimate, null, instruction("inquiry"));
+  }
+  for (const flags of [{conflict: true}, {regimen_changed: true}, {regimen_unconfirmed: true}]) {
+    await checkDeliveryReview(inform, /確認/, estimate, null, instruction("reduce_inform", flags));
+  }
+  await checkDeliveryReview({...inform, reasons: [...inform.reasons, "name_only"]}, /確認/, estimate, null, instruction("reduce_inform"));
+}
+
 async function checkCourseAfterSave() {
   const course = {started_on: "2026-11-13", ended_on: "2026-12-03", days: 21};
   const supply = {started_on: "2026-11-20", ended_on: "2026-12-03", days: 14};
   const choice = {status: "selected", action: "residual_first", inquiry_id: 14, inquiry_version: 5, course, supply};
   const read = (decision, answer, expected, absent) => checkDeliveryReview(
-    {course_decision: decision, planned_days: course.days, started_on: course.started_on, ended_on: course.ended_on},
+    {course_decision: decision, planned_days: course.days, started_on: course.started_on, ended_on: course.ended_on,
+      ...(answer.status === "sent" ? {double_reduction_guard: true, reasons: ["residual_item_unconfirmed"]} : {})},
     expected, absent, null, basis => {
       Object.assign(basis.original_prescription.lines[0], supply);
       basis.inquiries = {items: [{inquiry_id: 14, ...answer}]};
     });
   const pending = {status: "sent", version: 5};
   await read(choice, pending, /訂正時の選択.*残薬を先に使う.*服用全体.*2026-11-13.*今回分.*2026-11-20.*照会の反映は未記録/s,
-    /残薬から依頼日数を試算|反映の記録あり/);
+    /残薬から依頼日数を試算|反映の記録あり|減数に使った残薬が不明/);
   await read(choice, {status: "partial", version: 6}, /一部反映の記録あり/, /照会の反映は未記録/);
-  await read(choice, {...pending, version: 7}, /服用期間は要確認/, /訂正時の選択/);
+  await read(choice, {...pending, version: 7}, /減数に使った残薬が不明.*服用期間は要確認/s, /訂正時の選択/);
   await read({...choice, supply: {...supply, ended_on: "2026-12-01"}}, pending, /服用期間は要確認/, /訂正時の選択/);
   await read({status: "review", reason: "course_unselected"}, pending, /服用期間が未選択/, /訂正時の選択/);
+  await read({status: "review", reason: "answer_changed"}, {status: "withdrawn", version: 6},
+    /照会の回答か反映先を確認/, /訂正時の選択|照会の回答が変わっています/);
 }
 
 async function checkResidualCourse() {
@@ -1919,6 +1945,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("剤を分けるとき、混合と薬の変更の両端を元の行に結び付ける", checkSplitOrder)),
   whenPharmacy(collected("剤の比較・分離・取消で入力途中の日付を残す", checkSplitPartialDate)),
   whenPharmacy(collected("残薬の日数案は未採用で開き、回答と期間が合う薬だけに反映して取り消せる", checkResidualCourse)),
+  whenPharmacy(collected("処方せんの指示による確認を残し、照会前の残薬の試算と再減算の防止を分ける", checkEstimateWithInstruction)),
   whenPharmacy(collected("訂正後も同じ薬の期間と照会の版を照合し、未選択や不一致は要確認にする", checkCourseAfterSave)),
   whenPharmacy(collected("回答と薬別の日数を比較した後だけ剤を分け、取消と訂正で版を保持", checkSplit)),
   whenPharmacy(collected("訂正元の薬だけに残薬調整と根拠を表示し、取消・別版・遅延で旧値を残さない", checkEvidence))];
