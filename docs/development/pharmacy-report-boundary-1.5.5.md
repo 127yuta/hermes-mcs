@@ -1,6 +1,6 @@
 # v1.5.5 報告書の受入境界と差分表
 
-Issue #1905 の「報告書全体の受入」の準備として、比較点 `33784a391288b242357c9bd483f520d887f5ee33` から `release/1.5.5` 基点 `8d5db78031beffbfe8bef57ca3b1c24ce89f44a8` までの報告書関連差分と、Issue #1416・#1417・#1418・#664・#719・#1098・#1115・#1586 の受入境界を整理したもの。コードとテストは変更していない。
+Issue #1905 の「報告書全体の受入」の準備として、比較点 `33784a391288b242357c9bd483f520d887f5ee33` からこの文書作成時点の `release/1.5.5` 基点 `0ac0e599a9e9c610b995775189c667dfad5ff48e` までの報告書関連差分と、Issue #1416・#1417・#1418・#664・#719・#1098・#1115・#1586 の受入境界を整理したもの。コードとテストは変更していない。
 
 `docs/development/PHARMACY_DOCUMENTS_INVENTORY_A01.md` は固定 SHA の棚卸しなので、この版の受入境界は別ファイルに分ける。運用面の正本は `docs/specs/pharmacy-visit-report.md` と文書基盤の仕様で、この文書は受入時の照合表である。
 
@@ -8,7 +8,7 @@ Issue #1905 の「報告書全体の受入」の準備として、比較点 `337
 
 比較点から現在の基点まで、報告書の受入境界に直接関わる製品コードの差分は `mcs/homecare/pharmacy/pharmacy_visit_report.py` の内部整理だけである。処方ごとの比較周辺の組立てを `_comparison_courses`、比較できない処方の行の組立てを `_uncompared_prescription_changes` に分けた。返す選択状態・処方順・比較相手の選び方・書面の文は変えていない。
 
-テスト側は、選択状態と比較周辺を固定する `tests/homecare/test_pharmacy_visit_report.py::test_the_selection_keeps_each_comparison_neighbourhood` が増え、`tests/homecare/test_pharmacy_visit_report_set.py` の検査用 DB 構築だけが速くなった。月次、旧様式、提供、転記、点検、短縮の製品コードと `docs/specs/pharmacy-visit-report.md` に、この比較区間での差分はない。
+テスト側は、選択状態と比較周辺を固定する `tests/homecare/test_pharmacy_visit_report.py::test_the_selection_keeps_each_comparison_neighbourhood` が増え、`tests/homecare/test_pharmacy_visit_report_set.py` の検査用 DB 構築だけが速くなった。さらに #1905 の回帰基準として `tests/homecare/test_v155_reporting_regression.py` が増え、旧様式の閲覧と新規作成スイッチ、現在の宛先結びつき、取消・同日訪問の根拠除外、保留中の抜粋非採用と記録訂正後の全文復帰を固定している。月次、旧様式、提供、転記、点検、短縮の製品コードと `docs/specs/pharmacy-visit-report.md` に、この比較区間での差分はない。
 
 ## 受入境界の表
 
