@@ -1367,6 +1367,15 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 /* Keep the answer beside the prescription only while someone is comparing the two. */
 .rx-inquiry-compare { display: grid; gap: var(--space-12); overflow-wrap: anywhere; }
 .rx-inquiry-compare > * { min-width: 0; }
+
+.rx-zero-dispense { grid-column: 1 / -1; display: grid; gap: var(--space-8); min-width: 0; overflow-wrap: anywhere; }
+.rx-zero-content, .rx-zero-candidate, .rx-zero-target, .rx-zero-history { display: grid; gap: var(--space-6); min-width: 0; }
+.rx-zero-candidate, .rx-zero-target, .rx-zero-history-entry { padding: var(--space-8); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg); }
+.rx-zero-fields { display: grid; gap: var(--space-8); }
+.rx-zero-fields .hc-field:has(textarea) { grid-column: 1 / -1; }
+@media (min-width: 48rem) {
+  .rx-zero-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @container prescription (width > 38em) {
   .rx-inquiry-compare:has(.rx-inquiry-sources > details[open]) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
 }

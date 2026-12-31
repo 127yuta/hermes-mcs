@@ -203,16 +203,20 @@ def test_versions_positions_series_and_patient_are_checked(tmp_path):
             w.save_zero(target, source, allowed=set())
 
 
-def _inquiry(w, source, target, *, target_drug="合成薬A", scope="合成薬Aのみ"):
+def _answered_inquiry(w, source, *, target_drug="合成薬A"):
     row = w.write("inquiry.save", {"values": {
         "patient_id": w.pid, "prescription_id": source["prescription_id"], "kind": "inquiry", "category": "residual",
         "target_drug": target_drug, "content": "合成の残薬照会", "rationale": "合成の調整", "to_whom": "合成医",
         "channel": "phone"}})["record"]
     sent = w.write("inquiry.send", {"id": row["inquiry_id"], "expected_version": row["version"],
                                     "sent_at": "2026-12-07T10:00"})["record"]
-    answered = w.write("inquiry.answer", {"id": sent["inquiry_id"], "expected_version": sent["version"],
-                                          "answered_at": "2026-12-07T11:00", "answer": "1行目だけ反映",
-                                          "answer_source": "合成医への電話"})["record"]
+    return w.write("inquiry.answer", {"id": sent["inquiry_id"], "expected_version": sent["version"],
+                                      "answered_at": "2026-12-07T11:00", "answer": "1行目だけ反映",
+                                      "answer_source": "合成医への電話"})["record"]
+
+
+def _inquiry(w, source, target, *, target_drug="合成薬A", scope="合成薬Aのみ"):
+    answered = _answered_inquiry(w, source, target_drug=target_drug)
     return w.write("inquiry.resolve", {"id": answered["inquiry_id"], "expected_version": answered["version"],
                                        "status": "partial", "reflected_prescription_id": target["prescription_id"],
                                        "prescription_version": target["version"],
@@ -284,6 +288,90 @@ def test_positional_inquiry_scope_uses_line_numbers_not_display_order(tmp_path):
         assert saved["source_digest"] == dispensing_sources.prescription_lines(db, current)[2]
         with pytest.raises(InvalidFields):
             w.save_zero(target, source, position=2, inquiry=inquiry)
+
+
+def test_prepare_read_matches_inquiry_scope_without_writing(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        target = w.create("2026-12-07", [_drug("B")])
+        answered = _answered_inquiry(w, source)
+        params = {"part": "prepare", "inquiry": answered["inquiry_id"], "inquiry_version": answered["version"],
+                  "prescription": target["prescription_id"], "prescription_version": target["version"],
+                  "reflected_scope": "合成薬Aのみ"}
+        before = db.execute("SELECT count(*) FROM pharmacy_zero_dispense_adjustments").fetchone()[0]
+        found = w.read_zero(**params)
+        assert db.execute("SELECT count(*) FROM pharmacy_zero_dispense_adjustments").fetchone()[0] == before
+        assert found["available"] is True and found["reason"] is None
+        assert (found["inquiry_id"], found["inquiry_version"]) == (answered["inquiry_id"], answered["version"])
+        assert (found["prescription_id"], found["prescription_version"]) == (target["prescription_id"], target["version"])
+        assert (found["source_prescription_id"], found["source_prescription_version"]) == (
+            source["prescription_id"], source["version"])
+        assert len(found["candidates"]) == 1
+        candidate = found["candidates"][0]
+        assert candidate["source_position"] == 1 and len(candidate["source_digest"]) == 64
+        assert "合成薬A" in candidate["line_text"] and "28日分" in candidate["line_text"]
+        assert candidate["line"]["usage"] and candidate["line"]["drug_name"] == "合成薬A"
+        assert found["existing"] == []
+
+        # 先に同じ元行へ独立に記録済みなら、入力欄は新しい重複候補として扱わない。
+        saved = w.save_zero(target, source, position=1)["record"]
+        again = w.read_zero(**params)
+        assert [row["adjustment_id"] for row in again["existing"]] == [saved["adjustment_id"]]
+
+        # 曖昧・未回答・版違いでは保存候補を作らない。既存の照会や処方は変更しない。
+        ambiguous_source = w.create("2026-11-10", [_drug("A"), _drug("A", 2, amount="2", slots=("noon",))])
+        ambiguous_target = w.create("2026-12-08", [_drug("B")])
+        ambiguous = _answered_inquiry(w, ambiguous_source)
+        unclear = w.read_zero(part="prepare", inquiry=ambiguous["inquiry_id"], inquiry_version=ambiguous["version"],
+                              prescription=ambiguous_target["prescription_id"],
+                              prescription_version=ambiguous_target["version"], reflected_scope="")
+        assert unclear["available"] is False and unclear["reason"] in {"ambiguous_target", "drug_mismatch"}
+        unanswered = w.write("inquiry.save", {"values": {
+            "patient_id": w.pid, "prescription_id": source["prescription_id"], "kind": "inquiry",
+            "category": "residual", "target_drug": "合成薬A", "content": "合成の残薬照会", "rationale": "合成の調整",
+            "to_whom": "合成医", "channel": "phone"}})["record"]
+        early = w.read_zero(part="prepare", inquiry=unanswered["inquiry_id"], inquiry_version=unanswered["version"],
+                            prescription=target["prescription_id"], prescription_version=target["version"],
+                            reflected_scope="")
+        assert early["available"] is False and early["reason"] == "not_answered"
+        with pytest.raises(Conflict, match="version_conflict"):
+            w.read_zero(**{**params, "inquiry_version": answered["version"] + 1})
+
+
+def test_prepare_keeps_source_line_when_target_reuses_position_and_distinguishes_strength(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        five = line("合成薬A 5mg", 1, drug_code="690000101", amount="1", days=28, per_day=1, timings=["morning"])
+        ten = line("合成薬A 10mg", 2, drug_code="690000102", amount="1", days=28, per_day=1, timings=["morning"])
+        source = w.create("2026-11-09", [five, ten])
+        replacement = line("合成薬B 5mg", 1, drug_code="690000201", amount="1", days=28, per_day=1, timings=["morning"])
+        target = w.create("2026-12-07", [replacement])
+        answered = _answered_inquiry(w, source, target_drug="合成薬A 5mg")
+        params = {"part": "prepare", "inquiry": answered["inquiry_id"], "inquiry_version": answered["version"],
+                  "prescription": target["prescription_id"], "prescription_version": target["version"],
+                  "reflected_scope": ""}
+        found = w.read_zero(**params)
+        assert found["available"] is True
+        assert len(found["candidates"]) == 1
+        assert found["candidates"][0]["source_position"] == 1
+        assert found["candidates"][0]["line"]["drug_name"] == "合成薬A 5mg"
+        assert "合成薬B" not in found["candidates"][0]["line_text"]
+
+        ambiguous = _answered_inquiry(w, source, target_drug="合成薬A")
+        unclear = w.read_zero(**{**params, "inquiry": ambiguous["inquiry_id"], "inquiry_version": ambiguous["version"]})
+        assert unclear["available"] is False and unclear["reason"] in {"ambiguous_target", "drug_mismatch"}
+        assert unclear["candidates"] == []
+
+
+def test_zero_listing_filters_inquiry(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        target = w.create("2026-12-07", [_drug("B")])
+        inquiry = _inquiry(w, source, target)
+        linked = w.save_zero(target, source, inquiry=inquiry)["record"]
+        independent = w.save_zero(target, source, position=2)["record"]
+        rows = w.read_zero(inquiry=inquiry["inquiry_id"])["items"]
+        assert [row["adjustment_id"] for row in rows] == [linked["adjustment_id"]]
+        assert independent["adjustment_id"] != linked["adjustment_id"]
 
 
 def test_prescription_write_is_atomic_and_evaluation_input_is_lossless(tmp_path):

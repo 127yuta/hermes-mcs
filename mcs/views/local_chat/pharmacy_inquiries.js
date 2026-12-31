@@ -66,13 +66,278 @@ function inquirySend(row, label, reload, context) {
   });
 }
 
+
+const RX_ZERO_OUTCOME = {not_dispensed: "今回は交付なし", removed: "処方から外れた"};
+const RX_ZERO_ROLE = {continue: "継続予定あり", temporary: "一時的な調整", bridge: "次回までのつなぎ", not_continue: "継続しない"};
+const RX_ZERO_PREPARE_STATE = {
+  not_answered: "回答を記録すると、残薬による非交付の理由をここで確かめられます。",
+  source_unlinked: "元の処方が照会に結び付いていないため、理由はここでは記録できません。",
+  series_mismatch: "同じ処方元の後の処方を選んだときだけ、元の薬へ結んで記録できます。",
+  source_version_unavailable: "元の処方の当時の版を照合できません。画面を更新して確認してください。",
+  line_positions_unavailable: "元の処方行の位置を照合できません。別の薬へ理由を写さず、照会へ戻って確認してください。",
+  target_unclear: "回答と反映範囲から元の薬を一意に結べません。断定せず、同じ照会で範囲を確認してください。",
+  ambiguous_target: "同じ名前や規格の薬があり、元の行を一意に結べません。別の薬へ理由を写さず、同じ照会で確認してください。",
+  drug_mismatch: "対象薬の記載が元の処方行と一致しません。同じ照会で対象を確認してください。",
+  unspecific_scope: "回答範囲が不明確です。断定せず、同じ照会で範囲を確認してください。",
+  invalid_scope: "反映範囲を元の処方行へ照合できません。同じ照会で範囲を確認してください。"
+};
+
+function rxZeroLineDose(line) {
+  try {
+    const text = rxDose(line);
+    if (text) return text;
+  } catch {}
+  const dose = line?.dosage || {};
+  return [dose.amount && dose.unit ? dose.amount + dose.unit : "", dose.potency === "2" ? "（力価）" : ""].join("");
+}
+
+function rxZeroExistingFacts(item) {
+  return [item.cancelled_at ? "取消済み" : "記録済み", RX_ZERO_OUTCOME[item.outcome] || item.outcome,
+    RX_ZERO_ROLE[item.role] || item.role, item.reason,
+    item.source_prescription_version && `元の処方 第${item.source_prescription_version}版・${item.source_position}行目`,
+    `記録の版 第${item.version}版`].filter(Boolean).join("　");
+}
+
+function rxZeroCancel(item, reload, context) {
+  return rxPaperAction("非交付理由の記録を取り消す", async () => {
+    const key = newRequestKey();
+    if (!key) return el("p", "取消しに必要な識別子を作れません。画面を開き直してください。", "hc-caution");
+    const requestKey = Date.now() + "-" + key;
+    return rxPaperForm("非交付理由の記録を取り消す", "zero-dispense.cancel", [
+      ["reason", "取消理由（任意）", "textarea"]
+    ], {}, reload, values => ({id: item.adjustment_id, expected_version: item.version, reason: values.reason,
+      request_key: requestKey}), [...context, ["対象", rxZeroExistingFacts(item)]], {
+      verify: record => record?.adjustment_id === item.adjustment_id && !!record.cancelled_at});
+  });
+}
+
+function rxZeroDispenseHistory(row, owner, reload, context, editable) {
+  if (row.category !== "residual" || !["reflected", "partial"].includes(row.status)) return null;
+  return pharmacyReadPanel(row.patient_id, "残薬による非交付の記録", async (_reload, valid, _summary, original) => {
+    const data = await original("hc/pharmacy/zero-dispense-adjustments", {inquiry: row.inquiry_id});
+    if (!valid() || data.more || !Array.isArray(data.items) ||
+        data.items.some(item => item?.patient_id !== row.patient_id || item.inquiry_id !== row.inquiry_id ||
+          !Number.isSafeInteger(item.adjustment_id) || item.adjustment_id < 1)) {
+      return el("p", "非交付の記録を照合できません。画面を更新してください。", "hc-caution");
+    }
+    const box = el("div", null, "rx-zero-history");
+    if (!data.items.length) {
+      box.append(el("p", "この照会に結んだ非交付の明示記録はありません。", "hc-quiet"));
+      return box;
+    }
+    const seen = new Set();
+    for (const item of data.items) {
+      if (seen.has(item.adjustment_id)) continue;
+      seen.add(item.adjustment_id);
+      const card = el("section", null, "rx-zero-history-entry", el("p", rxZeroExistingFacts(item)));
+      if (item.cancelled_at) card.append(el("p", "取消理由　" + (item.cancel_reason || "未記入"), "hc-quiet"));
+      else if (editable) {
+        const control = rxZeroCancel(item, reload, context);
+        card.append(restrictToActor(control, () => hc.resident && rxProfession()));
+      }
+      box.append(card);
+    }
+    return box;
+  }, {current: () => owner.open && owner.isConnected, className: "review-evidence rx-zero-history-panel"});
+}
+
+function rxZeroDispensePanel(row, inputs, papers, versions) {
+  const box = el("section", null, "rx-zero-dispense");
+  const note = el("p", "", "hc-quiet", {role: "status"});
+  const content = el("div", null, "rx-zero-content");
+  box.append(el("h4", "残薬による非交付の理由（任意）"), note, content);
+  if (row.category !== "residual") {
+    box.hidden = true;
+    return {node: box, collect: () => [], reviewFields: () => []};
+  }
+  const currentScope = rxPaperReadGuard();
+  const selections = new Map(), fields = new Map();
+  let data = null, readKey = "", turn = 0, timer = null;
+  const selectionKey = candidate => [data.source_prescription_id, data.source_prescription_version,
+    candidate.source_position, candidate.source_digest].join(":");
+  const adjustmentFor = candidate => data?.existing?.find(item =>
+    item.prescription_id === data.prescription_id && item.prescription_version === data.prescription_version &&
+    item.source_prescription_id === data.source_prescription_id &&
+    item.source_prescription_version === data.source_prescription_version &&
+    item.source_position === candidate.source_position);
+  const validDigest = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+  const validData = value => value?.patient_id === row.patient_id && value.inquiry_id === row.inquiry_id &&
+    value.inquiry_version === row.version && Number.isSafeInteger(value.prescription_id) &&
+    (value.available !== true || Number.isSafeInteger(value.source_prescription_id) &&
+    Number.isSafeInteger(value.source_prescription_version)) && value.prescription_version === versions.get(value.prescription_id) && Array.isArray(value.candidates) &&
+    value.candidates.every(candidate => Number.isSafeInteger(candidate.source_position) && candidate.source_position > 0 &&
+      validDigest(candidate.source_digest) && candidate.line && typeof candidate.line === "object") &&
+    Array.isArray(value.existing) && value.existing.every(item => Number.isSafeInteger(item.adjustment_id) &&
+      item.patient_id === row.patient_id && !item.cancelled_at);
+  function stateText(reason) {
+    if (!row.target_drug?.trim() && !inputs.scope.value.trim()) {
+      return "手帳に明細なし。残薬のため交付なしは自動選択されていません。元の薬が確かめられる場合だけ明示して記録してください。";
+    }
+    return RX_ZERO_PREPARE_STATE[reason] || "元の薬を一意に結べません。断定せず、同じ照会で確認してください。";
+  }
+  function updateSelection(key, patch) {
+    selections.set(key, {...selections.get(key), ...patch});
+  }
+  function inputCard(candidate, editable) {
+    const key = selectionKey(candidate), line = candidate.line || {};
+    const existing = adjustmentFor(candidate);
+    const card = el("section", null, "rx-zero-candidate");
+    const drug = [line.drug_name || "薬名未確認", rxZeroLineDose(line)].filter(Boolean).join("　");
+    card.append(el("h5", `${candidate.source_position}行目　${drug}`),
+      el("p", `元の処方　${data.source_issued_on}　${[data.source_institution, data.source_department].filter(Boolean).join(" ")}　第${data.source_prescription_version}版`),
+      el("p", "当時の用法　" + (candidate.line_text || "確認できません"), "hc-note"));
+    if (existing) {
+      card.append(el("p", rxZeroExistingFacts(existing), "hc-quiet"));
+      return card;
+    }
+    if (!editable) {
+      card.append(el("p", "理由の確定は薬剤師が行います。対象の引継ぎだけを確認してください。", "hc-caution"));
+      return card;
+    }
+    const prior = selections.get(key) || {};
+    const check = el("input", null, "", {type: "checkbox", name: "zero_record_" + candidate.source_position});
+    check.checked = prior.checked === true;
+    const outcome = el("select", null, "", {name: "zero_outcome_" + candidate.source_position},
+      el("option", "選択してください", "", {value: ""}),
+      ...Object.entries(RX_ZERO_OUTCOME).map(([value, label]) => el("option", label, "", {value})));
+    outcome.value = prior.outcome || "";
+    const role = el("select", null, "", {name: "zero_role_" + candidate.source_position},
+      el("option", "選択してください", "", {value: ""}),
+      ...Object.entries(RX_ZERO_ROLE).map(([value, label]) => el("option", label, "", {value})));
+    role.value = prior.role || "";
+    const reason = el("textarea", null, "", {name: "zero_reason_" + candidate.source_position, rows: 2, maxLength: 200});
+    reason.value = prior.reason || "";
+    const sync = () => {
+      const selected = check.checked;
+      for (const control of [outcome, role, reason]) control.disabled = !selected;
+      updateSelection(key, {checked: selected, outcome: outcome.value, role: role.value, reason: reason.value});
+    };
+    for (const control of [check, outcome, role, reason]) control.addEventListener("input", sync);
+    sync();
+    fields.set(key, {check, outcome, role, reason});
+    card.append(el("label", null, "hc-check rx-zero-choice", check,
+        el("span", "この薬について残薬による非交付の理由を記録する")),
+      el("div", null, "rx-zero-fields",
+        rxLabeled("非交付の扱い（必須）", outcome), rxLabeled("継続予定（必須）", role),
+        rxLabeled("理由（必須・200字まで）", reason)));
+    return card;
+  }
+  function renderData() {
+    content.replaceChildren();
+    fields.clear();
+    const id = data.prescription_id, target = papers.get(id);
+    if (target?.patient_id === row.patient_id && target.prescription_id === id && target.version === data.prescription_version) {
+      const current = el("section", null, "rx-zero-target", el("h5", "今回の処方"), rxSheetEntry(target, true));
+      content.append(current);
+    }
+    const range = data.reflected_scope || data.target_drug;
+    if (range) content.append(el("p", "回答済み範囲　" + range, "hc-quiet"));
+    const pharmacist = hc.resident && rxProfession();
+    for (const candidate of data.candidates) content.append(inputCard(candidate, pharmacist));
+    const others = (data.existing || []).filter(item => !data.candidates.some(candidate => adjustmentFor(candidate)?.adjustment_id === item.adjustment_id));
+    for (const item of others) content.append(el("p", "この照会には別の行に記録済みです。重複して入力しないでください。　" + rxZeroExistingFacts(item), "hc-caution"));
+    note.textContent = data.candidates.length ? "元の薬を確かめた場合だけ選択してください。何も選ばなければ非交付の記録は作られません。" :
+      "反映範囲に結べる元の薬はありません。";
+  }
+  function renderIdle(text = "") {
+    data = null;
+    readKey = "";
+    content.replaceChildren();
+    fields.clear();
+    note.textContent = text;
+  }
+  async function update() {
+    const status = inputs.status.value, id = Number(inputs.prescription.value) || null;
+    const scope = inputs.scope.value.trim();
+    box.hidden = !["reflected", "partial"].includes(status);
+    if (!["reflected", "partial"].includes(status)) return;
+    if (!id || !Number.isSafeInteger(versions.get(id))) return renderIdle("反映した処方を選ぶと、元の薬と今回の処方をここで照合できます。");
+    if (status === "partial" && !scope) return renderIdle("一部反映の範囲を入力すると、元の薬を照合できます。手帳の欠落だけでは交付なしを選びません。");
+    const key = JSON.stringify([id, versions.get(id), scope]);
+    if (key === readKey && data) return;
+    const reading = ++turn;
+    readKey = key;
+    note.textContent = "元の薬と今回の処方を照合しています…";
+    content.replaceChildren();
+    try {
+      const result = await api("hc/pharmacy/zero-dispense-adjustments", {patient: row.patient_id, part: "prepare",
+        inquiry: row.inquiry_id, inquiry_version: row.version, prescription: id, prescription_version: versions.get(id),
+        reflected_scope: scope});
+      if (reading !== turn || key !== readKey || !box.isConnected || !currentScope()) return;
+      if (!validData(result)) throw new Error("照合結果を確認できませんでした。");
+      data = result;
+      if (!result.available) return renderIdle(stateText(result.reason));
+      renderData();
+    } catch (error) {
+      if (reading !== turn || !box.isConnected || !currentScope()) return;
+      renderIdle("元の薬を照合できませんでした。変更は保存せず、同じ照会で確認してください。" + (error?.message ? error.message : ""));
+    }
+  }
+  const updateSoon = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(update, 250);
+  };
+  for (const input of [inputs.status, inputs.prescription]) {
+    input.addEventListener("input", update);
+    input.addEventListener("change", update);
+  }
+  inputs.scope.addEventListener("input", updateSoon);
+  inputs.scope.addEventListener("change", update);
+  function collect() {
+    if (!hc.resident || !rxProfession() || !data?.available) return [];
+    if (Number(inputs.prescription.value) !== data.prescription_id || inputs.scope.value.trim() !== (data.reflected_scope || "")) {
+      inputs.scope.focus();
+      return "対象薬か反映範囲が変わりました。理由を別の薬へ写さないため、対象を照合し直してください。";
+    }
+    const items = [], stale = [];
+    for (const candidate of data.candidates) {
+      const key = selectionKey(candidate), state = selections.get(key), existing = adjustmentFor(candidate);
+      if (!state?.checked || existing) continue;
+      const missing = !RX_ZERO_OUTCOME[state.outcome] || !RX_ZERO_ROLE[state.role] || !String(state.reason || "").trim();
+      if (missing) {
+        const target = fields.get(key);
+        (!RX_ZERO_OUTCOME[state.outcome] ? target?.outcome : !RX_ZERO_ROLE[state.role] ? target?.role : target?.reason)?.focus();
+        return "残薬による非交付の扱い・継続予定・理由を入力してください。";
+      }
+      items.push({source_prescription_id: data.source_prescription_id,
+        source_prescription_version: data.source_prescription_version,
+        source_position: candidate.source_position, source_digest: candidate.source_digest,
+        category: "residual", outcome: state.outcome, scope: "linked", role: state.role,
+        reason: String(state.reason).trim()});
+    }
+    for (const [key, state] of selections) {
+      if (!state?.checked) continue;
+      if (!data.candidates.some(candidate => selectionKey(candidate) === key)) stale.push(key);
+    }
+    if (stale.length) {
+      inputs.scope.focus();
+      return "対象薬か反映範囲が変わりました。理由を別の薬へ写さないため、対象を照合し直してください。";
+    }
+    return items;
+  }
+  function reviewFields() {
+    const items = collect();
+    if (!Array.isArray(items)) return [];
+    return items.map(item => {
+      const candidate = data.candidates.find(row => row.source_position === item.source_position);
+      const drug = candidate?.line?.drug_name || item.source_position + "行目";
+      return [`非交付の理由（${item.source_position}行目 ${drug}）`,
+        [RX_ZERO_OUTCOME[item.outcome], RX_ZERO_ROLE[item.role], item.reason].filter(Boolean).join("　")];
+    });
+  }
+  update();
+  return {node: box, collect, reviewFields};
+}
+
 async function inquiryResolution(row, reload, context) {
-  const versions = new Map();
+  const versions = new Map(), papers = new Map();
   const prescriptions = await rxPaperChoices(row.patient_id, false, (choices, rx, label) => {
     versions.set(rx.prescription_id, rx.version);
+    papers.set(rx.prescription_id, rx);
     choices[rx.prescription_id] = label + " ・ 第" + rx.version + "版";
   });
-  return rxPaperForm("結果を確定", "inquiry.resolve", [
+  let zero = null;
+  const form = rxPaperForm("結果を確定", "inquiry.resolve", [
     ["status", "結果（必須）", "select", {"": "選択してください", reflected: "反映", partial: "一部反映", rejected: "不採用"}],
     ["reflected_prescription_id", "反映・一部反映の場合の処方", "select", prescriptions],
     ["reflected_scope", "反映範囲（一部反映では必須）", "textarea"]
@@ -81,9 +346,21 @@ async function inquiryResolution(row, reload, context) {
     if (values.status === "rejected" ? id || values.reflected_scope : !id) return "反映・一部反映の場合だけ、反映した処方を選択してください。";
     if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
     if (id && !Number.isSafeInteger(versions.get(id))) return "反映する処方の版を確認できません。画面を更新してください。";
+    const adjustments = zero?.collect() || [];
+    if (typeof adjustments === "string") return adjustments;
     return {id: row.inquiry_id, expected_version: row.version, ...values, reflected_prescription_id: id,
-      ...(id ? {prescription_version: versions.get(id)} : {})};
-  }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]);
+      ...(id ? {prescription_version: versions.get(id)} : {}),
+      ...(adjustments.length ? {zero_dispense_adjustments: adjustments} : {})};
+  }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]], {
+    reviewInputs: () => zero?.reviewFields() || []});
+  const inputs = {
+    status: form.querySelector('[name="status"]'),
+    prescription: form.querySelector('[name="reflected_prescription_id"]'),
+    scope: form.querySelector('[name="reflected_scope"]')
+  };
+  zero = rxZeroDispensePanel(row, inputs, papers, versions);
+  form.querySelector(".work-fields").append(zero.node);
+  return form;
 }
 
 function inquiryPrescription(row, id, label, owner, reflected) {
@@ -148,6 +425,8 @@ function inquiryEntry(row, reload, {readOnly = false} = {}) {
   }
   const compare = el("div", null, "rx-inquiry-compare", facts);
   node.append(compare);
+  const zeroHistory = rxZeroDispenseHistory(row, node, reload, context, !readOnly);
+  if (zeroHistory) compare.append(zeroHistory);
   if (readOnly) return node;
   const panels = [];
   const distinct = row.prescription_id !== row.reflected_prescription_id || row.sent_prescription_version !== row.current_version;
