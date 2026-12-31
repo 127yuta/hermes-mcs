@@ -94,8 +94,16 @@ def _reduced_by_answer(db, rx, position, items):
     反映を確かめた照会は日程の日数に現れる。残りは照合画面と同じ判定で、対象の薬の行だけを保留する。
     """
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    rows = [row for row in adjustments._inquiry_rows(db, patient, pid) if row["category"] == "residual"
-            and (row["status"] in ("reflected", "partial") or row["status"] == "sent" and row["answered_at"])]
+    rows = []
+    for row in adjustments._inquiry_rows(db, patient, pid):
+        if row["category"] != "residual":
+            continue
+        if row["status"] in ("reflected", "partial") or row["status"] == "sent" and row["answered_at"]:
+            rows.append(row)
+        elif (row["status"] in ("withdrawn", "rejected") and row["answered_at"] and row["prescription_id"] == pid
+              and not row["sent_prescription_version"] and not _surely_elsewhere(rx, position, row, items)):
+            # 旧照会の送信版は補わない。照合済みの予定は変えず、重複し得る提案だけを止める。
+            return True
     if not rows:
         return False
     basis = adjustments.read(db, patient, pid)

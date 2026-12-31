@@ -488,27 +488,25 @@ def _answered_reductions(db, inquiry, rx, scoped, targets):
     return set(_reduced_sources(sent, rx, inquiry, scoped, targets))
 
 
-def _reduced_sources(sent, rx, inquiry=None, scoped=(), targets=()):
+def _reduced_sources(sent, rx, inquiry, scoped, targets=(), *, designated=()):
     """日数が減った可能性のある行ごとに、保留の根拠となる送信時の行番号と日数を残す。"""
     if not sent or sent.get("unreadable_targets"):
         return {}
     before, _, old_meta = _rx_rows({"instructions": [], **sent}, positions=False)
     current, _, meta = _rx_rows(rx, positions=False)
-    sent_scope = ()
-    if inquiry is not None:
-        sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
-        if scoped and not sent_scope:
-            targets = set(targets).union(line["ordinal"] for line in scoped)
+    sent_scope, _ = _resolve_scope(inquiry, before, has_stored_positions=False)
+    if scoped and not sent_scope:
+        targets = set(targets).union(line["ordinal"] for line in scoped)
+    # 回答が対象にした薬と分離時に実際に日数を変えた薬の両方を照合する。
+    named = set(designated).union(r["ordinal"] for r in sent_scope or ())
     matches = _review_candidates(before, current, old_meta, meta)
     reduced = {}
     for line in current:
         if type(line["days"]) is not int or line["days"] <= 0:
             continue
-        if not sent_scope and scoped and line["ordinal"] not in targets:
-            continue
         candidates = matches[line["ordinal"]]
-        if sent_scope and line["ordinal"] not in targets:
-            candidates = [row for row in candidates if row in sent_scope]
+        if (sent_scope or scoped) and line["ordinal"] not in targets:
+            candidates = [row for row in candidates if row["ordinal"] in named]
         if any(type(row["days"]) is int and row["days"] > line["days"] for row in candidates):
             reduced[line["ordinal"]] = {row["ordinal"]: row["days"] for row in candidates}
     return reduced
@@ -980,12 +978,13 @@ def _course_choices(db, rx, rows, lines, courses, evals):
     for inquiry in sorted(inquiries, key=lambda row: row["status"] in ("withdrawn", "rejected")):
         sent = history.get(inquiry["sent_prescription_version"])
         split = split_for(inquiry, history)
-        if split:
-            # 日数を指定した元行は分離の記録で絞る。照会や一部反映の範囲でその行を除外しない。
-            reduced = _reduced_sources(sent, rx)
-        else:
-            scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
-            reduced = _reduced_sources(sent, rx, inquiry, scoped)
+        scoped, _ = _resolve_scope(inquiry, lines, has_stored_positions=False)
+        designated = {row["position"] for row in split["days_by_line"]
+                      if isinstance(row, dict) and type(row.get("position")) is int} if split else ()
+        reduced = _reduced_sources(sent, rx, inquiry, scoped, designated=designated)
+        if not split and (not sent or sent.get("unreadable_targets")) and inquiry["status"] in ("withdrawn", "rejected"):
+            # 元の日数を読めなければ、撤回や却下だけで再び引けるとはしない。
+            reduced = {line["ordinal"]: {} for line in scoped or lines}
         event_id, saved = records.get(inquiry["inquiry_id"], (None, None))
         closed_at, reflected = None, ()
         if saved:

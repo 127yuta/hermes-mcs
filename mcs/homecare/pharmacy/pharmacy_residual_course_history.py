@@ -1,5 +1,6 @@
 """照会後に同じ処方を訂正した薬だけ、薬剤師が選んだ服用全体と今回分を監査記録から読み直す。"""
 from mcs_util import positive
+import pharmacy_paper_lifecycle as paper_lifecycle
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_proposal as proposals
 import pharmacy_residual_regimen as regimen
@@ -150,7 +151,12 @@ def _split_rows(rx, history, first, split, reduced, closed_at, selected):
         days = source.get("days") if pos <= len(before) and closed_at is not None else None
         for number, line in enumerate(rx["lines"], 1):
             if prescriptions._period_product(line) != key and pos not in reduced.get(number, {}):
-                continue
+                # 当時の行を分離先でしか確認できない場合も、同じ製品の屋号変更で保留を外さない。
+                if pos <= len(before):
+                    continue
+                relation = paper_lifecycle._product_code_relation(line, source)
+                if relation is False or relation is None and prescriptions._period_name(line) != prescriptions._period_name(source):
+                    continue
             # 元の日数に戻した行だけ保留を外す。再度短くした行は新しい選択が必要。
             if positive(days) and (line.get("days") == days or _replaced(selected, number, closed_at, days)):
                 continue
@@ -170,13 +176,17 @@ def decisions(rx, inquiry, history, courses, reduced, selected, *, split, reflec
     """照会の反映と訂正時の期間選択は別の操作。どちらも他の行や別の処方には引き継がない。"""
     first = inquiry["sent_prescription_version"] + 1
     closed = inquiry["status"] in ("withdrawn", "rejected")
+    results = {}
     if split:
         results = {n: _selection(rx, inquiry, history, first, split, pos, n, courses[n - 1].effective, reflected)
                    for n, pos in _split_rows(rx, history, first, split, reduced, closed_at, selected)}
-    elif closed:
-        results = {n: _review(inquiry, "answer_changed") for n, sources in reduced.items()
-                   if len(sources) != 1 or not _replaced(selected, n, closed_at, next(iter(sources.values())))}
-    else:
+    if closed:
+        # 分離で指定しなかった薬を後で通常訂正した場合も、同じ手持ちを二度引かない。
+        for n, sources in reduced.items():
+            original_days = next(iter(sources.values())) if len(sources) == 1 else None
+            if n not in results and not _replaced(selected, n, closed_at, original_days):
+                results[n] = _review(inquiry, "answer_changed")
+    elif not split:
         results = {n: _review(inquiry, "course_unselected") for n in reduced}
     for number, decision in results.items():
         course = courses[number - 1]

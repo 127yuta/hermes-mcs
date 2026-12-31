@@ -356,6 +356,73 @@ class ResidualCourseWithdrawal(TestCase):
         self.assertEqual(decisions[3]["status"], "review")
         self.assert_held(3)
 
+    def test_a_split_does_not_hide_an_ordinary_correction_of_a_second_target(self):
+        for how in ("withdraw", "rejected"):
+            for named, both in ((A, False), (f"{A}、{B}", True)):
+                with self.subTest(close=how, both=both):
+                    self.setUp()
+                    self.register(A, B)
+                    self.ok("事務", "residual.save", {"values": {
+                        "patient_id": self.pid, "drug_name": B, "code_system": "mhlw_medicine",
+                        "drug_code": partition.DRUGS[B][1], "quantity": 7, "unit": "錠", "reuse": True}})
+                    self.answer_21_days(named)
+                    self.save({1: "shorten"})
+                    a, b = self.stored()["lines"]
+                    self.correct([_line(a, 1), _line(b, 2, days=21, ended_on=SHORT_END)])
+                    if both:
+                        self.assert_held(2)
+                    self.close(how)
+                    self.assert_held()
+                    if both:
+                        self.assert_held(2)
+                    else:
+                        self.assertNotIn(2, self.decisions(self.evidence()))
+                        self.assertEqual(self.preview(2)["requested_days"], 14)
+
+    def test_a_new_choice_of_b_after_closing_a_split_of_a_is_not_a_second_deduction(self):
+        self.register(A, B)
+        self.answer_21_days(f"{A}、{B}")
+        self.save({1: "shorten"})
+        self.withdraw()
+        self.confirm_current()
+        self.answer_21_days(B)
+        target, spec, answer = self.split([self.choice(2, "shorten")])
+        self.assertIsNone(answer["error"], answer)
+        body = {**target, "rp_split": spec,
+                "values": {key: answer["plan"][key] for key in ("lines", "prep_groups", "mixes")}}
+        body["expected_digest"] = self.reading("薬剤師", "prescription.preview", body)["digest"]
+        self.ok("薬剤師", "prescription.update", body)
+        decisions = self.decisions(self.evidence())
+        self.assertEqual((decisions[1]["status"], decisions[2]["status"]), ("review", "selected"))
+        self.assertEqual(decisions[2]["inquiry_id"], self.inquiry["inquiry_id"])
+
+    def test_missing_source_after_closure_does_not_make_a_shortened_row_eligible(self):
+        for how in ("欠落", "重複"):
+            for split in (True, False):
+                with self.subTest(damage=how, split=split):
+                    self.setUp()
+                    self.register(A, B)
+                    self.answer_21_days(A)
+                    if split:
+                        self.saved = self.save({1: "shorten"})
+                        self.rewrite_a(drug_name=f"{A}「合成屋」")
+                    else:
+                        _, self.saved = self.rewrite_a(days=21, ended_on=SHORT_END)
+                    self.withdraw()
+                    self.damage_audit(self.rx["version"], how)
+                    self.assert_held()
+                    self.assertNotIn(2, self.decisions(self.evidence()))
+
+    def test_closed_inquiry_without_a_sent_version_cannot_prove_the_original_days(self):
+        self.shorten_by_hand((A, B))
+        self.withdraw()
+        # 移行前の照会には送信版が無い。旧版を現在の版で補ってはいけない。
+        with self.db:
+            self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?",
+                            (self.inquiry["inquiry_id"],))
+        self.assert_held()
+        self.assertNotIn(2, self.decisions(self.evidence()))
+
     def test_another_code_after_closing_the_inquiry_does_not_inherit_the_hold(self):
         """対照。別の薬コードへの差し替えには、A の選択も保留も引き継がない。"""
         for action, how in ((a, h) for a in partition.SUPPLY for h in ("withdraw", "rejected")):
