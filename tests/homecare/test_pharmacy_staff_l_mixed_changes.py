@@ -23,8 +23,6 @@ from test_pharmacy_medication_changes import _drug, _item, _ref, _world
 import test_pharmacy_omission_timeline_cl as omission
 
 OLD_DAY, FIRST, END, TEMP_END = "2026-12-07", "2027-01-04", "2027-01-31", "2027-01-06"
-# 重ねる薬の行に保存された値。版ごとの位置と剤番号は比べない。
-MOVED = ("position", "rp_no", "mix_no", "started_on")
 
 
 def _instruction(kind, scope, number, **value):
@@ -65,29 +63,21 @@ def _injection(position, rp):
 EXTRAS = {"頓用": _prn, "混合": _mix, "注射": _injection}
 
 
-def _kept(row):
-    return {key: value for key, value in row.items() if key not in MOVED}
+def _from_previous(items, previous):
+    """写した指示の期待値。対象と値は生成関数のまま、由来だけが前回の版になる。"""
+    origin = {"kind": "prescription", "id": previous["prescription_id"], "version": previous["version"]}
+    return [dict(item, origin=origin) for item in items]
 
 
-def _retarget(items, numbers, origin):
-    """保存済みの指示を、今回の行番号へ付け替えて写す。値は変えない。"""
-    moved = deepcopy(items)
-    for item in moved:
-        item["origin"] = {"kind": "prescription", "id": origin["prescription_id"], "version": origin["version"]}
-        for target in item["targets"]:
-            if target["scope"] == "line":
-                target["number"] = numbers[target["number"]]
-        for part in item["value"].get("components", ()):
-            part["line_no"] = numbers[part["line_no"]]
-    return moved
+def _sent(rows, inputs):
+    """保存行のうち、入力した項目だけを取り出す。"""
+    return [{key: row[key] for key in sent} for row, sent in zip(rows, inputs, strict=True)]
 
 
-def _values_of(items):
-    return [(item["kind"], item["status"], item["value"]) for item in items]
-
-
-def _components(item):
-    return [(part["quantity"]["amount"], part["quantity"]["unit"]) for part in item["value"]["components"]]
+def _same_comparison(label, previous, current):
+    kind = {"頓用": "schedule", "混合": "topical_mix", "注射": "injection"}[label]
+    return {"status": "same", "items": [{"kind": kind, "status": "same", "changed_axes": [], "uncomparable_axes": [],
+                                         "previous_positions": previous, "current_positions": current}]}
 
 
 class _Base(TestCase):
@@ -100,27 +90,6 @@ class _Base(TestCase):
     def stored(self, record):
         return prescriptions.prescription(self.db, record["prescription_id"])
 
-    def extra_rows(self, record, rows):
-        names = {row["drug_name"] for row in rows}
-        return [row for row in self.stored(record)["lines"] if row["drug_name"] in names]
-
-    def assert_extra_amounts(self, label, record):
-        """重ねた薬の処方量と配合量。合成の入力値そのものと照合する。"""
-        rows = self.extra_rows(record, EXTRAS[label](1, 1)[0])
-        item, = self.stored(record)["instructions"]
-        amounts = [(row["dosage"]["amount"], row["dosage"]["unit"]) for row in rows]
-        if label == "頓用":
-            self.assertEqual((amounts, [row["times"] for row in rows]), ([("1", "錠")], [10]))
-            self.assertEqual((item["value"]["quantity"]["amount"], item["value"]["min_interval_hours"]), ("1", 6))
-        elif label == "混合":
-            self.assertEqual(amounts, [("10", "g"), ("20", "g")])
-            self.assertEqual([(row["total_quantity"], row["total_unit"]) for row in rows], [(10, "g"), (20, "g")])
-            self.assertEqual(_components(item), [("10", "g"), ("20", "g")])
-            self.assertEqual(item["value"]["finish_quantity"]["amount"], "30")
-        else:
-            self.assertEqual((amounts, [(row["total_quantity"], row["total_unit"]) for row in rows]),
-                             ([("2", "本")], [(2, "本")]))
-            self.assertEqual(item["value"]["dispensed_units"], {"count": 2, "unit": "本"})
 
 
 class L01WithIndependentDrug(_Base):
@@ -131,17 +100,20 @@ class L01WithIndependentDrug(_Base):
                  for key, rp in (("A", 1), ("B", 2), ("D", 3))]
         rows = [dict(row, started_on=OLD_DAY) for row in rows]
         old = self.w.create(OLD_DAY, drugs + rows, mixes=mixes, instructions=instructions)
-        return self.w.write("prescription.confirm-periods", {
+        old = self.w.write("prescription.confirm-periods", {
             "id": old["prescription_id"], "expected_version": old["version"]})["record"]
+        saved = self.stored(old)
+        self.assertEqual(_sent(saved["lines"], drugs + rows), drugs + rows)
+        self.assertEqual((saved["mixes"], saved["instructions"]), (mixes, instructions))
+        return old
 
-    def body(self, old):
-        """今回の入力。重ねる薬は前回の保存行と指示を写すだけにする。"""
+    def body(self, label, old):
+        """今回の入力。重ねる薬は前回の保存行を写し、指示は値を変えず行番号と由来だけを付け替える。"""
         saved = self.stored(old)
         copied = [{key: value for key, value in row.items() if key in prescriptions.LINE_FIELDS}
                   | {"rp_no": 5, "started_on": FIRST, "direction": row["direction"], "dosage": row["dosage"]}
                   for row in saved["lines"][3:]]
-        mixes = [{**mix, "rp_no": 5} for mix in saved["mixes"]]
-        numbers = {4 + n: 5 + n for n in range(len(copied))}
+        _, mixes, instructions = EXTRAS[label](5, 5)
         lines = [_drug("A", 1, started_on=FIRST, ended_on=END),
                  _drug("B", 2, slots=("evening",), started_on=FIRST, ended_on=END),
                  _drug("D", 3),
@@ -150,13 +122,13 @@ class L01WithIndependentDrug(_Base):
                          first_timing="evening", ends_on=END),
                    _item(position=4, start=FIRST, ends_on=TEMP_END)]
         values = self.w.values(FIRST, lines, changes=changes, mixes=mixes, copied_from=old["prescription_id"],
-                               instructions=_retarget(saved["instructions"], numbers, old))
+                               instructions=_from_previous(instructions, old))
         return {"values": values, "expected_source_version": old["version"],
                 "expected_previous_key": f"source:{old['source_id']}"}
 
-    def register(self, old):
+    def register(self, label, old):
         """次回定期の試算で D の期間を受け取り、薬剤師が期間を一度だけ確定して保存する。"""
-        body = self.body(old)
+        body = self.body(label, old)
         carry = self.w.write("prescription.preview", {**body, "regular_starts": True})["regular_starts"]["carryover"]
         target, = [t for t in carry["targets"] if t["target"]["number"] == 3]
         self.assertEqual([t["target"]["number"] for t in carry["targets"]], [3])
@@ -172,7 +144,7 @@ class L01WithIndependentDrug(_Base):
         self.assertEqual(self.db.total_changes, before)
         request = self.w.request(**body, expected_period_digest=shown["period_review"]["digest"],
                                  confirm_periods=True)
-        return self.w.write("prescription.create", request)["record"], shown
+        return self.w.write("prescription.create", request)["record"], shown, body["values"]
 
     def test_evening_change_residual_and_temporary_leave_the_independent_drug_alone(self):
         for label in EXTRAS:
@@ -184,16 +156,28 @@ class L01WithIndependentDrug(_Base):
                     "patient_id": self.w.pid, "drug_name": "合成薬A", "code_system": "mhlw_medicine",
                     "drug_code": "690000001", "quantity": 7, "unit": "錠", "reuse": True}})["record"]
 
-                saved, shown = self.register(old)
+                saved, shown, sent = self.register(label, old)
+                count = len(old_saved["lines"]) - 3
+                before_positions, after_positions = list(range(4, 4 + count)), list(range(5, 5 + count))
+                _, mixes, instructions = EXTRAS[label](5, 5)
+                instructions = _from_previous(instructions, old)
+                extra_expected = [dict(row, rp_no=5, started_on=FIRST) for row in old_saved["lines"][3:]]
+                self.assertEqual((shown["mixes"], shown["instructions"], shown["prep_groups"]),
+                                 (mixes, instructions, []))
+                self.assertEqual(shown["previous"]["prescription_id"], old["prescription_id"])
+                self.assertEqual(shown["previous"]["version"], old["version"])
+                self.assertEqual(shown["line_pairs"],
+                                 [[1, 1], [2, 2], [3, 3], *map(list, zip(before_positions, after_positions))])
                 # 試算の差分と印は B の時点と臨時 C の2件だけ。重ねた薬には同じ注意が付かない。
-                self.assertEqual([text[:7] for text in shown["differences"]], ["変更 合成薬B", "追加 合成薬C"])
+                self.assertEqual(shown["differences"], [
+                    "変更 合成薬B（服用時点 朝 → 夕）",
+                    "追加 合成薬C 1日量 1錠 内服 合成用法［内訳 服用時点 朝、1日1回］ 3日分"])
                 marks = shown["marks"]
                 self.assertEqual([(row["position"], row["state"]) for row in marks["lines"]],
                                  [(2, "changed"), (4, "added")])
                 self.assertEqual((marks["missing"], marks["groups"], marks["mixes"]), ([], [], []))
-                comparison = shown["instruction_comparison"]
-                self.assertEqual((comparison["status"], [item["status"] for item in comparison["items"]]),
-                                 ("same", ["same"]))
+                self.assertEqual(shown["instruction_comparison"],
+                                 _same_comparison(label, before_positions, after_positions))
                 self.w.write("residual.use", {
                     "item_key": residual["item_key"], "expected_version": residual["version"],
                     "prescription": saved["prescription_id"], "prescription_version": saved["version"], "days": 7})
@@ -201,31 +185,27 @@ class L01WithIndependentDrug(_Base):
                 before = self.db.total_changes
                 rx = self.stored(saved)
                 self.assertEqual((rx["version"], rx["period_confirmed_by"]), (2, self.w.actor))
-                a, b, d, c, *extra = rx["lines"]
-                self.assertEqual((a["days"], a["timings"], a["started_on"], a["ended_on"]),
-                                 (28, ["morning"], FIRST, END))
-                self.assertEqual((b["days"], b["timings"], b["started_on"], b["ended_on"]),
-                                 (28, ["evening"], FIRST, END))
-                self.assertEqual((c["days"], c["started_on"], c["ended_on"]), (3, FIRST, TEMP_END))
-                self.assertEqual((d["days"], d["timings"]), (28, ["morning"]))
-                self.assertEqual([(row["dosage"]["amount"], row["dosage"]["unit"]) for row in (a, b, c, d)],
-                                 [("1", "錠")] * 4)
-                # 変更の記録は B と C の2件だけ。重ねた薬には付かない。
-                self.assertEqual([(item["position"], item["relation"]) for item in rx["medication_changes"]],
-                                 [(2, "replace"), (4, "none")])
-                self.assertEqual([_kept(row) for row in extra], [_kept(row) for row in old_saved["lines"][3:]])
-                self.assertEqual([(row["started_on"], row["ended_on"]) for row in extra], [(FIRST, None)] * len(extra))
-                self.assertEqual(_values_of(rx["instructions"]), _values_of(
-                    _retarget(old_saved["instructions"], {4 + n: 5 + n for n in range(len(extra))}, old)))
-                self.assertEqual([(mix["ratio_text"], mix["note"]) for mix in rx["mixes"]],
-                                 [(mix["ratio_text"], mix["note"]) for mix in old_saved["mixes"]])
-                self.assert_extra_amounts(label, saved)
+                self.assertEqual(_sent(rx["lines"][:4], sent["lines"][:4]), sent["lines"][:4])
+                self.assertEqual([(row["one_pack"], row["mixing"], row["mix_no"]) for row in rx["lines"][:4]],
+                                 [(None, None, None)] * 4)
+                # 重ねた薬は剤番号と開始日だけが変わり、他の保存項目はすべて前回のまま。
+                self.assertEqual(rx["lines"][4:], extra_expected)
+                self.assertEqual(rx["rp_numbers"], [1, 2, 3, 4] + [5] * count)
+                self.assertEqual((rx["mixes"], rx["instructions"], rx["prep_groups"]), (mixes, instructions, []))
+                common = {"starts_on": FIRST, "confirmation": "confirmed", "evidence": "prescription", "timings": []}
+                self.assertEqual(rx["medication_changes"], [
+                    dict(common, position=2, relation="replace", role="continue", first_timing="evening",
+                         ends_on=END, previous=_ref(old, 2)),
+                    dict(common, position=4, relation="none", role="temporary", ends_on=TEMP_END)])
 
                 supply = reconciliation.read(self.db, self.w.pid, rx["prescription_id"], actor=self.w.actor,
                                              allowed=None, registry=kit.REGISTRY, expected_version=rx["version"])
-                self.assertEqual([row["active_days"] for row in supply["lines"]], [7] + [None] * (3 + len(extra)))
                 use, = supply["uses"]
-                self.assertEqual((use["drug_key"], use["suggested_days"]), ("690000001", 7))
+                self.assertEqual([(row["position"], row["active_days"], row["use_id"]) for row in supply["lines"]],
+                                 [(1, 7, use["use_id"])] + [(n, None, None) for n in range(2, 5 + count)])
+                self.assertEqual((use["line_key"], use["line_no"], use["rp_no"], use["drug_key"],
+                                  use["used_quantity"], use["suggested_days"], use["state"]),
+                                 (supply["lines"][0]["line_key"], 1, 1, "690000001", 7, 7, "active"))
 
                 impact = pharmacy_api.read(
                     self.db, "change-impact",
@@ -250,24 +230,17 @@ class L01WithIndependentDrug(_Base):
                 self.assertTrue(view["period_confirmation_kept"])
                 self.w.update(rx, **fields)
                 again = self.stored(saved)
-                self.assertEqual((again["version"], again["note"], again["period_confirmed_by"],
-                                  again["period_confirmed_at"]),
-                                 (3, "合成の注記訂正", self.w.actor, rx["period_confirmed_at"]))
-                self.assertEqual([_kept(row) for row in again["lines"]], [_kept(row) for row in rx["lines"]])
-                self.assertEqual(again["instructions"], rx["instructions"])
-                self.assert_extra_amounts(label, saved)
+                self.assertEqual((again["version"], again["note"]), (3, "合成の注記訂正"))
+                # 注記・版・更新時刻のほかは、行・混合・指示・変更の記録・期間確定まで訂正前と同じ。
+                changed = ("version", "note", "updated_at")
+                self.assertEqual({k: v for k, v in again.items() if k not in changed},
+                                 {k: v for k, v in rx.items() if k not in changed})
 
 
-class L02WithIndependentDrug(omission.OmissionWithoutRecordProductRoute):
-    """L02 の調整記録がない製品の経路。重ねる薬は3つの版で同じ内容にする。
-
-    基底の試験は import 先で実行するので、ここでは組立てだけを借りる。
-    """
-    test_c05_previous_listing_shows_only_the_missing_drug_and_never_revives_it = None
-    test_l02_missing_drug_is_not_restored_from_an_older_prescription = None
-    stored = _Base.stored
-    extra_rows = _Base.extra_rows
-    assert_extra_amounts = _Base.assert_extra_amounts
+class L02WithIndependentDrug(_Base):
+    """L02 の調整記録がない製品の経路。重ねる薬は3つの版で同じ内容にする。"""
+    site = omission.OmissionWithoutRecordProductRoute.site
+    previous_period = omission.OmissionWithoutRecordProductRoute.previous_period
 
     def test_missing_a_stays_missing_and_the_independent_drug_is_copied_unchanged(self):
         case = replay("L02")
@@ -292,39 +265,66 @@ class L02WithIndependentDrug(omission.OmissionWithoutRecordProductRoute):
                 previous = create(case["previous"]["issued_on"], later)
                 previous = self.w.update(previous, **content(("Z",), later))
                 history = [self.stored(source), self.stored(previous)]
-                saved_extra = [_kept(row) for row in history[1]["lines"][1:]]
-
                 fields = content(("Z",), {})
+                extra_input, mixes, instructions = build(2, 2)
+                self.assertEqual(_sent(history[1]["lines"][1:], extra_input), extra_input)
+                self.assertEqual((history[1]["mixes"], history[1]["instructions"]), (mixes, instructions))
+                instructions = _from_previous(instructions, previous)
                 values = self.w.values(day, fields.pop("lines"), copied_from=previous["prescription_id"],
-                                       **{**fields, "instructions": _retarget(
-                                           history[1]["instructions"], {n: n for n in range(1, 4)}, previous)},
-                                       **self.site(case))
+                                       **{**fields, "instructions": instructions}, **self.site(case))
                 body = {"values": values, "expected_source_version": previous["version"]}
                 sent, before = deepcopy(values), self.db.total_changes
                 shown = self.w.write("prescription.preview", {**body, "next_regular_outlook": True})
                 self.assertEqual((self.db.total_changes, values), (before, sent))
-                names = [row["drug_name"] for row in history[1]["lines"][1:]]
-                self.assertEqual([row["drug_name"] for row in shown["lines"]], [case["lines"]["Z"]["name"], *names])
+                names = [case["lines"]["Z"]["name"], *(row["drug_name"] for row in extra_input)]
+                positions = list(range(1, len(names) + 1))
+                self.assertEqual([row["drug_name"] for row in shown["lines"]], names)
+                self.assertEqual((shown["mixes"], shown["instructions"]), (mixes, instructions))
+                self.assertEqual(shown["previous"], {
+                    "prescription_id": previous["prescription_id"], "version": previous["version"],
+                    "issued_on": case["previous"]["issued_on"], **self.site(case)})
+                self.assertEqual(shown["line_pairs"], [[n, n] for n in positions])
                 self.assertEqual(shown["differences"], [])
                 self.assertEqual(shown["marks"], {"lines": [], "missing": [], "groups": [], "mixes": []})
-                comparison = shown["instruction_comparison"]
-                self.assertEqual((comparison["status"], [item["status"] for item in comparison["items"]]),
-                                 ("same", ["same"]))
+                self.assertEqual(shown["instruction_comparison"],
+                                 _same_comparison(label, positions[1:], positions[1:]))
+                timings = ["morning"] + [None] * len(extra_input)
+                texts = ["今回の朝は別包。次回は要確認"] + ["今回の時点不明は包装指定なし。次回は要確認"] * len(extra_input)
+
+                def entry(n, **more):
+                    return dict(position=n, drug_name=names[n - 1], timing=timings[n - 1], source_ref=None, **more)
+
+                self.assertEqual(shown["next_regular_outlook"], {
+                    "status": "ready", "zero_dispense_status": "not_requested", "reason": None, "expanded": True,
+                    "owner": "edit",
+                    "current": [entry(n, text=texts[n - 1]) for n in positions],
+                    "details": [entry(n, label="次回要確認", classification="needs_recheck_next",
+                                      reference="dispensing_same", reasons=["period_unconfirmed", "ordinary_carry"],
+                                      period_confirmed=False, period_status="unconfirmed", recheck_required=True,
+                                      confirmation_only=False) for n in positions]})
 
                 record = self.w.write("prescription.create", self.w.request(
                     values, expected_source_version=previous["version"]))["record"]
                 rx = self.stored(record)
                 self.assertEqual((rx["entry_method"], rx["copied_from"]), ("copy", previous["prescription_id"]))
                 z, *extra = rx["lines"]
-                spec = case["lines"]["Z"]
-                self.assertEqual((z["drug_name"], z["dosage"]["amount"], z["days"], z["timings"]),
-                                 (spec["name"], spec["daily"], spec["days"], spec["timings"]))
-                self.assertEqual([_kept(row) for row in extra], saved_extra)
-                self.assertEqual(_values_of(rx["instructions"]), _values_of(history[1]["instructions"]))
-                self.assertEqual([(g["kind"], g["positions"]) for g in rx["prep_groups"]], [("separate", [1])])
-                self.assert_extra_amounts(label, record)
+                z_input, = omission._drugs(case, "Z")
+                self.assertEqual(_sent([z], [z_input]), [z_input])
+                self.assertEqual((z["started_on"], z["ended_on"], z["mix_no"]), (None, None, None))
+                # 重ねた薬は期間を持たず、保存項目はすべて前回の版と同じ。
+                self.assertEqual(extra, history[1]["lines"][1:])
+                self.assertEqual((rx["mixes"], rx["instructions"]), (mixes, instructions))
+                self.assertEqual(rx["rp_numbers"], [1] + [2] * len(extra))
+                self.assertNotIn("medication_changes", rx)
+                self.assertIsNone(rx["period_confirmed_by"])
+                self.assertEqual([(g["kind"], g["positions"], g["timings"]) for g in rx["prep_groups"]],
+                                 [("separate", [1], ["morning"])])
                 offered, = self.w.regular("2027-02-01")
-                self.assertNotIn("合成薬A", [row["line"]["drug_name"] for row in offered["rows"]])
+                self.assertEqual((offered["prescription_id"], offered["positions"]), (record["prescription_id"], [1]))
+                self.assertEqual([(row["position"], row["status"]) for row in offered["rows"]],
+                                 [(1, "eligible"), *((n, "review") for n in positions[1:])])
+                for row, stored_line in zip(offered["rows"], rx["lines"], strict=True):
+                    self.assertEqual(row["line"], {key: stored_line[key] for key in row["line"]})
                 self.assertEqual([self.stored(source), self.stored(previous)], history)
 
                 # 明示の非交付記録を渡した純粋判定も、候補は A の行だけ。DB と API は通らない。
@@ -336,6 +336,13 @@ class L02WithIndependentDrug(omission.OmissionWithoutRecordProductRoute):
                                   source_prescription_id=source["prescription_id"])
                 result = evaluate(7, record["prescription_id"], prescriptions=papers, adjustments=[adjustment],
                                   decisions=[], confirmations=[])
-                self.assertEqual([(c["source_prescription_id"], c["source_position"]) for c in result["candidates"]],
-                                 [(source["prescription_id"], 1)])
-                self.assertEqual((result["references"], result["unresolved"]), ([], []))
+                candidate, = result.pop("candidates")
+                self.assertTrue(candidate.pop("revision"))
+                self.assertEqual(candidate, {
+                    "source_prescription_id": source["prescription_id"], "source_prescription_version": 1,
+                    "source_position": 1, "evidence": [{
+                        "adjustment_id": 4, "version": 1, "prescription_id": previous["prescription_id"],
+                        "prescription_version": previous["version"], "outcome": "removed"}]})
+                self.assertEqual(result, {"status": "ok", "current_id": record["prescription_id"],
+                                          "issue_versions": [[record["prescription_id"], 1]],
+                                          "references": [], "excluded": [], "unresolved": []})
