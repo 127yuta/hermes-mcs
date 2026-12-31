@@ -2642,6 +2642,18 @@ async function checkTodayApprovalAndReceipt() {
 }
 
 async function checkRoundFailures() {
+  const home = vm.runInContext("hc", sandbox);
+  const {enabled, csrf, resident, user, navLoaded} = home;
+  const {api, fetch, opsPost, queue} = sandbox;
+  try {
+    await exerciseRoundFailures();
+  } finally {
+    Object.assign(home, {enabled, csrf, resident, user, navLoaded});
+    Object.assign(sandbox, {api, fetch, opsPost, queue});
+  }
+}
+
+async function exerciseRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
   const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
@@ -2718,6 +2730,7 @@ async function checkRoundFailures() {
 
 async function checkNotificationOperationsScreen() {
   const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), {resident, csrf, user} = home;
   const tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   const prevFetch = sandbox.fetch, prevOpsPost = sandbox.opsPost;
   const prevPrompt = sandbox.prompt, prevConfirm = sandbox.confirm, prevAlert = sandbox.alert;
@@ -2819,6 +2832,7 @@ async function checkNotificationOperationsScreen() {
     sandbox.alert = prevAlert;
     sandbox.reviewAction = prevReviewAction;
     sandbox.setTimeout = prevSetTimeout;
+    Object.assign(home, {resident, csrf, user});
   }
 }
 

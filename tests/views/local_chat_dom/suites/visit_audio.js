@@ -4,7 +4,7 @@
 // closes it, tells the Mac why, and says in the band fixed to the screen what reached the board. A piece without an
 // answer is sent again, holding at most 10 seconds. The consent form preselects nothing a person did not choose.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, runTimers, withoutTags} = require("../runtime");
+const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, realApi, reply, withoutTags} = require("../runtime");
 const {collected} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -33,6 +33,8 @@ async function withAudio(check, {stop = false} = {}) {
     values: Object.fromEntries(KEYS.filter(key => key in sandbox).map(key => [key, sandbox[key]])),
     baseURI: document.baseURI, visibility: document.visibilityState, notice: hc.notice, page: hc.page};
   try {
+    // Only advance this visit's clock. Earlier screens may still have real reconnect work queued.
+    saved.clock = audioTimers();
     await check(saved);
     // Checks that intentionally finish while recording use the button only on success.
     const owner = stop && run("audioOwner");
@@ -619,7 +621,7 @@ async function checkStopDeadline() {
     const posts = [];
     saved.browser([]);
     fakeBoard(saved, posts);
-    const timers = audioTimers(), answer = sandbox.hcPost;
+    const timers = saved.clock, answer = sandbox.hcPost;
     saved.release = () => timers.advance(10000);
     const box = saved.recorder();
     await settle();
@@ -678,7 +680,7 @@ async function checkLateStartReceipt() {
     saved.cleanup = () => {hc.actor = actor;};
     const made = saved.browser([]);
     fakeBoard(saved, posts);
-    const answer = sandbox.hcPost, timers = audioTimers();
+      const answer = sandbox.hcPost, timers = saved.clock;
     const box = saved.recorder();
     await settle();
     const original = {audio_id: 4, visit_id: 41, patient_id: 7, state: "recording", samples: 0, next_seq: 0};
@@ -828,7 +830,7 @@ async function checkRecorderLeftWhilePreparingClosesAtOnce() {
     assert.equal(made.contexts[0].closed, true);
     assert.equal(run("audioOwner"), null);
     assert.deepEqual(posts, []);
-    await runTimers();
+    await saved.clock.advance(10000);
     assert.deepEqual(posts, [], "the timed-out wait afterwards changes nothing");
   });
 }
@@ -860,7 +862,7 @@ async function checkRecorderStartGivenUpOnceHidden() {
     await settle();
     button(later, "録音を始める").onclick();
     await settle();
-    await runTimers();
+    await saved.clock.advance(10000);
     assert.equal(stuck.tracks[0].stopped, true);
     assert.deepEqual(posts, []);
     assert.ok(button(later, "録音を始める"), "the person can try again");
@@ -908,7 +910,7 @@ async function checkAStopWithoutAConnectionStillEnds() {
     const log = [], posts = [];
     const made = saved.browser(log);
     fakeBoard(saved, posts);
-    const answer = sandbox.hcPost, timers = audioTimers();
+    const answer = sandbox.hcPost, timers = saved.clock;
     const reachDeadline = () => timers.advance(10000);
     saved.release = reachDeadline;
     const box = saved.recorder();
@@ -1048,6 +1050,48 @@ async function checkRecorderEndsWithAHole() {
   });
 }
 
+async function checkRecorderDuringReconnect() {
+  await withAudio(async saved => {
+    const home = run("hc"), state = run("connection"), before = {...state};
+    const banner = document.getElementById("connection-band"), children = [...banner.children], hidden = banner.hidden;
+    const {resident} = home, {fetch} = sandbox, reads = [], posts = [];
+    saved.cleanup = () => {
+      Object.assign(state, before);
+      home.resident = resident;
+      sandbox.fetch = fetch;
+      banner.replaceChildren(...children);
+      banner.hidden = hidden;
+    };
+    home.resident = false;
+    Object.assign(state, {lost: false, missedRead: false, timer: null, build: null, newer: false, recovery: null});
+    const made = saved.browser([]);
+    fakeBoard(saved, posts);
+    const readAudio = sandbox.api;
+    sandbox.api = (path, ...args) => path === "session" ? realApi(path) : readAudio(path, ...args);
+    sandbox.fetch = async url => {
+      reads.push(url);
+      return reply({authenticated: true, resident: false});
+    };
+    const box = saved.recorder();
+    await settle();
+    await opened(box);
+    sandbox.connectionFailed(false);
+    assert.equal(state.lost, true);
+    await saved.clock.advance(5000);
+    await saved.clock.advance(0);
+    assert.deepEqual(reads, ["api/session?"]);
+    assert.equal(state.lost, false);
+    assert.equal(banner.hidden, true);
+    assert.ok(saved.statusReads.length);
+    assert.deepEqual(posts.map(item => item.op), ["audio.start"]);
+    assert.equal(made.tracks[0].stopped, undefined);
+    await button(band(), "録音を止める").onclick();
+    await settle();
+    assert.deepEqual(posts.map(item => item.op), ["audio.start", "audio.stop"]);
+    assert.equal(made.tracks[0].stopped, true);
+  });
+}
+
 async function checkRecorderSendsAPieceAgainAfterALostAnswer() {
   await withAudio(async saved => {
     const log = [], posts = [];
@@ -1065,7 +1109,7 @@ async function checkRecorderSendsAPieceAgainAfterALostAnswer() {
     };
     made.nodes[0].port.onmessage({data: second()});
     await settle();
-    await runTimers();
+    await saved.clock.advance(1000);
     const pieces = posts.filter(post => post.op === "audio.piece");
     assert.equal(pieces.length, 2);
     assert.deepEqual([pieces[0].body.seq, pieces[1].body.seq], [0, 0]);
@@ -1449,6 +1493,7 @@ module.exports = [
   collected("V4-2e checkLateStartReceipt", checkLateStartReceipt),
   collected("V4-3c checkStopDeadline", checkStopDeadline),
   collected("V4-3 checkRecorderSendsAndStops", checkRecorderSendsAndStops),
+  collected("V4-3f checkRecorderDuringReconnect", checkRecorderDuringReconnect),
   collected("V4-3d checkVisitCompletionWaitsForRecorder", checkVisitCompletionWaitsForRecorder),
   collected("V4-3e checkReopenedVisitWaitsForRecorder", checkReopenedVisitWaitsForRecorder),
   collected("V4-3b checkRecorderClosedRowStopsAsAPersonWould", checkRecorderClosedRowStopsAsAPersonWould),

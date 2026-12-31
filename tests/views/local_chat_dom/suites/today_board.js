@@ -3,6 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, realApi, content, button, settle} = require("../runtime");
 const {residentSession} = require("../resident_support");
+const {visitParts} = require("./visit_parts");
 const {collected, whenPharmacy} = require("../registry");
 
 const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
@@ -506,6 +507,7 @@ async function checkTodayWorkDetail() {
 async function checkTodayPrescriptionReturn() {
   const navigate = sandbox.setScreen;
   for (const readOnly of [true, false]) await withBoard(async h => {
+    const parts = visitParts();
     const {home, run} = h, nav = run("hcNav"), register = nav.registerView, state = run("state"), prior = {...state};
     const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8, profile: {support: []}};
     h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
@@ -554,6 +556,7 @@ async function checkTodayPrescriptionReturn() {
       assert.equal(open.querySelector(".chip-link").textContent, "訪問を開く");
       await open.onclick();
       await settle();
+      parts.keep(home.page);
       assert.equal(home.chartOrigin.row, "visit:2");
       await button(home.page.querySelector(".pharmacy-flow"), label).onclick();
       await settle();
@@ -566,6 +569,7 @@ async function checkTodayPrescriptionReturn() {
         await saved(selected, {registered: true});
         await button(home.page.querySelector(".pharmacy-flow"), "訪問記録").onclick();
         await settle();
+        parts.keep(home.page);
         const reopen = button(home.page.querySelector(".pharmacy-flow"), label);
         const draft = document.createElement("input");
         home.page.append(draft);
@@ -726,6 +730,7 @@ async function checkTodayPrescriptionReturn() {
       Object.assign(sandbox, {rxEntry, reviewAction});
       nav.registerView = register;
       Object.assign(state, prior);
+      parts.close();
     }
   }, {readOnly});
 }
