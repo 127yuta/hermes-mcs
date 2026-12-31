@@ -225,9 +225,9 @@ def _unjudged(version, live, required):
         other = contents.get(v)
         if own is None or other is None:
             return True
-        # 古い履歴にない調剤日や受付時刻は違いの根拠にならない。
+        # 古い履歴にない調剤日や受付時刻、写し元は違いの根拠にならない。
         # 指示・原本・今回だけの包装は、記録がないときに欄自体を省く。
-        fields = (own.keys() & other.keys()) | {"instructions", "paper_origin", "onetime", "copy_origin"}
+        fields = (own.keys() & other.keys()) | {"instructions", "paper_origin", "onetime"}
         if all(own.get(key) == other.get(key) for key in fields):
             return True
     return False

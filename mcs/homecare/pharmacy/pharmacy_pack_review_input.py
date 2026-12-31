@@ -41,7 +41,7 @@ def _related(db, patient, key):
 
 def _orders(db, patient, origins):
     marks, args = in_values(sorted(origins))
-    return db.execute(f"""
+    rows = db.execute(f"""
         SELECT o.patient_id,o.prescription_id,o.content_version,o.content_digest,
                min(o.status='cancelled') AS cancelled,
                CASE WHEN o.content_version=p.version THEN p.instruction_version ELSE (
@@ -51,7 +51,13 @@ def _orders(db, patient, origins):
         FROM pharmacy_dispensing_orders o JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
         WHERE o.patient_id=? AND o.prescription_id IN ({marks})
         GROUP BY o.patient_id,o.prescription_id,o.content_version,o.content_digest
-        ORDER BY o.prescription_id,o.content_version""", (patient, *args))
+        ORDER BY o.prescription_id,o.content_version""", (patient, *args)).fetchall()
+    # 登録時に作られた未着手の指図は、同じ処方の一部調剤で確かめた包の根拠を消さない。
+    # 未着手しかない処方と、版か照合値の片方だけが欠けた指図は未確認のままにする。
+    started = {r["prescription_id"] for r in rows if not r["cancelled"]
+               and r["content_version"] is not None and r["content_digest"] is not None}
+    return (r for r in rows if r["prescription_id"] not in started
+            or r["content_version"] is not None or r["content_digest"] is not None)
 
 
 def _content(course):
