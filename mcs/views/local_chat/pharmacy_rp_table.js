@@ -395,7 +395,7 @@ function rxGrid(record, options = {}) {
       const uncomp = !changed || Boolean(entry.uncomparable_axes?.length);
       const isMethod = METHOD_IX_KINDS.has(entry.kind);
       const {targets, unresolved} = entry.current_positions?.length ? {targets: entry.current_positions, unresolved: false} : resolvePrev(entry.previous_positions);
-      if (unresolved) unresolvedPriorMethod = true;
+      if (isMethod && unresolved) unresolvedPriorMethod = true;
       if (!targets.length) continue;
       const schedule = entry.kind === "schedule" && entry.current_positions?.length &&
         entry.previous_positions?.length === targets.length &&
@@ -408,7 +408,7 @@ function rxGrid(record, options = {}) {
         if (!row) continue;
         const info = touch(pos);
         info.ixDiff = true;
-        if (uncomp) info.uncomparable = true;
+        if (isMethod && uncomp) info.uncomparable = true;
         if (entry.kind === "schedule") {
           if (uncomp) info.scheduleUncertain = true;
           if (schedule) info.changedSchedules.add(schedule);
