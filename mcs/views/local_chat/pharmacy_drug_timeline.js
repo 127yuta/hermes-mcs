@@ -625,6 +625,8 @@ function dtOnDay(view) {
     view.onChooseDay?.(day);
     if (!day) {out.replaceChildren(); return;}
     const covered = [], pointed = [], open = [], undated = [], uncertain = [], empty = [], issued = [];
+    // The day's confirmed doses by slot (#1817): only the expansion's own points, never a substituted start.
+    const timed = new Map();
     // Each entry opens the detail its mark opens, so a mark too close to press is reached here as well.
     const entry = (text, part, show) => {
       const hit = view.hits?.get(part.anchor || part);
@@ -648,7 +650,15 @@ function dtOnDay(view) {
         } else if (dtLater(view, item)) {
           if (item.issued_on === day) issued.push(entry(`${dtVaries(item) ? name : text}（開始は${longDay(item.start)}）`, item, opens));
         } else if (item.mark === "period" && item.start <= day && item.end >= day) {
-          if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
+          // A dosing day of the expansion is a confirmed plan at its slots; any other day inside the
+          // period is range inclusion only, so an alternate day's rest is never read as a dose.
+          const doses = !item.start_substituted && item.day_points?.[day]?.filter(([, kind]) => kind === "dose").map(([timing]) => timing);
+          if (!item.instructionOnly && !item.parts && doses?.length) {
+            for (const timing of doses) {
+              if (!timed.has(timing)) timed.set(timing, []);
+              timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+            }
+          } else if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
           else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
           else covered.push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
         } else if (item.mark === "point" && item.start === day) pointed.push(entry(text, item, opens));
@@ -664,8 +674,13 @@ function dtOnDay(view) {
       ...(view.data.inquiries || []).filter(inquiry => dtSentOn(inquiry) === day).map(dtInquiryWords),
       ...(view.data.prep_changes || []).filter(change => change.date === day).map(dtPrepWords),
       ...(dtInquiriesReach(view.data.inquiries_through, day) ? [] : [dtInquiriesCut(view.data.inquiries_through)])];
+    const timedSections = [...timed.keys()].sort((a, b) => {
+      const order = ["waking", "morning", "noon", "evening", "bedtime"];
+      return (order.indexOf(a) + 1 || order.length + 1) - (order.indexOf(b) + 1 || order.length + 1);
+    }).flatMap(timing => list(`${RX_TIMINGS[timing] || timing}の服用の予定`, timed.get(timing)));
     out.replaceChildren(el("p", `${longDay(day)}`, "dt-day-head"),
-      ...(covered.length ? list("服用期間がかかる薬", covered) : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
+      ...timedSections,
+      ...(covered.length ? list("服用期間がかかる薬", covered) : timedSections.length ? [] : [el("p", "この日に服用期間がかかる薬の記録は見つかりません。", "hc-quiet")]),
       ...list("期間を数えない薬（この日に処方）", pointed),
       ...list("終わりの日を計算できない薬", open),
       ...list("服用期間を特定できない薬", undated),
