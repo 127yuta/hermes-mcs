@@ -5,7 +5,7 @@
 """
 from unittest import TestCase
 
-from test_pharmacy_rp_split_plan import _case, _check, _shorten
+from test_pharmacy_rp_split_plan import _case, _check, _paper, _shorten
 
 START, END = "2027-01-04", "2027-01-31"
 KEEP = {"started_on": "2027-01-11", "ended_on": END, "days": 21}  # 開始だけを後ろへ
@@ -15,7 +15,7 @@ SHORT = {"started_on": START, "ended_on": "2027-01-24", "days": 21}  # 終了だ
 def _new(drugs, **fields):
     case = _case(drugs, **fields)
     for row in case["rx"]["lines"]:
-        row.update(started_on=START, ended_on=END)
+        row.update(started_on=START, ended_on=END, usage="1日2回朝夕食後")
     return case
 
 
@@ -111,6 +111,83 @@ class SupplyPeriod(TestCase):
                 case = _new("A")
                 case["rx"]["lines"][0].update(change)
                 _check(_with(case, {1: KEEP}), "adjustments.1.supply")
+
+    def _refused(self, change):
+        for supply in (KEEP, SHORT):
+            with self.subTest(supply=supply):
+                case = _new("AB", rps=[1, 2])  # 同じ剤の薬は用法と間隔が共通なので分ける
+                change(case["rx"])
+                _check(_with(case, {1: supply}), "adjustments.1.supply")
+
+    def test_interval_and_free_text_schedules_cannot_move_or_shorten_by_date(self):
+        def line(**fields):
+            return lambda rx: rx["lines"][0].update(fields)
+
+        def supplement(kind, text):
+            return lambda rx: rx["lines"][0]["direction"].update(supplements=[dict(kind=kind, text=text)])
+
+        changes = {
+            "隔日の間隔": line(interval_days=2),
+            "補足の隔日": supplement("3", "隔日"),
+            "段階の補足": supplement("1", "合成の段階指示"),
+            "未分類の補足": supplement("5", "合成の補足"),
+            **{text: line(usage=text) for text in ("隔日朝食後", "週1回月曜", "7日服用7日休薬", "漸減", "頓服")},
+            **{"備考の" + text: line(comment=text) for text in ("隔日", "月・水・金のみ", "透析日のみ")},
+            "時点と回数の矛盾": line(timings=["morning"]),
+            "1日量なし": line(daily_quantity=None),
+        }
+        for name, change in changes.items():
+            with self.subTest(schedule=name):
+                self._refused(change)
+        # 期間を指定しない分離案は、従来どおり作る。
+        case = _new("AB", rps=[1, 2])
+        case["rx"]["lines"][0]["interval_days"] = 2
+        self.assertEqual(_periods(_check(_shorten(case, 1))), [("A", 1, 21, START, None), ("B", 2, 28, START, END)])
+
+    def test_structured_instructions_must_be_plain_daily_over_both_periods(self):
+        def instruct(status="confirmed", value=None, **bounds):
+            item = dict(kind="schedule", status=status, targets=[dict(scope="line", number=1)],
+                        value=value or {"pattern": "daily"}, **bounds)
+            return lambda rx: rx.update(instructions=[item])
+
+        for name, change in {
+                "隔日": instruct(value={"pattern": "every_other_day"}),
+                "曜日": instruct(value={"pattern": "weekdays", "weekdays": ["mon"]}),
+                "未確認": instruct(status="unknown"),
+                "読めない指示欄": None}.items():
+            with self.subTest(instruction=name):
+                if name == "読めない指示欄":
+                    case = _with(_new("A"), {1: KEEP})
+                    case["rx"]["instructions"] = None
+                    _check(case, "adjustments.1.supply")
+                else:
+                    self._refused(change)
+        # 元の期間の端を明記した連日指示は、その端を動かす指定と両立しない。
+        for bounds, supply in ((dict(starts_on=START), KEEP), (dict(ends_on=END), SHORT)):
+            with self.subTest(bounds=bounds):
+                case = _new("A")
+                instruct(**bounds)(case["rx"])
+                _check(_with(case, {1: supply}), "adjustments.1.supply")
+        # 端の指定がない連日指示は、両方の指定を妨げない。
+        for supply in (KEEP, SHORT):
+            case = _new("A")
+            instruct()(case["rx"])
+            self.assertEqual(_periods(_check(_with(case, {1: supply}))),
+                             [("A", 1, 21, supply["started_on"], supply["ended_on"])])
+
+    def test_untranscribed_original_schedule_blocks_only_its_own_row(self):
+        case = _new("AB")
+        _paper(case["rx"], usage_supplements=[{"kind": "5", "text": "隔日"}])
+        _check(_with(case, {1: KEEP}), "adjustments.1.supply")
+        self.assertEqual([row["started_on"] for row in _check(_with(case, {2: KEEP}))["lines"]],
+                         [START, "2027-01-11"])
+
+    def test_other_line_kinds_stay_outside_the_answer(self):
+        for kind in ("injection", "topical", "prn", "other"):
+            with self.subTest(kind=kind):
+                case = _with(_new("A"), {1: KEEP})
+                case["rx"]["lines"][0]["line_kind"] = kind
+                _check(case, "lines.1.days")
 
     def test_supply_is_only_for_a_row_whose_days_the_answer_changes(self):
         whole = {"started_on": START, "ended_on": END, "days": 28}
