@@ -5,6 +5,7 @@
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
+import pharmacy_inquiries as inquiries
 from pharmacy_read_draft import drug_name_key
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_proposal as proposals
@@ -39,20 +40,38 @@ def _answered(db, rx, request):
     return dict(row)
 
 
-def _check_target(rx, position, inquiry, items):
-    """指定の行を扱える照会か。照会の残薬は行の薬と一致し、薬名だけを書いた対象はその行の薬を含む。
-
-    自由記述の対象は読み解かない。行は薬剤師が指定する。
-    """
-    item = items.get(inquiry["residual_item_key"])
+def _named_rows(rx, inquiry):
+    """照会の対象に薬名で書かれた行。自由記述なら空、屋号や区切りで一つに決められなければ None。"""
     by_name = {drug_name_key(line["drug_name"]): line for line in rx["lines"]}
     named = adjustments._scope_names(inquiry["target_drug"], by_name.values())
-    if (inquiry["category"] != "residual"
-            or inquiry["residual_item_key"] is not None
-            and (item is None or position not in residuals.matching_lines(item, rx))
-            or named and drug_name_key(rx["lines"][position - 1]["drug_name"])
-            not in {drug_name_key(line["drug_name"]) for line in named}):
+    if named is None:
+        return None
+    keys = {drug_name_key(line["drug_name"]) for line in named}
+    return {n for n, line in enumerate(rx["lines"], 1) if drug_name_key(line["drug_name"]) in keys}
+
+
+def _check_target(rx, position, item_key, inquiry, items):
+    """指定の行と残薬を扱える照会か。照会に残薬があれば、根拠はその記録だけで、行の薬と一致する。
+
+    薬名で書いた対象はその行の薬を含む。一つに決められない薬名は受け付けない。自由記述の対象は読み解かず、
+    行は薬剤師が指定する。
+    """
+    named = _named_rows(rx, inquiry)
+    key = inquiry["residual_item_key"]
+    if (inquiry["category"] != "residual" or named is None or named and position not in named
+            or key is not None and (item_key not in (None, key) or key not in items
+                                    or position not in residuals.matching_lines(items[key], rx))):
         raise InvalidFields(["residual_course_preview"])
+
+
+def _surely_elsewhere(rx, position, inquiry, items):
+    """送信版を読めない照会が、確実にこの行以外の薬のものか。対象の薬名と照会の残薬だけで判断する。"""
+    named = _named_rows(rx, inquiry)
+    if named is None or not named and inquiry["target_drug"].strip():
+        return False
+    if item := items.get(inquiry["residual_item_key"]):
+        named = named | set(residuals.matching_lines(item, rx))
+    return bool(named) and position not in named
 
 
 def _select(rx, position, item_key, items):
@@ -85,6 +104,13 @@ def _reduced_by_answer(db, rx, position, items):
     for inquiry in rows:
         if inquiry["inquiry_id"] in applied:
             continue
+        if inquiry["status"] == "sent" and inquiry["sent_prescription_version"] != rx["version"]:
+            sent = inquiries._sent_prescription(db, inquiry)
+            # 送信時の日数を読めなければ、減ったかどうかを比べられない。
+            if not sent or sent.get("unreadable_targets"):
+                if _surely_elsewhere(rx, position, inquiry, items):
+                    continue
+                return True
         if item := items.get(inquiry["residual_item_key"]):
             inquiry["targets"] = set(residuals.matching_lines(item, rx))
         if position in adjustments.review_ordinals(db, inquiry, rx, lines):
@@ -128,7 +154,8 @@ def offer(db, rx, request, *, actor):
     inquiry = _answered(db, rx, request) if answered else None
     items = {row["item_key"]: row for row in residuals.related_items(db, rx["patient_id"], rx["prescription_id"])}
     if inquiry:
-        _check_target(rx, position, inquiry, items)
+        _check_target(rx, position, item_key, inquiry, items)
+        item_key = item_key or inquiry["residual_item_key"]
     days = request.get("days")
     line = rx["lines"][position - 1]
     courses = adjustments.conversion_courses(db, rx)

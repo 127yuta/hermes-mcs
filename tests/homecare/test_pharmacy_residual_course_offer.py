@@ -323,3 +323,74 @@ class ResidualCourseOffer(TestCase):
                     self.db.execute("UPDATE visits SET visit_date=? WHERE visit_id=?", (value, key))
                     after = self.offer(rx)["revision"]
                 self.assertNotEqual(after, before)
+
+    def test_a_target_that_only_partly_names_a_drug_is_refused(self):
+        maker, other = "合成薬B「甲」", "合成薬B「乙」"
+
+        def second(name, rp_no=2, code="690000002"):
+            return _drug(name, rp_no=rp_no, drug_code=code)
+
+        for drugs, target, allowed in (
+                ((_drug(), second(maker)), "合成薬B", ()),
+                ((_drug(), second("合成薬B")), maker, ()),
+                ((_drug(), second(maker), second(other, 3, "690000003")), "合成薬B", ()),
+                ((_drug(), second(maker)), maker, (2,))):
+            with self.subTest(target=target, drugs=[drug["drug_name"] for drug in drugs]):
+                self.fresh()
+                rx = self.prescription(*drugs)
+                inquiry = self.answered(rx, target)
+                for position in range(1, len(drugs) + 1):
+                    if position in allowed:
+                        self.assertIn("shorten", self.offer(rx, position, inquiry=inquiry, days=21)["periods"])
+                    else:
+                        with self.assertRaises(InvalidFields):
+                            self.offer(rx, position, inquiry=inquiry, days=21)
+
+    def test_the_record_of_the_inquiry_is_the_only_evidence_of_its_answer(self):
+        rx = self.prescription()
+        first = self.count(15)
+        inquiry = self.answered(rx, residual_item_key=first["item_key"])
+        offered = self.offer(rx, inquiry=inquiry, days=21)
+        self.assertEqual((offered["item_key"], offered["periods"]), (first["item_key"], BOTH))
+        self.assertEqual(self.offer(rx, inquiry=inquiry, days=21, item_key=first["item_key"])["revision"],
+                         offered["revision"])
+        # 後で数え直しても、回答の根拠は差し替えない。
+        second = self.count(15)
+        kept = self.offer(rx, inquiry=inquiry, days=21)
+        self.assertEqual((kept["item_key"], kept["reason"], kept["requested_days"], kept["periods"]),
+                         (first["item_key"], "recounted", None, {"shorten": BOTH["shorten"]}))
+        with self.assertRaises(InvalidFields):
+            self.offer(rx, inquiry=inquiry, days=21, item_key=second["item_key"])
+        for column, value in (("reuse", 0), ("removed", 1)):
+            with self.subTest(column=column):
+                self.fresh()
+                rx = self.prescription()
+                first = self.count(15)
+                inquiry = self.answered(rx, residual_item_key=first["item_key"])
+                self.db.execute(f"UPDATE pharmacy_residual_items SET {column}=? WHERE item_key=?",
+                                (value, first["item_key"]))
+                result = self.offer(rx, inquiry=inquiry, days=21)
+                self.assertEqual((result["item_key"], result["status"], result["requested_days"], result["periods"]),
+                                 (first["item_key"], "review", None, {"shorten": BOTH["shorten"]}))
+
+    def test_an_answer_with_an_unreadable_sent_edition_holds_the_rows_it_may_concern(self):
+        other = _drug("合成薬B", rp_no=2, drug_code="690000002")
+        for target, linked, held in (("", False, (1, 2)), (NAME, False, (1,)), ("", True, (1,)),
+                                     ("合成の相談", True, (1, 2)), ("合成薬B", False, (2,))):
+            for unreadable in (None, {"unreadable_targets": ["lines.1"]}):
+                with self.subTest(target=target, linked=linked, unreadable=unreadable):
+                    self.fresh()
+                    rx = self.prescription(_drug(), other)
+                    item = self.count(15)
+                    self.count(15, drug_name="合成薬B", drug_code="690000002")
+                    self.answered(rx, target, **({"residual_item_key": item["item_key"]} if linked else {}))
+                    updated = self.update(rx, _drug(days=21, ended_on="2027-01-24"),
+                                          {**other, "days": 21, "ended_on": "2027-01-24"})
+                    with patch.object(subject.inquiries, "_sent_prescription", return_value=unreadable):
+                        for position in (1, 2):
+                            result = self.offer(updated, position)
+                            if position in held:
+                                self.assertEqual((result["reason"], result["requested_days"], result["periods"]),
+                                                 ("days_adjusted", None, {}))
+                            else:
+                                self.assertEqual((result["status"], result["requested_days"]), ("proposed", 14))
