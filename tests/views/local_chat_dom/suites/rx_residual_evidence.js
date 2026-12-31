@@ -503,7 +503,7 @@ async function checkCorrectionContinuation() {
       owner[key] = replacement;
       finish(continuationReply(rx));
       await pending;
-      assert.doesNotMatch(content(check), /外泊|対象薬/);
+      assert.doesNotMatch(content(check), /外泊|対象薬|照合しています/);
       owner[key] = value;
     }
     assert.deepEqual(form.grid.collect().lines, before);

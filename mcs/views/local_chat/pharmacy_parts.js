@@ -201,7 +201,8 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
-    body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    const progress = el("p", loading, "hc-quiet", {role: "status"});
+    body.append(progress);
     // A save and a late read can retire only their own mounted panel, never a replacement.
     const refresh = () => reload();
     refresh.readBackRoot = panel;
@@ -271,6 +272,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid() || refresh.onDenied(error)) return;
       if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
+    } finally {
+      // A retired read must remove only its own progress message, never its successor.
+      progress.remove();
     }
   };
   panel.ontoggle = reload;
