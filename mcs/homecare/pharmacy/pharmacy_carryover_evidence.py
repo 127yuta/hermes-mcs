@@ -373,8 +373,8 @@ class Evidence:
                     source = (current if ref["prescription_id"] == current["prescription_id"]
                               else known.get((ref["prescription_id"], ref["version"])))
                     before = source["lines"][ref["position"] - 1] if source else None
-                    if history.stops_after(events, index, history.since_continued(change, before, line)):
-                        open_slots |= covered
+                    since = history.since_continued(change, before, line)
+                    open_slots |= {pair for pair in covered if history.stops_after(events, index, since, pair)}
             old = {new: old for old, new in self.links.items()}[pos]
             return history.carried_slots(open_slots, expected.line_timings(line),
                                          expected.line_timings(rx["lines"][old - 1]))

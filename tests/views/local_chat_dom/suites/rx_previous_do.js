@@ -1652,6 +1652,11 @@ function datedHistory(h, mixed = false) {
       });
       Object.assign(item, {positions: [2], rows, revision: (params.regular_window ? "d" : "c").repeat(64),
         excluded_count: 1, review_count: 1});
+      if (!mixed) {
+        item.skipped = temp.lines.map((line, index) => ({line, position: index + 1, reason: "temporary_prescription",
+          prescription_id: temp.prescription_id, version: temp.version, issued_on: temp.issued_on}));
+        item.skipped_count = item.skipped.length;
+      }
     }
     return {patient_id: 1, issued_on, on, through, items: [item], unresolved: []};
   };
@@ -1683,6 +1688,15 @@ async function checkDatedRegularSave() {
     h.type(form, "2026-12-25", input("issued_on"));
     await settle();
     assert.match(content(area), /1薬を写す・除外1薬・保留1薬.*元の1行目 合成薬C（臨時薬）.*元の3行目 合成薬B（中止・途中に変更指示あり）/s);
+    assert.match(content(area), /間にある別処方 1行.*12\/15.*処方ID 8・第3版.*臨時.*1行目 合成薬D/s);
+    const skipped = {prescription_id: 8, version: 3, issued_on: "2026-12-15", reason: "kind_unknown"};
+    const notices = h.run("rxRegularExceptions")({rows: [], issues: [skipped], skipped_count: 3, skipped: [
+      {...skipped, position: 1, line: {drug_name: "合成薬A"}},
+      {...skipped, position: 2, line: {drug_name: "合成薬B"}},
+      {...skipped, prescription_id: 9, reason: "temporary_prescription", position: 1, line: {drug_name: "合成薬A"}},
+    ]}).join(" ");
+    assert.match(notices, /間にある別処方 3行.*処方ID 8・第3版.*区分未入力.*1行目 合成薬A.*2行目 合成薬B.*処方ID 9・第3版.*臨時.*1行目 合成薬A/s);
+    assert.equal(notices.match(/処方ID 8/g).length, 1, "the same reason is not repeated as a second issue");
     await area.querySelector(".rx-regular-copy").onclick();
     await settle();
     assert.equal(h.reviews.length, 0, "a date alone requires no replacement confirmation");
@@ -1704,6 +1718,7 @@ async function checkDatedRegularSave() {
     await settle();
     assert.equal(h.reviews.length, 1);
     assert.match(JSON.stringify(h.reviews[0].fields), /前回の定期の写し元.*処方ID 7・第3版.*元の1行目 合成薬C/s);
+    assert.match(JSON.stringify(h.reviews[0].fields), /間にある別処方 1行.*処方ID 8・第3版.*1行目 合成薬D/s);
     assert.ok(h.reads.some(([kind, q]) => kind === route && q.regular_window === "2026-12-29,2026-12-29" && q.used === "4,5:2:1"));
     const proof = h.reviews[0].controls.map(content).join("\n");
     assert.match(proof, /比較元.*合成比較元.*前回の定期との照合.*合成薬A.*処方ID 7・第3版・元の2行目.*合成新規薬.*一致する行を特定できません/s);
@@ -2451,6 +2466,39 @@ async function checkTemporaryRegularContinuation() {
   }
 }
 
+async function checkTransferAndExplicitCopies() {
+  for (const mixed of [false, true]) {
+    const h = rxWorkspaceHarness();
+    try {
+      const {regular} = datedHistory(h, true);
+      if (!mixed) regular.medication_changes.length = 0;
+      regular.medication_changes.push({position: 2, relation: "care_transfer", starts_on: "2027-01-20",
+        confirmation: "confirmed", evidence: "pharmacist", timings: []});
+      const entry = h.run("rxForm")(1, null, () => {}, {doFrom: sourceOf(regular), fromList: true});
+      await settle();
+      const warning = entry.querySelectorAll(".rx-regular-option").find(node => content(node).includes("全行を写す"));
+      assert.equal(entry.grid.collect().lines.length, 0);
+      const pattern = /転院.*次回要確認.*元の2行目.*合成薬A.*発効日 2027-01-20/s;
+      assert.match(content(warning), pattern);
+      assert.doesNotMatch(content(warning), /合成薬[BC]|中止/);
+      assert.equal(content(warning).includes("臨時薬"), mixed);
+      await warning.querySelector("button").onclick();
+      await settle();
+      assert.equal(entry.grid.collect().lines.length, 3);
+      assert.equal(entry.grid.medication.collect().medication_changes, undefined);
+      assert.equal(entry.querySelector('[name="prescription_kind"]').value, mixed ? "" : "regular");
+      assert.match(content(entry.querySelector(".rx-lines")), pattern);
+      const source = h.run("rxDraftFrom")(regular, async () => {});
+      assert.match(content(source), pattern);
+      await button(source, "下書きを作る").onclick();
+      await settle();
+      const history = source.querySelector(".rx-form");
+      assert.match(content(history.querySelector(".rx-lines")), pattern);
+      assert.equal(history.grid.medication.collect().medication_changes, undefined);
+    } finally {h.restore();}
+  }
+}
+
 async function checkMixedAndExplicitCopies() {
   const h = rxWorkspaceHarness();
   try {
@@ -2735,7 +2783,8 @@ module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource, c
   checkUnreadableTargets, checkFillChoice, checkSwitchRetainsPreviousInstructionDetails, checkInterruptedCopy, checkRecheckAfterInterruption,
   checkCopyApprovalAfterUnlock, checkCopyWhileParked, checkInterruptedReplacement, checkMinuteCopy, checkMinuteCopyRecovery].map(test =>
   whenPharmacy(collected("1655 " + test.name, test))).concat(
-  [checkDatedRegularSave, checkMixedAndExplicitCopies, checkRegularMedicationChanges, checkRegularReadGuards, checkRegularDraftGuards,
+  [checkDatedRegularSave, checkMixedAndExplicitCopies, checkTransferAndExplicitCopies, checkRegularMedicationChanges,
+    checkRegularReadGuards, checkRegularDraftGuards,
     checkRegularReasonAtStart, checkRegularReselection, checkRegularBridgeEnd, checkRegularUnresolvedReview,
     checkRegularSpelling, checkMergedRegularSource, checkRegularOldName, checkRegularHoldsBySource,
     checkRegularCorrection, checkRegularMergedDepartments, checkRegularListDepartments, checkLatePreviousDuringRegularCopy,

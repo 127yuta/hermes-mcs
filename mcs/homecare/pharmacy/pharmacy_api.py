@@ -1753,8 +1753,9 @@ def _write_prescription_preview(db, body, op, ctx):
     if ref := copying.medication_previous(db, draft):
         shown["medication_previous"] = ref
     digest = combined["digest"] if combined is not None else draft["digest"]
+    evidence = {}
     if registration_evidence.requested(body) and digest is not None:
-        digest, _, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
+        digest, evidence, evidence_shown = registration_evidence.review(db, body, draft, read, ctx, base=digest)
         shown.update(evidence_shown)
     elif combined is not None and digest is None:
         shown.update(registration_evidence.unpaired_offers(db, body, draft, read, ctx))
@@ -1769,7 +1770,8 @@ def _write_prescription_preview(db, body, op, ctx):
         if body["next_regular_outlook"] is not True:
             raise InvalidFields(["next_regular_outlook"])
         import pharmacy_next_regular_preview
-        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(db, body, draft, shown, ctx)
+        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(
+            db, body, draft, shown, ctx, carryover=evidence.get("carryover"))
     shown.update(registration_evidence.proposals(db, draft))
     if "schedule_preview" in body:
         import pharmacy_schedule_proposal
