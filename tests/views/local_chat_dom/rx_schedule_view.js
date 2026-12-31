@@ -68,13 +68,24 @@ function checkRxScheduleDates() {
       read([], {started_on: start, ended_on: end, interval_days: 2, direction: null, usage_read: "rule"}),
       read([instruction({pattern: "daily"}, fields)], {supplements: [{kind: "3", text: "隔日"}]}),
       read([], {interval_days: 2, started_on: start, ended_on: end}, {instruction_state: "unavailable", instructions: undefined}),
-      read([instruction({pattern: "daily"}, fields)], {supplements: [{kind: "1", text: "漸減"}]}),
       ...["1", "3"].map(kind => read([], {supplements: [{kind, text: "合成透析日"}], started_on: start, ended_on: end})),
       ...["unknown", "conflict", "omitted"].map(status => read([instruction(undefined, {status})])),
       ...["2", "3", "5"].map(form => read([instruction(alternate, fields)], {form})),
     ]) {
       assert.equal(unresolved.dates.length, 0);
       assert.ok(unresolved.reasons.length);
+    }
+    // A confirmed daily instruction supplies its own dates even for a taper.
+    // The line must not fill in its missing times, frequency or quantity.
+    const taper = read([instruction({pattern: "daily"}, fields)], {supplements: [{kind: "1", text: "漸減"}]});
+    assert.deepEqual([taper.first, taper.last, taper.dates.length], [start, end, 13]);
+    assert.match(taper.reasons.join(), /用法の補足あり.*原本で確認/);
+    for (const date of taper.dates) {
+      const [day] = taper.byDate.get(date);
+      assert.equal(day.perDay, undefined);
+      assert.equal(day.quantity, undefined);
+      assert.equal(day.usesLineTimes, false);
+      assert.equal(h.run("rxScheduleDayText")(day), "回数・時点は要確認");
     }
     const interval = {interval_days: 2, started_on: start, ended_on: end};
     for (const [bounds, missing, known] of [

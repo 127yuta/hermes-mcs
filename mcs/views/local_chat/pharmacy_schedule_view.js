@@ -278,7 +278,7 @@ function rxScheduleForRow(model, row, periods) {
   const interval = line.interval_days > 1;
   const checks = periods.filter(p => p.check && p.entry), applicable = periods.some(p => p.entry);
   const special = checks.some(p => p.pattern !== "prn_conditional") ||
-    notes.some(s => s.kind === "5") && periods.some(p => p.entry && p.pattern === "daily") ||
+    row.checkSupplement && periods.some(p => p.entry && p.pattern === "daily") ||
     row.schedules.some(({item}) => !["daily", "prn_conditional"].includes(item.value?.pattern));
   if (!interval && !notes.some(s => s.kind !== "5") && !special && !row.recheckSchedule) return null;
   const reasons = new Set(), warn = reason => reasons.add(reason);
