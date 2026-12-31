@@ -9881,6 +9881,23 @@
    }
   },
   {
+   "name": "pharmacy_time_axis.js",
+   "provides": [
+    "axisClipRange",
+    "axisContinues",
+    "axisDayCount",
+    "axisInside",
+    "axisPlace",
+    "axisRatios"
+   ],
+   "needs": {
+    "homecare_registry.js": [
+     "dayOf"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_drug_timeline.js",
    "provides": [
     "DT_COMPARE_COLUMNS",
@@ -10055,6 +10072,12 @@
     "pharmacy_change_reasons.js": [
      "rxChangeReasons"
     ],
+    "pharmacy_time_axis.js": [
+     "axisClipRange",
+     "axisDayCount",
+     "axisInside",
+     "axisRatios"
+    ],
     "search_all.js": [
      "openRegisterSearchHit"
     ]
@@ -10062,6 +10085,9 @@
    "needs_at_load": {
     "homecare_registry.js": [
      "HC_ERRORS"
+    ],
+    "pharmacy_time_axis.js": [
+     "axisDayCount"
     ]
    }
   },
