@@ -160,7 +160,7 @@ async function pharmacyVisitRun(row, current, stop) {
   }
   const reached = (op, values, episode) => op === "block" ?
     episode?.phase === "blocked" && episode.blocked_reason === values.reason : !values.to || episode?.phase === values.to;
-  // The answer was lost. The visit itself tells whether this input was stored; anything else stays unknown.
+  // A read can confirm the latest state, but another operator may have recorded the same change.
   async function readBack(op, values, body, lost) {
     message.textContent = "保存結果を確認しています…";
     const latest = await read().catch(() => {throw lost;});
@@ -187,14 +187,14 @@ async function pharmacyVisitRun(row, current, stop) {
     section.inert = true;
     try {
       const body = {...versions(), ...values};
-      const saved = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
+      const {saved, reread} = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
         verify: data => matches(data.run, body.expected_visit_version) && data.run.supported &&
           data.run.episode?.version > (body.expected_episode_version ?? 0) &&
           reached(op, values, data.run.episode) &&
           (!values.receipt || data.run.receipt.state === values.receipt) &&
-          (!values.accompany || data.run.accompany.state === values.accompany.state)}).then(data => data.run, error => {
+          (!values.accompany || data.run.accompany.state === values.accompany.state)}).then(data => ({saved: data.run}), async error => {
         if (error.code !== "outcome_unknown" || !current()) throw error;
-        return readBack(op, values, body, error);
+        return {saved: await readBack(op, values, body, error), reread: true};
       });
       if (!current()) return;
       run = saved;
@@ -208,7 +208,7 @@ async function pharmacyVisitRun(row, current, stop) {
           (accompany.querySelector("select") || accompany.querySelector("input"))?.focus();
         }
       }
-      message.textContent = "保存しました。";
+      message.textContent = reread ? "今回の保存結果は不明です。最新の記録を表示しています。" : "保存しました。";
       busy = false;
       after?.();
     } catch (error) {

@@ -2101,8 +2101,9 @@ async function checkLostRunAnswer() {
     sandbox.hcPost = async (op, body) => {writes.push(body); run = after(run); throw lost();};
     const arrived = data => ({...data, episode: {...data.episode, version: 5, phase: "onsite"}});
     after = arrived;
-    assert.deepEqual(await open(), [], "the read shows that it was stored");
-    assert.match(content(host), /保存しました.*到着を記録済み/s);
+    assert.deepEqual(await open(), [], "the read shows the current state, not who recorded it");
+    assert.match(content(host), /最新の記録を表示しています.*到着を記録済み/s);
+    assert.doesNotMatch(content(host), /保存しました/);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].expected_patient_version, sample.visit.patient_version);
     after = data => data;
@@ -2287,13 +2288,15 @@ async function checkRunInterruption() {
     interrupted("合成の体調不良");
     await tap("閉じる");
 
-    // 6. A lost answer is read back. Stored: shown once. Not stored: tried again by hand. Anything else stays unknown.
+    // 6. Another operator may have recorded the same reason. Show the current state without attributing the write.
     run = phase("onsite");
     await open();
-    reply = (op, body) => {store(op, body); throw lost();};
+    reply = () => {run = phase("blocked", {version: 5}); throw lost();};
     await tap("訪問を中断");
     assert.equal(writes.length, 1);
     interrupted("合成の体調不良");
+    assert.match(content(host), /今回の保存結果は不明です。最新の記録を表示しています/);
+    assert.doesNotMatch(content(host), /保存しました/);
     reply = () => {throw lost();};
     await tap("再出発を記録して訪問中へ");
     assert.match(content(host), /保存できていません。もう一度お試しください/);
