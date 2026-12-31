@@ -218,8 +218,9 @@ async function readDayVisit(patient, visit, date) {
     isCalendarDay(row.visit_date) ? row : null;
 }
 // A list outlives the appointments it names. Read the visit again before leaving, so a moved or missing one is
-// explained beside its link. ``wholeRound`` opens the round that the visit belongs to now.
-async function openDayVisit(button, {patient, visit, date, label, wholeRound = false, checkReturn = null}) {
+// explained beside its link. ``wholeRound`` opens the round that the visit belongs to now. A list that knows the edition
+// but not the day gives ``version`` instead of ``date``.
+async function openDayVisit(button, {patient, visit, date, version = null, label, wholeRound = false, checkReturn = null}) {
   if (patient && explainPatientScope(button.parentElement, patient, button)) return;
   const page = hc.page;
   page.visitLinkNote?.remove();
@@ -237,10 +238,11 @@ async function openDayVisit(button, {patient, visit, date, label, wholeRound = f
   }
   if (!valid()) return;
   if (!row) {note.textContent = "この訪問を確認できません。一覧を更新してください。"; return;}
+  if (version !== null && row.version !== version) {note.textContent = "訪問の記録が変わりました。一覧を更新してください。"; return;}
   const target = wholeRound && row.round_id ? {roundTarget: {date: row.visit_date, roundId: row.round_id, visits: [visit], label, current}} :
     {chartTarget: {patientId: row.patient_id, visitId: visit, date: row.visit_date, created: row.created_at, staff: "all", label, current}};
   const open = () => valid() && setScreen("visits", {date: row.visit_date, ...target, checkReturn});
-  if (row.visit_date === date) return open();
+  if (row.visit_date === date || !date && version !== null) return open();
   note.replaceChildren(`訪問日が${longDay(row.visit_date)}に変わっています。`,
     el("button", "変更後の訪問を開く", "text-button", {type: "button", onclick: open}));
 }

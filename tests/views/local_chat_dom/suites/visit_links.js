@@ -57,6 +57,28 @@ async function withLists(check, attrs = {}) {
     document.activeElement = focused;
   }
 }
+// The first visit after a discharge is known by its edition only. Its day comes from the read, not from a guess.
+async function checkVisitEdition() {
+  await withLists(async h => {
+    h.visits = [visit(8, {patient_id: 7}), visit(7, {...other, start_time: "15:00", status: "done", visit_date: MOVED, version: 5})];
+    const {host, node} = link({date: undefined, version: 4});
+    await node.onclick();
+    assert.match(content(host), /訪問の記録が変わりました/);
+    assert.equal(h.moves.length, 0);
+    const same = link({date: undefined, version: 5});
+    await same.node.onclick();
+    assert.deepEqual(h.reads.at(-1), ["hc/visits", {patient: 7, visit: 7}]);
+    assert.equal(h.moves.length, 1);
+    assert.equal(h.moves[0].options.date, MOVED);
+    assert.match(content(await h.land()), /合成 患者7|15:00/);
+    // An existing list that lost its day still explains itself instead of moving.
+    const undated = link({date: undefined});
+    await undated.node.onclick();
+    assert.equal(h.moves.length, 1);
+    assert.match(content(undated.host), /変更後の訪問を開く/);
+  });
+}
+
 // One link on a list, pressed as the lists press it.
 function link(options) {
   const host = new Element("div"), node = new Element("button");
@@ -549,6 +571,7 @@ async function checkRegisteredRound() {
 module.exports = [
   collected("a list opens one visit whatever its staff or status", checkOneVisit),
   collected("a moved or missing visit is explained on its list", checkMovedOrMissing),
+  collected("a visit known by its edition is opened on its day", checkVisitEdition),
   collected("only the last link and its own range may leave", checkLastPressAndScope),
   collected("a list opens one round", checkOneRound),
   collected("a round that cannot be shown leaves its reason", checkRoundNotFound),
