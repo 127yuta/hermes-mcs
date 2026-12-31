@@ -2314,7 +2314,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
     const count = held();
-    nextText.textContent = blocked && !pending ? "入力はこの画面に残しています。ここからは再登録できません。" :
+    nextText.textContent = blocked && !pending ? read ?
+      "「やめる」で閉じると、今回読み取った未保存の処方と手直しがすべて消えます。" :
+      "入力はこの画面に残しています。ここからは再登録できません。" :
       count ? `要確認 ${count}行を直すか、このまま使うを選んでください。` :
       "";
     nextText.hidden = !nextText.textContent;
@@ -3171,12 +3173,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (error.fields?.includes("dispensing_link.dispensed_on")) return RX_EARLY_DISPENSING;
     if (!read) return "";
-    const retry = "入力は残っています。「やめる」で閉じ、最初から撮り直してください。";
+    const retry = "入力を確認してから「やめる」で閉じ、最初から撮り直してください。";
     const reasons = {
       version_conflict: "撮影後に患者情報か設定が変わりました。" + retry,
       scan_expired: "読み取りの期限が切れました。" + retry,
-      scan_unavailable: "読み取りを利用できません。事業所の設定を確認するか、手入力してください。",
-      read_registered: "このコードの処方は登録済みです。「やめる」で閉じ、処方履歴を確認してください。",
+      scan_unavailable: "読み取りを利用できません。事業所の設定を確認してください。",
+      read_registered: "このコードの処方は登録済みです。入力を残したまま処方履歴を確認できます。",
       read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
     };
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "処方せんQRの入力中に登録済みと分かったときの履歴確認",
+  "summary": "読み取った処方をほかの職員が先に登録した場合、手直しとほかの処方を残したまま同じ患者の処方履歴を確認できます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "読み取りの期限切れなどで登録を続けられないときは、「やめる」で閉じると失う入力を表示します。",
+    "編集中に登録済みと分かっても、該当する処方の版を特定できないときは、履歴を更新して一覧を開きます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "tests/views/local_chat_dom/suites/rx_scan.js"
+  ]
+}
