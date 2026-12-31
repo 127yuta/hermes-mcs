@@ -11,6 +11,7 @@ import uuid
 
 import homecare_api
 import homecare_links
+import pharmacy_change_impact as impact
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_dispensing_order_review as order_review
@@ -18,6 +19,7 @@ import pharmacy_home_observations as home
 import pharmacy_pack_review_input as review_input
 import pharmacy_packet_impact as packet_impact
 import pharmacy_prescriptions as rx
+from pharmacy_regular_history import transfer_only_editions
 from rx_testkit import line
 from test_pharmacy_dispensing_order_review import _packet_member
 from test_pharmacy_medication_changes import _World
@@ -228,6 +230,45 @@ class PackTransferScope(TestCase):
         self.revise(1, medication_changes=[TRANSFER])
         links, pack_scope = self.handoff(self.stop_b(2))
         self.assertEqual((self.confirmed(pack_scope), links), ([], []))
+
+    def test_editions_read_the_audit_once_and_keep_the_same_instruction_judgement(self):
+        def normal():
+            self.revise(1, note="合成の訂正1")
+            self.revise(2, note="合成の訂正2")
+
+        def transferred():
+            self.revise(1, medication_changes=[TRANSFER])
+
+        def corrected():
+            transferred()
+            self.revise(2, note="合成の訂正")
+
+        def voided():
+            transferred()
+            self.write("prescription.void", id=self.key, expected_version=2, note="合成の取消", kind="other")
+
+        for revise, same in ((normal, set()), (transferred, {1, 2}), (corrected, set()), (voided, set())):
+            with self.subTest(revise.__name__):
+                self.doCleanups()
+                self.setUp()
+                self.pack(1)
+                revise()
+                courses = review_input.load_courses(self.db, self.patient, {self.key})
+                current = courses[self.key]["version"]
+                rows = home._rows(self.db, "o.patient_id=?", (self.patient,), include_packet=True)
+                previous = {(self.key, version) for version in range(1, current)}
+                separate = transfer_only_editions(self.db, self.patient, courses, previous)
+                queries = []
+                self.db.set_trace_callback(lambda sql: queries.append(sql) if "JOIN audit_events" in sql else None)
+                with patch.object(impact, "_audit_record", wraps=impact._audit_record) as decoded:
+                    editions = review_input.load_editions(self.db, self.patient, courses, rows)[self.key]
+                self.db.set_trace_callback(None)
+                # 各版の記録と訂正直前の記録を、1回ずつだけ読む。
+                self.assertEqual((len(queries), decoded.call_count), (1, 2 * current - 1))
+                marked = {version: set(edition.get("_same_instruction_versions", ()))
+                          for version, edition in editions.items()}
+                self.assertEqual(marked, {version: same if version in same else set() for version in editions})
+                self.assertEqual({version for _, version in separate}, same - {current})
 
     def assert_unknown_target(self, change, origin):
         for row in self.reviews(change, origin):
