@@ -119,13 +119,38 @@ def _care_transfer(item, field):
     return {**item, "timings": []}
 
 
-def _judgment(item, rows):
-    """複製の持ち越しを比べる内容。転院は旧指示を持たないので、対象の薬で見分ける。"""
-    target = None
-    if item.get("relation") == CARE_TRANSFER:
-        line = rows[item["position"] - 1]
-        target = product(line) or line.get("drug_name")
-    return {**item, "position": target}
+def dose_changes(items):
+    """時点や投与量の計算に使う扱いを順に返す。転院の記録は薬の増減や中止ではないため除く。"""
+    return [item for item in items or ()
+            if not (isinstance(item, dict) and item.get("relation") == CARE_TRANSFER)]
+
+
+def _inherits_transfer(items, lines, copied):
+    """複製元と同じ行に同じ発効日を付け直す指定と、別の行と言い切れない指定を見つける。"""
+    from pharmacy_copy import registered_lines
+    from pharmacy_regular_history import continuation_keys
+
+    carried = [prior for prior in copied.get("medication_changes", ()) if prior.get("relation") == CARE_TRANSFER]
+    if not carried:
+        return False
+    source = registered_lines(copied)
+    # 行の位置ではなく内容で比べるので、キーの先頭（薬と用量・時点）だけを使う。
+    old, new = ([key[0] for key in continuation_keys(rows)] for rows in (source, lines))
+
+    def same_drug(before, current):
+        name = (before.get("drug_name") or "").strip()
+        return (product(before) is not None and product(before) == product(current)
+                or name == (current.get("drug_name") or "").strip())
+
+    for item in items:
+        if item["relation"] != CARE_TRANSFER:
+            continue
+        line, identity = lines[item["position"] - 1], new[item["position"] - 1]
+        marked = [prior["position"] - 1 for prior in carried if prior["starts_on"] == item["starts_on"]]
+        if (any(same_drug(source[i], line) for i in marked)
+                and (identity not in old or identity in [old[i] for i in marked])):
+            return True
+    return False
 
 
 def _shape(item, field):
@@ -389,8 +414,9 @@ def bind(db, values, patient, lines, prep, *, actor, before=None, copied=None, l
         if item.get("position", 0) > len(lines):
             raise InvalidFields(["medication_changes.position"])
     if copied:
-        carried = [_judgment(prior, copied["lines"]) for prior in copied.get("medication_changes", ())]
-        if any(_judgment(item, lines) in carried for item in items):
+        carried = [{**prior, "position": None} for prior in copied.get("medication_changes", ())]
+        if any({**item, "position": None} in carried for item in items if item["relation"] != CARE_TRANSFER) \
+                or _inherits_transfer(items, lines, copied):
             raise InvalidFields(["medication_changes"])
     withdrawals = values.get("medication_withdrawals", [])
     retained = _retained(before, items, lines, withdrawals)
