@@ -46,11 +46,22 @@ def _expectations(db):
     return computed, uncomputable, sources
 
 
-def _due(patient, computed, readings, start, end):
-    """The earliest next date inside the period, the patient's own or that of another source still counted, or None."""
-    dated = [*computed, *(_row(*patient, item["reading"]) for item in expected.standing_dates(readings, "next"))]
-    return min((item for item in dated if start <= expected.leading_date(item) <= end),
+def _due_rows(patient, computed, readings):
+    """行ごとの見込みと処方元ごとの次回見込みを、判定対象の行だけに投影する。"""
+    return [*computed, *(_row(*patient, item["reading"]) for item in expected.standing_dates(readings, "next"))]
+
+
+def _first_inside(rows, start, end):
+    """両端を含む期間内の最早日だけを選ぶ。期間外の行は後続判定へ渡さない。"""
+    return min((item for item in rows if start <= expected.leading_date(item) <= end),
                key=expected.leading_date, default=None)
+
+
+def _due_patients(computed, sources, start, end):
+    """DBや訪問取得から切り離して、患者ごとの期間内判定だけを行う。"""
+    own = {row["patient_id"]: [row] for row in computed}
+    return [due for patient, readings in sources.items()
+            if (due := _first_inside(_due_rows(patient, own.get(patient[0], ()), readings), start, end))]
 
 
 def due_during(db, start, end):
@@ -61,9 +72,7 @@ def due_during(db, start, end):
     prescriptions give no computable date are returned apart as `uncomputable`, never dropped silently; one whose
     newest prescription gives none is there too, beside the date of another source."""
     computed, uncomputable, sources = _expectations(db)
-    own = {row["patient_id"]: [row] for row in computed}
-    inside = [due for patient, readings in sources.items()
-              if (due := _due(patient, own.get(patient[0], ()), readings, start, end))]
+    inside = _due_patients(computed, sources, start, end)
     # The planned visits of every listed patient in one read, however many patients are listed (#624):
     # grouping in Python keeps the query count independent of the patient count.
     visits_by_patient = {row["patient_id"]: [] for row in inside}
