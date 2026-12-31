@@ -606,15 +606,18 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });
   bindEditorDraft(form, ["visitComplete", row.patient_id, row.visit_id, row.version]);
-  // The recorded arrival is offered as the actual start. It never replaces a time someone entered, and it can be changed.
+  // A resumed visit has a new arrival. Replace only our suggestion, never a staff entry or a restored draft.
+  const start = input("actual_start_time");
+  let offered = "";
+  start.addEventListener("input", () => {offered = null; fromArrival.textContent = "";});
   area.arrived = () => {
-    const start = input("actual_start_time"), time = flow?.times?.().actual_start_time;
-    if (!time || start.value || start.validity?.badInput || form.dataset.unsaved === "true" || actions.controls.disabled) return;
-    start.value = time;
-    fromArrival.textContent = "実際の開始は、到着の記録から入れました。違うときは直してください。";
-    reset();
+    const time = flow?.times?.().actual_start_time || "";
+    if (time === offered || start.value !== offered || start.validity?.badInput || actions.controls.disabled ||
+        !offered && form.dataset.unsaved === "true") return;
+    start.value = offered = time;
+    fromArrival.textContent = time ? "実際の開始は、到着の記録から入れました。違うときは直してください。" : "";
+    reset.captureSubmitted()(start);
   };
-  input("actual_start_time").addEventListener("input", () => {fromArrival.textContent = "";});
   // Leaving the final step cancels an unanswered review, even if the operator returns before the read finishes.
   let step = 0;
   area.leave = () => {step++;};

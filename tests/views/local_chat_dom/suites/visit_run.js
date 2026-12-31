@@ -2230,6 +2230,34 @@ async function checkRunInterruption() {
       await tap("閉じる");
       assert.deepEqual(reloads.splice(0), [true], "interrupted and resumed: the row's times moved even in the same phase");
     }
+    // The final form stays mounted. Only a time taken from the first arrival should follow the second one.
+    const arrival = clock => Date.parse("2026-12-23T" + clock + ":00+09:00") / 1000;
+    for (const manual of [null, "09:07", ""]) {
+      run = phase("onsite", {onsite_at: arrival("09:00")});
+      await open();
+      await tap("訪問を終える");
+      const start = host.querySelector('[name="actual_start_time"]');
+      assert.equal(start.value, "09:00");
+      if (manual !== null) {
+        start.value = manual;
+        start.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      }
+      await tap("戻る");
+      await tap("訪問を中断");
+      await tap("再出発を記録して訪問中へ");
+      reply = (op, body) => {
+        const result = store(op, body);
+        result.run.episode.onsite_at = arrival("10:15");
+        return result;
+      };
+      await tap("到着を記録");
+      reply = store;
+      await tap("訪問を終える");
+      assert.equal(start.value, manual ?? "10:15");
+      assert.equal(sandbox.hasEditors(start.closest("form")), manual !== null);
+      await tap("閉じる");
+      reloads.length = 0;
+    }
     // Not before leaving, and not once it is over.
     run = phase("planned");
     await open();
