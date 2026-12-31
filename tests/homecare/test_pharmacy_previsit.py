@@ -181,3 +181,117 @@ def test_sheet_skips_temporary_for_the_regular_course(world):
     assert diff["state"] == "ok"
     assert diff["evidence"][0]["prescription_id"] == a2["prescription_id"]
     assert diff["evidence"][1]["prescription_id"] == a1["prescription_id"]
+
+
+def test_selected_visit_excludes_prescriptions_issued_after_that_visit(world):
+    """12/1にA+B、12/7の訪問、12/12にAだけ: 訪問時点の1枚は12/12を今回にも根拠にも使わない。"""
+    db, actor, pid = world
+    import homecare_visits as visits
+    import pharmacy_api
+    first = _rx(db, pid, actor, "2026-12-01", "合成A院", lines=[line("合成薬A", days=14), line("合成薬B", days=14)])
+    later = _rx(db, pid, actor, "2026-12-12", "合成A院", lines=[line("合成薬A", days=14)])
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    params = {"patient": str(pid), "part": "primary", "visit": str(target["visit_id"]),
+              "visit_version": str(target["version"])}
+    sheet = pharmacy_api.read(db, "previsit-sheet", params, registry=REGISTRY)["sheet"]
+    diff = sheet["prescription_diff"]
+    assert sheet["comparison_visit"]["visit_date"] == "2026-12-07"
+    assert sheet["current_comparison_basis"] == {"prescription_id": later["prescription_id"], "version": later["version"]}
+    assert diff["state"] == "first"
+    assert [row["prescription_id"] for row in diff["evidence"]] == [first["prescription_id"]]
+    assert not any("合成薬B" in item for item in diff["items"])
+    diff_only = pharmacy_api.read(db, "previsit-sheet", {**params, "part": "prescription_diff"}, registry=REGISTRY)["sheet"]
+    assert diff_only["comparison_visit"]["visit_id"] == target["visit_id"]
+    assert diff_only["prescription_diff"] == diff
+
+    current = previsit.sheet(db, pid)["prescription_diff"]
+    assert [row["prescription_id"] for row in current["evidence"]] == [later["prescription_id"], first["prescription_id"]]
+    assert any("合成薬B" in item for item in current["items"])
+
+
+def test_selected_visit_does_not_fall_back_to_a_future_first_prescription(world):
+    db, actor, pid = world
+    import homecare_visits as visits
+    later = _rx(db, pid, actor, "2026-12-12", "合成A院")
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    sheet = previsit.sheet(db, pid, target=target)
+    diff = sheet["prescription_diff"]
+    assert diff["state"] == "none_before_visit"
+    assert diff["evidence"] == [] and diff["items"] == []
+    assert sheet["current_comparison_basis"]["prescription_id"] == later["prescription_id"]
+    assert previsit.sheet(db, pid)["prescription_diff"]["evidence"][0]["prescription_id"] == later["prescription_id"]
+
+
+def test_visit_boundary_includes_same_day_separate_paper_but_not_the_next_day(world):
+    db, actor, pid = world
+    import homecare_visits as visits
+    first = _rx(db, pid, actor, "2026-12-01", "合成A院", lines=[line("合成薬A", days=14), line("合成薬B", days=14)])
+    same_day = _rx(db, pid, actor, "2026-12-07", "合成A院", lines=[line("合成薬A", days=14)])
+    next_day = _rx(db, pid, actor, "2026-12-08", "合成A院", lines=[line("合成薬A", days=7)])
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    diff = previsit.sheet(db, pid, target=target)["prescription_diff"]
+    assert [row["prescription_id"] for row in diff["evidence"]] == [same_day["prescription_id"], first["prescription_id"]]
+    assert any("合成薬B" in item for item in diff["items"])
+    assert all(row["prescription_id"] != next_day["prescription_id"] for row in diff["evidence"])
+    assert previsit.sheet(db, pid)["prescription_diff"]["evidence"][0]["prescription_id"] == next_day["prescription_id"]
+
+
+def test_target_diff_uses_the_exact_server_side_visit_identity(world):
+    db, actor, pid = world
+    import homecare_visits as visits
+    import pharmacy_api
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    base = {"patient": str(pid), "part": "prescription_diff", "visit": str(target["visit_id"]),
+            "visit_version": str(target["version"])}
+    assert pharmacy_api.read(db, "previsit-sheet", base, registry=REGISTRY)["sheet"]["comparison_visit"]["visit_id"] == target["visit_id"]
+    with pytest.raises(ValueError, match="not_found"):
+        pharmacy_api.read(db, "previsit-sheet", {**base, "patient": str(pid + 100)}, registry=REGISTRY)
+    with pytest.raises(homecare_store.Conflict):
+        pharmacy_api.read(db, "previsit-sheet", {**base, "visit_version": str(target["version"] + 1)}, registry=REGISTRY)
+    cancelled = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                             "visit_date": "2026-12-07", "status": "cancelled"}, actor=actor)
+    errand = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.task.collection",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    for row in (cancelled, errand):
+        with pytest.raises(ValueError, match="not_found"):
+            pharmacy_api.read(db, "previsit-sheet", {**base, "visit": str(row["visit_id"]),
+                                                     "visit_version": str(row["version"])}, registry=REGISTRY)
+
+
+def test_target_diff_sql_count_is_fixed_when_future_prescriptions_accumulate(world):
+    db, actor, pid = world
+    import homecare_visits as visits
+    _rx(db, pid, actor, "2026-12-01", "合成A院")
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+
+    def measured():
+        queries = []
+        db.set_trace_callback(queries.append)
+        try:
+            previsit.sheet(db, pid, primary=True, target=target)
+        finally:
+            db.set_trace_callback(None)
+        return len([sql for sql in queries if sql.lstrip().upper().startswith("SELECT")])
+
+    _rx(db, pid, actor, "2026-12-12", "合成A院")
+    one_future = measured()
+    for day in range(13, 20):
+        _rx(db, pid, actor, f"2026-12-{day}", "合成A院")
+    assert measured() == one_future
+
+
+def test_target_diff_uses_issue_date_not_late_registration_order(world):
+    db, actor, pid = world
+    import homecare_visits as visits
+    later = _rx(db, pid, actor, "2026-12-12", "合成A院")
+    arrived_late = _rx(db, pid, actor, "2026-12-01", "合成A院")
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    diff = previsit.sheet(db, pid, target=target)["prescription_diff"]
+    assert [row["prescription_id"] for row in diff["evidence"]] == [arrived_late["prescription_id"]]
+    assert diff["evidence"][0]["prescription_id"] != later["prescription_id"]
