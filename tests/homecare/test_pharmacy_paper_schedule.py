@@ -1,5 +1,6 @@
 """紙の特殊日程を転記するまでの残薬換算・継続案。すべて合成の処方。"""
 from copy import deepcopy
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from homecare_store import Conflict
@@ -48,6 +49,24 @@ def test_untranscribed_only_on_original_line():
     assert day_reasons(rx) == ["", ""]
     rx["copy_origin"] = {"kind": "previous_do"}
     assert day_reasons(rx) == ["", ""]
+
+
+class PaperScheduleNoticeTests(TestCase):
+    def test_on_off_day_source_notes_hold_only_the_untranscribed_drug(self):
+        for text in ("１日服用１日休み", "7日服用7日休止"):
+            with self.subTest(text=text):
+                rx = _rx(text)
+                original = deepcopy(rx)
+                self.assertEqual(day_reasons(rx, proposed_days=21), [HOLD, ""])
+                self.assertEqual(rx, original)
+
+    def test_visit_and_pharmacy_closure_source_notes_do_not_hold(self):
+        for text in ("来週受診", "薬局は7日休み"):
+            with self.subTest(text=text):
+                self.assertEqual(day_reasons(_rx(text)), ["", ""])
+
+    def test_stated_finish_date_source_note_holds_the_untranscribed_drug(self):
+        self.assertEqual(day_reasons(_rx("1/8で終了")), [HOLD, ""])
 
 
 def test_supplement_kinds_and_spacing():

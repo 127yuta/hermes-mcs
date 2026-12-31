@@ -753,6 +753,29 @@ class CourseScheduleTests(TestCase):
         self.assertTrue(_plan(_inst(value={"pattern": "every_other_day", "calendar_days": 5}),
                               starts_on="9999-12-30", ends_on=None)["truncated"])
 
+    def _assert_not_daily(self, note):
+        plan = _plan(comment=note)
+        self.assertEqual((plan["status"], plan["planned_doses"], plan["first_dose"]), ("unresolved", None, None))
+
+    def test_one_day_on_one_day_off_comment_is_not_counted_as_daily(self):
+        self._assert_not_daily("１日服用１日休み")
+
+    def test_seven_days_on_seven_days_off_comment_is_not_counted_as_daily(self):
+        self._assert_not_daily("7日服用7日休止")
+
+    def test_visit_and_pharmacy_closure_notices_keep_the_daily_schedule(self):
+        for note in ("来週受診", "薬局は7日休み"):
+            with self.subTest(note=note):
+                plan = _plan(comment=note)
+                self.assertEqual((plan["status"], plan["planned_doses"]), ("resolved", 7))
+
+    def test_stated_finish_date_must_match_the_recorded_end(self):
+        matched = _plan(comment="1/8で終了", ends_on=_day(8))
+        self.assertEqual((matched["status"], matched["planned_doses"], matched["ends_on"]), ("resolved", 5, _day(8)))
+        mismatched = _plan(comment="1/8で終了")
+        self.assertEqual((mismatched["status"], mismatched["planned_doses"], mismatched["ends_on"]),
+                         ("unresolved", None, _day(10)))
+
     def test_no_inferred_phase_or_end_from_issue_or_dispensing(self):
         rule = _inst(value={"pattern": "every_other_day"})
         for fields, reason in [({"starts_on": None, "issued_on": _day(4)}, "issue_day_not_start"),
