@@ -118,7 +118,7 @@ def _check_later_changes(db, rx, before, source):
                        for p, line in enumerate(rx["lines"], 1)]
 
 
-def _project(db, body, draft, shown):
+def _project(db, body, draft, shown, carryover):
     patient, key = draft["patient_id"], draft["prescription_id"]
     comparison = draft["selection"]
     previous = comparison["previous"]
@@ -149,7 +149,7 @@ def _project(db, body, draft, shown):
                               (patient,)).fetchone()[0]
     if rx["onetime"] is None or not rx.get("content_changed"):
         _check_later_changes(db, rx, before, source)
-    dates, held = review.copied_outlook(db, before or source, rx, editing=bool(before))
+    dates, held = review.copied_outlook(db, before or source, rx, editing=bool(before), carryover=carryover)
     if dates or held:
         rx["lines"] = [{**line, **({"care_transfer_on": dates[n]} if n in dates else {}),
                         **({"later_change_recheck": True} if n in held else {})}
@@ -168,14 +168,14 @@ def _project(db, body, draft, shown):
     return slot.read("edit", rx, request=slot.begin(), expanded=True, **args)
 
 
-def preview(db, body, draft, shown, ctx):
+def preview(db, body, draft, shown, ctx, *, carryover=None):
     """検証済みの登録確認から呼ぶ。参考表示の失敗で今回の確認を失敗させない。"""
     try:
         if ctx.allowed is not None:
             homecare_links.require_patient_scope(db, draft["patient_id"], ctx.allowed)
         if store.RECOVERY:
             return _unavailable("disabled")
-        return _project(db, body, draft, shown)
+        return _project(db, body, draft, shown, carryover)
     except PermissionError:
         return _unavailable("denied")
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, sqlite3.Error):

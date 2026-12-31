@@ -103,6 +103,15 @@ class TransferDraftHistory(TestCase):
         self.assert_transfer(before_save[A])
         self.assert_no_transfer(before_save[B])
 
+    def test_same_day_total_targeting_the_edited_prescription_keeps_only_that_row_on_hold(self):
+        original = self.first()
+        self.w.create(P1, [_drug("A", amount="2", started_on=P1, days=3)],
+                      kind="temporary", institution="合成別院",
+                      changes=[_item("total", previous=_ref(original), start=P1, ends_on="2026-01-07")])
+        self.assert_stopped(self.saved_outlook(original))
+        moved = [_drug("B", 1, started_on=P1), _drug("A", 2, started_on=P1)]
+        self.assert_stopped(self.outlook(dict(lines=moved, prep_groups=[], mixes=[]), editing=original))
+
     def test_control_a_stop_of_the_direct_source_reaches_the_saved_and_changed_drafts(self):
         _, p2 = self.chain()
         self.stop(p2)

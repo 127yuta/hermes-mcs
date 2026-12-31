@@ -603,6 +603,12 @@ def _copy_stops(ancestors, unread, mine, events, editions):
                         yield anchor, index, key, slot, at
 
 
+def adopted_rows(rx, targets):
+    """日付の採用が検証済みの行だけに、採用元の行番号を対応させる。"""
+    rows = {item["target"]: item["source"] for item in targets}
+    return [rows.get(n) for n in range(1, len(rx["lines"]) + 1)]
+
+
 def _adopted(db, rx, first):
     """作成監査の引継ぎで日付を採用した行と、登録時点の採用元の版。手入力の行は None。"""
     carried = first.get("carryover")
@@ -610,7 +616,6 @@ def _adopted(db, rx, first):
     source = carried.get("prescription_id") if targets else None
     if not positive(source):
         return None
-    rows = {item["target"]: item["source"] for item in targets}
     found = db.execute("""
         SELECT json_extract(s.after_json,'$.version') FROM audit_events c JOIN audit_events s
           ON s.kind IN (SELECT value FROM json_each(?)) AND s.entity_id=? AND s.event_id<c.event_id
@@ -619,7 +624,7 @@ def _adopted(db, rx, first):
         ORDER BY s.event_id DESC LIMIT 1""",
         (json.dumps(["pharmacy.prescription." + name for name in _EVENTS]), source, rx["prescription_id"],
          rx["patient_id"])).fetchone()
-    return found and (source, found[0], [rows.get(n) for n in range(1, len(first["lines"]) + 1)])
+    return found and (source, found[0], adopted_rows(first, targets))
 
 
 def holds(decisions, timing, index, row):
@@ -864,6 +869,9 @@ def check_copied_rows(db, rx, events, editions, *, transfers=None, preset=None, 
     while pending:
         anchor, cur, pos, strict, via_copy, unique, since, pairs, path = pending.pop()
         key = cur["prescription_id"], cur["version"]
+        # 訂正前の行を直接指した別処方の変更も、写し元を経由する指示と同じ時点で照合する。
+        if correcting and key == start and key[0] in targets:
+            ancestors[anchor].append((cur, pos, since, pairs))
         if (state := (anchor, key, pos, strict, via_copy, unique, since, pairs)) in seen:
             continue
         seen.add(state)
