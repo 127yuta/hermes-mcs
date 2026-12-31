@@ -17,14 +17,14 @@
 
 ## 転院（#1871・#1784）
 
-薬剤師が転院を示した薬の行だけを `needs_recheck_next` にし、理由 `care_transfer` を付ける。表示用の処理は、詳細（`details`）にだけ発効日 `transfer_on` を足す。出典は薬剤師による明示である。中止・終了・減薬にはせず、薬名と包装、ほかの薬、同包の薬は変えない。前回非交付の振替とは関係がない。
+薬剤師が転院を示した薬の行だけを `needs_recheck_next` にし、理由 `care_transfer` と発効日 `transfer_on`、出典 `transfer_evidence: "pharmacist"` を付ける。表示用の処理は、発効日と出典を詳細（`details`）にだけ出す。職員の番号は返さない。中止・終了・減薬にはせず、薬名と包装、ほかの薬、同包の薬は変えない。前回非交付の振替とは関係がない。
 
-- 今回の指定は `medication_changes` の `{"relation": "care_transfer", "position": 今回の行番号, "starts_on": "YYYY-MM-DD", "timings": [], "confirmation": "confirmed", "evidence": "pharmacist"}` とする。`role`・`previous`・`ends_on`・服用時点の限定は持たない。行番号は1から数える。保存済みの処方に追加するときはその処方を訂正し、取り消すときは変更の撤回を使う。保存と職員の権限の確認は、この試算の範囲外である。
-- 過去の根拠による転院は、呼び出し側が検証した行の `care_transfer_on`（`YYYY-MM-DD`）で受け取る。同じ行に今回の指定があれば今回の発効日を使う。
+- 今回の指定は `medication_changes` の `{"relation": "care_transfer", "position": 今回の行番号, "starts_on": "YYYY-MM-DD", "timings": [], "confirmation": "confirmed", "evidence": "pharmacist"}` とする。`role`・`previous`・`ends_on`・服用時点の限定は持たない。行番号は1から数え、今回の行を指さない指定はどの薬にも反映しない。保存済みの処方に追加するときはその処方を訂正し、取り消すときは変更の撤回を使う。保存と職員の権限の確認は、この試算の範囲外である。
+- 過去の根拠による転院は、呼び出し側が検証した行の `care_transfer_on`（`YYYY-MM-DD`）で受け取る。同じ行に今回の指定があれば今回の指定だけで判断する。
 - `next_issued_on`（次回の処方日）を渡し、それが発効日より前なら適用しない。渡さないときは発効日を示して要確認にする。日付の形式が違えば `status="failed"`・`reason="invalid_next_issued_on"` とする。
-- 条件のそろわない `care_transfer`（未確定、根拠が薬剤師でない、日付がない、余分な項目があるなど）と、読めない `care_transfer_on` は転院とみなさず、その行に `medication_change_recheck` を付ける。
+- 条件のそろわない `care_transfer`（未確定、根拠が薬剤師でない、日付がない、余分な項目があるなど）、同じ行への複数の指定、読めない `care_transfer_on` は転院とみなさない。発効日を出さず、その行にだけ `medication_change_recheck` を付ける。どの場合も、ほかの薬と包装の判定は変えない。
 - 同じ行に明示の中止があれば中止を優先し、`care_transfer` と `transfer_on` は出さない。
-- 試算だけで使う旧い `transfer`（`latest_events` の `kind` と `medication_changes` の `relation`）も中止にしない。指している薬の行だけを `latest_transfer` で要確認にする。薬を指さない転院や、指す薬を特定できない転院は反映しない。
+- 旧い `transfer`（`latest_events` の `kind` と `medication_changes` の `relation`）は転院の根拠にせず、区分も包装も変えない。閲覧権限のないイベントがあって全体を確認できない場合の扱いは、これとは別に下の節のとおりとする。
 
 ## 本人や家族の希望で今回だけ包外にした場合（#1753・#1867）
 
