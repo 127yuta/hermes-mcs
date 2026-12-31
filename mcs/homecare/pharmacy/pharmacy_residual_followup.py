@@ -114,6 +114,21 @@ def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, c
         reasons.append("zero_delivery")
     if comparison["delivery_conflict"]:
         reasons.append("delivery_conflict")
+    if comparison.get("zero_positive_conflict"):
+        reasons.append("delivery_zero_positive")
+    quantity_state = comparison.get("delivery_quantity_state")
+    if quantity_state in ("overlap", "excess", "shortage"):
+        reasons.append("delivery_" + quantity_state)
+    elif quantity_state == "unconfirmed":
+        detail = comparison.get("delivery_quantity_detail")
+        if detail == "unit":
+            reasons.append("delivery_unit_incomparable")
+        elif detail == "inconsistent":
+            reasons.append("delivery_detail_inconsistent")
+        elif detail == "missing":
+            reasons.append("delivery_detail_missing")
+        else:
+            reasons.append("delivery_quantity_unconfirmed")
     if instruction == "reduce_inform" and not comparison["zero_delivery_check"]:
         if not any(refs["history"].values()):
             reasons.append("medication_history_unconfirmed")

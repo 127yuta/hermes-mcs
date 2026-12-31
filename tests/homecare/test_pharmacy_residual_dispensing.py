@@ -247,6 +247,21 @@ class ResidualDispensing(TestCase):
         unmatched = next(r for r in result["dispensing_records"] if r["position"] == 1)
         self.assertEqual((unmatched["not_dispensed"], unmatched["discontinued"], unmatched["days"]), (False, False, None))
 
+    def test_delivery_amount_and_count_details_survive_the_basis_read_for_quantity_review(self):
+        pid = self.issue(_drug())
+        cases = ({"position": 1, "days": 21},
+                 {"position": 1, "amount": "41", "unit": "錠"},
+                 {"position": 1, "amount": "43", "unit": "錠"},
+                 {"position": 1, "days": 21, "amount": "43", "unit": "錠"})
+        for row in cases:
+            with self.subTest(row=row):
+                result = self.read(pid, expected_version=1, explicit_deliveries=[row])
+                delivered, = result["explicit_deliveries"]
+                for key, value in row.items():
+                    self.assertEqual(delivered[key], value)
+                self.assertEqual(delivered["line_key"], result["original_prescription"]["lines"][0]["line_key"])
+                self.assertFalse(delivered["split_original_rp"])
+
     def test_delivery_only_does_not_split_and_inputs_bind_to_actual_positions_and_version(self):
         pid = self.issue(_drug(), _drug(2))
         self.db.execute("UPDATE pharmacy_prescription_lines SET position=5 WHERE prescription_id=? AND position=2", (pid,))
