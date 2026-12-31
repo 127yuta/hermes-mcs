@@ -1,0 +1,206 @@
+"""#1803 旧包の予定上の同包薬を、その薬の服用日だけに載せることを公開の読取り入口で確かめる合成試験。
+
+毎日の薬Aを中止し、同じ一包の薬Bは週1回や休薬周期とする。Bの服用日だけ予定上の同包薬に残し、
+日程を確かめられないときは黙って外さず未確認にする。Aの確定した対象と時点は消さず、
+観察で明示した現物の同包とは区別する。
+"""
+from datetime import date, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import time
+from unittest import TestCase
+from unittest.mock import patch
+from urllib.parse import urlencode
+import uuid
+
+import homecare_api
+import homecare_links
+import homecare_testkit as kit
+import homecare_visits
+import local_chat_homecare
+import pharmacy_api
+import pharmacy_home_observations as home
+import pharmacy_prescriptions
+from rx_testkit import line
+
+DAYS = [(date(2026, 1, 10) + timedelta(n)).isoformat() for n in range(14)]  # 2026-01-10は土曜
+AM, PM = "morning", "evening"
+WEEKLY_DAYS = {DAYS[0], DAYS[7]}
+_WEEKLY = dict(pattern="weekdays", weekdays=["sat"], dose_days=2, calendar_days=14)
+_CYCLE = dict(pattern="cycle", on_days=1, off_days=1, phase="on", calendar_days=14, dose_days=7)
+
+
+def _key():
+    return f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"
+
+
+def _schedule(value, *numbers):
+    return dict(kind="schedule", status="confirmed", origin={"kind": "manual"},
+                targets=[{"scope": "line", "number": n} for n in numbers], timings=[PM],
+                starts_on=DAYS[0], ends_on=DAYS[-1], value=value)
+
+
+class CompanionDoseDaysTest(TestCase):
+    def course(self, *instructions, a_timings=(PM,), b_days=2):
+        """A・Bを一包化して調剤した旧処方と、Aを初日の初回から中止する変更処方。"""
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        db = self.db = kit.connect(Path(folder.name) / "synthetic.db")
+        self.addCleanup(db.close)
+        self.actor, self.patient = kit.staff_and_patient(db)
+        homecare_links.link(db, self.patient, 11, actor=self.actor)
+        self.options = dict(registry=kit.REGISTRY, allowed={11},
+                            actor_context=dict(resident=True, auth_method="session", staff_id=self.actor))
+        self.visit = homecare_visits.create(db, kit.REGISTRY, dict(
+            patient_id=self.patient, staff_id=self.actor, kind="pharmacy.home_visit", visit_date=DAYS[0]),
+            actor=self.actor)
+        lines = [line("合成薬A", 1, days=14, per_day=len(a_timings), timings=list(a_timings), started_on=DAYS[0],
+                      drug_code="690000001"),
+                 line("合成薬B", 2, days=b_days, per_day=1, timings=[PM], started_on=DAYS[0], drug_code="690000002")]
+        old = self.create(dict(patient_id=self.patient, issued_on=DAYS[0], institution="合成医院", lines=lines,
+                               prep_groups=[dict(kind="one_pack", group_no=1, positions=[1, 2], timings=[])],
+                               **(dict(instructions=list(instructions)) if instructions else {})))
+        key = old["prescription_id"]
+        order = self.write("dispensing.create", prescription=key, expected_version=1)
+        self.write("dispensing.step", id=order["order_id"], step="input", action="done",
+                   expected_version=order["version"])
+        targets = pharmacy_api.read(db, "home-observations", {"patient": str(self.patient)},
+                                    registry=kit.REGISTRY)["targets"]
+        self.targets = sorted(targets, key=lambda t: t["position"])
+        self.a, self.b = [{k: t.get(k) for k in ("prescription_id", "prescription_version", "position",
+                                                 "instruction_version")} for t in self.targets]
+        stop = dict(previous=dict(prescription_id=key, version=1, position=1), relation="stop", starts_on=DAYS[0],
+                    first_timing=a_timings[0], timings=[], evidence="prescription", confirmation="confirmed")
+        self.change = self.create(dict(patient_id=self.patient, issued_on=DAYS[0], institution="合成変更医院",
+                                       medication_changes=[stop],
+                                       lines=[line("合成薬C", days=7, started_on=DAYS[0], drug_code="690000003")]))
+
+    def create(self, values):
+        digest = pharmacy_prescriptions.draft(self.db, values)["digest"]
+        return pharmacy_prescriptions.create(self.db, values, actor=self.actor, expected_digest=digest)
+
+    def write(self, op, **body):
+        return homecare_api.write(self.db, "pharmacy/" + op, dict(actor=self.actor, **body), **self.options)["record"]
+
+    def observe(self, timing, place, *, members=None, count=1, supersedes=None, **values):
+        place_kind = "box" if place == "施設" else "calendar"
+        values = dict(patient_id=self.patient, visit_id=self.visit["visit_id"], visit_version=self.visit["version"],
+                      place_kind=place_kind, place=place, timing=timing, starts_on=DAYS[0], ends_on=DAYS[-1],
+                      result="set", source="direct", precision="minute", observed_at=DAYS[0] + "T10:00",
+                      targets=[{k: t[k] for k in (*home._IDS, "digest")} for t in self.targets], **values)
+        if members is not None:
+            values["packet"] = dict(members=list(members), packets_per_dose=count, starts_on=DAYS[0], ends_on=DAYS[-1])
+        request = dict(actor=self.actor, request_key=_key(), expected_version=0, values=values)
+        if supersedes:
+            request.update(supersedes=supersedes["observation_id"], expected_version=supersedes["version"],
+                           reason="合成の訂正")
+        return pharmacy_api.write(self.db, "home-observation.save", request, actor=self.actor, staff_id=self.actor,
+                                  registry=kit.REGISTRY)["record"]
+
+    def packets(self):
+        """画面と同じGETの引数で読み、観察は1回でまとめて取得し、台帳へ書かないことも確かめる。"""
+        route = "pharmacy/change-impact"
+        query = urlencode(dict(patient=self.patient, prescription=self.change["prescription_id"], version=1,
+                               part="packets"))
+        params = local_chat_homecare._read_params(route, query)
+        before = self.db.total_changes
+        with patch.object(home, "_rows", wraps=home._rows) as rows:
+            result = homecare_api.read(self.db, route, params, **self.options)
+        self.assertEqual(rows.call_count, 1)
+        self.assertEqual(self.db.total_changes, before)
+        return result
+
+    def companions(self, result):
+        """時点ごとの予定上の同包薬。変更の対象は常にA。"""
+        found = {}
+        for slot in result["slots"]:
+            change, = slot["changes"]
+            self.assertEqual(change["target"], self.a)
+            self.assertEqual(slot["target_lines"], [self.a])
+            found[slot["day"], slot["timing"]] = change["planned_companions"]
+        return found
+
+    def expected(self, dose_days, timings=(PM,)):
+        return {(day, t): [self.b] if t == PM and day in dose_days else [] for day in DAYS for t in timings}
+
+    def test_weekly_and_cycle_companion_is_planned_only_on_its_dose_days(self):
+        for value, b_days, dose_days in ((_WEEKLY, 2, WEEKLY_DAYS), (_CYCLE, 7, set(DAYS[::2]))):
+            with self.subTest(pattern=value["pattern"]):
+                self.course(_schedule(value, 2), b_days=b_days)
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(dose_days))
+                self.assertEqual(result["pending"], [])
+                self.assertEqual(result["scheduled_dose_count"], 14)
+
+    def test_morning_and_evening_stop_keeps_every_slot_of_the_daily_drug(self):
+        self.course(_schedule(_WEEKLY, 2), a_timings=(AM, PM))
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(WEEKLY_DAYS, (AM, PM)))
+        self.assertEqual(result["pending"], [])
+        self.assertEqual(result["scheduled_dose_count"], 28)
+
+    def test_a_shared_weekly_instruction_limits_both_drugs_to_the_same_days(self):
+        self.course(_schedule(_WEEKLY, 1, 2))
+        result = self.packets()
+        self.assertEqual(self.companions(result), {(day, PM): [self.b] for day in sorted(WEEKLY_DAYS)})
+        self.assertEqual(result["pending"], [])
+        self.assertEqual(result["scheduled_dose_count"], 2)
+
+    def test_unverified_companion_days_are_reported_without_dropping_the_daily_drug(self):
+        # 開始相が不明な周期は、Bがどの日に同じ包へ入るかを決められない。
+        self.course(_schedule(dict(_CYCLE, phase="unknown"), 2), a_timings=(AM, PM), b_days=7)
+        self.observe(AM, "施設", members=[self.a])
+        self.observe(PM, "自宅", members=[self.a])
+        result = self.packets()
+        self.assertEqual(self.companions(result), self.expected(set(), (AM, PM)))
+        self.assertEqual(result["candidate_packet_count"], 28)
+        self.assertEqual(result["confirmed_slot_count"], 28)
+        self.assertEqual({item["reason"] for item in result["pending"]}, {"schedule_unknown"})
+        self.assertFalse({item.get("timing") for item in result["pending"]} - {PM, None})
+        self.assertFalse(result["complete"])
+
+    def test_observed_members_stay_separate_from_the_planned_companion(self):
+        self.course(_schedule(_WEEKLY, 2))
+        planned = self.expected(WEEKLY_DAYS)
+        seen = self.observe(PM, "自宅", members=[self.a, self.b])
+        result = self.packets()
+        self.assertEqual(self.companions(result), planned)  # 現物にBがあっても休薬日の予定へ足さない
+        self.assertEqual(result["confirmed_copacked_lines"], [self.b])
+        self.observe(PM, "自宅", members=[self.a], supersedes=seen)
+        result = self.packets()
+        self.assertEqual(self.companions(result), planned)  # 現物にBがなくても服用日の予定から外さない
+        self.assertEqual(result["confirmed_copacked_lines"], [])
+        self.assertEqual(result["candidate_packet_count"], 14)
+
+    def test_correcting_one_place_and_timing_leaves_the_other_and_the_plan_unchanged(self):
+        self.course(_schedule(_WEEKLY, 2), a_timings=(AM, PM))
+        facility = self.observe(AM, "施設", members=[self.a])
+        at_home = self.observe(PM, "自宅", members=[self.a, self.b])
+        planned = self.expected(WEEKLY_DAYS, (AM, PM))
+
+        def evidence(result):
+            return {(place["place"], row["timing"], row["observation_id"], row["version"], row["day"])
+                    for place in result["places"] for row in place["candidates"]}
+
+        def rows(seen, place, timing):
+            return {(place, timing, seen["observation_id"], seen["version"], day) for day in DAYS}
+
+        first = self.packets()
+        self.assertEqual(self.companions(first), planned)
+        self.assertEqual(first["candidate_packet_count"], 28)
+        self.assertEqual(evidence(first), rows(facility, "施設", AM) | rows(at_home, "自宅", PM))
+
+        doubled = self.observe(PM, "自宅", members=[self.a, self.b], count=2, supersedes=at_home)
+        second = self.packets()
+        self.assertEqual(self.companions(second), planned)
+        self.assertEqual(second["candidate_packet_count"], 42)
+        self.assertEqual(evidence(second), rows(facility, "施設", AM) | rows(doubled, "自宅", PM))
+
+        self.observe(PM, "自宅", supersedes=doubled, packet=None)
+        third = self.packets()
+        self.assertEqual(self.companions(third), planned)
+        self.assertEqual(third["scheduled_dose_count"], 28)
+        self.assertEqual(third["candidate_packet_count"], 14)
+        self.assertEqual(evidence(third), rows(facility, "施設", AM))
+        self.assertEqual(third["confirmed_copacked_lines"], [])
+        self.assertEqual({row["timing"] for row in third["unconfirmed"]}, {PM})
