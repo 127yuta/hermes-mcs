@@ -384,7 +384,7 @@ function registerReads(patientId, data, current) {
   const live = () => current() && scope() && hc.patient === patientId;
   async function load(apply) {
     if (!live()) return false;
-    const actor = hc.actor, readerScope = careScopeGuard();
+    const actor = hc.actor, readerScope = careOperatorReadGuard();
     const params = {patient: patientId, register: "1", register_focus: "rest"};
     if (data.register_entry) params.register_entry = data.register_entry;
     if (actor != null) params.actor = actor;

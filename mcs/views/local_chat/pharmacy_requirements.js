@@ -97,7 +97,7 @@ function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_
   let bundled = readPart !== api && !readPart.deferRefresh && contactDocSaved(patientId)?.view === hc.view;
   return async read => {
     const revision = bundled ? null : contactDocSaved(patientId);
-    const requested = readPart.deferRefresh ? null : careScopeGuard();
+    const requested = readPart.deferRefresh ? null : careOperatorReadGuard();
     bundled = false;
     const answer = await read(), row = answer && rowOf(answer);
     if (row) {
@@ -127,7 +127,7 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
   // A row read now may be the one from before the delivery. It is read when the save ends.
   const saving = contactDocSaving.get(patientId);
   if (saving) {saving.reread = true; return;}
-  const inScope = careScopeGuard(), apply = [];
+  const inScope = careOperatorReadGuard(), apply = [];
   for (const contact of liveContactDocs(patientId)) {
     if (!heldOnly || contact.held()) apply.push(contact.invalidate());
   }
