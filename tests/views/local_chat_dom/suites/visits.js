@@ -4852,6 +4852,7 @@ const undone = (reverted_items, skipped = []) => batchEntry("visit_batch.revert"
 
 async function withVisitHistory(check) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const parts = visitParts();
   const saved = Object.fromEntries(["api", "hcPost", "setScreen", "reviewAction", "visitWork"].map(key => [key, sandbox[key]]));
   const box = document.createElement("div"), h = {run, home, box, reads: [], others: [], writes: [], answers: {}, live: true};
   document.body.append(box);
@@ -4869,6 +4870,7 @@ async function withVisitHistory(check) {
     // The row behind a day card, a month's day and the patient's own list is this one.
     await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => h.live, true, visit.visit_date,
       async () => {}, async () => ({items: [visit], more: false}), {visit: 71, date: visit.visit_date});
+    parts.keep(box);
     h.open = async (start, on = true, root = box) => {
       const summary = find(root, node => node.tagName === "summary" && content(node).trim().startsWith(start));
       assert.ok(summary, start + " の入口がない");
@@ -4882,6 +4884,7 @@ async function withVisitHistory(check) {
     assert.ok(!h.others.includes("hc/visit-batch"), "the withheld values are not looked up elsewhere");
   } finally {
     for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    parts.close();
     box.remove(); Object.assign(sandbox, saved);
     for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
     Object.assign(home, before);

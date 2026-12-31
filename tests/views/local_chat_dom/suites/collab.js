@@ -3216,7 +3216,7 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes, "hidden poll defers collab DOM refresh");
       assert.equal(run("notifState.pendingViewRefresh"), true);
       document.hidden = false;
-      listeners.visibilitychange.forEach(fn => fn());
+      for (const fn of [...listeners.visibilitychange]) fn({type: "visibilitychange", target: document});
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
@@ -3870,7 +3870,7 @@ async function checkTenantCollabAndNotifications() {
         run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: true, summary: {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
         assert.equal(run("notifState.pendingViewRefresh"), true);
         document.hidden = false;
-        listeners.visibilitychange.forEach(fn => fn());
+        for (const fn of [...listeners.visibilitychange]) fn({type: "visibilitychange", target: document});
         await new Promise(r => setImmediate(r));
         assert.equal(snoozeRefreshLoads, beforeSnoozeSync + 1, "returning to tab refreshes open list after sibling initial snooze release");
       } finally {
