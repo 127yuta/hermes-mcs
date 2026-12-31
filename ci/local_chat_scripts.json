@@ -9316,6 +9316,7 @@
     "residualPeriods",
     "residualPlaceText",
     "residualReportChecks",
+    "residualRxScope",
     "residualSplit",
     "residualSplitComparison",
     "residualSplitEvidence",
@@ -9323,6 +9324,7 @@
     "residualStepper",
     "residualUseEntry",
     "residualUseForm",
+    "residualValidDay",
     "visitResiduals",
     "watchResidualPosition"
    ],
@@ -9337,6 +9339,8 @@
     "homecare_registry.js": [
      "HC_ERRORS",
      "careRangeGuard",
+     "dayLabel",
+     "dayOf",
      "hc",
      "hcPost",
      "longDay",
@@ -9358,6 +9362,7 @@
      "trackEditor"
     ],
     "pharmacy_parts.js": [
+     "isDayValue",
      "pharmacyEvidence",
      "pharmacyPart",
      "pharmacyReferenceDenied",
@@ -9380,6 +9385,7 @@
      "rxDispensingLineText"
     ],
     "pharmacy_editor.js": [
+     "RX_KINDS",
      "rxReceivedNow",
      "rxWriteScope"
     ],
