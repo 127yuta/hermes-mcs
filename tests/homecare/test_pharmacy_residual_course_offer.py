@@ -8,6 +8,7 @@ from unittest.mock import patch
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
+import homecare_visits as visits
 import pharmacy_api
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_course_offer as subject
@@ -17,7 +18,8 @@ from test_pharmacy_medication_changes import _item, _ref, _world
 NAME, CODE, START, END = "合成薬A", "690000001", "2027-01-04", "2027-01-31"
 KEYS = {"patient_id", "prescription_id", "version", "position", "drug_name", "item_key", "item_version",
         "inquiry_id", "inquiry_version", "days", "status", "reason", "unit", "daily_quantity", "remaining_quantity",
-        "on_hand_days", "remainder_quantity", "original_days", "requested_days", "periods", "revision"}
+        "on_hand_days", "remainder_quantity", "original_days", "requested_days", "periods", "revision",
+        "visit_date", "recorded_at"}
 
 
 def _span(start, end, days):
@@ -58,16 +60,32 @@ class ResidualCourseOffer(TestCase):
             "patient_id": self.pid, "drug_name": NAME, "quantity": quantity, "unit": "錠", "reuse": True,
             "code_system": "mhlw_medicine", "drug_code": CODE, **fields})
 
-    def answered(self, rx, target_drug=""):
+    def update(self, rx, *drugs, **extra):
+        values = {"lines": list(drugs), "prep_groups": [], "mixes": [], **extra}
+        return prescriptions.update(
+            self.db, rx["prescription_id"], values, expected_version=rx["version"], actor=self.actor,
+            expected_digest=prescriptions.draft(self.db, values, prescription_id=rx["prescription_id"],
+                                                expected_version=rx["version"])["digest"])
+
+    def resolve(self, inquiry, updated):
+        self.write("inquiry.resolve", id=inquiry["inquiry_id"], expected_version=inquiry["version"],
+                   status="reflected", reflected_prescription_id=updated["prescription_id"],
+                   prescription_version=updated["version"])
+
+    def answered(self, rx, target_drug="", **fields):
         """照会の下書き、送付、回答。回答の反映はしない。"""
         row = self.write("inquiry.save", values={
             "patient_id": self.pid, "prescription_id": rx["prescription_id"], "kind": "inquiry",
             "category": "residual", "target_drug": target_drug, "content": "合成の照会", "rationale": "合成の理由", "to_whom": "合成医",
-            "channel": "phone"})
+            "channel": "phone", **fields})
         row = self.write("inquiry.send", id=row["inquiry_id"], expected_version=row["version"],
                          sent_at=START + "T09:00", prescription_version=rx["version"])
         return self.write("inquiry.answer", id=row["inquiry_id"], expected_version=row["version"],
                           answered_at=START + "T10:00", answer="合成の回答", answer_source="合成医")
+
+    def recorded_at(self, item):
+        return self.db.execute("SELECT max(at) FROM audit_events WHERE kind='pharmacy.residual.save' AND entity_id=?",
+                               (item["item_key"],)).fetchone()[0]
 
     def current(self, rx):
         return prescriptions.prescription(self.db, rx["prescription_id"], for_review=True, positions=True,
@@ -96,6 +114,7 @@ class ResidualCourseOffer(TestCase):
             "patient_id": self.pid, "prescription_id": rx["prescription_id"], "version": rx["version"],
             "position": 1, "drug_name": NAME, "item_key": item["item_key"], "item_version": item["version"],
             "inquiry_id": None, "inquiry_version": None, "days": None, "status": "proposed", "reason": None,
+            "visit_date": None, "recorded_at": self.recorded_at(item),
             "unit": "錠", "daily_quantity": 2.0, "remaining_quantity": 15.0, "on_hand_days": 7,
             "remainder_quantity": 1.0, "original_days": 28, "requested_days": 21})
         self.assertEqual(result["periods"], BOTH)
@@ -159,14 +178,8 @@ class ResidualCourseOffer(TestCase):
                 rx = self.prescription()
                 self.count(15)
                 inquiry = self.answered(rx, target_drug)
-                values = {"lines": [_drug(days=21, ended_on="2027-01-24")], "prep_groups": [], "mixes": []}
-                updated = prescriptions.update(
-                    self.db, rx["prescription_id"], values, expected_version=rx["version"], actor=self.actor,
-                    expected_digest=prescriptions.draft(self.db, values, prescription_id=rx["prescription_id"],
-                                                        expected_version=rx["version"])["digest"])
-                self.write("inquiry.resolve", id=inquiry["inquiry_id"], expected_version=inquiry["version"],
-                           status="reflected", reflected_prescription_id=updated["prescription_id"],
-                           prescription_version=updated["version"])
+                updated = self.update(rx, _drug(days=21, ended_on="2027-01-24"))
+                self.resolve(inquiry, updated)
                 result = self.offer(updated)
                 self.assertEqual((result["status"], result["reason"], result["requested_days"], result["periods"]),
                                  ("review", "days_adjusted", None, {}))
@@ -186,11 +199,7 @@ class ResidualCourseOffer(TestCase):
             with self.subTest(wrong=wrong["inquiry_id"]), self.assertRaisesRegex(Conflict, "version_conflict"):
                 self.offer(rx, inquiry=wrong, days=21)
         # 処方を直した後は、前の版へ送った回答を使わない。
-        values = {"lines": [_drug()], "prep_groups": [], "mixes": [], "note": "合成の訂正"}
-        updated = prescriptions.update(
-            self.db, rx["prescription_id"], values, expected_version=rx["version"], actor=self.actor,
-            expected_digest=prescriptions.draft(self.db, values, prescription_id=rx["prescription_id"],
-                                                expected_version=rx["version"])["digest"])
+        updated = self.update(rx, _drug(), note="合成の訂正")
         with self.assertRaisesRegex(Conflict, "version_conflict"):
             self.offer(updated, inquiry=newer, days=21)
 
@@ -232,3 +241,85 @@ class ResidualCourseOffer(TestCase):
         self.assertNotEqual(recounted["revision"], offered["revision"])
         old = self.offer(rx, item_key=first["item_key"])
         self.assertEqual((old["reason"], old["periods"]), ("recounted", {}))
+
+    def test_an_answer_not_yet_reflected_is_not_reduced_twice(self):
+        # 回答どおりに処方を直し、照会の結果を確定する前でも引き直さない。変えていない薬は提案する。
+        for target_drug, linked in (("", False), (NAME, False), ("", True)):
+            with self.subTest(target_drug=target_drug, linked=linked):
+                self.fresh()
+                other = _drug("合成薬B", rp_no=2, drug_code="690000002")
+                rx = self.prescription(_drug(), other)
+                item = self.count(15)
+                self.count(15, drug_name="合成薬B", drug_code="690000002")
+                self.answered(rx, target_drug, **({"residual_item_key": item["item_key"]} if linked else {}))
+                self.assertEqual(self.offer(rx)["requested_days"], 21)
+                updated = self.update(rx, _drug(days=21, ended_on="2027-01-24"), other)
+                result = self.offer(updated)
+                self.assertEqual((result["status"], result["reason"], result["requested_days"], result["periods"]),
+                                 ("review", "days_adjusted", None, {}))
+                self.assertEqual((self.offer(updated, 2)["status"], self.offer(updated, 2)["periods"]),
+                                 ("proposed", BOTH))
+
+    def test_a_reflected_answer_holds_only_the_shortened_drug(self):
+        other = _drug("合成薬B", rp_no=2, drug_code="690000002")
+        rx = self.prescription(_drug(), other)
+        self.count(15)
+        self.count(15, drug_name="合成薬B", drug_code="690000002")
+        inquiry = self.answered(rx)
+        updated = self.update(rx, _drug(days=21, ended_on="2027-01-24"), other)
+        self.resolve(inquiry, updated)
+        self.assertEqual(self.offer(updated)["reason"], "days_adjusted")
+        self.assertEqual((self.offer(updated, 2)["status"], self.offer(updated, 2)["periods"]), ("proposed", BOTH))
+
+    def test_the_answered_inquiry_must_concern_the_row(self):
+        rx = self.prescription(_drug(), _drug("合成薬B", rp_no=2, drug_code="690000002"))
+        first = self.count(15)
+        second = self.count(15, drug_name="合成薬B", drug_code="690000002")
+
+        def refused(inquiry, position):
+            with self.assertRaises(InvalidFields) as error:
+                self.offer(rx, position, inquiry=inquiry, days=21)
+            self.assertEqual(error.exception.fields, ["residual_course_preview"])
+
+        for fields in ({"target_drug": "合成薬B"}, {"residual_item_key": second["item_key"]},
+                       {"target_drug": "合成薬A、合成薬B", "residual_item_key": second["item_key"]},
+                       {"target_drug": "合成薬A", "residual_item_key": second["item_key"]}):
+            with self.subTest(fields=fields):
+                inquiry = self.answered(rx, **fields)
+                refused(inquiry, 1)
+                if fields.get("target_drug") != "合成薬A":
+                    self.assertEqual(self.offer(rx, 2, inquiry=inquiry, days=21)["periods"], BOTH)
+        linked = self.answered(rx, residual_item_key=first["item_key"])
+        self.assertEqual(self.offer(rx, inquiry=linked, days=21)["periods"], BOTH)
+        refused(linked, 2)
+        refused(self.answered(rx, category="interaction"), 1)
+        # 自由記述の対象は読み解かない。薬剤師が指定した行で扱う。
+        for target in ("合成の服薬の相談", "合成薬A、合成薬B", ""):
+            inquiry = self.answered(rx, target)
+            for position in (1, 2):
+                self.assertEqual(self.offer(rx, position, inquiry=inquiry, days=21)["periods"], BOTH)
+
+    def test_the_count_date_is_returned_and_bound_to_the_revision(self):
+        rx = self.prescription()
+        visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid, "staff_id": self.actor,
+                              "kind": "pharmacy.home_visit", "visit_date": "2027-01-10", "status": "done"},
+                              actor=self.actor)
+        item = self.count(15, visit_id=visit["visit_id"])
+        result = self.offer(rx)
+        # 計数日が開始日と違っても、記録上の残量で提案する。経過した日数では減らさない。
+        self.assertEqual((result["visit_date"], result["recorded_at"], result["status"],
+                          result["remaining_quantity"], result["periods"]),
+                         ("2027-01-10", self.recorded_at(item), "proposed", 15.0, BOTH))
+        related = subject.residuals.related_items
+        for table, column, value, key in (("visits", "visit_date", "2027-01-11", item["visit_id"]),
+                                          ("audit_events", "at", result["recorded_at"] + 1, None)):
+            with self.subTest(column=column):
+                before = self.offer(rx)["revision"]
+                if key is None:
+                    with patch.object(subject.residuals, "related_items", side_effect=lambda *args: [
+                            dict(row, recorded_at=value) for row in related(*args)]):
+                        after = self.offer(rx)["revision"]
+                else:
+                    self.db.execute("UPDATE visits SET visit_date=? WHERE visit_id=?", (value, key))
+                    after = self.offer(rx)["revision"]
+                self.assertNotEqual(after, before)
