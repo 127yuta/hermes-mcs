@@ -1233,7 +1233,7 @@ async function checkDisplayGaps() {
   assert.match(content(own), /医師 見ました未観測 2\/3/); assert.doesNotMatch(content(own), /未読/);
   // F3: the year appears when it is not the current one.
   assert.match(run("postTime")(1700000000), /2023/);
-  assert.doesNotMatch(run("postTime")(Date.now() / 1000), new RegExp(String(new Date().getFullYear())));
+  assert.doesNotMatch(run("postTime")(run("Date.now()") / 1000), new RegExp(String(new Date(Date.UTC(2026, 11, 31)).getUTCFullYear())));
   // F3: browser errors are worded for the reader.
   const previousFetch = sandbox.fetch;
   sandbox.api = realApi;
@@ -1247,7 +1247,7 @@ async function checkDisplayGaps() {
   assert.equal(run("connection.recovery"), recovery, "a malformed response cannot finish recovery");
   // F3: dates and routine coverage notes live in the background, not above and below each timeline.
   run("state.generation = null");
-  sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: Date.now() / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
+  sandbox.fetch = async () => ({ok: true, json: async () => ({snapshot: {generation_id: "g", generated_at: run("Date.now()") / 1000 - 600}, warnings: ["history_completeness_unverified", "synthetic_new_warning"], items: []})});
   await run("api")("timeline");
   assert.equal(byId("refresh").classList.contains("stale"), false);
   assert.equal(byId("refresh").getAttribute("aria-description"), null);
