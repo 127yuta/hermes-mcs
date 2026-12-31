@@ -472,6 +472,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     matched = _matching_instructions(item, instructions, reasons, lines=lines, groups=groups, position=position)
     basis = {"prescription_id": item.get("prescription_id"), "prescription_version": item.get("prescription_version"),
              "position": position if position is not None else item.get("position"), "rp_no": item.get("rp_no"),
+             "institution": item.get("institution"), "line_key": item.get("line_key"),
              "start_basis": item.get("start_basis"), "days_kind": item.get("days_kind"), "end_derivation": "none", "timing_source": "none"}
 
     def excluded(reason):
