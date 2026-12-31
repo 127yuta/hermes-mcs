@@ -25,6 +25,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   const context = [rxPatient(patient)];
   if (counter) context.push(["訪問", visitWhen(counter.visit)], ["薬剤", row.drug_name]);
   const form = rxPaperForm("残薬を保存", "residual.save", spec, row, reload, values => {
+    if (!row.item_key && row.unit_conflict) return "保存を保留しています。上の注意を確認してください。";
     if (counter && values.quantity === "") return "未確認の薬は保存しません。数えて残っていなければ0を入れてください。";
     if (values.quantity !== "" && !values.unit.trim()) return "数量の単位を入力してください。";
     if (counter && row.item_key && row.quantity === Number(values.quantity) && row.unit === values.unit.trim())
@@ -46,6 +47,8 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   quantity.step = "any";
   if (counter) {
     residualStepper(form, quantity, row.drug_name);
+    if (!row.item_key && row.unit_conflict)
+      form.append(el("p", "同じ薬で単位の違う行があります。処方の行を確認するまで、この候補からは保存しません。", "hc-caution", {role: "status"}));
     return form;
   }
   const drug = form.querySelector('[name="drug_name"]');
@@ -72,6 +75,8 @@ function residualCount(patient, visit, row, current, counted) {
     el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
   root.dataset.autosave = "true";
   residualStepper(root, quantity, name);
+  if (!row.item_key && row.unit_conflict)
+    root.append(el("p", "同じ薬で単位の違う行があります。処方の行を確認するまで保存しません。", "hc-caution"));
   const active = visitAutosaveGuard(root, status, current);
   let saved = row, sending = null, timer = null, composing = false, stopped = false, doubt = null;
   const shown = () => ({quantity: quantity.value === "" ? null : Number(quantity.value), unit: unit.value.trim()});
@@ -107,6 +112,7 @@ function residualCount(patient, visit, row, current, counted) {
   };
   const refusal = () => {
     const now = shown();
+    if (!saved.item_key && row.unit_conflict) return "保存を保留しています。上の注意を確認してください。";
     if (quantity.validity?.badInput) return "数量を数字で入力してください。";
     if (now.quantity === null) return "保存した数は空欄に戻せません。数え直した数を入れてください。記録を取り消すときは、患者の「処方」の「残薬」で取り消します。";
     if (!(now.quantity >= 0 && now.quantity <= 9999)) return "数量は0から9999までで入力してください。";
@@ -1760,9 +1766,28 @@ function residualStepper(form, quantity, name) {
   quantity.inputMode = "decimal";
   const label = quantity.closest(".hc-field");
   label.before(label.firstChild);
+  const guidance = el("span", "", "field-problem", {role: "status", hidden: true});
+  const amount = () => Number(quantity.value);
+  const fraction = () => quantity.value !== "" && !quantity.validity?.badInput && amount() > 0 && amount() < 1;
+  const explain = () => {
+    if (!fraction()) {
+      guidance.hidden = true;
+      guidance.textContent = "";
+      return;
+    }
+    const unit = form.querySelector?.('[name="unit"]')?.value.trim();
+    guidance.textContent = name + (unit ? "（" + unit + "）" : "") + "は1未満です。数を直接入力してください。";
+    guidance.hidden = false;
+  };
+  form.addEventListener("input", explain);
   const canStep = delta => !quantity.validity?.badInput && (delta > 0 || quantity.value !== "");
   quantity.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowDown" && fraction()) {
+      event.preventDefault();
+      explain();
+      return;
+    }
     if ((event.key === "ArrowDown" && !canStep(-1)) || (event.key === "ArrowUp" && !canStep(1))) event.preventDefault();
   });
   const step = delta => {
@@ -1770,8 +1795,15 @@ function residualStepper(form, quantity, name) {
       "aria-label": name + (delta > 0 ? "を1増やす" : "を1減らす")});
     button.onclick = () => {
       if (!canStep(delta)) {quantity.focus(); return;}
-      const value = Math.max(0, Number((Number(quantity.value) + delta).toPrecision(15)));
+      if (delta < 0 && fraction()) {
+        quantity.focus();
+        explain();
+        return;
+      }
+      const current = amount();
+      const value = Math.max(0, Number((current + delta).toPrecision(15)));
       if (value > 9999) return;
+      if (value === current) {quantity.focus(); return;}
       quantity.value = String(value);
       quantity.dispatchEvent(new Event("input", {bubbles: true}));
     };
@@ -1779,22 +1811,48 @@ function residualStepper(form, quantity, name) {
   };
   const group = el("div", null, "residual-stepper");
   label.before(group);
-  group.append(step(-1), label, step(1));
+  group.append(step(-1), label, step(1), guidance);
+  explain();
 }
 
-// Match the ledger's visit-level uniqueness rule. A repeated medicine in another RP is counted once.
+// Match the ledger's visit-level uniqueness rule. A repeated medicine in another RP is counted once,
+// but rows measured in different units are held apart instead of borrowing the first row's unit.
 function residualDrugRows(visit, rx, items) {
-  const key = line => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name]);
-  const saved = new Map(items.map(row => [key(row), row]));
-  const rows = new Map();
+  const baseKey = line => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name]);
+  const key = (line, unit) => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name, unit || ""]);
+  const saved = new Map(items.map(row => [key(row, row.unit), row]));
+  const rows = new Map(), units = new Map();
+  const sourceUnit = (line, index) => rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || "";
   for (const [index, line] of (rx?.lines || []).entries()) {
-    const id = key(line);
+    const unit = sourceUnit(line, index), base = baseKey(line);
+    if (!units.has(base)) units.set(base, new Set());
+    units.get(base).add(unit);
+    const id = key(line, unit);
     if (rows.has(id)) continue;
-    rows.set(id, saved.get(id) || {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
-      drug_code: line.drug_code, code_system: line.code_system, quantity: null,
-      unit: rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || ""});
+    rows.set(id, {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
+      drug_code: line.drug_code, code_system: line.code_system, quantity: null, unit});
   }
-  for (const [id, row] of saved) if (!rows.has(id)) rows.set(id, row);
+  const used = new Set();
+  for (const [id, row] of rows) {
+    const found = saved.get(id);
+    if (!found) continue;
+    rows.set(id, found);
+    used.add(id);
+  }
+  for (const [id, row] of saved) {
+    if (used.has(id)) continue;
+    const candidates = [...rows].filter(([, candidate]) => !candidate.item_key && baseKey(candidate) === baseKey(row));
+    if (candidates.length !== 1) continue;
+    const [candidateId, candidate] = candidates[0];
+    if (!candidate.unit || !row.unit || candidate.unit === row.unit) {
+      rows.set(candidateId, row);
+      used.add(id);
+    }
+  }
+  for (const [id, row] of rows) {
+    if (!row.item_key && (units.get(baseKey(row))?.size || 0) > 1) rows.set(id, {...row, unit_conflict: true});
+  }
+  for (const [id, row] of saved) if (!rows.has(id) && !used.has(id)) rows.set(id, row);
   return [...rows.values()];
 }
 

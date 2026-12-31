@@ -6275,6 +6275,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .residual-stepper { display: grid; grid-template-columns: var(--size-44) minmax(0, 1fr) var(--size-44); align-items: end; gap: var(--space-4); }
 .residual-stepper .button { justify-self: stretch; padding-inline: 0; }
 .residual-stepper input { text-align: center; width: 100%; }
+.residual-stepper > .field-problem { grid-column: 1 / -1; color: var(--danger); }
 /* The adjacent controls already step the count. Scrolling to the next medicine must not step it too. */
 .residual-stepper input::-webkit-inner-spin-button { display: none; }
 .residual-counter .work-fields > span { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600; }

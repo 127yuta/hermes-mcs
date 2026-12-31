@@ -1456,6 +1456,24 @@ async function checkRunResiduals() {
   assert.equal(rows[0].item_key, 6);
   assert.equal(rows[0].quantity, 0);
   assert.equal(rows[1].quantity, null);
+  const conflicting = unitFirst => ({patient_id: 3, lines: [
+    {drug_name: "合成薬C", code_system: "synthetic", drug_code: "same", quantity_unit: unitFirst},
+    {drug_name: "合成薬C", code_system: "synthetic", drug_code: "same", quantity_unit: unitFirst === "錠" ? "包" : "錠"},
+    {drug_name: "合成薬C", code_system: "synthetic", drug_code: "same", quantity_unit: unitFirst}]});
+  for (const first of ["錠", "包"]) {
+    const held = sandbox.residualDrugRows(visit, conflicting(first), []);
+    assert.deepEqual(Array.from(held, row => row.unit).sort(), ["包", "錠"]);
+    assert.deepEqual(Array.from(held, row => !!row.unit_conflict), [true, true], "same-unit duplicates count once, different units are held");
+    const loose = sandbox.residualDrugRows(visit, {patient_id: 3, lines: [
+      {drug_name: "合成薬D", quantity_unit: first}, {drug_name: "合成薬D", quantity_unit: first},
+      {drug_name: "合成薬D", quantity_unit: first === "錠" ? "包" : "錠"}]}, []);
+    assert.deepEqual([loose.length, loose.every(row => row.unit_conflict)], [2, true]);
+    const savedUnit = {...drug, drug_name: "合成薬C", drug_code: "same", item_key: 7, version: 1, quantity: 2, unit: first};
+    const kept = sandbox.residualDrugRows(visit, conflicting(first), [savedUnit]);
+    assert.equal(kept.find(row => row.unit === first).item_key, 7);
+    assert.equal(kept.find(row => row.unit === first).unit_conflict, undefined, "an exact saved record stays editable");
+    assert.equal(kept.find(row => row.unit !== first).unit_conflict, true);
+  }
   const box = sandbox.visitResiduals(visit, () => true);
   document.body.append(box);
   const writes = [];
@@ -1479,8 +1497,23 @@ async function checkRunResiduals() {
     box.open = true;
     box.ontoggle();
     await settle();
+    const heldDraft = sandbox.residualCount(3, visit, {drug_name: "合成薬C", unit: "錠", unit_conflict: true}, () => true);
+    box.append(heldDraft);
+    const heldCount = heldDraft.querySelector('[name="quantity"]');
+    heldCount.value = "0";
+    heldCount.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await runTimers();
+    assert.equal(writes.length, 0, "an unresolved unit cannot create even an explicit zero by autosave");
+    assert.match(content(heldDraft), /確認するまで保存しません/);
+    const heldManual = await sandbox.residualForm(3, () => {}, {drug_name: "合成薬C", unit: "錠", unit_conflict: true},
+      {visit, refresh() {}});
+    box.append(heldManual);
+    heldManual.querySelector('[name="quantity"]').value = "0";
+    await heldManual.onsubmit({preventDefault() {}});
+    assert.equal(writes.length, 0, "manual save is held before review or network traffic");
+    assert.match(content(heldManual), /この候補からは保存しません/);
     assert.equal(button(box, "前回と同じ"), null);
-    const [first, second] = box.querySelectorAll("form");
+    const [first, second] = [...box.querySelectorAll("form")].filter(form => !content(form).includes("合成薬C"));
     const input = first.querySelector('[name="quantity"]');
     assert.equal(input.value, "");
     const submit = form => form.onsubmit({preventDefault() {}});
@@ -1512,6 +1545,37 @@ async function checkRunResiduals() {
     assert.equal(input.value, "1");
     assert.ok(nativeKey("ArrowDown"), "allow a counted quantity to reach zero");
     assert.ok(nativeKey("ArrowUp"));
+    input.value = "0.5";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.match(content(first), /合成薬A（錠）は1未満です。数を直接入力してください。/);
+    assert.equal(nativeKey("ArrowDown"), false, "the keyboard keeps a fractional count instead of making it zero");
+    assert.equal(nativeKey("ArrowDown", {repeat: true}), false, "a held key follows the same rule");
+    input.value = "0.25";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.equal(nativeKey("ArrowDown"), false);
+    input.value = "0.5";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    let inputEvents = 0;
+    input.addEventListener("input", () => inputEvents++);
+    decrease.click();
+    assert.deepEqual([input.value, inputEvents], ["0.5", 0], "the button keeps the value and emits no autosave input");
+    input.value = "1.5";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    decrease.click();
+    assert.equal(input.value, "0.5", "one and a half steps down to one half");
+    input.value = "1";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    decrease.click();
+    assert.equal(input.value, "0", "one explicitly steps down to zero");
+    const emitted = inputEvents;
+    decrease.click();
+    assert.equal(inputEvents, emitted, "repeating a no-op at zero emits no input");
+    input.value = "9999";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    button(first, "＋").click();
+    assert.deepEqual([input.value, inputEvents], ["9999", emitted + 1], "the upper bound does not emit another input");
+    input.value = "1";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     decrease.click();
     assert.equal(input.value, "0");
     button(second, "＋").click();
