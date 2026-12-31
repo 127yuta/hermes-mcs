@@ -8429,7 +8429,8 @@
     "rxReadText",
     "rxSavedComparison",
     "rxSavedEvidence",
-    "rxThreeLayerView"
+    "rxThreeLayerView",
+    "rxUnlistedSummary"
    ],
    "needs": {
     "ui_kit.js": [
@@ -10409,8 +10410,11 @@
     "buildingReview",
     "contactDocAction",
     "contactDocAsked",
+    "contactDocDelivery",
     "contactDocDeliveryControl",
     "contactDocDisplay",
+    "contactDocDoubt",
+    "contactDocDoubts",
     "contactDocHistoryDetails",
     "contactDocHistoryState",
     "contactDocReader",
