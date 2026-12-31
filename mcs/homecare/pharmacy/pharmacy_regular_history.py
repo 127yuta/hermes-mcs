@@ -691,9 +691,12 @@ class Transfer:
 
 
 def _course_and_transfers(rx):
-    """転院の追記・訂正・撤回と、処方自体の変更を分ける。行は保存当時の順番で比べる。"""
-    audit_only = {"version", "updated_at", "instruction_positions", "medication_withdrawals", "medication_changes"}
-    course = {k: v for k, v in rx.items() if k not in audit_only}
+    """転院の追記・訂正・撤回と、処方自体の変更を分ける。行は保存当時の順番で比べる。
+
+    監査の写しには登録の根拠なども残るため、処方の欄と原本・写し元との対応だけを比べる。"""
+    compared = (prescriptions._PUBLIC_FIELDS | prescriptions._PROVENANCE_FIELDS
+                | {"copy_origin", "unreadable_targets"}) - {"version", "updated_at", "medication_changes"}
+    course = {k: v for k, v in rx.items() if k in compared}
     course["lines"] = [{k: v for k, v in line.items() if k != "position"} for line in rx["lines"]]
     changes = rx.get("medication_changes", ())
     course["medication_changes"] = medication.dose_changes(changes)
@@ -713,15 +716,18 @@ def transfer_only_editions(db, patient, live, previous):
         course, marks = _course_and_transfers(current)
         if not readable_changes({key: records[latest]}) or _course_and_transfers(records[latest]) != (course, marks):
             continue
+        newer = records[latest]
         for version in range(latest - 1, 0, -1):
             prior = records.get(version)
             if not prior or not readable_changes({key: prior}):
                 break
             old, earlier = _course_and_transfers(prior)
-            if course != old or earlier == marks:
+            # 訂正が行の対応を申告した版は、すべての行が同じ番号の行を引き継ぐ場合だけ同じ指示とする。
+            rows = newer.get("copy_row_ids")
+            if course != old or earlier == marks or rows not in (None, list(range(1, len(course["lines"]) + 1))):
                 break
             unchanged.add((key, version))
-            marks = earlier
+            marks, newer = earlier, prior
     return unchanged
 
 
