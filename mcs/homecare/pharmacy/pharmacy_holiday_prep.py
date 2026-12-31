@@ -67,20 +67,23 @@ def due_entries(patient, computed_row, readings):
 
     if computed_row is not None:
         add("next", expected.leading_date(computed_row), (computed_row.get("basis") or {}).get("prescription_id"),
-            bool(computed_row.get("human_adjustment")), row=computed_row)
+            bool(computed_row.get("human_adjustment")), row=computed_row, scope="patient")
         first = computed_row.get("first_runout")
         if first and first.get("date"):
             corrected = bool(first.get("human_adjustment"))
             shaped = {key: value for key, value in first.items() if not (corrected and key in ("drug_name", "position"))}
-            add("runout", first["date"], first.get("prescription_id"), corrected, first=shaped)
+            add("runout", first["date"], first.get("prescription_id"), corrected, first=shaped, scope="patient")
     for item in expected.standing_dates(readings, "next"):
         reading = item["reading"]
         add("next", item["date"], (reading.get("basis") or {}).get("prescription_id"), item["corrected"],
-            row=_row(patient_id, name, reading), reading=reading)
+            row=_row(patient_id, name, reading), reading=reading, scope="source",
+            source={field: reading["source"][field] for field in ("prescription_id", "version", "institution", "department")})
     for item in expected.standing_dates(readings, "runout"):
         reading = item["reading"]
         first = reading.get("first_runout") or {}
-        add("runout", item["date"], first.get("prescription_id"), item["corrected"], reading=reading, first=first)
+        add("runout", item["date"], first.get("prescription_id"), item["corrected"], reading=reading, first=first,
+            scope="source",
+            source={field: reading["source"][field] for field in ("prescription_id", "version", "institution", "department")})
     return entries
 
 
@@ -132,6 +135,32 @@ def _due_patients(computed, sources, start, end):
     return out
 
 
+def _attach_visits(db, rows, start, end):
+    """The planned visits of every listed patient in one read, however many patients are listed (#624):
+    grouping in Python keeps the query count independent of the patient count."""
+    visits_by_patient = {row["patient_id"]: [] for row in rows}
+    if rows:
+        marks = ",".join("?" * len(rows))
+        for visit in db.execute(
+                f"SELECT visit_id,patient_id,visit_date,start_time,status FROM {CARE_VISITS} WHERE patient_id IN ({marks}) "
+                "AND visit_date>=? AND visit_date<=? AND status='planned' ORDER BY visit_date, start_time",
+                (*visits_by_patient.keys(), start, end)):
+            visits_by_patient[visit["patient_id"]].append(
+                {"visit_id": visit["visit_id"], "visit_date": visit["visit_date"],
+                 "start_time": visit["start_time"], "status": visit["status"]})
+    return [{**row, "visits_in_period": visits_by_patient[row["patient_id"]]} for row in rows]
+
+
+def _reason(entry):
+    """One in-range reason of a patient row: kind, valid day, basis classification and correction only.
+
+    Never the free-text of a correction, and never a reference outside what the patient's own row may carry."""
+    reason = {"kind": entry["kind"], "date": entry["date"], "basis": entry["scope"], "corrected": entry["corrected"]}
+    if entry.get("source"):
+        reason["source"] = entry["source"]
+    return reason
+
+
 def due_during(db, start, end):
     """Patients with an expected next prescription date, of any source, inside the holiday period start〜end.
 
@@ -141,21 +170,33 @@ def due_during(db, start, end):
     newest prescription gives none is there too, beside the date of another source."""
     computed, uncomputable, sources = _expectations(db)
     inside = _due_patients(computed, sources, start, end)
-    # The planned visits of every listed patient in one read, however many patients are listed (#624):
-    # grouping in Python keeps the query count independent of the patient count.
-    visits_by_patient = {row["patient_id"]: [] for row in inside}
-    if inside:
-        marks = ",".join("?" * len(inside))
-        for visit in db.execute(
-                f"SELECT visit_id,patient_id,visit_date,start_time,status FROM {CARE_VISITS} WHERE patient_id IN ({marks}) "
-                "AND visit_date>=? AND visit_date<=? AND status='planned' ORDER BY visit_date, start_time",
-                (*visits_by_patient.keys(), start, end)):
-            visits_by_patient[visit["patient_id"]].append(
-                {"visit_id": visit["visit_id"], "visit_date": visit["visit_date"],
-                 "start_time": visit["start_time"], "status": visit["status"]})
-    out = [{**row, "visits_in_period": visits_by_patient[row["patient_id"]]} for row in inside]
+    out = _attach_visits(db, inside, start, end)
     out.sort(key=expected.leading_date)
     return {"start": start, "end": end, "patients": out, "uncomputable": uncomputable}
+
+
+def due_during_detail(db, start, end):
+    """The extended read (#1839): one row per patient with every in-range reason and the first matching day.
+
+    A patient whose own newest prescriptions give no computable day still appears when another source or a
+    correction gives an in-range day — and stays in `uncomputable` too, because the lists answer different
+    questions and neither counts the other. `expected` never carries a runout day. Rows sort by the first
+    in-range day, then patient id, which also orders rows whose leading date is empty."""
+    computed, uncomputable, sources = _expectations(db)
+    own = {row["patient_id"]: row for row in computed}
+    rows = []
+    for patient, readings in sources.items():
+        entries = dedupe_entries(due_entries(patient, own.get(patient[0]), readings))
+        inside = select_due(entries, start, end)
+        if not inside:
+            continue
+        base = own.get(patient[0]) or {"patient_id": patient[0], "name": patient[1], "expected": None,
+                                       "adjusted": None, "label": "", "pairs": None, "basis": None,
+                                       "first_runout": None}
+        rows.append({**base, "first_date": inside[0]["date"], "reasons": [_reason(entry) for entry in inside]})
+    rows.sort(key=lambda row: (row["first_date"], row["patient_id"]))
+    return {"start": start, "end": end, "patients": _attach_visits(db, rows, start, end),
+            "uncomputable": uncomputable}
 
 
 def overdue(db, today):
