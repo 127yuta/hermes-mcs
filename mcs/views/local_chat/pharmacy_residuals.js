@@ -1025,6 +1025,12 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
     invalidate?.();
     report.replaceChildren();
   };
+  const fail = message => {
+    const focused = report.contains(document.activeElement);
+    clear();
+    report.append(el("p", message, "hc-caution"));
+    if (focused && open.isConnected && rxShown(open)) open.focus();
+  };
   const display = (offer, request, live) => {
     const summary = el("p", residualOfferText(offer));
     report.replaceChildren(el("strong", name), summary);
@@ -1044,7 +1050,9 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
       pick.addEventListener("input", e => e.stopPropagation());
       pick.addEventListener("change", e => {
         e.stopPropagation();
-        if (!pick.checked || !live() || !report.contains(pick)) return;
+        if (!pick.checked || !report.contains(pick)) return;
+        // The browser has already unchecked the previous choice, even if the prescription is being edited.
+        if (!live()) return fail("服用期間を選択できません。訂正元と入力を照合し、手持ちと期間をもう一度確認してください。");
         invalidate();
         chosen = {period, entry: {course_action: action, course_revision: offer.revision,
           ...(request.item_key && {item_key: request.item_key})}};
@@ -1078,13 +1086,17 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
         {id: rx.prescription_id, expected_version: rx.version, residual_course_preview: request}, {quiet: true});
       if (!live()) return;
       if (!residualOfferMatches(offer, rx, request, selected)) throw new Error();
+      // Publish the choices together so a late failure cannot withdraw a period already used for comparison.
+      let counts = [];
+      if (offer.reason === "multiple_items" && !selected) {
+        const data = evidence || await api("hc/pharmacy/residuals", {patient: rx.patient_id, prescription: rx.prescription_id, part: "evidence"});
+        if (!live()) return;
+        if (data.patient_id !== rx.patient_id || data.prescription_id !== rx.prescription_id ||
+            data.version !== rx.version || data.reconciliation?.basis?.original_prescription?.voided !== false) throw new Error();
+        counts = data.counts;
+      }
       display(offer, request, live);
-      if (offer.reason !== "multiple_items" || selected) return;
-      const data = evidence || await api("hc/pharmacy/residuals", {patient: rx.patient_id, prescription: rx.prescription_id, part: "evidence"});
-      if (!live()) return;
-      if (data.patient_id !== rx.patient_id || data.prescription_id !== rx.prescription_id ||
-          data.version !== rx.version || data.reconciliation?.basis?.original_prescription?.voided !== false) throw new Error();
-      for (const item of data.counts) {
+      for (const item of counts) {
         if (!item.candidate_lines.includes(position) || !item.reuse || item.removed || item.taken_at ||
             item.recounted_on || item.visit_status === "cancelled" || !(item.remaining > 0)) continue;
         const select = el("button", residualCountText(item) + "　" + item.remaining + item.unit + "で試算",
@@ -1092,7 +1104,7 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
         report.append(select);
       }
     } catch {
-      if (live()) report.replaceChildren(el("p", "処方・残薬・回答を照合できません。最新の記録を確認してください。", "hc-caution"));
+      if (live()) fail("処方・残薬・回答を照合できません。最新の記録を確認してください。");
     }
   };
   open.onclick = () => read();
@@ -1398,6 +1410,11 @@ function residualDecisionFacts(basis, line, check) {
       answer.status === "partial" ? "一部反映の記録あり" : "反映の記録あり"))]};
 }
 
+const residualReportChecks = new Map([
+  ["medication_history_unconfirmed", "薬歴"], ["residual_condition_unconfirmed", "残薬の状態"],
+  ["storage_unconfirmed", "保管方法"], ["appearance_unconfirmed", "外観"],
+]);
+
 function residualCorrectionFacts(data, line, previous, reference) {
   const {basis, uses, lines} = data.reconciliation;
   const bound = (rows, optional = false) => {
@@ -1434,8 +1451,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const instruction = basis.original_instructions?.status;
   const beforeInquiry = instruction === "inquiry" && check.route === "prior_inquiry" && !reasons.size;
   const beforeReport = instruction === "reduce_inform" && check.route === "review" &&
-    effective.regimen_unconfirmed === false && check.reasons.every(reason => ["medication_history_unconfirmed",
-      "residual_condition_unconfirmed", "storage_unconfirmed", "appearance_unconfirmed", "regimen_unconfirmed"].includes(reason));
+    effective.regimen_unconfirmed === false && check.reasons.every(reason =>
+      residualReportChecks.has(reason) || reason === "regimen_unconfirmed");
   const clear = !uncertain && !reasons.size;
   const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
     !hasUse && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
@@ -1468,6 +1485,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
   else if (zero) warnings.push("交付ゼロの可能性があります。照会状況を確認してください。");
   else if (prior && !check.prior_inquiry_id) warnings.push("この薬の照会状況を確認してください。");
   if (regimen) warnings.push(reasons.has("regimen_changed") ? "用法・用量が変わっています。" : "用法・用量の変更は未確認です。");
+  const missing = [...residualReportChecks].filter(([reason]) => reasons.has(reason)).map(([, label]) => label);
+  if (missing.length) warnings.push(missing.join("・") + "が未確認です。");
   for (const text of warnings) facts.push(el("p", text, "hc-caution"));
   if (conflict || unconfirmed) {
     const reasons = [conflict && "回答が競合", unconfirmed && "減数に使った残薬が不明"];
@@ -1480,7 +1499,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const explained = ["delivery_conflict", "zero_delivery", "regimen_changed", "regimen_unconfirmed", "residual_item_unconfirmed"];
   if (byName) explained.push("name_only", "check_unit");
   const checkUse = (linked.length > 0 && !stock) || detached.some(u => u.resolved_line_key == null);
-  if (check.reasons.some(reason => !explained.includes(reason)) || (!conflict && !unconfirmed && !byName && checkUse)) {
+  if (check.reasons.some(reason => !explained.includes(reason) && !residualReportChecks.has(reason)) ||
+      (!conflict && !unconfirmed && !byName && checkUse)) {
     facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
   if (selection) facts.push(...selection.items);
