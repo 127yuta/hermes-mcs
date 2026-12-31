@@ -113,11 +113,25 @@ class HandoffHttp(TestCase):
         self.assertFalse(target["old_pack_scope"]["complete"])
         self.assertTrue(any(p["day"] == "2026-12-11" for p in target["old_pack_scope"]["pending"]))
         self.assertEqual({r["kind"] for r in detail["links"]}, {"change_first", "same_pack"})
-        for link in detail["links"]:
+        change_first, = [link for link in detail["links"] if link["kind"] == "change_first"]
+        self.assertEqual((change_first["destination"], change_first["line"], change_first["dated_on"],
+                          change_first["target"]["prescription"]), ("line", 1, "2026-12-08", current["prescription_id"]))
+        same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
+        expected = {(slot["day"], slot["timing"], slot["evidence"]["state"])
+                    for slot in target["old_pack_scope"]["slots"]}
+        self.assertEqual({(link["dated_on"], link["timing"], link["packet_state"]) for link in same_pack}, expected)
+        self.assertEqual(len(same_pack), len(expected))
+        for link in same_pack:
             self.assertEqual((link["destination"], link["line"], link["target"]["prescription"]),
-                             ("line", 1, current["prescription_id"]))
-            if link["kind"] == "change_first":
-                self.assertEqual(link["dated_on"], "2026-12-08")
+                             ("pack_review", None, current["prescription_id"]))
+        confirmed_link, = [link for link in same_pack if link["packet_state"] == "confirmed"]
+        observed, = confirmed["evidence"]["candidates"]
+        self.assertEqual((confirmed_link["origin_position"], confirmed_link["observation_id"],
+                          confirmed_link["observation_version"], confirmed_link["place"]),
+                         (3, observed["observation_id"], observed["version"], observed["place"]))
+        unconfirmed = [link for link in same_pack if link["packet_state"] == "unconfirmed"]
+        self.assertTrue(unconfirmed)
+        self.assertTrue(all(link["observation_id"] is None and link["place"] is None for link in unconfirmed))
 
     def test_confirmed_stop_points_same_pack_to_the_change_target(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
@@ -138,9 +152,15 @@ class HandoffHttp(TestCase):
                          if row["evidence"]["state"] == "confirmed")
         self.assertEqual((confirmed["day"], confirmed["target"]["prescription_id"]), ("2026-12-08", old["prescription_id"]))
         same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
-        self.assertEqual(len(same_pack), 1)
-        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"], same_pack[0]["target_key"]),
-                         ("pack_review", None, "change:1"))
+        expected = {(slot["day"], slot["timing"], slot["evidence"]["state"])
+                    for slot in change_target["old_pack_scope"]["slots"]}
+        self.assertEqual({(link["dated_on"], link["timing"], link["packet_state"]) for link in same_pack}, expected)
+        self.assertEqual(len(same_pack), len(expected))
+        confirmed_link, = [link for link in same_pack if link["packet_state"] == "confirmed"]
+        self.assertEqual((confirmed_link["destination"], confirmed_link["line"], confirmed_link["target_key"],
+                          confirmed_link["dated_on"], confirmed_link["timing"]),
+                         ("pack_review", None, "change:1", "2026-12-08", "morning"))
+        self.assertTrue(all(link["destination"] == "pack_review" and link["line"] is None for link in same_pack))
 
     def test_same_prescription_sparse_packet_reaches_the_replacement_line(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2, 3], "timings": ["morning"]}
@@ -174,8 +194,13 @@ class HandoffHttp(TestCase):
         slot = next(row for row in target["old_pack_scope"]["slots"] if row["day"] == "2026-12-08")
         self.assertEqual((slot["target"]["position"], slot["evidence"]["state"]), (3, "confirmed"))
         same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
-        self.assertEqual(len(same_pack), 1)
-        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"]), ("line", 3))
+        expected = {(row["day"], row["timing"], row["evidence"]["state"]) for row in target["old_pack_scope"]["slots"]}
+        self.assertEqual({(link["dated_on"], link["timing"], link["packet_state"]) for link in same_pack}, expected)
+        self.assertEqual(len(same_pack), len(expected))
+        self.assertTrue(all((link["destination"], link["line"]) == ("pack_review", None) for link in same_pack))
+        confirmed_link, = [link for link in same_pack if link["packet_state"] == "confirmed"]
+        self.assertEqual((confirmed_link["origin_position"], confirmed_link["observation_id"]),
+                         (3, slot["evidence"]["candidates"][0]["observation_id"]))
 
     def test_no_mixed_revisions_or_scope(self):
         for route, query in (("prescriptions", self.lookup), ("dispensing.order", self.detail)):

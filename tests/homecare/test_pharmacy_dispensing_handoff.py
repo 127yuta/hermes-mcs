@@ -116,7 +116,6 @@ class DetailTest(unittest.TestCase):
                 ({"target_key": "removed", "line_no": 2}, {}, "residual"),
                 ({"kind": "not_dispensed", "target_key": None}, {}, "followup"),
                 ({"kind": "change_first", "prescription_version": 1}, {}, "change_history"),
-                ({"kind": "same_pack", "target_key": "x"}, {}, "pack_review"),
                 ({"kind": "period_unknown", "target_key": None}, {}, "period_confirmation"),
                 ({"kind": "inquiry", "inquiry_id": 501, "prescription_version": 1}, {}, "inquiry"),
                 ({"source_prescription_id": 90}, {}, "residual"),
@@ -129,6 +128,89 @@ class DetailTest(unittest.TestCase):
         evidence["targets"] = [{"target_key": "drugB", "patient_id": 10, "line_no": 2},
                                {**evidence["targets"][0], "confirmed": False}]
         self.assertIsNone(self.detail(evidence)["links"][0]["line"])
+
+    def test_same_pack_links_keep_separate_places_and_reject_a_mismatched_observation(self):
+        old = {"prescription_id": 90, "prescription_version": 4, "position": 7, "instruction_version": 2}
+        def candidate(observation_id, place):
+            return {"day": "2026-12-08", "timing": "morning", "packets": 1, "observation_id": observation_id,
+                    "version": 3, "place_kind": "calendar", "place": place, "matched_targets": [old]}
+        unrelated = candidate(33, "自宅 玄関")
+        unrelated["matched_targets"] = [dict(old, position=8)]
+        candidates = [candidate(31, "自宅"), unrelated, candidate(32, "施設")]
+        scope = {"origin": "packet_impact", "complete": False, "prescription_id": 100, "prescription_version": 2,
+                 "incomplete_history": False, "indefinite_unconfirmed": [], "pending": [],
+                 "slots": [{"day": "2026-12-08", "timing": "morning", "drug_name": "合成薬A",
+            "change": {"number": 1, "relation": "replace"}, "target": old,
+            "evidence": {"state": "confirmed", "candidates": candidates, "unconfirmed": []}}]}
+        evidence = self.evidence()
+        evidence["targets"] = [{"target_key": "line:1", "patient_id": 10, "prescription_id": 100,
+                                "prescription_version": 2, "line_no": 1, "old_pack_scope": scope}]
+        base = evidence["references"][0]
+        refs = []
+        for row in (candidates[0], candidates[2]):
+            refs.append({**base, "kind": "same_pack", "target_key": "line:1", "dated_on": "2026-12-08",
+                         "change_number": 1, "change_relation": "replace", "origin_prescription_id": 90,
+                         "origin_prescription_version": 4, "origin_position": 7, "origin_instruction_version": 2,
+                         "timing": "morning", "packet_state": "confirmed", "place_kind": "calendar",
+                         "place": row["place"], "observation_id": row["observation_id"],
+                         "observation_version": 3, "old_pack_complete": False})
+        evidence["references"] = refs
+        got = self.detail(evidence)
+        self.assertEqual([(link["observation_id"], link["place"], link["destination"], link["line"])
+                          for link in got["links"]], [(31, "自宅", "pack_review", None), (32, "施設", "pack_review", None)])
+        self.assertEqual(got["reference_state"], "verified")
+        evidence["references"] = [dict(refs[0], observation_id=99), refs[1]]
+        got = self.detail(evidence)
+        self.assertEqual([(link["observation_id"], got["reference_state"]) for link in got["links"]],
+                         [(32, "partial_unavailable")])
+
+    def test_unconfirmed_same_pack_links_keep_separate_places_without_observations(self):
+        old = {"prescription_id": 90, "prescription_version": 4, "position": 7, "instruction_version": 2}
+        def missing(place):
+            return {"day": "2026-12-08", "timing": "morning", "reason": "no_observation",
+                    "place_kind": "calendar", "place": place, "target_lines": [old]}
+        rows = [missing("自宅"), missing("施設")]
+        scope = {"origin": "packet_impact", "complete": False, "prescription_id": 100, "prescription_version": 2,
+                 "incomplete_history": False, "indefinite_unconfirmed": [], "pending": [],
+                 "slots": [{"day": "2026-12-08", "timing": "morning", "drug_name": "合成薬A",
+                            "change": {"number": 1, "relation": "replace"}, "target": old,
+                            "evidence": {"state": "unconfirmed", "candidates": [], "unconfirmed": rows}}]}
+        evidence = self.evidence()
+        evidence["targets"] = [{"target_key": "line:1", "patient_id": 10, "prescription_id": 100,
+                                "prescription_version": 2, "line_no": 1, "old_pack_scope": scope}]
+        base = evidence["references"][0]
+        refs = [{**base, "kind": "same_pack", "target_key": "line:1", "dated_on": "2026-12-08",
+                 "change_number": 1, "change_relation": "replace", "origin_prescription_id": 90,
+                 "origin_prescription_version": 4, "origin_position": 7, "origin_instruction_version": 2,
+                 "timing": "morning", "packet_state": "unconfirmed", "place_kind": "calendar", "place": row["place"],
+                 "observation_id": None, "observation_version": None, "old_pack_complete": False} for row in rows]
+        evidence["references"] = refs
+        got = self.detail(evidence)
+        self.assertEqual([(link["place"], link["destination"], link.get("observation_id"), got["reference_state"])
+                          for link in got["links"]],
+                         [("自宅", "pack_review", None, "verified"),
+                          ("施設", "pack_review", None, "verified")])
+        self.assertEqual(got["reference_state"], "verified")
+
+        confirmed_row = {"day": "2026-12-08", "timing": "morning", "packets": 1, "observation_id": 31,
+                         "version": 3, "place_kind": "calendar", "place": "自宅", "matched_targets": [old]}
+        mixed = copy.deepcopy(scope)
+        mixed["slots"][0]["evidence"] = {"state": "unconfirmed", "candidates": [confirmed_row],
+                                         "unconfirmed": [rows[1]]}
+        evidence["targets"][0]["old_pack_scope"] = mixed
+        confirmed_ref = {**refs[0], "packet_state": "confirmed", "place": "自宅",
+                         "observation_id": 31, "observation_version": 3}
+        evidence["references"] = [confirmed_ref, refs[1]]
+        got = self.detail(evidence)
+        self.assertEqual([(link["place"], link["packet_state"], link.get("observation_id"), got["reference_state"])
+                          for link in got["links"]],
+                         [("自宅", "confirmed", 31, "verified"), ("施設", "unconfirmed", None, "verified")])
+
+        evidence["targets"][0]["old_pack_scope"] = scope
+        evidence["references"] = [dict(refs[0], place="玄関"), refs[1]]
+        got = self.detail(evidence)
+        self.assertEqual([(link["place"], got["reference_state"]) for link in got["links"]],
+                         [("施設", "partial_unavailable")])
 
     def test_line_link_needs_the_row_of_this_prescription(self):
         foreign = {"prescription_id": 999, "reflected_prescription_id": 100}
@@ -162,6 +244,7 @@ class DetailTest(unittest.TestCase):
 
     def test_unverified_or_foreign_references_are_not_linked(self):
         for ref, state in (({"patient_id": 11}, "verified"), ({"order_id": 999}, "verified"),
+                           ({"kind": "same_pack", "target_key": "x"}, "partial_unavailable"),
                            ({"kind": "other"}, "partial_unavailable"),
                            ({"kind": "inquiry", "inquiry_id": 999}, "partial_unavailable")):
             with self.subTest(ref=ref):

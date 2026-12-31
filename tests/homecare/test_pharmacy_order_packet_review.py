@@ -5,6 +5,7 @@ import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
+import homecare_api
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_api
@@ -67,6 +68,16 @@ class OldPacketReview(TestCase):
                 "packet": {"members": packed, "packets_per_dose": 1, "starts_on": DAY, "ends_on": DAY},
                 **changes}
 
+    def handoff_order(self, current):
+        session = {"auth_method": "session", "resident": True, "staff_id": self.w.actor}
+        order_id = self.order_id(current)
+        order = self.read_order(order_id)
+        params = {"id": order_id, "part": "handoff", "patient": current["patient_id"],
+                  "prescription": current["prescription_id"], "prescription_version": current["version"],
+                  "version": order["version"]}
+        return homecare_api.read(self.db, "pharmacy/dispensing.order", params, registry=kit.REGISTRY,
+                                 allowed=None, actor_context=session)["handoff"]
+
     def read_without_writing(self, current):
         before = self.db.total_changes
         order = self.read_order(self.order_id(current), part="pharmacist-diff")
@@ -97,6 +108,38 @@ class OldPacketReview(TestCase):
         self.assertNotIn("old_pack_review", diff["unavailable_sources"])
         self.assertTrue(scope["complete"])
         self.assertEqual([row["evidence"]["state"] for row in scope["slots"]], ["confirmed"])
+
+    def test_replaced_packet_handoff_points_to_the_exact_slot_and_observation(self):
+        old, current = self.replaced()
+        handoff = self.handoff_order(current)
+        initial, = [link for link in handoff["links"] if link["kind"] == "same_pack"]
+        self.assertEqual((initial["destination"], initial["line"], initial["packet_state"],
+                          initial["dated_on"], initial["timing"]),
+                         ("pack_review", None, "unconfirmed", DAY, "morning"))
+        self.assertEqual((initial["change_number"], initial["change_relation"]), (1, "replace"))
+        self.assertIsNone(initial["observation_id"])
+
+        visit = self.visit()
+        self.save(visit, self.observation(old, visit))
+        handoff = self.handoff_order(current)
+        target, = handoff["diff"]["targets"]
+        slot, = target["old_pack_scope"]["slots"]
+        candidate, = slot["evidence"]["candidates"]
+        confirmed, = [link for link in handoff["links"] if link["kind"] == "same_pack"]
+        self.assertEqual((confirmed["origin_prescription_id"], confirmed["origin_prescription_version"],
+                          confirmed["origin_position"], confirmed["origin_instruction_version"]),
+                         (old["prescription_id"], old["version"], 1, None))
+        self.assertNotIn("instruction_version", slot["target"])
+        self.assertEqual((confirmed["observation_id"], confirmed["observation_version"],
+                          confirmed["place_kind"], confirmed["place"]),
+                         (candidate["observation_id"], candidate["version"], candidate["place_kind"], candidate["place"]))
+
+        self.save(visit, self.observation(old, visit, result="empty", packet=None, observed_at=DAY + "T18:00"))
+        handoff = self.handoff_order(current)
+        unconfirmed, = [link for link in handoff["links"] if link["kind"] == "same_pack"]
+        self.assertEqual((unconfirmed["packet_state"], unconfirmed["dated_on"], unconfirmed["timing"]),
+                         ("unconfirmed", DAY, "morning"))
+        self.assertIsNone(unconfirmed["observation_id"])
 
     def test_an_old_packet_that_was_never_observed_is_not_settled(self):
         _, current = self.replaced()

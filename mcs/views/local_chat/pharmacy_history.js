@@ -806,7 +806,7 @@ async function rxMedicationOriginals(rx, version = rx.version) {
 }
 
 // Packet evidence belongs to the saved edition. Never turn a dose count into a packet count.
-function rxPacketScope(data, events, visit) {
+function rxPacketScope(data, events, visit, focusTarget = null) {
   const {slots, places, pending, unconfirmed} = data;
   if (!slots.length && !pending.length && !data.incomplete_history && !unconfirmed.length) return null;
   const reason = {period_unknown: "期間不明", timing_unknown: "時点不明", place_unknown: "場所不明",
@@ -832,7 +832,20 @@ function rxPacketScope(data, events, visit) {
   const byNumber = new Map(events.map(event => [eventKey(event), event]));
   const slotKey = slot => slot.day + "/" + slot.timing;
   const linesBySlot = new Map();
-  let first;
+  const validFocus = focusTarget && Number.isSafeInteger(focusTarget.number) && focusTarget.number > 0 &&
+    typeof focusTarget.day === "string" && typeof focusTarget.timing === "string" &&
+    Number.isSafeInteger(focusTarget.origin) && focusTarget.origin > 0 &&
+    Number.isSafeInteger(focusTarget.originVersion) && focusTarget.originVersion > 0 &&
+    Number.isSafeInteger(focusTarget.originPosition) && focusTarget.originPosition > 0 &&
+    (focusTarget.originInstructionVersion == null ||
+      Number.isSafeInteger(focusTarget.originInstructionVersion) && focusTarget.originInstructionVersion > 0) &&
+    (focusTarget.place == null || typeof focusTarget.place === "string" && focusTarget.place) &&
+    (focusTarget.placeKind == null || typeof focusTarget.placeKind === "string" && focusTarget.placeKind) &&
+    ((focusTarget.place == null) === (focusTarget.placeKind == null));
+  if (focusTarget && !validFocus) throw new Error();
+  const focusLine = validFocus && [focusTarget.origin, focusTarget.originVersion, focusTarget.originPosition,
+    focusTarget.originInstructionVersion ?? undefined].join("/");
+  let first, focusNode;
   for (const slot of slots) {
     const lines = new Map();
     for (const {change, target, drug_name, planned_companions} of slot.changes) {
@@ -842,10 +855,13 @@ function rxPacketScope(data, events, visit) {
           (event.after?.line.drug_name ?? null) !== change.current_drug_name || event.before.line.drug_name !== drug_name) {
         throw new Error();
       }
-      first ||= event;
+      const focused = validFocus && change.number === focusTarget.number && key(target) === focusLine;
+      if (!first || focused) first = event;
       const other = companions(planned_companions);
-      lines.set(eventKey(change) + "/" + key(target), ["変更薬　" + drug_name + "　" + rxMedicationLabel(event.item) +
-        (event.after ? " → " + event.after.line.drug_name : ""), other && "予定上の同包薬　" + other].filter(Boolean));
+      lines.set(eventKey(change) + "/" + key(target), [
+        {text: "変更薬　" + drug_name + "　" + rxMedicationLabel(event.item) +
+          (event.after ? " → " + event.after.line.drug_name : ""), targetLine: key(target), changeNumber: change.number},
+        ...(other ? [{text: "予定上の同包薬　" + other}] : [])]);
     }
     if (!lines.size) throw new Error();
     linesBySlot.set(slotKey(slot), lines);
@@ -891,17 +907,31 @@ function rxPacketScope(data, events, visit) {
         });
         if (!matched.length) throw new Error();
         const seen = companions(packet.copacked_lines);
-        lines.push((packets.length > 1 ? "別包　" : "現物　") + matched.join("、") +
-          "　1回" + packet.packets + "包の候補" + (seen ? "　同包薬　" + seen : ""));
+        lines.push({text: (packets.length > 1 ? "別包　" : "現物　") + matched.join("、") +
+          "　1回" + packet.packets + "包の候補" + (seen ? "　同包薬　" + seen : "")});
       }
-      const unknown = [...targets].filter(([id]) => !confirmed.has(id)).map(([, name]) => name);
-      if (unknown.length) lines.push("現物未確認　" + unknown.join("、") + "（予定のみ）");
-      const signature = JSON.stringify(lines);
+      const missing = [...targets].filter(([id]) => !confirmed.has(id));
+      if (missing.length) lines.push({text: "現物未確認　" + missing.map(([, name]) => name).join("、") + "（予定のみ）",
+        targetLines: missing.map(([id]) => id), physical: true});
+      const focusSlot = validFocus && slot.day === focusTarget.day && slot.timing === focusTarget.timing;
+      const signature = JSON.stringify(lines) + (focusSlot ? "/focus" : "");
       if (previous === signature) dates.append("、" + moment(slot, firstDate));
       else {
         firstDate = slot;
         dates = el("p", moment(slot), "hc-note");
-        group.append(dates, ...lines.map(text => el("p", text)));
+        group.append(dates, ...lines.map(info => {
+          const node = el("p", null, "");
+          const targetLines = info.targetLines || (info.targetLine ? [info.targetLine] : []);
+          const physical = focusTarget?.packetState !== "confirmed";
+          const focused = focusSlot && targetLines.includes(focusLine) && (!physical || info.physical) &&
+            (focusTarget.place ? (site?.place ?? null) === focusTarget.place &&
+              (site?.place_kind ?? null) === focusTarget.placeKind : !site) &&
+            (!info.changeNumber || info.changeNumber === focusTarget.number);
+          if (focused) node.append(el("strong", "対象　"));
+          node.append(info.text);
+          if (focused && !focusNode) focusNode = node;
+          return node;
+        }));
         previous = signature;
       }
     }
@@ -935,9 +965,13 @@ function rxPacketScope(data, events, visit) {
     changes: slot.changes.filter(row => !located.has(lineKey(slot, row.target)))})).filter(slot => slot.changes.length));
   detail.append(el("p", "回収・再セット・服用　未確認", "hc-quiet"));
   const go = el("button", "影響一覧へ", "text-button", {type: "button", onclick: () => visit(go)});
+  if (validFocus) {
+    if (!focusNode) throw new Error();
+    detail.open = true;
+  }
   if (slots.length) area.append(detail);
   area.append(go);
-  return {first, area};
+  return {first, area, focus: focusNode};
 }
 
 function rxMedicationHistory(rx, impact, change) {
@@ -949,6 +983,8 @@ function rxMedicationHistory(rx, impact, change) {
     unreadable_direction: "旧指示の用法や服用時点を読み取れません", reason_unavailable: "変更理由を再確認してください", voided: "取消済みの処方です"};
   const render = async (reload, valid, summary) => {
     impact?.clearPacketReturn?.();
+    const targetChange = change;
+    const packetFocus = targetChange?.kind === "pack_review" && targetChange.packetState !== "confirmed" ? targetChange : null;
     const returning = resume;
     resume = null;
     const date = el("input", null, "", {type: "date", value: on});
@@ -999,7 +1035,7 @@ function rxMedicationHistory(rx, impact, change) {
             summary.focus();
             return reload();
           });
-        });
+        }, packetFocus);
         if (packets && !packets.first) result.append(packets.area);
       } catch (error) {
         if (reload.onDenied(error) || !valid()) return;
@@ -1010,8 +1046,10 @@ function rxMedicationHistory(rx, impact, change) {
     let selected;
     for (const event of data.events) {
       const {prescription_id, version: recorded, number, item, before, after, issues: warnings, timings} = event;
-      const match = change && prescription_id === rx.prescription_id && recorded === rx.version && number === change.number &&
-        item.starts_on === on && item.confirmation === "confirmed";
+      const packSlot = targetChange?.kind === "pack_review";
+      const match = targetChange && prescription_id === rx.prescription_id && recorded === rx.version &&
+        number === targetChange.number && item.confirmation === "confirmed" &&
+        (packSlot ? typeof item.starts_on === "string" && item.starts_on <= on : item.starts_on === on);
       const title = el("strong", `処方${prescription_id}・第${recorded}版　変更${number}　${match ? on : "照合日"}の服用時点`);
       if (match) selected = el("p", null, "", title);
       const entry = el("section", null, "rx-change-entry", match ? selected : title);
@@ -1031,9 +1069,11 @@ function rxMedicationHistory(rx, impact, change) {
     for (const row of data.withdrawals) result.append(el("button",
       `第${row.version}版・変更${row.number}（${RX_MED_WITHDRAW[row.reason]}）の記録を見る`, "text-button", {
         type: "button", onclick: () => {edition.value = String(row.version); return check();}}));
-    if (change) {
-      if (!selected) throw new Error("指図の変更日と変更番号を照合できません。指図を開き直してください。");
-      box.orderFocus = selected;
+    if (targetChange) {
+      if (!selected || packetFocus && !packets?.focus) {
+        throw new Error("指図の変更日と変更番号を照合できません。指図を開き直してください。");
+      }
+      box.orderFocus = packetFocus ? packets.focus : selected;
       change = null;
     }
     if (returning && packets) box.afterMount = () => {
@@ -1386,12 +1426,13 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       const selected = ref && work.order && work.patient === rx.patient_id && ref.prescription === rx.prescription_id &&
         ref.version === rx.version && !rx.voided_at && current() && work.current() && ref.current() && hc.resident && rxProfession();
       const change = selected && orderChange(work, ref);
-      const place = change?.kind === "pack_review" ? change :
+      const unconfirmedPack = change?.kind === "pack_review" && change.packetState !== "confirmed";
+      const place = change?.kind === "pack_review" && !unconfirmedPack ? change :
         selected && ref.destination === "inquiry" ? {patient: work.patient, prescription: rx.prescription_id,
           version: rx.version, kind: "inquiry", id: ref.inquiry, current: ref.current} : work?.impact;
       const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, place);
       const view = rxReadView(rx, {dispense: action, details, impact,
-        change: ref?.destination === "change_history" ? change : null});
+        change: ref?.destination === "change_history" || unconfirmedPack ? change : null});
       view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
@@ -1413,9 +1454,10 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       }
       if (selected) {
         delete work.orderReference;
+        const destination = unconfirmedPack ? "change_history" : ref.destination;
         const panel = {change_history: view.querySelector(".rx-med-details"),
           period_confirmation: view.querySelector(".rx-period-status"), inquiry: impact, residual: impact,
-          pack_review: impact, followup: impact}[ref.destination];
+          pack_review: impact, followup: impact}[destination];
         if (panel) {
           if (panel.matches("details")) panel.open = true;
           Promise.resolve().then(() => {

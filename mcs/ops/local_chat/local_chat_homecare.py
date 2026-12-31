@@ -1135,6 +1135,7 @@ _READ_FIELDS = {
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
                                      "planned_minutes", "companions"}),
     "visit-move-slots": frozenset({"id", "day", "days"}),
+    "patient": frozenset({"patient", "profile", "register", "visits", "register_focus", "register_entry", "actor"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit", "digest"}),
