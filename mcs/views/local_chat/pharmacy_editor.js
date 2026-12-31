@@ -441,10 +441,6 @@ function rxMatchesReview(record, checked) {
     (checked.paper_origin === undefined || rxEqual(rxPaperValues(record.paper_origin), rxPaperValues(checked.paper_origin)));
 }
 
-function rxProfession() {
-  const staff = hc.staff.find(row => row.staff_id === hc.actor);
-  return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
-}
 const rxCarryDay = day => typeof day === "string" && !day.startsWith("0000") &&
   Number.isFinite(Date.parse(day + "T00:00:00Z")) && shiftDay(day, 0) === day;
 function rxPeriodConfirmed(record, actor) {
@@ -869,6 +865,103 @@ function rxDoSourceTitle(source) {
   const recorded = rxSourceName(source);
   return merged && merged !== recorded ? `${merged}（旧: ${recorded}）` : recorded;
 }
+
+function rxRegularSources(form, patient, issued, institution, department, used, windowForCopy, choose) {
+  const area = el("div", null, "rx-regular-sources", {role: "group", "aria-label": "前回の定期", hidden: true});
+  area.dataset.noDraft = "true";
+  let request = null;
+  const clear = () => {
+    request = null;
+    area.hidden = true;
+    area.replaceChildren();
+  };
+  const matches = item => rxRegularSource(item, institution, department, true);
+  // An unnamed prescription still belongs to its recorded department.
+  const globalIssue = issue => !issue.prescription_id && !issue.effective_source_id && !issue.institution && !issue.department;
+  const draw = () => {
+    if (!request?.data) return;
+    const {data, active, date, usedRows} = request;
+    if (!active()) {clear(); return;}
+    const parts = [];
+    const range = data.on !== date || data.through !== date ? `　開始日 ${rxRegularDates(data)} で照合` : "";
+    for (const item of data.items.filter(matches)) {
+      const title = `${dayLabel(item.issued_on)}　${rxDoSourceTitle(item)}　元の${item.rp_count}剤・${item.drug_count}薬　${rxSourceEdition(item)}${range}`;
+      const label = "前回の定期" + (date ? "　" + rxRegularCount(item) : "の候補");
+      const enabled = date && item.positions.length > 0;
+      const choice = el(enabled ? "button" : "div", null, enabled ? "button rx-regular-copy" : "rx-regular-label",
+        el("b", label), el("span", title, "rx-do-source"));
+      const descriptions = [];
+      const exceptions = date ? rxRegularExceptions(item, (text, row) => {
+        const note = el("span", text, "hc-caution", {id: `rx-exception-${++recordControlId}`});
+        descriptions.push(note.id);
+        if (row?.status !== "review") return note;
+        // The lookup window is for possible start dates. It is not a proposed end for this drug.
+        const {prescription_id: prescription, version, stored_position: position} = row;
+        if (item.rows.some(other => other !== row && other.stored_position === position)) return note;
+        const check = pharmacyContinuation({patient, prescription, version, position},
+          () => active() && area.contains(note) && matches(item) && item.version === version &&
+            item.prescription_id === prescription && row.version === version && row.prescription_id === prescription &&
+            row.stored_position === position, {drug: row.line.drug_name});
+        return [note, check];
+      }) : [];
+      if (enabled) {
+        choice.type = "button";
+        if (descriptions.length) choice.setAttribute("aria-describedby", descriptions.join(" "));
+        choice.onclick = () => {
+          if (!area.contains(choice)) return;
+          if (!active() || !matches(item)) return draw();
+          return choose(item, {issued_on: date, on: data.on, through: data.through, used: usedRows, revision: item.revision}, active);
+        };
+      }
+      parts.push(el("div", null, "rx-regular-option", choice, ...exceptions));
+    }
+    if (parts.length && !date) parts.push(el("span", "今回の処方日を入力すると、写せる定期薬を確認できます。", "hc-quiet"));
+    parts.push(...rxRegularUnresolved(data.unresolved.filter(issue => globalIssue(issue) || matches(issue))));
+    if (data.omitted && !data.unresolved.length) parts.push(el("span", "読み取れない定期処方があります。履歴を確認してください。", "hc-caution"));
+    if (!parts.length) parts.push(el("span", "条件に合う前回の定期はありません。", "hc-quiet", {role: "status"}));
+    area.replaceChildren(...parts);
+  };
+  const read = async query => {
+    const {date, usedRows, range, active} = query;
+    try {
+      const data = await rxReadRegular(patient, date, usedRows, ...range);
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = data;
+      draw();
+      return data;
+    } catch (error) {
+      if (!active()) {if (request === query) clear(); return;}
+      query.data = null;
+      query.denied = pharmacyReferenceDenied(error);
+      area.replaceChildren(el("span", query.denied ? "前回の定期を閲覧できません。閲覧範囲と権限を確認してください。" :
+        "前回の定期を取得できませんでした。", "hc-caution", {role: "status"}));
+      if (!query.denied) area.append(el("button", "前回の定期を再取得", "text-button", {type: "button", onclick: () => active() && load()}));
+    }
+  };
+  const load = () => {
+    clear();
+    if (!rxCanEnter(patient) || hc.patient !== patient || issued.validity?.badInput) return;
+    const scope = rxWriteScope(form, patient), date = issued.value, usedRows = used(), range = windowForCopy();
+    const query = {date, usedRows, range, active: () => request === query && scope.current() &&
+      rxCanEnter(patient) && hc.patient === patient && issued.value === date && !issued.validity?.badInput &&
+      usedRows === used() && rxEqual(range, windowForCopy())};
+    request = query;
+    area.hidden = false;
+    area.append(el("span", "前回の定期を確認しています…", "hc-quiet", {role: "status"}));
+    query.result = read(query);
+    return query.result;
+  };
+  // A pending or failed lookup is not evidence that the same source has no regular prescription.
+  const mayHave = source => {
+    if (!request?.active() || request.denied) return false;
+    const {data} = request, key = rxDoSourceKey(source);
+    const sameSeries = item => rxDoSourceKey(item) === key && rxSourceFold(item.department) === rxSourceFold(source.department);
+    return !data || data.omitted && !data.unresolved.length ||
+      data.unresolved.some(issue => globalIssue(issue) || sameSeries(issue)) || data.items.some(sameSeries);
+  };
+  return {area, load, clear, draw, mayHave, sync: () => request?.active() ? request.result : load()};
+}
+
 function rxDoSummary(source, found) {
   const same = found?.version === source.version && found?.lines;
   const rpCount = source.rp_count ?? (same ? rxRpCount(found) : null);

@@ -5,6 +5,11 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+function rxProfession() {
+  const staff = hc.staff.find(row => row.staff_id === hc.actor);
+  return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
+}
+
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
