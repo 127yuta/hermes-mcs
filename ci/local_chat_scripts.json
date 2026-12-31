@@ -10215,9 +10215,15 @@
     "visitTaskControl",
     "visitTaskEditor",
     "visitTaskMarks",
+    "visitWorkChips",
+    "visitWorkCount",
+    "visitWorkDue",
     "visitWorkKind",
+    "visitWorkOpen",
+    "visitWorkOwner",
     "visitWorkPage",
     "visitWorkRow",
+    "visitWorkShown",
     "yenText"
    ],
    "needs": {
@@ -10366,11 +10372,14 @@
     "CONTACT_DELIVERY_METHODS",
     "CONTACT_DOC_KIND",
     "buildingReview",
+    "contactDocAction",
     "contactDocDeliveryControl",
     "contactDocDisplay",
     "contactDocHistoryDetails",
     "contactDocHistoryState",
     "contactDocRedeliveryCard",
+    "contactDocSaving",
+    "contactDocSlot",
     "contactDocWriteGuard",
     "contactDocumentSection",
     "jointMultiConfirmationControl",
@@ -10897,6 +10906,10 @@
      "rxSummary",
      "rxVoidKinds"
     ],
+    "pharmacy_requirements.js": [
+     "contactDocDisplay",
+     "contactDocSlot"
+    ],
     "pharmacy_discharge.js": [
      "pharmacyDischarge"
     ],
@@ -10924,14 +10937,17 @@
    "needs": {
     "ui_kit.js": [
      "chip",
-     "el"
+     "el",
+     "reviewAction"
     ],
     "homecare_registry.js": [
      "careRangeGuard",
      "explainPatientScope",
      "hc",
      "hcPost",
-     "setScreen"
+     "kindLabel",
+     "setScreen",
+     "visitWhen"
     ],
     "app_runtime.js": [
      "api"
@@ -10942,6 +10958,9 @@
     "record_forms.js": [
      "guardForm",
      "hasEditors"
+    ],
+    "visit_audio.js": [
+     "audioRecordingState"
     ],
     "visit_run.js": [
      "VISIT_RUN_STEPS"
@@ -12015,7 +12034,8 @@
     "pharmacy_requirements.js": [
      "contactDocDeliveryControl",
      "contactDocDisplay",
-     "contactDocHistoryDetails"
+     "contactDocHistoryDetails",
+     "contactDocSlot"
     ],
     "pharmacy_documents.js": [
      "planDocumentAction",
@@ -12279,7 +12299,8 @@
     "pharmacy_requirements.js": [
      "contactDocDeliveryControl",
      "contactDocDisplay",
-     "contactDocHistoryDetails"
+     "contactDocHistoryDetails",
+     "contactDocSlot"
     ]
    },
    "needs_at_load": {
