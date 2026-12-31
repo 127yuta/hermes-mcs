@@ -1274,18 +1274,23 @@ def timeline_events(db, patient_id, *, limit=14):
     return {"items": events, "total": total, "truncated": total > len(events), "limit": limit}
 
 
-def comparison_basis(db, patient_id):
-    """Identify the newest effective non-temporary prescription without decoding directions."""
+def comparison_basis(db, patient_id, before=None):
+    """Identify the newest effective non-temporary prescription without decoding directions.
+
+    ``before`` is an inclusive issue-date boundary used by a selected visit. It is not a fallback:
+    a later prescription never answers a question about that earlier day."""
+    boundary = "AND issued_on<=? " if before else ""
+    args = (patient_id, before) if before else (patient_id,)
     row = db.execute(
         f"SELECT prescription_id,version FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind<>'temporary' ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
-        (patient_id,)).fetchone()
+        f"AND prescription_kind<>'temporary' {boundary}ORDER BY issued_on DESC, prescription_id DESC LIMIT 1",
+        args).fetchone()
     return dict(row) if row else None
 
 
-def newest_comparable(db, patient_id):
+def newest_comparable(db, patient_id, before=None):
     """The patient's newest effective non-temporary prescription: comparisons of the course start here."""
-    row = comparison_basis(db, patient_id)
+    row = comparison_basis(db, patient_id, before)
     return prescriptions.prescription(db, row["prescription_id"], for_review=True) if row else None
 
 

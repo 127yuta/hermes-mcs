@@ -455,14 +455,15 @@ async function checkOnsiteDraftChoices() {
   await withVisitChoiceDraft(async ({draft, data, limits, host, parts}) => {
     const writes = [];
     // The on-site checklist uses the same choice controls and borrows the visit's recording list.
-    const visit = {patient_id: 4, visit_id: 3, created_at: 20, version: 7, status: "planned", kind: draft.visit_kind};
+    const visit = {patient_id: 4, visit_id: 3, created_at: 20, version: 7, status: "planned", kind: draft.visit_kind, visit_date: "2026-12-20"};
     const voice = document.createElement("div"), reads = [];
     host.append(voice);
     sandbox.api = async (kind, params) => {
       reads.push([kind, {...params}]);
       if (kind === "hc/pharmacy/visit-records") return {records: [{...draft, support: "家族へ説明"}], limits};
       if (kind === "hc/pharmacy/visit-choices") return data;
-      if (kind === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 4, prescription_diff: {state: "ok", items: []}}};
+      if (kind === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 4, prescription_diff: {state: "ok", items: []},
+        comparison_visit: {visit_id: 3, version: 7, visit_date: "2026-12-20", start_time: null, actual_start_time: null}}};
       return {items: [visit], recordings: []};
     };
     voice.append(sandbox.visitTranscript(visit, {patient_id: 4}).box);
@@ -1023,7 +1024,7 @@ module.exports = [
 async function checkRunAccess() {
   const hc = vm.runInContext("hc", sandbox);
   const old = {meta: hc.meta, readOnly: hc.readOnly}, api = sandbox.api, requests = [];
-  const visit = {patient_id: 3, visit_id: 7, version: 4};
+  const visit = {patient_id: 3, visit_id: 7, version: 4, visit_date: "2026-12-20"};
   const record = {patient_id: 3, visit_id: 7, visit_version: 4, version: 1, record_id: 2,
     status: "draft", patient_specific: "合成の記録"};
   const host = document.createElement("div");
@@ -1034,7 +1035,8 @@ async function checkRunAccess() {
       requests.push([route, structuredClone(params)]);
       if (route === "hc/pharmacy/visit-records") return {records: [record]};
       if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3,
-        prescription_diff: {state: "ok", items: ["合成の処方差分"]}}};
+        prescription_diff: {state: "ok", items: ["合成の処方差分"]},
+        comparison_visit: {visit_id: 7, version: 4, visit_date: "2026-12-20", start_time: null, actual_start_time: null}}};
       throw new Error("unexpected read");
     };
     const draw = async () => {
@@ -1048,7 +1050,7 @@ async function checkRunAccess() {
     assert.equal(host.querySelector("input"), null);
     assert.deepEqual(requests, [
       ["hc/pharmacy/visit-records", {patient_id: 3, visit: 7}],
-      ["hc/pharmacy/previsit-sheet", {patient: 3, part: "prescription_diff"}],
+      ["hc/pharmacy/previsit-sheet", {patient: 3, part: "prescription_diff", visit: 7, visit_version: 4}],
     ]);
     visit.created_at = 120;
     record.visit_created_at = 121;
@@ -1345,7 +1347,8 @@ async function checkVisitTodo() {
         {...item, from_visit_date: visit.visit_date, from_visit_status: "done", from_actual_start_time: "09:00",
           from_actual_end_time: "10:00", from_visit_version: 2, carryover_id: 6, body: "午前中に確かめた別件",
           recheck: true, carried: 0, version: 4}]} :
-      {sheet: {patient_id: 3, prescription_diff: diff}};
+      {sheet: {patient_id: 3, prescription_diff: diff, comparison_visit: {visit_id: 7, version: 4,
+        visit_date: "2026-12-20", start_time: "13:00", actual_start_time: "13:00"}}};
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body});
       const mark = {carryover_id: body.carryover, visit_id: 7, action: "checked", mark_id: 1,
@@ -1405,7 +1408,8 @@ async function checkVisitTodo() {
     let response = recent;
     sandbox.api = async (route, params) => {
       assert.equal(params.patient, visit.patient_id);
-      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff}};
+      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff,
+        comparison_visit: {visit_id: 7, version: 4, visit_date: "2026-12-20", start_time: "13:00", actual_start_time: "13:00"}}};
       assert.equal(route, "hc/pharmacy/prescriptions");
       reads.push(params.id ?? "history");
       return {items: params.offset === 0 ? [recent, earlier] : [params.id === 7 ? earlier : response], more: false};

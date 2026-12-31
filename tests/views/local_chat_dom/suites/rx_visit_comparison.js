@@ -9,7 +9,7 @@ const {collected, whenPharmacy} = require("../registry");
 async function withComparison(test) {
   const hc = vm.runInContext("hc", sandbox);
   const saved = {api: sandbox.api, scope: hc.scope, focus: document.activeElement};
-  const visit = {patient_id: 3, visit_id: 7}, reads = [], inputs = [];
+  const visit = {patient_id: 3, visit_id: 7, version: 4, visit_date: "2026-12-20"}, reads = [], inputs = [];
   const now = rxPreviousRecord({patient_id: 3, prescription_id: 8});
   const previous = rxPreviousRecord({patient_id: 3, prescription_id: 7});
   const diff = {state: "ok", items: ["合成の変更A"], evidence: [now, previous]};
@@ -19,6 +19,7 @@ async function withComparison(test) {
   form.append(guidance);
   form.dataset.autosave = "yes";
   form.addEventListener("input", () => inputs.push(guidance.value));
+  let targetEcho = {visit_id: 7, version: 4, visit_date: "2026-12-20", start_time: null, actual_start_time: null};
   const response = new Map();
   const delay = id => {
     let resolve;
@@ -35,7 +36,10 @@ async function withComparison(test) {
     hc.scope = "all";
     sandbox.api = async (route, params) => {
       assert.equal(params.patient, visit.patient_id);
-      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff}};
+      if (route === "hc/pharmacy/previsit-sheet") {
+        assert.deepEqual({...params}, {patient: 3, part: "prescription_diff", visit: 7, visit_version: 4});
+        return {sheet: {patient_id: 3, prescription_diff: diff, comparison_visit: targetEcho}};
+      }
       assert.equal(route, "hc/pharmacy/prescriptions");
       if (params.offset !== undefined) {
         const page = await response.get("history-" + params.offset);
@@ -47,7 +51,8 @@ async function withComparison(test) {
       if (!rx) throw new Error("合成の取得失敗");
       return {items: [rx]};
     };
-    await test({draw, delay, now, previous, reads, inputs, guidance, diff, hc});
+    await test({draw, delay, now, previous, reads, inputs, guidance, diff, hc,
+      setTargetEcho: changed => {targetEcho = {...targetEcho, ...changed};}});
   } finally {
     sandbox.api = saved.api;
     hc.scope = saved.scope;
@@ -66,7 +71,8 @@ async function changedWhileReading() {
   await withComparison(async ({draw, delay, previous, reads, inputs, guidance, diff}) => {
     const finish = delay(7), box = draw();
     await settle();
-    const [, before, , changes] = box.querySelector(".tabs").children;
+    const [targeted, before, , changes] = box.querySelector(".tabs").children;
+    assert.equal(targeted.textContent, "訪問時点");
     assert.deepEqual(reads, [8]);
     before.click();
     changes.click();
@@ -374,6 +380,17 @@ function longHistory() {
   }
 }
 
+
+async function targetMismatchRejected() {
+  await withComparison(async ({draw, setTargetEcho}) => {
+    setTargetEcho({version: 5});
+    const box = draw();
+    await settle();
+    assert.match(content(box), /訪問を開き直してください/);
+    assert.doesNotMatch(content(box), /見本錠A|合成の変更A/);
+  });
+}
+
 module.exports = [changedWhileReading, changedInHistory, historyWhileComparing, failedHistory, twoPendingOriginals,
-  missingOriginal, missingTargets, failedOriginal, longHistory]
+  missingOriginal, missingTargets, failedOriginal, longHistory, targetMismatchRejected]
   .map(check => whenPharmacy(collected(check.name, check)));

@@ -449,15 +449,22 @@ const checkSelectedRecordBoundary = () => withCheck(async ({run, hc, calls, show
   hc.meta.modules = [{name: "pharmacy"}];
   const visit = {patient_id: 7, visit_id: 9, version: 1, visit_date: "2026-01-20", start_time: "11:00",
     actual_start_time: "10:00", kind: "care"};
-  const sheet = {patient_id: 7, prescription_diff: {state: "none", evidence: [], items: []},
+  const targetBasis = {prescription_id: 3, version: 1, issued_on: "2026-01-10", institution: "合成A院", department: ""};
+  const currentBasis = {prescription_id: 4, version: 1};
+  const sheet = {patient_id: 7, prescription_diff: {state: "first", evidence: [targetBasis], items: []},
+    current_comparison_basis: currentBasis,
     carryover: {items: [{label: "合成の確認", text: "午前の訪問より前の合成記録"}],
       evidence: [{visit_date: visit.visit_date, actual_start_time: "08:00", visit_status: "done"}]}};
   const primary = "hc/pharmacy/previsit-sheet";
   answers[primary] = () => ({sheet: {...sheet, comparison_visit: {...visit}}});
-  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: [], comparison_basis: currentBasis});
   answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
   const box = await show({visit});
   assert.match(content(box), /午前の訪問より前の合成記録/);
+  assert.match(content(box), /訪問日（2026\/1\/20\(火\)）時点の処方の違い/);
+  assert.match(content(box), /訪問時点の今回 ・ 2026-01-10 ・ 第1版/);
+  assert.match(content(box), /患者の現在の次回処方の見込み[\s\S]*患者の現在の処方 第1版/);
+  assert.doesNotMatch(content(box), /処方が変わったため、次回処方の見込みを表示できません/);
   assert.deepEqual(calls.filter(([kind]) => kind === primary).map(([, params]) => ({...params})),
     [{patient: 7, part: "primary", visit: 9, visit_version: 1}]);
   const prepare = hc.modules.pharmacy.visitRun.prepare(visit, () => true);
@@ -1068,6 +1075,37 @@ const checkPrevisitChangeImpactRegression = () => withCheck(async ({hc, answers,
   }
 });
 
+
+const checkPrevisitVisitSwitching = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const visitA = {patient_id: 7, visit_id: 9, version: 1, visit_date: "2026-01-20", start_time: "11:00", kind: "care"};
+  const visitB = {patient_id: 7, visit_id: 10, version: 2, visit_date: "2026-01-22", start_time: "13:00", kind: "care"};
+  const basisA = {prescription_id: 3, version: 1, issued_on: "2026-01-10", institution: "合成A院", department: ""};
+  const basisB = {prescription_id: 4, version: 1, issued_on: "2026-01-15", institution: "合成B院", department: ""};
+  const currentBasis = {prescription_id: 5, version: 1};
+  const echo = visit => ({visit_id: visit.visit_id, version: visit.version, visit_date: visit.visit_date,
+    start_time: visit.start_time ?? null, actual_start_time: visit.actual_start_time ?? null});
+  const primary = "hc/pharmacy/previsit-sheet";
+  answers[primary] = params => {
+    const visit = params.visit === 9 ? visitA : params.visit === 10 ? visitB : null;
+    if (!visit || params.visit_version !== visit.version) throw new Error("合成の訪問照合失敗");
+    return {sheet: {patient_id: 7, comparison_visit: echo(visit), current_comparison_basis: currentBasis,
+      prescription_diff: {state: "first", items: [], evidence: [params.visit === 9 ? basisA : basisB], unchosen: null},
+      carryover: {items: [], evidence: []}}};
+  };
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: [], comparison_basis: currentBasis});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
+  assert.match(content(await show({visit: {...visitA}})), /訪問時点の今回 ・ 2026-01-10 ・ 第1版 ・ 合成A院/);
+  const between = content(await show({visit: {...visitB}}));
+  assert.match(between, /訪問時点の今回 ・ 2026-01-15 ・ 第1版 ・ 合成B院/);
+  assert.doesNotMatch(between, /合成A院/);
+  const returned = content(await show({visit: {...visitA}}));
+  assert.match(returned, /訪問時点の今回 ・ 2026-01-10 ・ 第1版 ・ 合成A院/);
+  assert.doesNotMatch(returned, /合成B院/);
+  assert.deepEqual(calls.filter(([kind]) => kind === primary).map(([, params]) => [params.visit, params.visit_version]),
+    [[9, 1], [10, 2], [9, 1]]);
+});
+
 function checkPrevisitContactSource() {
   const contact = vm.runInContext("previsitContactDocument", sandbox);
   const doc = {source: "care_plan", status: "redelivery_candidate", current_version: 2, delivered_on: "2026-01-12",
@@ -1099,6 +1137,7 @@ module.exports = [
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit record time", checkPrevisitRecordTime)),
   whenPharmacy(collected("previsit selected record boundary and register", checkSelectedRecordBoundary)),
+  whenPharmacy(collected("previsit target comparison stays isolated between visits", checkPrevisitVisitSwitching)),
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
