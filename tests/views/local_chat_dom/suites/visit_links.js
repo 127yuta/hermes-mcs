@@ -568,6 +568,93 @@ async function checkRegisteredRound() {
   });
 }
 
+// A month mostly holds days that are over. Each status opens its own visit there, and looking writes nothing.
+async function checkMonthPastVisits() {
+  await withLists(async h => {
+    const past = "2026-05-10", posts = [];
+    sandbox.hcPost = async (...args) => {posts.push(args);};
+    const at = (id, extra) => visit(id, {patient_id: 7, patient_name: "合成 患者7", visit_date: past, ...extra});
+    const mates = [at(3, {...other, status: "done", round_id: 3, start_time: "13:00"}),
+      visit(31, {...other, status: "done", round_id: 3, start_time: "13:00", visit_date: past})];
+    h.visits = [at(1, {status: "done"}), at(2, {...other, status: "cancelled", start_time: "15:00"}), ...mates, at(4, {start_time: "17:00"})];
+    h.rounds = [round(3, mates, {round_date: past, status: "done", start_time: "13:00"})];
+    h.hc.dayStaff = {actor: 1, key: 1};
+    const rows = h.visits.filter(row => row.patient_id === 7);
+    const data = review([person(7, rows.map(row => monthVisit(row.visit_id, {status: row.status, start_time: row.start_time, staff_id: row.staff_id})))], []);
+    const open = async index => {
+      await showMonth(h, data);
+      await unfold(people(h)[0]).querySelectorAll("button")[index].onclick();
+      return h.land();
+    };
+    for (const [index, row] of rows.entries()) {
+      const focus = await open(index);
+      assert.equal(focus.dayRecord?.visitId, row.visit_id, `${row.status} ${row.round_id ? "in a round" : "alone"}`);
+      assert.equal(h.page().querySelectorAll(".visit-run").length, 0, "no visit is started");
+      assert.equal(h.page().querySelectorAll(".entry-return").length, 1);
+    }
+    // Handed to a colleague since the month was read: still this visit, not the first person's next one.
+    h.visits[0] = {...h.visits[0], ...other, version: 2};
+    assert.equal((await open(0)).dayRecord.visitId, 1);
+    // Gone between the check and the day: the reason, and no other visit of the same patient.
+    await showMonth(h, data);
+    await unfold(people(h)[0]).querySelectorAll("button")[0].onclick();
+    h.visits = h.visits.slice(1);
+    const focus = await h.land();
+    assert.match(content(focus), /月の実績で選んだ訪問を現在の一覧で確認できません/);
+    assert.equal(focus.dayRecord, undefined);
+    assert.deepEqual(posts, []);
+    assert.deepEqual({...h.hc.dayStaff}, {actor: 1, key: 1});
+  });
+}
+
+// The facility names its next round by number and day only. Nothing else on that day may stand in for it.
+async function checkNextRound() {
+  await withLists(async h => {
+    const posts = [];
+    sandbox.hcPost = async (...args) => {posts.push(args);};
+    const morning = [visit(21, {round_id: 2})], wanted = [visit(31, {...other, round_id: 3, start_time: "15:00"})], away = [visit(41, {round_id: 4})];
+    const same = {facility_name: "見本ホーム"};
+    const day = () => {
+      h.visits = [...morning, ...wanted, ...away];
+      h.rounds = [round(2, morning, same), round(3, wanted, {...same, start_time: "15:00"}), round(4, away, {...same, facility_id: 9})];
+    };
+    h.hc.dayStaff = {actor: 1, key: 1};
+    const facility = {facility_id: 5, name: "見本ホーム"};
+    const press = async () => {
+      const line = run("facilityBoardSummary")({items: [], totals: {}}, {round_id: 3, facility_id: 5, round_date: DAY, start_time: "15:00", unit_name: null}, facility);
+      const reads = h.reads.length;
+      line.querySelector("button").onclick();
+      assert.equal(h.reads.length, reads);
+      return h.land();
+    };
+    const missing = focus => {
+      assert.match(content(focus), /見本ホームの巡回を現在の一覧で確認できません。.*すべての訪問を表示しています/);
+      assert.equal(focus.matches(".round-card"), false);
+      assert.equal(h.page().querySelectorAll(".entry-return").length, 0, "no round is marked as the one asked for");
+    };
+    day();
+    const focus = await press();
+    assert.ok(focus.matches(".round-card") && /合成 患者31/.test(content(focus)));
+    // Cancelled: the same round, shown as cancelled. The morning round is not offered instead.
+    h.rounds[1] = {...h.rounds[1], status: "cancelled", visits: wanted.map(row => ({...row, status: "cancelled"}))};
+    h.visits = [...morning, ...h.rounds[1].visits, ...away];
+    assert.match(content(await press()), /合成 患者31[\s\S]*中止|中止[\s\S]*合成 患者31/);
+    // Moved to another day, or no longer in the range.
+    day();
+    h.rounds[1].round_date = MOVED;
+    h.visits = [...morning, ...wanted.map(row => ({...row, visit_date: MOVED})), ...away];
+    missing(await press());
+    h.rounds.splice(1, 1);
+    missing(await press());
+    // The number now belongs to another facility of the same name.
+    day();
+    h.rounds[1].facility_id = 9;
+    missing(await press());
+    assert.deepEqual(posts, []);
+    assert.deepEqual({...h.hc.dayStaff}, {actor: 1, key: 1});
+  });
+}
+
 module.exports = [
   collected("a list opens one visit whatever its staff or status", checkOneVisit),
   collected("a moved or missing visit is explained on its list", checkMovedOrMissing),
@@ -583,4 +670,6 @@ module.exports = [
   collected("one urgent visit is opened after it is registered", checkUrgentVisit),
   collected("month lines name their visit", checkMonthLines),
   collected("the way back to the month", checkMonthReturn),
+  collected("a past visit of any status is opened from the month", checkMonthPastVisits),
+  collected("only the facility's own next round is opened", checkNextRound),
 ];
