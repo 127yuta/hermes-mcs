@@ -11,6 +11,7 @@ import homecare_testkit as kit
 import local_chat_pharmacy_read
 import pharmacy_dispensing_lifecycle as lifecycle
 import pharmacy_evidence_resume as resume
+import pharmacy_sources
 from homecare_store import transaction
 from techo_testkit import oral_rp
 from test_pharmacy_dispensing_ordered_pairs import _pairs
@@ -125,6 +126,31 @@ class ResumeTest(TestCase):
         self.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (self.w.actor,))
         self.closed(self.send("compare", recheck_id=key))
 
+    def test_source_merge_and_undo_close_the_old_comparison_on_the_same_prescription_version(self):
+        source = self.rx["source_id"]
+        with transaction(self.db):
+            partner = pharmacy_sources.link_or_create_tx(self.db, "合成統合先", "合成内科")
+        self.assertNotEqual(source, partner)
+
+        def verify(new_source, old_key=None):
+            self.assertEqual(pharmacy_sources.key_of(self.db, self.rx), new_source)
+            current, = self.w.read(id=self.base["id"])["items"]
+            self.assertEqual((current["prescription_id"], current["version"]), (self.base["id"], self.base["expected_version"]))
+            if old_key is not None:
+                self.assertEqual(self.send("compare", recheck_id=old_key), dict(
+                    status="uncomparable", comparable=False, revision_changed=None, boundary_reasons=["fetch_failed"],
+                    targets={}, groups={}, shared_rps={}))
+            key = self.capture("prescriptions")
+            self.assertEqual(self.send("compare", recheck_id=key)["status"], "unchanged")
+            return key
+
+        before = verify(source)
+        merged = self.w.write("source.merge", {"from": source, "into": partner, "note": "合成統合",
+                                                "expected_version": 1})["record"]
+        during = verify(partner, before)
+        self.w.write("source.unmerge", {"id": source, "note": "合成統合解除", "expected_version": merged["version"]})
+        verify(source, during)
+
     def test_logout_discard_expire_and_late_reply(self):
         key = self.capture()
         self.send("discard", recheck_id=key, ctx=dict(self.session, session_tag="signed-in-B"))
@@ -165,6 +191,41 @@ class ResumeTest(TestCase):
             self.assertEqual(set(result["targets"]), {1, 2})
             self.assertEqual(read.call_count, 2)
         self.assertEqual(len(self.store._entries), 1)
+
+    def test_one_and_sixty_adopted_lines_use_the_same_number_of_database_reads(self):
+        def measured(action, **values):
+            reads = 0
+
+            def trace(statement):
+                nonlocal reads
+                if statement.lstrip().upper().startswith(("SELECT", "WITH")):
+                    reads += 1
+
+            self.db.set_trace_callback(trace)
+            try:
+                reply = self.send(action, **values)
+            finally:
+                self.db.set_trace_callback(None)
+            self.assertGreater(reads, 0)
+            return reply, reads
+
+        # 同一患者の処方数は変えず、各処方で採用する薬の数だけを変える。
+        courses = []
+        for size in (1, 60):
+            drugs = [_drug(chr(65 + n), n + 1) for n in range(size)]
+            courses.append(self.w.create("2026-01-08", drugs, institution=f"合成医院{size}"))
+        counts = []
+        for rx in courses:
+            self.base.update(id=rx["prescription_id"], expected_version=rx["version"])
+            targets = [dict(position=n, sources=["counts", "inquiries", "prescriptions"])
+                       for n in range(1, len(rx["lines"]) + 1)]
+            captured, before = measured("capture", targets=targets, expected_revision=self.prepare())
+            self.assertEqual(captured["status"], "captured")
+            result, after = measured("compare", recheck_id=captured["recheck_id"])
+            self.assertEqual(result["status"], "unchanged")
+            self.assertEqual(set(result["targets"]), {t["position"] for t in targets})
+            counts.append((before, after))
+        self.assertEqual(counts[0], counts[1])
 
     def test_no_client_snapshot_or_unadopted_source(self):
         target = dict(position=1, sources=["counts"])
