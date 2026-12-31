@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "まとめて印刷する文書の選択を出力記録の送信中に保持",
+  "summary": "確定文書が31件以上あるとき、選んだ文書の出力記録を送信してから応答が届くまで、選択の変更と取り消しを止めます。記録の結果が分からない場合は、画面を更新してから選び直せます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["印刷内容の準備中は、これまでどおり選び直したり選択をやめたりできます。"],
+  "refs": ["mcs/views/local_chat/document_delivery.js", "tests/views/local_chat_dom/suites/documents.js"]
+}

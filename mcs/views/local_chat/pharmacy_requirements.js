@@ -105,6 +105,18 @@ function contactDocReader(patientId, readPart, rowOf = answer => answer.contact_
     return answer;
   };
 }
+function liveContactDocs(patientId) {
+  return [...document.body.querySelectorAll(".contact-doc-slot")].map(slot => slot.contact)
+    .filter(contact => contact?.patientId === patientId && contact.live());
+}
+// Leave the evidence open where it was read. Retire the same edition in the other entries until a shared recheck.
+function invalidateContactDocPeers(source, patientId, version) {
+  const owner = source.closest(".contact-doc-slot")?.contact;
+  if (!owner?.live() || owner.version() !== version) return;
+  for (const contact of liveContactDocs(patientId)) {
+    if (contact !== owner && contact.version() === version) contact.invalidate()(null);
+  }
+}
 // Use a fresh patient-scoped read, never the register's initial snapshot. All four routes
 // use contact_document_status; the enrollment and the care plan keep their own lifetimes.
 // Each entry takes the answer only while it still belongs to the operator who asked.
@@ -113,8 +125,8 @@ async function refreshContactDocs(patientId, {heldOnly = false, checked = false}
   const saving = contactDocSaving.get(patientId);
   if (saving) {saving.reread = true; return;}
   const inScope = careScopeGuard(), apply = [];
-  for (const {contact} of document.body.querySelectorAll(".contact-doc-slot")) {
-    if (contact?.patientId === patientId && contact.live() && (!heldOnly || contact.held())) apply.push(contact.invalidate());
+  for (const contact of liveContactDocs(patientId)) {
+    if (!heldOnly || contact.held()) apply.push(contact.invalidate());
   }
   if (!apply.length) return;
   const reading = {inScope, apply, saves: contactDocSaved(patientId)};
@@ -196,7 +208,7 @@ function contactDocSlot(patientId, initial, current, render) {
     };
   }
   const refresh = async ({checked = false} = {}) => {if (guard() && current()) await refreshContactDocs(patientId, {checked});};
-  slot.contact = {patientId, live, invalidate, held: () => held};
+  slot.contact = {patientId, live, invalidate, held: () => held, version: () => doc?.current_version};
   // The entries asked together share one read. ``ready`` is the parent's own read, which may replace this entry first.
   const reread = ready => {
     invalidate();
@@ -418,16 +430,14 @@ function contactDocHistoryDetails(patientId, doc, reload, options = {}) {
       el("span", state.text, state.tone === "warn" ? "hc-caution" : "hc-quiet"),
       el("button", "履歴を更新", "text-button", {type: "button", onclick: () => load()}));
     wrap.append(head);
-    if (shownVersion && state.enabled && !state.currentVersion) {
-      const msg = "現在の連絡先の版を確認できません。画面を更新してから交付を記録してください。";
+    if (shownVersion && state.enabled && state.currentVersion !== shownVersion) {
+      const msg = state.currentVersion ?
+        `連絡先の設定版が第${shownVersion}版から第${state.currentVersion}版に変わっています。画面を更新してから交付を記録してください。` :
+        "現在の連絡先の版を確認できません。画面を更新してから交付を記録してください。";
+      if (state.currentVersion) wrap.append(el("p", msg, "hc-caution"));
       wrap.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
       options.onVersionMismatch?.(msg);
-    }
-    if (shownVersion && state.currentVersion && state.currentVersion !== shownVersion) {
-      const msg = `連絡先の設定版が第${shownVersion}版から第${state.currentVersion}版に変わっています。画面を更新してから交付を記録してください。`;
-      wrap.append(el("p", msg, "hc-caution"),
-        el("button", "画面を更新する", "text-button", {type: "button", onclick: reload}));
-      options.onVersionMismatch?.(msg);
+      invalidateContactDocPeers(details, patientId, shownVersion);
     }
     const items = data.items.filter(row => row.patient_id === patientId && row.doc_kind === docKind);
     if (!items.length) {
@@ -689,18 +699,19 @@ function contactDocumentSection(patientId, doc, reload, readPart = api) {
   }
   const draftDetails = el("details", null, "hc-details", el("summary", "文書に記載する事業所の連絡先を確認"));
   draftDetails.ontoggle = async () => {
-    if (!draftDetails.open || draftDetails.childElementCount > 1) return;
+    if (draftDetails.hidden || !draftDetails.open || draftDetails.childElementCount > 1) return;
     if (button) button.disabled = true;
     const preview = el("div", "下書きを読み込んでいます…");
     draftDetails.append(preview);
     try {
       const {draft} = await readPart("hc/pharmacy/contact-document-draft", {});
-      if (!draftDetails.isConnected) return;
+      if (!draftDetails.isConnected || draftDetails.hidden) return;
       const draftVersion = draft?.template_version;
       if (draftVersion !== version) {
         preview.replaceChildren(kv([["下書きの版", versionLabel(draftVersion)]]));
         const issue = validContactDocVersion(draftVersion) ? "下書きの版が表示中の版と異なります。" : "下書きの版を確認できません。";
         requireRefresh(issue + "画面を更新し、連絡先を確かめてから交付を記録してください。");
+        invalidateContactDocPeers(draftDetails, patientId, version);
         return;
       }
       preview.replaceChildren(
@@ -717,12 +728,16 @@ function contactDocumentSection(patientId, doc, reload, readPart = api) {
       );
       if (button) button.disabled = false;
     } catch {
-      if (!draftDetails.isConnected) return;
+      if (!draftDetails.isConnected || draftDetails.hidden) return;
       preview.textContent = "事業所の連絡先設定を読み込めませんでした。";
       requireRefresh("画面を更新し、連絡先を確かめてから交付を記録してください。");
     }
   };
-  const historyDetails = contactDocHistoryDetails(patientId, doc, reload, {readPart, onVersionMismatch: requireRefresh});
+  const historyDetails = contactDocHistoryDetails(patientId, doc, reload, {readPart, onVersionMismatch: message => {
+    // A matching draft requested before this history is no longer evidence of the current edition.
+    draftDetails.hidden = true;
+    requireRefresh(message);
+  }});
   section.append(draftDetails, historyDetails);
   return section;
 }

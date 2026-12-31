@@ -1375,7 +1375,7 @@ async function checkContactDocumentSync() {
     label: "初回の訪問で渡します", level: "note", current_version: 1};
   const postal = {...openDoc, source: "delivered_documents", status: "delivered", delivered_on: "2026-07-10",
     delivered_version: 1, delivery_id: 5, method_label: "郵送", label: "交付記録あり（2026-07-10・第1版）"};
-  let doc = openDoc, response;
+  let doc = openDoc, response, releaseDraft;
   const reads = [], current = () => true, title = "連絡先文書の交付を記録";
   const read = async (key, params) => {
     reads.push(key);
@@ -1384,14 +1384,20 @@ async function checkContactDocumentSync() {
       if (response) return response();
       return {record: null, contact_document: doc};
     }
+    if (key === "hc/pharmacy/contact-document-draft") {
+      const draft = {template_version: doc.current_version, office_name: "合成の旧連絡先"};
+      return new Promise(done => {releaseDraft = () => done({draft});});
+    }
+    if (key === "hc/delivered-documents") return {patient_id: 1, items: [], kinds: {[doc.doc_kind]: {}},
+      summary: {[doc.doc_kind]: {current_version: doc.current_version, latest: null}}};
     if (key === "hc/pharmacy/care-plans") return {plans: [], contact_document: doc};
     if (key === "hc/pharmacy/requirements") return {requirements: {patient_id: 1, month: "2026-07",
       monthly_count: 0, per_kind: {}, filing: {}, items: [], building_candidates: [], contact_document: doc}};
     return {patient_id: 1, items: [], record: null};
   };
-  async function mount() {
+  async function mount(initial = openDoc) {
     response = null;
-    doc = openDoc;
+    doc = initial;
     const coop = h.run("coopPatientSection")(1, current, read);
     const plan = h.run("pharmacyPlans")(1, current, read);
     const req = h.run("pharmacyRequirements")(1, current, read).node;
@@ -1429,6 +1435,36 @@ async function checkContactDocumentSync() {
       assert.deepEqual([draft.isConnected, draft.value, draft.selectionStart, draft.selectionEnd], [true, "合成 計画編集中", 2, 4]);
       await old[(source + 1) % 3].onclick();
       assert.equal(h.posts.length, 1);
+    }
+    const missing = version => ({...openDoc, current_version: version, status: "missing", label: `第${version}版は未交付`});
+    for (const source of [0, 1, 2]) {
+      const {entries, sheet, draft} = await mount(missing(2));
+      const old = entries.map(entry => button(entry, title)), before = h.reviews.length;
+      const preview = entries[2].querySelector(".contact-doc-section").querySelector("details");
+      // The fake DOM otherwise keeps a removed disclosure connected after its slot is replaced.
+      Object.defineProperty(preview, "isConnected", {get: () => host.querySelectorAll("details").includes(preview)});
+      preview.open = true;
+      const pending = preview.ontoggle();
+      doc = missing(3);
+      const history = entries[source].querySelector(".contact-doc-history");
+      history.open = true;
+      await history.ontoggle();
+      assert.match(content(history), /第2版から第3版/);
+      assert.match(content(sheet), /要再確認/);
+      assert.ok(old.every(node => node.disabled), "履歴を読んだ時点で3入口とも旧版を止める");
+      releaseDraft();
+      await pending;
+      for (const node of old) await node.onclick();
+      assert.ok(entries.every(entry => !button(entry, title) || button(entry, title).disabled));
+      assert.doesNotMatch(content(host), /合成の旧連絡先/);
+      assert.deepEqual([h.reviews.length - before, h.posts.length], [0, 0], "遅い下書きで旧版の確認を再開しない");
+      reads.length = 0;
+      await button(sheet, "交付状況を再確認").onclick();
+      await settle();
+      for (const entry of [...entries, sheet]) assert.match(content(entry), /第3版は未交付/);
+      assert.ok(entries.every(entry => button(entry, title) && !button(entry, title).disabled));
+      assert.equal(reads.filter(key => key === "hc/pharmacy/cooperation/enrollment").length, 1);
+      assert.equal(draft.value, "合成 計画編集中");
     }
     const {entries} = await mount();
     response = () => ({record: null, contact_document: {...postal, patient_id: 2}});
