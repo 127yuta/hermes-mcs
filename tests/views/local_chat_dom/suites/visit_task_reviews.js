@@ -563,12 +563,15 @@ async function checkWorkChangedElsewhere() {
     await h.press(1, "題名・優先度・期限を直す");
     assert.deepEqual(h.posts.at(-1)[1], {id: 1, expected_version: 4, values: {title: "合成の下書き"}});
     assert.equal(h.rows[0].title, "合成の下書き");
-    // Finished elsewhere: the line says so and offers no further change.
+    // Finished elsewhere: the explanation remains, the completed work leaves the count.
     Object.assign(h.rows[0], {version: 9, status: "done"});
+    h.visits.push(finishedVisit(41, ["report"], ["report"]));
     h.answer = () => true;
     await h.press(1, "済みにする");
-    assert.match(content(h.line(1)), /状態　未着手 → 完了/);
-    assert.equal(h.line(1).querySelector(".record-actions").querySelectorAll("button").length, 0);
+    assert.match(content(box), /状態　未着手 → 完了/);
+    assert.equal(h.line(1), undefined);
+    assert.match(content(box), /該当 1件　期限超過 0件/);
+    assert.match(content(box), /報告書　作業済み・確定の記録なし/);
     // The latest state cannot be read: still nothing saved, and the operation can be tried again.
     Object.assign(h.rows[1], {version: 5});
     h.before = params => {if (params.id) throw new Error("合成の失敗");};
@@ -584,6 +587,18 @@ async function checkWorkChangedElsewhere() {
     assert.equal(h.posts.length, posts + 1);
     assert.deepEqual(h.lines().map(row => row.dataset.workItem), ["2"]);
   }, {rows: [workRow(1, {due_date: "2026-12-10"}), workRow(2)]});
+  await withWorkBoard(async h => {
+    const box = await h.open(1, "自分");
+    Object.assign(h.rows[0], {version: 2, assignee_staff_id: 2, assignee_name: "合成 二"});
+    h.answer = () => true;
+    const at = h.asked.length;
+    await h.press(1, "済みにする");
+    assert.deepEqual(h.lines().map(line => line.dataset.workItem), ["2"]);
+    assert.match(content(box), /業務担当　合成 一 → 合成 二/);
+    assert.match(content(box), /該当 1件/);
+    assert.equal(h.posts.length, 1);
+    assert.deepEqual(h.asked.slice(at).filter(q => !q.id).map(q => [q.assignee, !!q.unrecorded]), [[1, false], [1, true]]);
+  }, {rows: [workRow(1), workRow(2)]});
 }
 
 async function checkOutstandingWorkLateAnswersAndReaders() {

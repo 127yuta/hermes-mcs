@@ -500,13 +500,21 @@ async function outstandingWork(results, through, {staff, name}, current) {
     await Promise.all([readWork(latest), readMissing(latest)]);
     return latest();
   };
-  const refresh = async id => {
+  const refresh = async (id, conflict = null) => {
     const own = line => line.dataset.workItem === String(id), place = lines().findIndex(own);
     if (!await read()) return;
+    const rows = lines(), kept = rows.find(own);
+    if (conflict) {
+      if (!scopeAllowsPatient(conflict.patient)) return;
+      if (!kept?.showConflict?.(conflict)) {
+        // A completed task or a new owner can remove the row from this filter.
+        work.prepend(el("p", conflict.notice, "state-note", {role: "status"}));
+      }
+    }
     // The saved line, or the one that took its place. A reader who has moved on is left alone.
     const focused = document.activeElement;
     if (focused && focused !== document.body && !results.contains(focused)) return;
-    const rows = lines(), line = rows.find(own) || rows[Math.min(place, rows.length - 1)] || results;
+    const line = kept || rows[Math.min(place, rows.length - 1)] || results;
     line.focus({preventScroll: true});
     line.scrollIntoView({block: "nearest"});
   };
@@ -588,16 +596,21 @@ function visitWorkRow(row, through, current, refresh) {
   const facts = el("div"), item = el("li", null, "outstanding-visit", facts);
   item.tabIndex = -1;
   item.dataset.workItem = String(row.work_item_id);
-  const describe = () => facts.replaceChildren(
+  facts.append(
     el("small", "訪問 " + longDay(row.visit_date) + "　期限 " + visitWorkDue(row) +
       (row.priority === "normal" ? "　優先度 通常" : "")),
     el("div", null, "", el("strong", patient + "　" + row.title)),
     el("div", null, "chips", ...visitWorkChips(row, through), el("span", "業務担当 " + visitWorkOwner(row))),
     ...(row.status === "blocked" ? [el("p", "中断の理由　" + row.blocked_reason, "state-note")] : []));
-  describe();
   if (!canWriteNonclinical() || !hc.actor) return item;
   const action = recordActions("訪問業務 " + row.title, () => refresh(row.work_item_id));
   let draft = {};
+  item.showConflict = conflict => {
+    if (conflict.patient !== row.patient_id) return false;
+    draft = conflict.draft;
+    action.message.textContent = conflict.notice + "確かめてからもう一度操作してください。";
+    return true;
+  };
   // Another device was first. Show what is stored now beside what this line said; nothing is sent again by itself.
   const changed = async () => {
     const unread = "最新の内容を確認できませんでした。変更は保存していません。もう一度お試しください。";
@@ -608,11 +621,9 @@ function visitWorkRow(row, through, current, refresh) {
     const said = [["題名", held => held.title], ["優先度", held => TASK_PRIORITIES[held.priority]], ["期限", visitWorkDue],
       ["業務担当", visitWorkOwner], ["状態", held => VISIT_WORK_STATUSES[held.status]]].flatMap(([name, read]) =>
       read(row) === read(now) ? [] : [name + "　" + read(row) + " → " + read(now)]);
-    Object.assign(row, now);
-    describe();
-    operate();
-    return "ほかの操作で内容が変わりました。変更は保存していません。" + said.join("、") + (said.length ? "。" : "") +
-      (visitWorkOpen(row) ? "確かめてからもう一度操作してください。" : "");
+    const notice = "ほかの操作で内容が変わりました。変更は保存していません。" + said.join("、") + (said.length ? "。" : "");
+    await refresh(row.work_item_id, {patient: row.patient_id, notice, draft});
+    return notice;
   };
   const operation = (label, request) => {
     const button = el("button", label, "button", {type: "button"});
@@ -654,11 +665,10 @@ function visitWorkRow(row, through, current, refresh) {
     review: {title: "訪問業務を" + label, accept: label, reason: to === "blocked" ? {label: "中断の理由", limit: 500} : null}});
   const buttons = el("div", null, "card-actions");
   action.controls.append(buttons);
-  const operate = () => buttons.replaceChildren(...(visitWorkOpen(row) ? [operation("担当を割り当てる", assign),
+  buttons.append(operation("担当を割り当てる", assign),
     operation("題名・優先度・期限を直す", correct),
     ...(row.status === "blocked" ? [["open", "再開する"]] : [["done", "済みにする"], ["blocked", "中断する"]])
-      .map(([to, label]) => operation(label, turn(to, label)))] : []));
-  operate();
+      .map(([to, label]) => operation(label, turn(to, label))));
   item.append(action.box);
   return item;
 }
