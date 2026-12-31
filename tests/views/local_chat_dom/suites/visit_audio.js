@@ -1479,6 +1479,71 @@ async function checkRecorderLeftThePageIsForgotten() {
   });
 }
 
+async function checkBandTracksVisibleAreaAndRestoresOnClose() {
+  const prevRoot = document.documentElement;
+  const prevWatch = sandbox.watchVisibleArea;
+  const root = document.createElement("html");
+  let emit = null, aborted = 0, watchCount = 0;
+  document.documentElement = root;
+  sandbox.watchVisibleArea = onChange => {
+    watchCount += 1;
+    emit = onChange;
+    onChange({height: 844, bottom: 0});
+    return {abort() {aborted += 1;}};
+  };
+  try {
+    const state = run("audioBand()");
+    const node = state.node;
+    node.offsetHeight = 139;
+    const contextLine = find(node, item => item.className === "visit-audio-band-context");
+    const notice = find(node, item => item.className === "visit-audio-notice");
+    state.recording({
+      stop() {},
+      revoke() {},
+      contextLabel: "訪問",
+      subjectSummary: "長谷川 慶喜左衛門・在宅療養対象者甲（患者ID 101） ・ 2026年12月31日(木) 10:30〜11:00",
+    });
+    assert.equal(watchCount, 1);
+    assert.equal(node.dataset.tight, undefined);
+    assert.equal(root.style["--visit-audio-keyboard"], undefined);
+    assert.equal(root.style["--visit-audio-height"], "139px");
+    assert.equal(node.style["--visit-audio-context-max-h"], "92px");
+    assert.equal(node.style["--visit-audio-notice-max-h"], "84px");
+
+    // Simulate a shrinking visualViewport (e.g. on-screen keyboard) and overflowing context text.
+    contextLine.scrollHeight = 180;
+    contextLine.clientHeight = 52;
+    notice.scrollHeight = 10;
+    notice.clientHeight = 52;
+    emit({height: 480, bottom: 364});
+    assert.equal(node.dataset.tight, "true");
+    assert.equal(root.style["--visit-audio-keyboard"], "364px");
+    assert.equal(node.style["--visit-audio-context-max-h"], "52px");
+    assert.equal(node.style["--visit-audio-notice-max-h"], "52px");
+    assert.equal(contextLine.getAttribute("tabindex"), "0");
+    assert.equal(notice.getAttribute("tabindex"), null);
+
+    // Stopping keeps the band watched until dismissed; closing clears every property and aborts the watcher.
+    state.ended("録音を止めました。Macに録音を保存しました。訪問記録の保存は別です。");
+    assert.equal(aborted, 0);
+    button(node, "閉じる").onclick();
+    assert.equal(node.hidden, true);
+    assert.equal(aborted, 1);
+    assert.equal(node.dataset.tight, undefined);
+    assert.equal(root.style["--visit-audio-height"], undefined);
+    assert.equal(root.style["--visit-audio-keyboard"], undefined);
+    assert.equal(node.style["--visit-audio-context-max-h"], undefined);
+    assert.equal(node.style["--visit-audio-notice-max-h"], undefined);
+    assert.equal(contextLine.getAttribute("tabindex"), null);
+    assert.equal(notice.getAttribute("tabindex"), null);
+  } finally {
+    if (prevRoot === undefined) delete document.documentElement;
+    else document.documentElement = prevRoot;
+    if (prevWatch === undefined) delete sandbox.watchVisibleArea;
+    else sandbox.watchVisibleArea = prevWatch;
+  }
+}
+
 module.exports = [
   collected("S13-1 checkRunStopsBeforeReturningToAnOpenRow", checkRunStopsBeforeReturningToAnOpenRow),
   collected("S13-2 checkRecorderFailedHandoffReleasesMicrophone", checkRecorderFailedHandoffReleasesMicrophone),
@@ -1513,4 +1578,5 @@ module.exports = [
   collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
   collected("VA12 checkIndependentDiarizationConsent", checkIndependentDiarizationConsent),
   collected("S9-10 checkARefusalIsSaidWhereItStaysReadable", checkARefusalIsSaidWhereItStaysReadable),
+  collected("P6-1 checkBandTracksVisibleAreaAndRestoresOnClose", checkBandTracksVisibleAreaAndRestoresOnClose),
 ];

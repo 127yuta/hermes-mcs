@@ -1822,7 +1822,8 @@
      "readProblem",
      "reviewAction",
      "reviewDate",
-     "reviewField"
+     "reviewField",
+     "watchVisibleArea"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",

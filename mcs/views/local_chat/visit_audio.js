@@ -416,6 +416,7 @@ let audioBandState = null;
 function audioBand() {
   if (audioBandState?.node.isConnected) return audioBandState;
   audioBandState?.size?.disconnect();
+  audioBandState?.stopWatch?.();
   const title = el("strong", "会話を録音中");
   // The clock is read when looked at, never announced every second: it is not a live region.
   const clock = el("span", "", "visit-audio-clock");
@@ -425,13 +426,68 @@ function audioBand() {
   const node = el("section", null, "visit-audio-band", {hidden: true, "aria-label": "会話の録音"},
     el("div", null, "visit-audio-band-line", title, clock), contextLine, notice, buttons);
   document.body.append(node);
+  let viewportWatch = null;
+  function stopWatch() {
+    viewportWatch?.abort();
+    viewportWatch = null;
+  }
+  // Keep fixed band above a shrinking visual viewport (e.g. on-screen keyboard) and cap context/notice
+  // heights relative to visible height so stop/save/cancel remain reachable without overlapping or hiding text.
+  function syncScrollable(part) {
+    if (!part.hidden && part.scrollHeight > part.clientHeight + 1) part.setAttribute?.("tabindex", "0");
+    else part.removeAttribute?.("tabindex");
+  }
+  function syncBand(area) {
+    const style = document.documentElement?.style;
+    const setRoot = (name, value) => style?.setProperty?.(name, value);
+    const clearRoot = name => style?.removeProperty?.(name);
+    const setNode = (name, value) => node.style?.setProperty?.(name, value);
+    const clearNode = name => node.style?.removeProperty?.(name);
+    if (node.hidden || !node.isConnected) {
+      stopWatch();
+      delete node.dataset.tight;
+      clearNode("--visit-audio-context-max-h");
+      clearNode("--visit-audio-notice-max-h");
+      clearRoot("--visit-audio-height");
+      clearRoot("--visit-audio-keyboard");
+      contextLine.removeAttribute?.("tabindex");
+      notice.removeAttribute?.("tabindex");
+      return;
+    }
+    if (area !== undefined) {
+      const kb = area ? Math.max(0, Math.round(area.bottom)) : 0;
+      if (kb > 0) setRoot("--visit-audio-keyboard", kb + "px");
+      else clearRoot("--visit-audio-keyboard");
+      const visibleH = area && area.height > 0 ? area.height : (globalThis.innerHeight || 0);
+      if (visibleH > 0 && visibleH <= 520) node.dataset.tight = "true";
+      else delete node.dataset.tight;
+      if (visibleH > 0) {
+        setNode("--visit-audio-context-max-h", Math.max(36, Math.min(96, Math.floor(visibleH * 0.11))) + "px");
+        setNode("--visit-audio-notice-max-h", Math.max(36, Math.min(84, Math.floor(visibleH * 0.11))) + "px");
+      } else {
+        clearNode("--visit-audio-context-max-h");
+        clearNode("--visit-audio-notice-max-h");
+      }
+    }
+    if (Number.isFinite(node.offsetHeight) && node.offsetHeight > 0) {
+      setRoot("--visit-audio-height", node.offsetHeight + "px");
+    }
+    syncScrollable(contextLine);
+    syncScrollable(notice);
+  }
+  function ensureWatch() {
+    if (node.hidden || !node.isConnected) return syncBand();
+    if (!viewportWatch && typeof watchVisibleArea === "function") {
+      viewportWatch = watchVisibleArea(area => syncBand(area));
+    } else if (!viewportWatch) {
+      syncBand(null);
+      return;
+    }
+    syncBand();
+  }
   // The controls, context and notice wrap independently. Leave the last visit action reachable
   // at every text size, including while the stop result is still open.
-  const size = globalThis.ResizeObserver && new ResizeObserver(() => {
-    const style = document.documentElement.style;
-    if (node.hidden || !node.isConnected) style.removeProperty("--visit-audio-height");
-    else style.setProperty("--visit-audio-height", node.offsetHeight + "px");
-  });
+  const size = globalThis.ResizeObserver && new ResizeObserver(() => syncBand());
   size?.observe(node);
   const button = (text, tone, onclick) => el("button", text, tone === "primary" ? "button button-primary" : "text-button",
     {type: "button", onclick});
@@ -449,7 +505,7 @@ function audioBand() {
       ...(summary ? [el("span", summary)] : []),
     );
   }
-  audioBandState = {node, size,
+  audioBandState = {node, size, stopWatch,
     recording({stop, revoke, visit = null, meeting = null, patient = null, getAudioState = null, contextLabel = "", subjectSummary = ""}) {
       node.hidden = false; node.classList.add("is-recording");
       title.textContent = "会話を録音中"; clock.textContent = audioClock(0); notice.textContent = "";
@@ -464,6 +520,7 @@ function audioBand() {
       if (typeof audioBandMarkControl === "function" && visit && patient && getAudioState) {
         audioBandMarkControl({visit, patient, getAudioState}).mountInto(buttons);
       }
+      ensureWatch();
       buttons.firstChild.focus({preventScroll: true});
     },
     tick(seconds) {clock.textContent = audioClock(seconds);},
@@ -472,8 +529,9 @@ function audioBand() {
       buttons.replaceChildren();
       title.textContent = "会話の録音";
       notice.textContent = AUDIO_CHECKING;
+      ensureWatch();
     },
-    say(text) {node.hidden = false; notice.textContent = text;},
+    say(text) {node.hidden = false; notice.textContent = text; ensureWatch();},
     ended(text, {contextLabel = "", subjectSummary = ""} = {}) {
       node.hidden = false; node.classList.remove("is-recording");
       title.textContent = "会話の録音"; clock.textContent = ""; notice.textContent = text;
@@ -483,7 +541,9 @@ function audioBand() {
         node.hidden = true;
         lastContext = null;
         renderContext("", "");
+        syncBand();
       }));
+      ensureWatch();
     },
   };
   return audioBandState;
