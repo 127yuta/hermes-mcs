@@ -145,3 +145,17 @@ def test_continuation_text_without_schedule_words_is_not_untranscribed():
               {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
                "usage_supplements": [{"kind": "5", "text": "毎日服用すること"}]}]}}
     assert copying._untranscribed_positions(rx) == []
+
+
+def test_staged_increase_detected_but_plain_dose_change_is_not():
+    line = {"rp_no": 1, "position": 1, "line_kind": "regular", "drug_code": "999999991",
+            "code_system": "mhlw_medicine", "days": 14, "usage": "1日1回 朝食後"}
+
+    def rx_with(text):
+        return {"lines": [line], "instructions": [],
+                "paper_origin": {"lines": [
+                    {"origin_position": 1, "origin_key": "s-1", "drug_code": "999999991", "code_system": "mhlw_medicine",
+                     "usage_supplements": [{"kind": "5", "text": text}]}]}}
+    assert copying._untranscribed_positions(rx_with("3日目から2錠に増量")) == [1]
+    assert copying._untranscribed_positions(rx_with("前回より増量")) == []
+    assert copying._untranscribed_positions(rx_with("前回より減量")) == []
