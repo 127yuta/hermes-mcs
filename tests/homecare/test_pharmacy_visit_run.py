@@ -281,7 +281,7 @@ def test_followup_reasons_distinguish_receipt_states(desk):
     run = start(w)
     entry, dispensing, delivery = read(w, run["visit"]["visit_id"])["followup"][:3]
     assert entry["reason"] == "receipt_unconfirmed"
-    assert dispensing["reason"] == "no_dispensing_target"
+    assert dispensing["reason"] == "receipt_unconfirmed"
     assert delivery["reason"] == "no_delivery_work"
     # 受取なし明記: 入力の対象がないのは明記によるもので、未確認とは分かれる。
     declared = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "no_house_call"})["run"]

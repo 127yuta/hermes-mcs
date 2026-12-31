@@ -75,11 +75,18 @@ def _followup(db, ctx, patient, visit, episode_id, receipts, receipt_state="unkn
         entry_reason = {"yes": "receipt_without_entry", "no": "no_receipt_declared"}.get(receipt_state, "receipt_unconfirmed")
     own_orders = [o for o in orders if o["patient_id"] == patient]
     # 調剤は対応する有効指図だけを見る。原本を受け取っているのに指図がないのは「対象なし」ではなく未対応。
-    if own_orders:
+    # 入力済みの処方の一部にだけ指図があるときは、指図のない処方が残る（一部）。
+    linked_ids = {o["prescription_id"] for o in own_orders}
+    unlinked = [rx for _, rx in receipts if rx is not None and rx not in linked_ids]
+    if unlinked and own_orders:
+        order_reason = "order_partial"
+    elif unlinked or (receipts and not own_orders):
+        order_reason = "order_not_linked"
+    elif own_orders:
         order_reason = None
     else:
-        # 受取（原本の受取）があれば調剤の対象はある。指図がないのは未対応であって対象なしではない。
-        order_reason = "order_not_linked" if receipts else "no_dispensing_target"
+        # 受取未確認では調剤の対象の有無も決められない。なし明記のときだけ対象なしと言える。
+        order_reason = "no_dispensing_target" if receipt_state == "no" else "receipt_unconfirmed"
     delivery_states = [state for _, state in deliveries]
     delivery_reason = None
     if deliveries and any(state in ("done",) for state in delivery_states) and any(state == "in_progress" for state in delivery_states):

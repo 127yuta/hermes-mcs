@@ -32,7 +32,7 @@
         12
       ],
       "kind": "dispensing",
-      "reason": "no_dispensing_target",
+      "reason": "open",
       "state": "open"
     },
     {
