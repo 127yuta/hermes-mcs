@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from homecare_records import InvalidFields, calendar_date
 from mcs_util import payload_hash
 import pharmacy_dose_schedule as dose_schedule
+import pharmacy_schedule_projection as schedule_projection
 from pharmacy_medication_changes import SLOTS
 from pharmacy_prescriptions import period_end
 import pharmacy_rp
@@ -139,9 +140,11 @@ def _days_inputs(line):
 
 
 def schedule_line(line):
-    """計算済みの終了日は再利用せず、明示の固定末だけを展開に渡す。"""
+    """計算済みの終了日は再利用せず、明示の固定末だけを展開に渡す。下書きの行は行キーで照合する。"""
     inputs = _days_inputs(line)
     row = dict(line, ended_on=line.get("fixed_end", line.get("ended_on")), days=inputs["prescription_days"])
+    if line.get("row_uid") is not None:
+        row["line_key"] = line["row_uid"]
     row.pop("ends_on", None)
     effective = inputs["effective_days"]
     if inputs["effective_days_confirmed"] and _pos_int(effective):
@@ -187,8 +190,9 @@ def _prepare_state(expansion, operation):
         uid = line.get("row_uid")
         key = _digest(["row", uid] if uid is not None else ["position", line["position"]])
         _require(key not in by_key, "lines.row_uid")
-        # 保持するのは日付と時点の組だけ。辞書への変換はレスポンス作成時に一度だけ行う。
-        doses = {(day["date"], timing) for day in plan["schedule"] for timing in day["timings"]}
+        # 保持するのは日付と時点の組だけ。射影（#1820）を共通の結果形式とし、ここで再計算しない。
+        projected = schedule_projection.time_points(plan)
+        doses = {(point["date"], point["timing"]) for point in projected["points"] if point["kind"] == "dose"}
         overlaps = _overlapping_findings(line, doses)
         # 保存済み履歴と照合できた場合は、前後両側に付く変更名より時点ごとの判定を優先する。
         if expansion.blocked is not None:
@@ -197,9 +201,10 @@ def _prepare_state(expansion, operation):
             blocked = any(_BLOCKING_CHANGES.intersection(finding.get("reasons") or ()) for finding in overlaps)
         if blocked or "schedule_change_unconfirmed" in (line.get("reasons") or ()):
             plan = dose_schedule.withhold_schedule(plan)
+            projected = schedule_projection.time_points(plan)
             doses = set()
         by_key[key] = {
-            "key": key, "line": line, "plan": plan, "doses": doses, "days_inputs": days, "schedule_days": row["days"],
+            "key": key, "line": line, "plan": plan, "projection": projected, "doses": doses, "days_inputs": days, "schedule_days": row["days"],
             "targeted": _matches(line, plan, operation["targets"]), "overlaps": {_finding_key(finding) for finding in overlaps},
             "basis": _comparison_basis(line, plan),
         }
