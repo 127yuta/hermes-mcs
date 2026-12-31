@@ -40,7 +40,7 @@
 ## 混在例と持ち越し禁止境界
 - 残薬充当（例：A 残薬7日充当）は包装だけ残せる場合でも `scope="packaging_only"` に留め、数量・日数・減数を持ち越さない。通常変更（例：B 夕変更）は現行指示を維持し、臨時追加（例：C）は `ends_this_time` とし次回新規追加0。
 - 期間根拠（例：D）は[開始日と期間確定の検査](pharmacy-period-confirmation-guard.md)で照合する。`period_checked=True` は未保存の `confirm_checked` 扱いに留め、`period_origins` 欠落は `origin="unknown_draft"`・`status="unknown"` の不明扱いとし、`confirmed_period_saved=True` の保存済み確定実績がある場合のみ `confirmed=True`・`status="confirmed"` とする（開始日生成0）。
-- 前回非交付で今回行なし（例：F）は[前回非交付の確認候補](pharmacy-zero-dispense-followups.md)で照合し、`confirmation_only=True`・`next_addition_allowed=False` の確認限定として返す（次回新規追加0）。
+- 前回非交付で今回行なし（例：F）は[前回非交付の確認候補](pharmacy-zero-dispense-followups.md)で照合し、`confirmation_only=True`・`next_addition_allowed=False` の確認限定として返す（次回新規追加0）。`zero_dispense_inputs` の各一覧は取得失敗と0件を区別し、取得できないときは `None` を渡す。既存の処方を訂正中のときは、入力に残ったDBの同じ処方IDの旧版ではなく正規化済みの編集案を今回の評価対象に使う。編集案より新しい保存版や矛盾した同版が入力に見える場合は `failed` とし、古い編集案で安全側の0件へ置き換えない。
 - 粉砕可否および麻薬持続皮下注の濃度・速度・機器・レスキュー判断は持ち越し禁止（`needs_recheck_next`）。承認・実績・照会結果・減数は複製しない（`duplicated=False`）。
 - 別の処方IDを指す中止・保留（`previous`）とイベントは、同じ薬（コードか薬名の一致）の今回行を `needs_recheck_next` にする。行番号（`position`・`source_position`）だけなら `history`・`normal`・`previous` から薬を引き、引けなければ全行を `needs_recheck_next` にする。`source_position` は `source_prescription_id` と対で読む。`position` は今回処方の行番号なので、`position` を持ち `prescription_id` のないイベントは `source_prescription_id` を別処方の指定にしない。一致する今回行がなければ影響させない。
 - `scope="patient"` の中止は、処方IDが違っても全行に適用する。空白だけのコードや薬名は指定なしとする。転院の扱いは[転院の節](#転院18711784)による。

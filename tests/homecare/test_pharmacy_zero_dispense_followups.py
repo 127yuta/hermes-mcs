@@ -168,6 +168,17 @@ class ZeroDispenseTest(TestCase):
         self.previous["version"] += 1
         assert self.read()["unresolved"] == [dict(REF, reason="previous_changed")]
 
+    def test_missing_referenced_input_is_unresolved_not_zero_evidence(self):
+        without_source = [rx for rx in self.history if rx is not self.source]
+        without_previous = [rx for rx in self.history if rx is not self.previous]
+        assert self.pending_only(prescriptions=without_source) == [dict(REF, reason="source_changed")]
+        assert self.pending_only(prescriptions=without_previous) == [dict(REF, reason="previous_changed")]
+
+        linked = dict(self.adjustment, inquiry_id=6, inquiry_version=4)
+        assert self.pending_only(adjustments=[linked]) == [dict(REF, reason="answer_changed")]
+        hidden = dict(self.answer, authorized=False)
+        assert self.read(adjustments=[linked], inquiries=[hidden]) == self.read(adjustments=[])
+
     def test_invalidated_or_superseded_source_is_not_reused(self):
         for voided in (10, None):
             history = self.history + [dict(self.source, version=4, voided_at=voided)]

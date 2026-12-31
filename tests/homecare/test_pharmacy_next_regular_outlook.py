@@ -263,6 +263,41 @@ class NextRegularOutlookTest(unittest.TestCase):
         self.assertEqual((by_name["合成薬C錠"]["classification"], by_name["合成薬C錠"]["next_addition_allowed"], by_name["合成薬D錠"]["classification"], res["summary"]["period_guard"]["can_confirm"]), (outlook.ENDS_THIS_TIME, False, outlook.NEEDS_RECHECK, False))
         self.assertEqual((by_name["合成薬F錠"]["classification"], by_name["合成薬F錠"]["confirmation_only"], by_name["合成薬F錠"]["next_addition_allowed"], res["summary"]["next_additions_from_temporary_or_zero_dispense"]), (outlook.NEEDS_RECHECK, True, False, 0))
 
+    def test_zero_dispense_uses_the_edited_current_draft_not_a_stale_db_row(self):
+        la = regular_line("合成薬A錠", "690000001", rp_no=1, day="2026-12-01", days=10, one_pack=True)
+        lb = regular_line("合成薬B錠", "690000002", rp_no=2, day="2026-12-01", days=14)
+        source = rx_course(31, "2026-12-01", [la, lb], version=3)
+        previous = rx_course(32, "2026-12-11", [lb])
+        stored_current = rx_course(35, "2026-12-25", [lb])
+        adjustment = dict(ACCESS, source_prescription_id=31, source_prescription_version=3, source_position=1,
+                          prescription_id=32, prescription_version=1, adjustment_id=4, version=1,
+                          category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)
+
+        def inputs(rows):
+            return dict(prescriptions=rows, adjustments=[adjustment], decisions=[], confirmations=[], inquiries=[])
+        def zero_items(result):
+            return [it for it in result["items"] if it["source"] == "zero_dispense_followup"]
+
+        edited = rx_course(35, "2026-12-25", [lb, la])
+        for rows in ((source, previous, stored_current), (source, previous)):
+            with self.subTest(stored_current_included=len(rows) == 3):
+                result = self.run_eval(edited, zero_dispense_inputs=inputs(list(rows)))
+                self.assertEqual((result["summary"]["zero_dispense_status"], zero_items(result)), ("ok", []))
+
+        unedited = rx_course(35, "2026-12-25", [lb])
+        for rows in ((source, previous, stored_current), (source, previous)):
+            with self.subTest(stored_current_included=len(rows) == 3, edited=False):
+                result = self.run_eval(unedited, zero_dispense_inputs=inputs(list(rows)))
+                self.assertEqual([it["classification"] for it in zero_items(result)], [outlook.NEEDS_RECHECK])
+
+        newer = dict(stored_current, version=2)
+        stale = self.run_eval(edited, zero_dispense_inputs=inputs([source, previous, newer]))
+        self.assertEqual(stale["summary"]["zero_dispense_status"], "failed")
+        self.assertIn("zero_dispense_failed", zero_items(stale)[0]["reasons"])
+        conflicting = dict(stored_current, lines=[la])
+        conflicted = self.run_eval(edited, zero_dispense_inputs=inputs([source, previous, stored_current, conflicting]))
+        self.assertEqual(conflicted["summary"]["zero_dispense_status"], "failed")
+
     def test_medication_changes_shape_inputs(self):
         lines = [regular_line("合成薬1錠", "690000001", rp_no=1, day="2026-04-01"), regular_line("合成薬2錠", "690000002", rp_no=2, day="2026-04-01")]
         chgs = [shaped(dict(position=1, role="temporary", relation="none", starts_on="2026-04-01", ends_on="2026-04-06", evidence="prescription", confirmation="confirmed")),

@@ -165,6 +165,8 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     if (not positive(patient_id) or not positive(current_id)
             or any(rows is None for rows in (prescriptions, adjustments, decisions, confirmations, inquiries))):
         return failed
+    present_prescriptions = {row.get("prescription_id") for row in prescriptions if isinstance(row, dict)}
+    present_inquiries = {row.get("inquiry_id") for row in inquiries if isinstance(row, dict)}
     prescriptions = list(_visible(prescriptions, patient_id))
     try:
         courses = _latest(prescriptions, "prescription_id")
@@ -195,12 +197,26 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
         source_id = record.get("source_prescription_id")
         previous = courses.get(record.get("prescription_id"))
         inquiry = answers.get(record.get("inquiry_id"))
-        if (not previous or (positive(source_id) and source_id not in courses)
-                or (record.get("inquiry_id") is not None and not inquiry)
-                or inquiry and (inquiry.get("target_wrong_patient") or inquiry.get("reflected_wrong_patient"))):
+        missing = None
+        if not previous:
+            if record.get("prescription_id") not in present_prescriptions:
+                missing = "previous_changed"
+            else:
+                continue
+        if positive(source_id) and source_id not in courses:
+            if source_id not in present_prescriptions:
+                missing = missing or "source_changed"
+            else:
+                continue
+        if record.get("inquiry_id") is not None and not inquiry:
+            if record["inquiry_id"] not in present_inquiries:
+                missing = missing or "answer_changed"
+            else:
+                continue
+        if inquiry and (inquiry.get("target_wrong_patient") or inquiry.get("reflected_wrong_patient")):
             continue
         key = _key(record)
-        reason = _basis(record, courses[source_id] if key else None, previous, current, inquiry)
+        reason = missing or _basis(record, courses[source_id] if key else None, previous, current, inquiry)
         if not key:
             result["excluded" if reason in _CLOSED else "unresolved"].append({"reason": reason})
         elif reason:

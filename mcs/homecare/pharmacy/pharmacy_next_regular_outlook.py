@@ -371,14 +371,37 @@ def _eval_packaging(draft, normal, history_latest, eff_defaults, void_ids, exclu
 def _eval_zero_dispense(draft, history, zd_inputs):
     if zd_inputs is None or not isinstance(zd_inputs, dict):
         return ("not_requested" if zd_inputs is None else "failed"), None, {}
-    raw_rx, kw = zd_inputs.get("prescriptions", history), {k: zd_inputs.get(k, ()) for k in ("adjustments", "decisions", "confirmations", "inquiries")}
-    if raw_rx is None:
+    raw_rx = zd_inputs.get("prescriptions", history)
+    kw = {key: zd_inputs.get(key, ()) for key in ("adjustments", "decisions", "confirmations", "inquiries")}
+
+    def failed():
         return "failed", zero_dispense.evaluate(draft["patient_id"], 1, prescriptions=None, **kw), {}
+
+    if raw_rx is None:
+        return failed()
     rx_list = [deepcopy(r) for r in raw_rx]
     used = {r.get("prescription_id") for r in rx_list if isinstance(r, dict) and positive(r.get("prescription_id"))}
     cur_id = draft.get("prescription_id") if positive(draft.get("prescription_id")) else max((0, *used)) + 1
-    if cur_id not in used:
-        rx_list.append({**deepcopy(draft), "prescription_id": cur_id, "version": draft.get("version") or 1, "authorized": True, "original_read": draft.get("original_read", True), "voided_at": None})
+    draft_version = draft.get("version") if positive(draft.get("version")) else 1
+    same, seen = [], {}
+    for row in rx_list:
+        if not isinstance(row, dict) or row.get("prescription_id") != cur_id:
+            continue
+        version = row.get("version")
+        if not positive(version):
+            return failed()
+        key = (cur_id, version)
+        if key in seen and canonical(dict(row, via=None)) != canonical(dict(seen[key], via=None)):
+            return failed()
+        seen[key] = row
+        same.append(row)
+    # 入力にDBへ保存済みの同じ処方が残っていても、今回の評価対象は正規化済みの編集案である。
+    # ただし編集案より新しい保存版や矛盾した同版が見えるときは、古い案で安全側の0件へ置き換えない。
+    if any(row["version"] > draft_version for row in same):
+        return failed()
+    rx_list = [row for row in rx_list if not isinstance(row, dict) or row.get("prescription_id") != cur_id]
+    rx_list.append({**deepcopy(draft), "prescription_id": cur_id, "version": draft_version,
+                    "authorized": True, "original_read": draft.get("original_read", True), "voided_at": None})
     res = zero_dispense.evaluate(draft["patient_id"], cur_id, prescriptions=rx_list, **kw)
     return res["status"], res, {(rx["prescription_id"], rx["version"], i): ln for rx in rx_list if isinstance(rx, dict) and positive(rx.get("prescription_id")) and positive(rx.get("version")) for i, ln in enumerate(rx.get("lines") or (), 1)}
 
