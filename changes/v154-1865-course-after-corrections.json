@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "ほかの薬を訂正しても残薬を使う予定を保持",
+  "summary": "回答を反映した後にほかの薬のメモや日数を直しても、回答と対象薬の記録を照合できれば、薬剤師が選んだ服用予定と今回の処方分の期間を保ちます。",
+  "upgrade": "移行操作は不要です。反映した記録や処方の履歴を確認できない薬は、回答と処方を確かめ直してください。",
+  "details": [
+    "薬の順番が変わっても、回答の対象とその後の各版の薬を照合します。照会全体の反映状態は変えません。",
+    "日数を減らした後で回答を撤回・却下した場合も、同じ残薬を再び差し引いた日数を提案しません。",
+    "撤回・却下したときに元の処方のままだった薬や、その後に元に戻した薬は、新しい回答に沿って服用予定を選べます。"
+  ],
+  "refs": [
+    "#1865",
+    "#1735",
+    "#1795",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_course_history.py",
+    "docs/specs/pharmacy-residual-dispensing.md"
+  ]
+}
