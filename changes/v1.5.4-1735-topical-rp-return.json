@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "剤の一部を混合するときも原料の入力欄に戻れるように修正",
+  "summary": "外用混合で同じ剤の一部の薬にだけ配合量を記載した場合も、保存前の確認で「原料を直す」を押すと、該当する薬の配合量に戻れます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "配合量を変えずに「指示を反映」を押した後も、原料の行と指示の対応を確かめてから入力欄を開きます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "tests/views/local_chat_dom/suites/rx_mixture_view.js",
+    "docs/specs/pharmacy-mixture-view.md"
+  ]
+}
