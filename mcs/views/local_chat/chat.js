@@ -3047,6 +3047,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     head.append(chatDeckEntries(), chatDensityControl(cs), fold);
   }
   const review = !cs.feed && hc.enabled ? chatReviewButton(cs) : null;
+  const patientNote = review && el("small", null, "chat-open-note", {role: "status"});
   if (!cs.feed) {
     const full = el("button", "タイムライン", "chip chip-link chat-timeline-link", {type: "button"});
     full.title = "患者ごとの画面で投稿・背景・検索を開く";
@@ -3060,7 +3061,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
     const entries = chatDeckEntries();
     entries.hidden = true;
     head.append(chatDensityControl(cs));
-    if (review) head.append(review, chatPatientInfoButton(cs));
+    if (review) head.append(review, chatPatientInfoButton(cs, patientNote));
     head.append(full, close, entries, chatArrangeControls(cs));
     chatWireArrangement(section, head, cs);
   }
@@ -3187,7 +3188,7 @@ function mountChatColumn(deck, cs, {render = true} = {}) {
   const more = el("button", "さらに過去の投稿を表示", "button chat-more", {type: "button"});
   more.hidden = true;
   posts.append(status, more);
-  section.append(head, quick, filters, ...(visitBox ? [visitBox] : []), posts, chatWidthGrip(cs));
+  section.append(head, ...(patientNote ? [patientNote] : []), quick, filters, ...(visitBox ? [visitBox] : []), posts, chatWidthGrip(cs));
   deck.append(section);
   cs.el = section;
   cs.postsEl = posts;
@@ -4517,10 +4518,11 @@ function syncChatFlowBars({focus = false} = {}) {
 // From the schedule, the rounds and the residents: open this ledger patient's chat. A patient
 // without an allowed MCS link says why beside the button instead of opening anything.
 let chatOpenTurn = 0;
-function chatPatientInfoButton(cs) {
+function chatPatientInfoButton(cs, note) {
   const button = el("button", "患者情報", "chip chip-link chat-patient-info", {type: "button"});
   button.onclick = async () => {
     if (button.disabled || !scopeAllowsProject(cs.project)) return;
+    note.textContent = "";
     const turn = ++chatOpenTurn, scope = chatScopeSig(), project = cs.project, request = hc.linkRequest;
     const detail = state.detailRequest;
     const current = () => turn === chatOpenTurn && detail === state.detailRequest && button.isConnected && chatColumnShown(cs) &&
@@ -4529,14 +4531,18 @@ function chatPatientInfoButton(cs) {
     try {
       const data = await linkedPatientHeader(project);
       if (!current()) return;
-      if (data.kind === "facility_group") return showNotice("施設の共有部屋です。患者一覧から入居者を選んでください。");
+      if (data.kind === "facility_group") {
+        note.textContent = "施設の共有部屋です。患者一覧から入居者を選んでください。";
+        return;
+      }
       const id = data.patient?.patient_id;
       if (data.kind !== "patient_room" || !Number.isSafeInteger(id) || id < 1 || !scopeAllowsPatient(id)) {
-        return showNotice("患者との対応付けを確認できません。");
+        note.textContent = "患者との対応付けを確認できません。";
+        return;
       }
       await openPatient(id);
     } catch {
-      if (current()) showNotice("患者情報を開けません。もう一度お試しください。");
+      if (current()) note.textContent = "患者情報を開けません。もう一度お試しください。";
     } finally {button.disabled = false;}
   };
   return button;
