@@ -117,7 +117,7 @@ def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, c
     if comparison.get("zero_positive_conflict"):
         reasons.append("delivery_zero_positive")
     quantity_state = comparison.get("delivery_quantity_state")
-    if quantity_state in ("overlap", "excess", "shortage"):
+    if quantity_state in ("overlap", "excess", "split_incomplete", "shortage"):
         reasons.append("delivery_" + quantity_state)
     elif quantity_state == "unconfirmed":
         detail = comparison.get("delivery_quantity_detail")

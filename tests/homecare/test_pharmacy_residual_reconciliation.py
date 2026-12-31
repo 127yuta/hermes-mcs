@@ -2272,7 +2272,7 @@ class ResidualReconciliation(TestCase):
         cases = (
             (lambda key: [book(key, 21, "2027-01-05"), book(key, 21, "2027-01-05")], "matched", "42"),
             (lambda key: [book(key, 10, "2027-01-05"), book(key, 11, "2027-01-06")], "matched", "42"),
-            (lambda key: [book(key, 10, "2027-01-05"), book(key, 10, "2027-01-06")], "shortage", "40"),
+            (lambda key: [book(key, 10, "2027-01-05"), book(key, 10, "2027-01-06")], "split_incomplete", "40"),
         )
         for index, (books_for, state, delivered) in enumerate(cases):
             with self.subTest(case=index):
@@ -2285,6 +2285,8 @@ class ResidualReconciliation(TestCase):
                 self.assertEqual(row["delivery_quantity_state"], state)
                 self.assertEqual(row["delivery_quantity"]["delivered"], delivered)
                 self.assertFalse(row["delivery_conflict"])
+                if state == "split_incomplete":
+                    self.assertIn("delivery_split_incomplete", row["reasons"])
 
     def test_draft_does_not_link_an_unrelated_visit_or_provision(self):
         rx = self.issue()
