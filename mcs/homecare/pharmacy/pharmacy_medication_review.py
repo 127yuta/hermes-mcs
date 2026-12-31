@@ -685,8 +685,8 @@ def copied_outlook(db, record, draft, *, editing):
     if editing:
         # 当該処方の指定は下書きが正。訂正で撤回した発効日を旧版から戻さない。
         transfers.pop(key, None)
-    if not transfers and not (record and record.get("copied_from")):
-        return {}, set()
+    # 元の行は前回Doのほか、手入力の継続・総量変更や日付の引継ぎにもある。
+    # 転院の有無で、別の薬について届いた中止の照合が変わらないようにする。
     recorded, referenced = _events(db, patient, courses)
     editions = {**referenced, **{(k, rx["version"]): rx for k, rx in courses.items()}}
     preset = (("linked", courses[key], history.draft_links(courses[key], edition), False) if key
