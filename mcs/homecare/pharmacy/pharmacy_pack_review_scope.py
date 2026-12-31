@@ -163,7 +163,7 @@ def _pack_context(old, day, slot):
 
 
 def _companion_calendar(old, number, slot):
-    """非連日の指示だけを全期間で照合する。読めない時点や別記の間隔は補わない。"""
+    """連日を含め、元の指示の全期間で服用日を照合する。読めない時点や別記の間隔は補わない。"""
     if not positive(number) or number > len(old["lines"]):
         return None
     line = old["lines"][number - 1]
@@ -191,10 +191,8 @@ def _companions(old, changed, affected, day, slot, reasons, calendar_for):
         spans = list(_spans(old, n, slot, day, day))
         if not spans:
             continue
-        if len(spans) == 1 and spans[0][2]:
-            candidates[n] = True
-        elif day and len(spans) == 1 and (active := calendar_for(n, slot)):
-            if active(day):
+        if day and len(spans) == 1 and (is_dose_day := calendar_for(n, slot)):
+            if is_dose_day(day):
                 candidates[n] = True
         else:
             candidates[n] = False

@@ -170,6 +170,20 @@ class CompanionDoseDaysTest(TestCase):
         self.assertIsNone(result["scheduled_dose_count"])
         self.assertFalse(result["complete"])
 
+    def test_daily_companion_must_agree_on_frequency_and_dose_days(self):
+        for details, confirmed in (({"per_day": 2}, False), ({"dose_days": 2}, False),
+                                   ({"per_day": 1, "dose_days": 14}, True)):
+            with self.subTest(details=details):
+                self.course(_schedule(dict(pattern="daily", **details), 2), a_timings=(AM, PM), b_days=14)
+                self.observe(AM, "施設", members=[self.a])
+                self.observe(PM, "自宅", members=[self.a])
+                result = self.packets()
+                self.assertEqual(self.companions(result), self.expected(DAYS if confirmed else (), (AM, PM)))
+                self.assertEqual(result["candidate_packet_count"], 28)
+                self.assertEqual(result["scheduled_dose_count"], 28 if confirmed else None)
+                self.assertEqual([(p["day"], p["timing"], p["reason"]) for p in result["pending"]],
+                                 [] if confirmed else [(day, PM, "schedule_unknown") for day in DAYS])
+
     def test_observed_members_stay_separate_from_the_planned_companion(self):
         self.course(_schedule(_WEEKLY, 2))
         planned = self.expected(WEEKLY_DAYS)
