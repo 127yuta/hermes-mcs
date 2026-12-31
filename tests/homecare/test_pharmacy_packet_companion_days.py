@@ -369,15 +369,23 @@ class CompanionDoseDaysTest(TestCase):
         steps = [dict(starts_on=DAYS[i], ends_on=DAYS[i + 1], days=2,
                       quantity=dict(amount=amount, unit="錠", basis="product", meaning="single"))
                  for i, amount in ((0, "2"), (2, "1"))]
-        rule = _schedule(dict(pattern="titration", direction="decrease", steps=steps, calendar_days=4), 2)
-        del rule["starts_on"]
-        self.course(rule)
-        self.observe(PM, "自宅", members=[self.a])
-        result = self.packets()
-        self.assertEqual(self.companions(result), self.expected(()))
-        self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
-                         [(d, PM, "schedule_unknown") for d in DAYS])
-        self.assertIsNone(result["scheduled_dose_count"])
+        for prn in (False, True):
+            for days, unanchored in ((None, False), (4, False), (4, True)):
+                with self.subTest(prn=prn, calendar=days, unanchored=unanchored):
+                    rule = _schedule(dict(pattern="titration", direction="decrease", steps=steps), 2)
+                    if days:
+                        rule["value"]["calendar_days"] = days
+                    del rule["starts_on"]
+                    if unanchored:
+                        rule["value"]["start_basis"] = "unknown"
+                    # 頓服の行の開始日は1/11。指示に残る1/10の分も照合する。
+                    self.course(rule, b_prn=prn, b_prn_end=None)
+                    self.observe(PM, "自宅", members=[self.a])
+                    result = self.packets()
+                    self.assertEqual(self.companions(result), self.expected(()))
+                    self.assertEqual([(r["day"], r["timing"], r["reason"]) for r in result["pending"]],
+                                     [(d, PM, "schedule_unknown") for d in DAYS])
+                    self.assertIsNone(result["scheduled_dose_count"])
 
     def test_ambiguous_duration_does_not_end_at_the_unverified_line_count(self):
         rule = _schedule(dict(pattern="daily", dose_days=14), 2)
