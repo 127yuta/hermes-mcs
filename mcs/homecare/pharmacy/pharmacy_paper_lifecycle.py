@@ -979,13 +979,18 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
         if schedule_text.has_course_limit(part):
             kinds.add(("course_text", part))
             continue
-        past_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", part)
-        # 過去の経過（済み・した）だけの句は今後の指示ではない。「今回は休薬」のような進行の指定は残す。
+        # 過去の経過（済み・した）だけの句は今後の指示ではない。
         # 「発熱があった場合は休薬」「発熱した場合は休薬」のように、条件の指定（場合・とき・時）に続く過去形は
         # 今後の指示であって過去の経過ではないので、過去扱いから外す。
-        past_only = re.search(r"済み|済|した(?!ら|り|場合|とき|時)|あった(?!ら|り|場合|とき|時)|ありました|していた|してた(?!ら)|繰り返し(?!たら|れば|たり)|ことがあった", part) and not re.search(r"今回|今後|次回", part)
-        kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
-                     if pattern.search(part) and not past_only and not (past_dose and kind in ("taper", "taper_increase")))
+        # 「あした」（明日）の「した」は過去形ではない。部分一致で未来の日程語を落とさない。
+        past_marker = re.compile(r"済み|済|(?<!あ)した(?!ら|り|場合|とき|時)|あった(?!ら|り|場合|とき|時)|ありました|していた|してた(?!ら)|繰り返し(?!たら|れば|たり)|ことがあった")
+        # 理由の接続（のため）で区切られた後続の句は、前の叙述が過去でも独立した指示になりうる
+        # （「減量済みのため翌日から休薬」）。区切りのない接続（〜済みで増量など）は一文全体を過去の叙述とみなす。
+        forward = [seg for seg in re.split(r"のため", part) if seg and not past_marker.search(seg)]
+        for seg in forward:
+            seg_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", seg)
+            kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
+                         if pattern.search(seg) and not (seg_dose and kind in ("taper", "taper_increase")))
         frequency = schedule_text.has_frequency(part, dose_range=dose_range)
         weekdays = schedule_text.has_weekdays(part)
         if frequency:
