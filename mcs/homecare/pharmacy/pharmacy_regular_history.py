@@ -314,9 +314,19 @@ def dosage_issue(line, slots, *, shared):
     return None
 
 
+def comparison_line(line):
+    """用法マスタで確かめた時点は照合にだけ使い、原本や保存用の明細は変更しない。"""
+    direction = line.get("direction")
+    if line.get("timings") or not isinstance(direction, dict) or not direction.get("form"):
+        return line
+    slots = resolve_line_timings(line)
+    return dict(line, timings=sorted(slots)) if slots else line
+
+
 def continuation_keys(lines):
     """日数・期間・原本の行番号を外し、継続候補と採用後の再確認で同じ条件を比べる。"""
-    projected = [dict(line, days=None, started_on=None, ended_on=None, origin_position=None) for line in lines]
+    projected = [dict(comparison_line(line), days=None, started_on=None, ended_on=None, origin_position=None)
+                 for line in lines]
     return course_line_keys(projected)
 
 

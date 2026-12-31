@@ -279,7 +279,7 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
     prev_by_pos = {}
     for pl in prev_lines:
         _line_shape(pl, "previous.lines", prev_by_pos)
-        prev_by_pos[pl["position"]] = pl
+        prev_by_pos[pl["position"]] = history.comparison_line(pl)
     _req((raw_pg := previous.get("prep_groups")) is None or (isinstance(raw_pg, list) and all(not isinstance(g, dict) or positive(g.get("group_no")) for g in raw_pg) and len({g.get("group_no") for g in raw_pg if isinstance(g, dict)}) == len(raw_pg)), "previous.prep_groups")
     prev_groups = raw_pg or []
     occupied, processing_positions = set(), set()
@@ -304,17 +304,29 @@ def plan_read_carryover(current, previous, *, entry_route, protected=None, line_
         if any(_pkey(r) in prev_excl for r in rows):
             it["reason"] = "paper_181_pack_exclusion_conflict"
             reasons.add(it["reason"])
-    matched, cur_to_prev, comps, holds, prev_by_key = _match_lines(cur_lines, prev_lines, line_matches, entry_route, current, previous, rx_blocks, blocked_rps, blocked_lines)
+    # 原本の未解決行と今回だけの印は、時点を補っていない記録を根拠にする。
+    by_pos = {n: history.comparison_line(row) for n, row in by_pos.items()}
+    cur_lines = list(by_pos.values())
+    matched, cur_to_prev, comps, holds, prev_by_key = _match_lines(
+        cur_lines, list(prev_by_pos.values()), line_matches, entry_route, current, previous, rx_blocks, blocked_rps, blocked_lines)
     result["continuation"] = _continuation(current, cur_lines, cur_to_prev)
     onetime_nos, onetime_lines = _onetime_exclusions(previous, prev_lines)
     prep_out, excl_out, proc_out, conflicts = [], [], [], []
-    prev_grouped = {(p, t) for g in prev_groups if g.get("kind") in ("one_pack", "separate") for p in g["positions"] for t in (g.get("timings") or prev_by_pos[p].get("timings") or ())}
+
     def _is_added(row, timing, members):
         pos = row["position"]
-        if pos in members or _excluded_line_reason(row, current) is not None or _norm(row.get("pack_exclusion")) or timing not in (row.get("timings") or ()) or _prot(protected, pos, "packing", timing):
+        if (pos in members or _excluded_line_reason(row, current) is not None
+                or _norm(row.get("pack_exclusion")) or _prot(protected, pos, "packing", timing)):
             return False
-        return ((cur_to_prev[pos], timing) not in prev_grouped and timing not in (prev_by_pos[cur_to_prev[pos]].get("timings") or ()) if pos in cur_to_prev
-                else not ((key := _pkey(row)) and any((pp, timing) in prev_grouped for pp in prev_by_key.get(key, ()))))
+        if not row.get("timings"):
+            # 新しい薬の時点が不明なら、同じ包に加わらないとは決められない。
+            return pos not in cur_to_prev
+        if timing not in row["timings"]:
+            return False
+        if pos in cur_to_prev:
+            pp = cur_to_prev[pos]
+            return (pp, timing) not in occupied and timing not in (prev_by_pos[pp].get("timings") or ())
+        return not ((key := _pkey(row)) and any((pp, timing) in occupied for pp in prev_by_key.get(key, ())))
     for g in prev_groups:
         gno, gkind, g_pos = g["group_no"], g.get("kind"), g["positions"]
         if "all" in onetime_nos or gno in onetime_nos or any(p in onetime_lines for p in g_pos):

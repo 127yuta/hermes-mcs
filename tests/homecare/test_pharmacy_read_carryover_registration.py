@@ -12,6 +12,7 @@ from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_read_carryover_registration as registration
 from test_pharmacy_medication_changes import _drug, _world
+import test_pharmacy_regular_code_timings as codes
 
 
 def _line(pos, code, *, rp_no=1, timings=("morning",), usage="1日1回朝食後", days=28):
@@ -166,6 +167,82 @@ class ReadCarryoverApi(TestCase):
         self.assertEqual(saved["entry_method"], "read")
         self.assertEqual(saved["prep_groups"][0]["positions"], [1, 2])
         store.consume.assert_called_once_with(read["id"])
+
+    @staticmethod
+    def coded_line(drug, usage=codes.MORNING, slots=()):
+        text, code = usage
+        return dict(_drug(drug, usage=text, code=code, slots=slots), per_day=2 if usage == codes.TWICE else 1)
+
+    def coded_pair(self, *, old=(), new=(), first=codes.MORNING):
+        def rows(slots):
+            return [self.coded_line("A", first, slots), dict(self.coded_line("B", slots=slots), rp_no=2)]
+
+        self.group.update(timings=[])
+        self.source = self.w.create("2026-12-03", rows(old), prep_groups=[self.group])
+        self.values = self.w.values("2026-12-29", rows(new))
+
+    def check_all_times(self, old, new):
+        self.coded_pair(old=old, new=new)
+        chosen = self.adoption()
+        group, = chosen["adopted"]["prep_groups"]
+        self.assertEqual((group["positions"], group["timings"]), ([1, 2], ["morning"]))
+        self.values["prep_groups"] = [self.group]
+        saved = self.w.write("prescription.create", self.reviewed(chosen))["record"]
+        self.assertEqual(codes._recorded(saved["lines"]), [(*codes.MORNING, list(new))] * 2)
+        self.assertEqual(saved["prep_groups"][0]["timings"], [])
+        self.assertEqual(codes._recorded(self.source["lines"]), [(*codes.MORNING, list(old))] * 2)
+
+    def test_explicit_to_code_keeps_all_times_and_blank_rows(self):
+        self.check_all_times(codes.AM, ())
+
+    def test_code_to_explicit_preserves_recorded_morning(self):
+        self.check_all_times((), codes.AM)
+
+    def test_code_on_both_sides_keeps_all_times_and_blank_rows(self):
+        self.check_all_times((), ())
+
+    def test_coded_morning_cannot_override_clear_or_added_possible_member(self):
+        self.coded_pair()
+        chosen = self.adoption()
+        protected = {"1": {"packing": {"morning": "cleared"}}}
+        result = self.preview(protected=protected)
+        self.assertFalse(result["proposals"]["prep_groups"])
+        self.assertTrue(result["conflicts"])
+        for usage in (codes.MORNING, codes.CLOCK, codes.EVENING):
+            with self.subTest(usage=usage):
+                self.values["lines"][2:] = [dict(self.coded_line("C", usage), rp_no=3)]
+                result = self.preview()
+                self.assertEqual(bool(result["proposals"]["prep_groups"]), usage == codes.EVENING)
+                if usage != codes.EVENING:
+                    self.assertIn("group_member_added", [item["reason"] for item in result["comparisons"]])
+        del self.values["lines"][2:]
+        self.values["prep_groups"] = [self.group]
+        body = self.reviewed(chosen)
+        body["read_carryover"] = dict(chosen, protected=protected)
+        before = self.db.total_changes
+        with self.assertRaises(InvalidFields):
+            self.reviewed(body["read_carryover"])
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", body)
+        self.assertEqual(self.db.total_changes, before)
+
+    def test_group_with_different_hours_cannot_expand_morning_to_every_slot(self):
+        self.coded_pair(first=codes.TWICE)
+        chosen = self.adoption()
+        group, = chosen["adopted"]["prep_groups"]
+        self.assertEqual(group["timings"], ["morning"])
+        self.values["prep_groups"] = [dict(self.group, timings=["morning"])]
+        valid = self.reviewed(chosen)
+        body = deepcopy(valid)
+        body["values"]["prep_groups"] = [self.group]
+        before = self.db.total_changes
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.preview", body)
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", body)
+        self.assertEqual(self.db.total_changes, before)
+        saved = self.w.write("prescription.create", valid)["record"]
+        self.assertEqual(saved["prep_groups"][0]["timings"], ["morning"])
 
     def test_from_paper_scan(self):
         self.from_scan("rx", "paper_qr")

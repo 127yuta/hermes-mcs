@@ -14,6 +14,12 @@
 2. **厳密照合と非縮拡**: 一包化群で一部欠落（`A+B → A のみ`）、同一時点への新規薬追加（`A+B → A+B+C`）、または同包メンバー間の日数不一致（`group_days_mismatch`）がある場合は縮小・拡大・自動同包せず `comparisons` へ回し、独立した別時点群（夕など）は継続する。屋号・表記揺れを吸収した同名別規格（`same_name_different_strength`）・用量変更（`dosage_changed`）・用法変更（`usage_changed`）は自動反映しない。`DUMMY_CODE` は正式用法コードとして照合せず、用法文字列・正規化時点・剤形・回数・間隔・補足まで比較する。用量は `portions`/`single`/`standard_unit`/`conversion` を含めて比較し、0 以下や不正な量は有効用量にしない。行/RP 指定の期間限定包装指示がある前回行の包外は提案せず `onetime_or_period_limited_excluded` で保留し、前回 `prep_groups` の包装セル重複・加工群重複・包外行の包装群所属は `InvalidFields` で拒否する。粉砕・分割等は `requires_existing_approval=True, approved=False` の候補のみ残す。混合比・`#1866` 期間限定（`onetime`・`expired` 含む、および `instructions` の `group`/`line`/`rp`/`prescription` 期間限定）・注射/PCA は自動反映から除外する。`#1866` の最新判定は印なしにも適用し、`instruction_state` 欠落は指定なし、明示的な読取不能・不整合は失効として扱い、失効時は包装・包外・加工の自動案を作らない。
 3. **未解決レコード保護と日数照合**: 未解決の紙 81（対象不明）・181（包外競合含む、有効かつ両方の `patient_id` が正整数で一致し、`pharmacy_regular_history.series_key` と同じ処方元系列（紐付け済みは診療科ごと）の前回のみ照合）・281（薬ごと）、手帳 281/311、分割調剤の今回量不明、`#1765` 分離後の元行対応不能は自動反映を止め、`cleared_by_carryover=False` のまま `unresolved_checks` に保持する。`source_key` を持たず医療機関表記もない処方元同士は一致とみなさず `source_unknown` で停止する。`resolved=True` でも `resolution_kind` と `resolved_by` が揃った照会確定・職員解決済み（`resolved_records`）以外は未解決扱いとする。「紙 28 日→照会で 21 日→手帳 21 日後着」（`inquiry_adjusted_days`）と「紙 28 日→交付のみ 21 日→手帳 21 日後着」（`dispense_only_shortened`）を区別し、交付結果だけで処方日数を書き換えない。
 
+## 時点欄が空のときの照合（#1793 / #1874）
+
+前回か今回の服用時点が空でも、用法マスタの現行版で用法コード・名称・剤形を照合し、回数と矛盾せず時点が特定できれば、開始日と包装の比較にその時点を使う。処方に記載された時点、原本、手で消した包装はそのまま残す。時刻だけの用法や独自の用法から朝・夕などを推定しない。
+
+全時点の一包化を前回から引き継ぐときは、同じ組の全薬に共通する時点だけを提案する。例えば朝夕の薬と朝の薬なら朝だけを提案し、登録時に夕まで広げた指定は受け付けない。加わった薬の時点を判定できない場合は、同じ包に入る可能性がある組の採用を保留する。
+
 ## 読取セッションとの照合（#1874）
 
 紙・手帳の確認と登録では、その取引で `pharmacy_read_session.verify` が返した `read` を渡す。手入力は `None` とする。患者・職員・起動範囲・有効期限・版・元行の採否は既存の検査を通す。案の再利用を防ぐため、呼出側は読取 ID、`terms.read_key`、`terms.row_ids` を案の照合に含める。

@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "時点欄が空の定期薬も正式な用法で照合",
+  "summary": "処方せんQRなどで服用時点の欄が空でも、前回と同じ時点を正式な用法から確認できれば、継続日と包装の候補を確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "処方に記録した用法や時点は書き換えません。手で消した包装も戻しません。",
+    "追加の薬を飲む時点が分からない場合は、前回と同じ組で一包化できるかを確認します。朝だけの候補は、全時点に広げて登録できません。"
+  ],
+  "refs": [
+    "docs/specs/pharmacy-read-carryover-plan.md",
+    "mcs/homecare/pharmacy/pharmacy_regular_history.py",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_plan.py",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py",
+    "tests/homecare/test_pharmacy_read_carryover_registration.py",
+    "tests/homecare/test_pharmacy_regular_code_timings.py"
+  ]
+}
