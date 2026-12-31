@@ -7,7 +7,9 @@ import homecare_links
 import homecare_testkit as kit
 import homecare_visits
 import pharmacy_api
+import pharmacy_inquiries
 import pharmacy_prescriptions as rx
+from homecare_store import transaction
 from rx_testkit import historical, line
 
 
@@ -600,3 +602,39 @@ def test_opening_the_outlook_does_not_repeat_or_change_a_residual_use(world, kin
     # 残薬の使用記録は1件のまま。見通しを開いても控除も処方も増えない。
     assert values == draft and list(db.iterdump()) == stored
     assert used["remaining"] == 8 and len(used["uses"]) == 1
+
+
+def inquiry_write(db, actor, action, body):
+    with transaction(db):
+        return pharmacy_inquiries.write_tx(db, "inquiry." + action, body, actor=actor, registry=kit.REGISTRY)
+
+
+def test_inquiry_linked_reflection_returns_the_existing_use_without_a_second_write(world):
+    db, actor, _, row, original = world
+    reflected = rx.create(db, {"patient_id": row["patient_id"], "issued_on": "2026-12-10", "institution": "合成反映先",
+                               "lines": [line("合成薬A", days=5, amount="2", started_on="2026-12-10")]}, actor=actor)
+    asked = inquiry_write(db, actor, "save", {"values": {
+        "patient_id": row["patient_id"], "prescription_id": original["prescription_id"], "kind": "inquiry",
+        "category": "residual", "target_drug": row["drug_name"], "content": "合成の照会", "rationale": "合成の理由",
+        "to_whom": "合成先", "channel": "phone", "residual_item_key": row["item_key"]}})
+    sent = inquiry_write(db, actor, "send", {"id": asked["inquiry_id"], "expected_version": asked["version"],
+                                             "sent_at": "2026-12-10T08:00"})
+    answered = inquiry_write(db, actor, "answer", {"id": sent["inquiry_id"], "expected_version": sent["version"],
+                                                   "answered_at": "2026-12-10T09:00", "answer": "合成回答",
+                                                   "answer_source": "合成先"})
+    resolved = inquiry_write(db, actor, "resolve", {"id": answered["inquiry_id"], "expected_version": answered["version"],
+                                                    "status": "reflected",
+                                                    "reflected_prescription_id": reflected["prescription_id"]})
+
+    used = use(db, actor, row, original, used_quantity=2)["record"]
+    before = db.total_changes
+    for op in ("preview", "use"):
+        with pytest.raises(ValueError, match="residual_duplicate") as caught:
+            use(db, actor, used, reflected, op, used_quantity=2)
+        comparison = caught.value.comparison
+        assert comparison["inquiry_ids"] == [resolved["inquiry_id"]]
+        assert comparison["existing_uses"][0]["use_id"] == used["uses"][0]["use_id"]
+    assert db.total_changes == before
+    assert db.execute("SELECT count(*) FROM pharmacy_residual_uses WHERE cancelled_at IS NULL").fetchone()[0] == 1
+    recovered = use(db, actor, used, original, "cancel-use", reason="合成の取消")["record"]
+    assert recovered["remaining"] == 14

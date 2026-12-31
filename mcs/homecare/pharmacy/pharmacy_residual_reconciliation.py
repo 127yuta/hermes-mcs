@@ -108,6 +108,8 @@ def _recheck_guards(registered, lines):
     for use in registered:
         if use["state"] != "recheck":
             continue
+        if "inquiry_linked" in use["reasons"] and "inquiry_duplicate" not in use["reasons"]:
+            continue
         if use["line_key"] is not None:
             guards[use["line_key"]].append(use)
         else:

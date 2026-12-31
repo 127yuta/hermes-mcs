@@ -12,6 +12,7 @@ import pharmacy_prescriptions as prescriptions
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_regimen as regimen
+from pharmacy_read_draft import drug_name_key
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -20,6 +21,8 @@ FIELDS = (*TEXT, "quantity", "action", "reason", "reuse")
 ACTIONS = ("unknown", "continue", "adjust", "return", "disposal_consult", "take_back")
 REASONS = ("", "forgot", "stopped", "prn", "surplus", "other")
 TAKE = ("taken_at", "taken_by", "taken_quantity", "disposition", "disposition_to")
+# Only a decided residual inquiry is evidence that two prescriptions share one reduction decision.
+_RESIDUAL_INQUIRY = "category='residual' AND status IN ('reflected','partial')"
 
 
 def item(db, key):
@@ -374,8 +377,15 @@ def related_items(db, patient, prescription):
             CASE WHEN i.drug_code='' THEN l.drug_name=i.drug_name
                  ELSE i.code_system=l.code_system AND i.drug_code=l.drug_code END)
             OR EXISTS (SELECT 1 FROM pharmacy_residual_uses u WHERE u.patient_id=i.patient_id
-                       AND u.item_key=i.item_key AND u.prescription_id=?))
-        ORDER BY i.item_key""", (patient, prescription, prescription))]
+                       AND u.item_key=i.item_key AND u.prescription_id=?)
+            OR EXISTS (SELECT 1 FROM pharmacy_residual_uses u JOIN pharmacy_inquiries q
+                       ON q.patient_id=u.patient_id AND q.category='residual'
+                       AND q.status IN ('reflected','partial')
+                       AND ((q.prescription_id=u.prescription_id AND q.reflected_prescription_id=?)
+                            OR (q.reflected_prescription_id=u.prescription_id AND q.prescription_id=?))
+                       WHERE u.item_key=i.item_key
+                       AND (q.residual_item_key IS NULL OR q.residual_item_key=i.item_key)))
+        ORDER BY i.item_key""", (patient, prescription, prescription, prescription, prescription))]
     _attach_uses(db, rows)
     dispensing.attach_removals(db, patient, rows, "item_key")
     return rows
@@ -411,14 +421,168 @@ def day_reasons(rx, *, proposed_days=None):
     return [regimen.line_day_reason(line, {}, proposed_days) for line in regimen.scheduled_lines(rx)]
 
 
+def _use_product_matches(use, system, drug, drug_name):
+    """Use the registration-time product identity, including a legacy name-only key."""
+    return ((use["drug_system"], use["drug_key"]) == (system, drug)
+            or use["drug_system"] == "" and use["drug_key"] == drug_name)
+
+
+def _use_refs(uses):
+    return [{"use_id": use["use_id"], "item_key": use["item_key"], "prescription_id": use["prescription_id"],
+             "prescription_version": use["prescription_version"], "line_no": use["line_no"],
+             "used_quantity": use["used_quantity"]} for use in uses]
+
+
+def _duplicate_error(uses, inquiry_ids=()):
+    error = Conflict("residual_duplicate")
+    comparison = {"existing_uses": _use_refs(uses)}
+    if inquiry_ids:
+        comparison["inquiry_ids"] = sorted(inquiry_ids)
+    error.comparison = comparison
+    raise error
+
+
+def _drug_text_matches(text, row, line):
+    return drug_name_key(text) in {drug_name_key(line["drug_name"]), drug_name_key(row["drug_name"])}
+
+
+def _scope_positions(scope):
+    if scope.startswith("{"):
+        try:
+            positions = json.loads(scope).get("positions")
+        except (AttributeError, ValueError):
+            return ()
+        return tuple(positions) if isinstance(positions, list) and all(type(p) is int and p > 0 for p in positions) else ()
+    tokens = [adjustments._POS_TOKEN_RE.fullmatch(part.strip())
+              for part in adjustments._SCOPE_SEPARATOR.split(scope)]
+    return tuple(int(token.group(1)) for token in tokens) if tokens and all(tokens) else ()
+
+
+def _inquiry_applies_to_item(db, inquiry, row, line, *, uncertain=False):
+    """照会に現物または対象薬の指定があるときは、その範囲だけを重複判定に使う。"""
+    if inquiry["residual_item_key"] is not None:
+        return inquiry["residual_item_key"] == row["item_key"]
+    scope = (inquiry["reflected_scope"] or "").strip()
+    if scope:
+        positions = _scope_positions(scope)
+        if scope.startswith("{") or positions:
+            if not positions:
+                return uncertain
+            marks = ",".join("?" for _ in positions)
+            names = [r[0] for r in db.execute(
+                f"SELECT drug_name FROM pharmacy_prescription_lines WHERE prescription_id=? AND position IN ({marks})",
+                (inquiry["prescription_id"], *positions))]
+            if not names:
+                return uncertain
+            return any(drug_name_key(name) in {drug_name_key(line["drug_name"]), drug_name_key(row["drug_name"])}
+                       for name in names)
+        for part in adjustments._SCOPE_SEPARATOR.split(scope):
+            part = part.strip().removesuffix("のみ").removesuffix("だけ")
+            if part and _drug_text_matches(part, row, line):
+                return True
+        return False
+    target = (inquiry["target_drug"] or "").strip()
+    if not target:
+        return True
+    if target.startswith(("{", "pos:")) or adjustments._SCOPE_SEPARATOR.search(target):
+        return uncertain
+    return _drug_text_matches(target, row, line)
+
+
+def inquiry_use_links(db, row, prescription_id):
+    """確定した照会で今の処方と結ばれる側へ記録した使用を、照会IDごとに返す。"""
+    result = {}
+    for inquiry in db.execute(
+            f"SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND {_RESIDUAL_INQUIRY} "
+            "AND (prescription_id=? OR reflected_prescription_id=?) "
+            "AND prescription_id IS NOT NULL AND reflected_prescription_id IS NOT NULL",
+            (row["patient_id"], prescription_id, prescription_id)):
+        line = {"drug_name": row["drug_name"], "drug_code": row["drug_code"]}
+        if not _inquiry_applies_to_item(db, inquiry, row, line, uncertain=True):
+            continue
+        sides = {inquiry["prescription_id"], inquiry["reflected_prescription_id"]}
+        marks = ",".join("?" for _ in sides)
+        for use in db.execute(
+                f"SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND prescription_id IN ({marks})",
+                (row["item_key"], *sorted(sides))):
+            result.setdefault(use["use_id"], set()).add(inquiry["inquiry_id"])
+    return result
+
+
+def _decision_prescriptions(course, rx):
+    """照会の元行と反映先行が一意に結ばれたときだけ、その2処方を返す。"""
+    effective = course.effective
+    source = effective.get("source_prescription_id")
+    reflected = effective.get("effective_prescription_id")
+    if type(source) is not int or type(reflected) is not int or source == reflected:
+        return ()
+    if rx["prescription_id"] not in (source, reflected):
+        return ()
+    return tuple(sorted((source, reflected)))
+
+
+def _inquiry_rows_for_pair(db, row, pair):
+    marks = ",".join("?" for _ in pair)
+    return [dict(r) for r in db.execute(
+        f"SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND {_RESIDUAL_INQUIRY} "
+        f"AND prescription_id IN ({marks}) AND reflected_prescription_id IN ({marks})",
+        (row["patient_id"], *pair, *pair))]
+
+
+def _inquiry_linked_uses(db, row, rx, line, system, drug, course):
+    """同じ残薬明細を、一意に結ばれた照会の元処方と反映先の両方へ充てていないか調べる。"""
+    pairs = {}
+    if pair := _decision_prescriptions(course, rx):
+        pairs[pair] = "line"
+    effective = course.effective
+    ambiguous = effective.get("conflict") or (effective.get("regimen_unconfirmed") and not pairs)
+    if not ambiguous:
+        for inquiry in db.execute(
+                f"SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND {_RESIDUAL_INQUIRY} "
+                "AND (prescription_id=? OR reflected_prescription_id=?) "
+                "AND prescription_id IS NOT NULL AND reflected_prescription_id IS NOT NULL",
+                (row["patient_id"], rx["prescription_id"], rx["prescription_id"])):
+            inquiry = dict(inquiry)
+            if not _inquiry_applies_to_item(db, inquiry, row, line):
+                continue
+            sides = tuple(sorted((inquiry["prescription_id"], inquiry["reflected_prescription_id"])))
+            if len(set(sides)) == 2 and rx["prescription_id"] in sides:
+                pairs.setdefault(sides, "target")
+    for inquiry in db.execute(
+            f"SELECT * FROM pharmacy_inquiries WHERE patient_id=? AND {_RESIDUAL_INQUIRY} "
+            "AND residual_item_key=? AND (prescription_id=? OR reflected_prescription_id=?) "
+            "AND prescription_id IS NOT NULL AND reflected_prescription_id IS NOT NULL",
+            (row["patient_id"], row["item_key"], rx["prescription_id"], rx["prescription_id"])):
+        sides = tuple(sorted((inquiry["prescription_id"], inquiry["reflected_prescription_id"])))
+        if len(set(sides)) == 2 and rx["prescription_id"] in sides:
+            pairs[sides] = "item"
+    matches, inquiry_ids = [], set()
+    for pair in pairs:
+        other = tuple(pid for pid in pair if pid != rx["prescription_id"])
+        inquiries = [r for r in _inquiry_rows_for_pair(db, row, pair)
+                     if r["residual_item_key"] is None or r["residual_item_key"] == row["item_key"]]
+        if not inquiries:
+            continue
+        marks = ",".join("?" for _ in other)
+        for use in db.execute(
+                f"SELECT * FROM pharmacy_residual_uses WHERE item_key=? AND prescription_id IN ({marks}) "
+                "AND cancelled_at IS NULL ORDER BY use_id", (row["item_key"], *other)):
+            if pairs[pair] == "item" or _use_product_matches(use, system, drug, line["drug_name"]):
+                if use["use_id"] not in {existing["use_id"] for existing in matches}:
+                    matches.append(dict(use))
+                inquiry_ids.update(r["inquiry_id"] for r in inquiries)
+    return matches, inquiry_ids
+
+
 def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row["visit_id"] is not None and db.execute(
             "SELECT 1 FROM visits WHERE visit_id=? AND status='cancelled'", (row["visit_id"],)).fetchone():
         raise Conflict("bad_transition")
-    if any(u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None for u in uses):
-        raise Conflict("residual_duplicate")
+    same_prescription = [u for u in uses if u["prescription_id"] == rx["prescription_id"] and u["cancelled_at"] is None]
+    if same_prescription:
+        _duplicate_error(same_prescription)
 
     if db.execute(f"SELECT ({_RECOUNT}) FROM pharmacy_residual_items i WHERE i.item_key=?", (row["item_key"],)).fetchone()[0]:
         raise Conflict("residual_recounted")
@@ -432,16 +596,21 @@ def _plan(db, row, rx, body, uses, *, courses):
     name_only = not row["drug_code"]
     system, drug = line["code_system"] or "", line["drug_code"] or line["drug_name"]
     # A corrected legacy line gains a code. Its earlier use is still keyed by name until cancelled.
-    if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE prescription_id=? AND cancelled_at IS NULL "
-                  "AND ((drug_system=? AND drug_key=?) OR (drug_system='' AND drug_key=?))",
-                  (rx["prescription_id"], system, drug, line["drug_name"])).fetchone():
-        raise Conflict("residual_duplicate")
+    same_product = [dict(u) for u in db.execute(
+        "SELECT * FROM pharmacy_residual_uses WHERE prescription_id=? AND cancelled_at IS NULL "
+        "AND ((drug_system=? AND drug_key=?) OR (drug_system='' AND drug_key=?)) ORDER BY use_id",
+        (rx["prescription_id"], system, drug, line["drug_name"]))]
+    if same_product:
+        _duplicate_error(same_product)
+    course = courses[number - 1]
+    linked, inquiry_ids = _inquiry_linked_uses(db, row, rx, line, system, drug, course)
+    if linked:
+        _duplicate_error(linked, inquiry_ids)
     unit = line.get("quantity_unit") or line.get("total_unit")
     if unit and row["unit"] != unit:
         raise InvalidFields(["unit"])
     daily = line.get("daily_quantity")
     amount = body.get("used_quantity")
-    course = courses[number - 1]
     limit = course.use_limit()
     if "days" in body:
         days = body["days"]

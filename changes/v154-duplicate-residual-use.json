@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "同じ照会の元処方と反映先で残薬を二度使えないようにする",
+  "summary": "確定した照会で結ばれた元処方と反映先の間で、同じ残薬明細を重ねて活用しようとした場合に、プレビューと保存の両方で既存の使用を示して拒否します。照会のない別処方や、別の現物として区別できる残薬はこれまでどおり利用できます。",
+  "upgrade": "追加操作は不要です。既に重複して保存された履歴は自動では相殺せず、照合結果で要確認として示します。薬剤師が取消を選んだ使用だけが理由付きで取り消され、旧版の記録と照会は残ります。",
+  "details": [
+    "拒否の応答には、権限内で既存記録を確認できるように使用ID・残薬明細ID・処方IDと版・行番号・数量・照会IDを含めます。",
+    "照会の対象外行、別患者、照会と無関係な独立処方、別の現物、一意に結べない複数照会だけでは新規利用を止めません。",
+    "応答消失後の再送や処方訂正後の旧版送信では、版確認と同じ書込み取引内の再確認により使用件数と残数を増やしません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_residuals.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_allocation.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "tests/homecare/test_pharmacy_residual_uses.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py",
+    "tests/homecare/test_pharmacy_residual_course_use.py"
+  ]
+}

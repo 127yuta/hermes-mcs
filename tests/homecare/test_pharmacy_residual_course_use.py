@@ -7,6 +7,7 @@
 活用量、日付の案、処方、選択は別の subTest で確かめる。"""
 from unittest import TestCase
 
+import pharmacy_prescriptions as prescriptions
 import test_pharmacy_residual_course_session as session
 
 DAY, END, A, ROOM = session.DAY, session.END, session.A, session.ROOM
@@ -177,6 +178,42 @@ class ResidualCourseUse(TestCase):
                 # 量と日数は入力どおり。今回分の 1/11 を使用開始日にしない。処方の行も変えない。
                 self.use_and_check({"used_quantity": 14}, 14, 7, NO_DATES)
                 self.assert_a_under_review()
+
+
+    def test_linked_separate_reflection_cannot_use_the_same_stock_back_on_the_original(self):
+        self.register()
+        self.answer_21_days()
+        reflected = prescriptions.create(self.db, {
+            "patient_id": self.pid, "prescription_kind": "regular", "institution": "合成反映先", "issued_on": DAY,
+            "lines": [session.line(A, 1, amount="2", usage=session.USAGE, days=21, started_on=DAY,
+                                   ended_on="2027-01-24", drug_code="690000001")],
+            "prep_groups": [], "mixes": []}, actor=self.pharmacist)
+        resolved = self.ok("薬剤師", "inquiry.resolve", {
+            "id": self.inquiry["inquiry_id"], "expected_version": self.inquiry["version"], "status": "reflected",
+            "reflected_prescription_id": reflected["prescription_id"], "prescription_version": reflected["version"]})["record"]
+
+        def body(target, item, amount):
+            return {"item_key": item["item_key"], "expected_version": item["version"],
+                    "prescription": target["prescription_id"], "prescription_version": target["version"],
+                    "line_no": 1, **amount}
+
+        used = self.ok("薬剤師", "residual.use", body(reflected, self.stock, {"used_quantity": 14}))["record"]
+        self.assertEqual(used["remaining"], 1)
+        before = self.ledger()
+        for op in ("residual.preview", "residual.use"):
+            with self.subTest(op=op):
+                code, data = self.screens["薬剤師"].call(op, body(self.rx, used, {"used_quantity": 1}))
+                self.assertEqual(code, 409, data)
+                self.assertEqual(data["error"], "residual_duplicate")
+                self.assertEqual(data["comparison"]["inquiry_ids"], [resolved["inquiry_id"]])
+                existing = data["comparison"]["existing_uses"][0]
+                self.assertEqual((existing["use_id"], existing["item_key"], existing["prescription_version"]),
+                                 (used["uses"][0]["use_id"], used["item_key"], reflected["version"]))
+        self.assertEqual(self.ledger(), before)
+        recovered = self.ok("薬剤師", "residual.cancel-use", {
+            "item_key": used["item_key"], "expected_version": used["version"],
+            "prescription": reflected["prescription_id"], "reason": "合成の取消"})["record"]
+        self.assertEqual(recovered["remaining"], 15)
 
 
 for _name in SHARED:

@@ -56,7 +56,7 @@ def _origins(db, rx):
               AND (u.cancelled_at IS NULL OR e.event_id<(
                   SELECT min(c.event_id) FROM audit_events c
                   WHERE c.entity_id=u.use_id AND c.kind='pharmacy.residual.cancel-use')))
-        WHERE u.patient_id=? AND u.prescription_id=?""", (rx["patient_id"], rx["prescription_id"]))
+        WHERE u.patient_id=?""", (rx["patient_id"],))
     return {row["use_id"]: row for row in rows}
 
 
@@ -155,24 +155,38 @@ def registered(db, rx, original, items):
         products[line["code_system"], line["drug_code"]].append(line)
     result = []
     for row in items:
+        inquiry_links = residuals.inquiry_use_links(db, row, rx["prescription_id"])
+        active_linked = [u for u in row["uses"] if u["use_id"] in inquiry_links and u["cancelled_at"] is None]
+        duplicated = set()
+        for left in active_linked:
+            for right in active_linked:
+                if left["use_id"] != right["use_id"] and left["prescription_id"] != right["prescription_id"] \
+                        and inquiry_links[left["use_id"]] & inquiry_links[right["use_id"]]:
+                    duplicated.update((left["use_id"], right["use_id"]))
         for use in row["uses"]:
-            if use["prescription_id"] != rx["prescription_id"]:
+            own = use["prescription_id"] == rx["prescription_id"]
+            linked_inquiries = inquiry_links.get(use["use_id"], set())
+            if not own and not linked_inquiries:
                 continue
             origin = origins[use["use_id"]]
-            target = targets.get(use["line_no"])
+            target = targets.get(use["line_no"]) if own else None
             # Confirming a course can advance the edition without replacing a single line.
             # Reuse the same ordinal check as the inquiry reader when the digest is unchanged.
             version = use["prescription_version"]
-            if version not in retained and version < rx["version"] and not use["content_changed"]:
+            if own and version not in retained and version < rx["version"] and not use["content_changed"]:
                 retained[version] = not adjustments._has_line_update_between(
                     db, rx["patient_id"], rx["prescription_id"], version, rx["version"])
-            current = (target and retained.get(version)
+            current = (own and target and retained.get(version)
                        and origin["prescription_digest"] == original["content_digest"]
                        and use["drug_system"] == target["code_system"]
                        and use["drug_key"] == (target["drug_code"] or target["drug_name"]))
             reasons = []
-            if not current:
+            if own and not current:
                 reasons.append("target_changed")
+            if not own:
+                reasons.append("inquiry_linked")
+            if use["use_id"] in duplicated:
+                reasons.append("inquiry_duplicate")
             if use["cancelled_at"] is None and not row["drug_code"]:
                 reasons.append("name_only")
             if not origin["item_version"]:
@@ -191,7 +205,8 @@ def registered(db, rx, original, items):
                 "cancelled_by", "cancelled_at", "reason")}
             result.append(dict(fields, item_key=row["item_key"], item_version=origin["item_version"],
                                current_item_version=row["version"], unit=origin["unit"], balance_event_id=origin["event_id"],
-                               line_key=target["line_key"] if current else None, state=state, reasons=reasons))
+                               line_key=target["line_key"] if current else None, state=state, reasons=reasons,
+                               inquiry_ids=sorted(linked_inquiries)))
     return result, origins
 
 
