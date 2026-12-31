@@ -4864,15 +4864,33 @@ async function checkVisitReportMakerEdges() {
     clerk.remove();
     run("hc.actor = 1");
 
-    // A blocker hides the button and points at the setting; no recipient points at the patient's organizations.
-    h.materials = reportMaterials({blockers: ["office_profile_missing"], recipients: []});
+    // A blocker hides the button: non-admin staff see the missing items to ask an admin about (no settings jump),
+    // while an admin gets the jump to the office name field with a safe return route.
+    h.materials = reportMaterials({blockers: ["office_profile_missing"], office_missing: ["name", "phone"], recipients: []});
+    const blockedNonAdmin = await maker(h);
+    assert.equal(button(blockedNonAdmin, "下書きを作る"), null);
+    assert.equal(button(blockedNonAdmin, "事業所の設定を開く"), null);
+    assert.match(content(blockedNonAdmin), /事業所の名前が設定されていないため、作れません。/);
+    assert.match(content(blockedNonAdmin), /管理者へ次の不足項目の設定を依頼してください：事業所名（必須）、事業所の電話番号/);
+    button(blockedNonAdmin, "患者の関係機関を開く").onclick();
+    assert.equal(JSON.stringify(h.screens), JSON.stringify([["patient", 3, "edit", "organizations"]]));
+    blockedNonAdmin.remove();
+
+    const priorStaffAdmin = run("hc.staffAdmin");
+    run("hc.staff[0].admin = true; hc.staffAdmin = true");
     const blocked = await maker(h);
     assert.equal(button(blocked, "下書きを作る"), null);
-    assert.match(content(blocked), /事業所の名前が設定されていないため、作れません。/);
     button(blocked, "事業所の設定を開く").onclick();
-    button(blocked, "患者の関係機関を開く").onclick();
-    assert.equal(JSON.stringify(h.screens),
-      JSON.stringify([["screen", "office", {section: "settings"}], ["patient", 3, "edit", "organizations"]]));
+    const jumpCall = h.screens.at(-1);
+    assert.equal(jumpCall[0], "screen");
+    assert.equal(jumpCall[1], "office");
+    assert.equal(jumpCall[2].section, "settings");
+    assert.equal(jumpCall[2].focusSetting, "core.office.name");
+    assert.equal(typeof jumpCall[2].returnTo?.open, "function");
+    assert.equal(jumpCall[2].returnTo.current(), true);
+    h.screens.pop();
+    sandbox.priorStaffAdmin = priorStaffAdmin;
+    run("hc.staff[0].admin = false; hc.staffAdmin = priorStaffAdmin");
     blocked.remove();
 
     h.materials = reportMaterials({blockers: ["visit_not_done"]});
@@ -4882,9 +4900,10 @@ async function checkVisitReportMakerEdges() {
     checkVisit.onclick();
     assert.equal(JSON.stringify(h.screens.pop()), JSON.stringify(["screen", "patients",
       {patient: 3, tab: "visits", section: {visit: 40, date: "2026-06-10"}}]));
+    const screensBeforeRetained = h.screens.length;
     run("hc.patient = 4");
     checkVisit.onclick();
-    assert.equal(h.screens.length, 2, "a retained blocker must not switch back to the previous patient");
+    assert.equal(h.screens.length, screensBeforeRetained, "a retained blocker must not switch back to the previous patient");
     run("hc.patient = 3");
     planned.remove();
 
@@ -6519,7 +6538,116 @@ async function checkDocumentWorklistVersionReview() {
   });
 }
 
+async function checkVisitReportOfficeSettingsReturn() {
+  await withReportMaker(async h => {
+    const savedResident = run("({resident: hc.resident, staffAdmin: hc.staffAdmin})");
+    const savedSettingsApi = sandbox.api;
+    try {
+      // 1) 事務（非管理者・非薬剤師）でも不足項目を案内し、設定変更リンクや自動書込を出さない
+      run("hc.resident = false; hc.actor = 2; hc.staff[0].admin = true; hc.staff[1].admin = false");
+      h.materials = reportMaterials({blockers: ["office_profile_missing"], office_missing: ["name", "address", "fax"]});
+      const clerkBox = await maker(h);
+      assert.equal(button(clerkBox, "事業所の設定を開く"), null);
+      assert.match(content(clerkBox), /管理者へ次の不足項目の設定を依頼してください：事業所名（必須）、事業所の住所、事業所のFAX番号/);
+      assert.equal(h.posts.length, 0);
+      clerkBox.remove();
+
+      // 2) 管理者薬剤師：書類 → 設定内の core.office.name へ既存移動で着地 → 復帰時に最新のみ再取得
+      run("hc.actor = 1");
+      const adminBox = await maker(h);
+      const openBtn = button(adminBox, "事業所の設定を開く");
+      assert.ok(openBtn);
+      openBtn.onclick();
+      const [, , settingsOpts] = h.screens.pop();
+      assert.equal(settingsOpts.section, "settings");
+      assert.equal(settingsOpts.focusSetting, "core.office.name");
+      adminBox.remove();
+
+      const readsBeforeSettings = h.reads.length;
+      sandbox.api = async (route, params) => {
+        if (route === "hc/settings") {
+          return {visit_default: 30, settings: {
+            "core.office.open_hour": {module: "core", topic: "営業時間", label: "開始時刻", type: "int", value: 9, default: 9, version: 1},
+            "core.office.name": {module: "core", topic: "事業所情報", label: "事業所名", type: "str", value: "", default: "", version: 1},
+          }};
+        }
+        if (route === "hc/settings-history") return {items: [], more: false};
+        if (route === "hc/inference-purposes") return {purposes: []};
+        if (route === "hc/office-calendar") return {items: [], weekdays: [], holidays: []};
+        if (route === "hc/tags") return {tags: []};
+        return savedSettingsApi(route, params);
+      };
+      await run("showOfficeSettings")(settingsOpts);
+      assert.equal(document.activeElement?.name, "core.office.name", "既存の設定内移動で事業所名欄に直接着地");
+      assert.equal(h.reads.length, readsBeforeSettings, "設定画面では報告書APIを先読みしない");
+      const backBtn = button(run("hc.page"), "元の報告書作成に戻る");
+      assert.ok(backBtn);
+
+      // 権限/操作者が変わったときは復帰を拒否して安全に中止
+      run("hc.actor = 2");
+      backBtn.onclick();
+      assert.equal(backBtn.disabled, true);
+      assert.equal(h.screens.length, 0);
+      run("hc.actor = 1");
+
+      // 正常復帰：workTarget.reportReturn を受け取り、戻った時だけ最新材料を再取得（自動下書き作成0件）
+      await run("showOfficeSettings")(settingsOpts);
+      button(run("hc.page"), "元の報告書作成に戻る").onclick();
+      const [, retScreen, retOpts] = h.screens.pop();
+      assert.equal(retScreen, "patients");
+      assert.equal(retOpts.patient, 3);
+      assert.equal(retOpts.section, "reports");
+      assert.equal(retOpts.workTarget.reportReturn.recordId, 70);
+      assert.equal(retOpts.workTarget.reportReturn.recordVersion, 3);
+
+      sandbox.api = savedSettingsApi;
+      // 2a) 事業所名が設定されて復帰 → blocker解消・下書きボタン表示・自動作成0件
+      h.materials = reportMaterials({blockers: [], office_missing: []});
+      const returnedOk = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedOk);
+      await settle();
+      assert.ok(button(returnedOk, "下書きを作る"));
+      assert.equal(h.posts.length, 0, "復帰しても下書きを自動作成しない");
+      returnedOk.remove();
+
+      // 2b) 戻った間に訪問記録の版が変更 → 再選択を強制
+      h.records[0] = {...h.records[0], version: 4};
+      const returnedVersionDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedVersionDrift);
+      await settle();
+      assert.equal(find(returnedVersionDrift, n => n.tagName === "select")?.value, "");
+      assert.match(content(returnedVersionDrift), /事業所の設定から戻った間に、訪問または訪問記録が変わりました。.*選び直してください/);
+      returnedVersionDrift.remove();
+      h.records[0] = {...h.records[0], version: 3};
+
+      // 2c) 戻った間に宛先が変更 → 宛先チェックをすべて外して再選択を強制・偽の未保存扱いなし
+      h.materials = reportMaterials({
+        blockers: [],
+        office_missing: [],
+        recipients: [{
+          relation: "physician", organization_id: 5, organization: "合成クリニック",
+          contact_id: 99, contact: "合成 新担当医師", selected: true, document: null, former: [], old_reports: [], preview: null,
+        }],
+      });
+      const returnedRecipientDrift = run("visitReportMaker")({patientId: 3, target: retOpts.workTarget, done: id => h.opened.push(id)});
+      document.body.append(returnedRecipientDrift);
+      await settle();
+      const recBoxes = boxes(returnedRecipientDrift);
+      assert.equal(recBoxes.length, 1);
+      assert.equal(recBoxes[0].checked, false, "宛先変更時はチェックを外して再選択を強制");
+      assert.match(content(returnedRecipientDrift), /事業所の設定から戻った間に宛先が変わりました。.*選び直してください/);
+      assert.equal(run("hasEditors")(returnedRecipientDrift), false, "未入力のまま偽の未保存扱いにならない");
+      returnedRecipientDrift.remove();
+    } finally {
+      sandbox.api = savedSettingsApi;
+      sandbox.savedResident = savedResident;
+      run("hc.resident = savedResident.resident; hc.staffAdmin = savedResident.staffAdmin");
+    }
+  });
+}
+
 module.exports = [
+  whenPharmacy(each(checkVisitReportOfficeSettingsReturn)),
   each(checkDocumentPaper),
   each(checkDocumentPaperLeadAndOperationItems),
   each(checkDocumentPaperHeading),
