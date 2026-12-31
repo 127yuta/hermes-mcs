@@ -64,6 +64,10 @@ ROUTES = HttpRoutes(
             "through", "scope", "actor", "order", "overdue", "completed_on", "unrecorded",
         }),
         "usage-candidates": frozenset({"q", "patient_id", "code_system", "drug_code", "rp_index", "exclude_id", "master", "form"}),
+        "zero-dispense-adjustments": frozenset({
+            "patient", "part", "id", "inquiry", "inquiry_version", "prescription", "prescription_version",
+            "reflected_scope", "offset", "scope", "actor",
+        }),
     },
     # A preview names one record. Its arguments are not accepted on an ordinary list or materials read.
     preview_fields={
