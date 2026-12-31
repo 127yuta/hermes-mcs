@@ -165,16 +165,23 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     confirmed = _bound(checks, original["lines"], "checks")
     regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
-    registered, origins = allocation.registered(db, rx, original, items)
+    registered, origins = allocation.registered(db, rx, original, items, courses=courses)
     by_item = {row["item_key"]: row for row in items}
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
-    active = {u["line_key"]: u for u in registered if u["state"] == "active"}
+    active = {}
+    for row in registered:
+        if row["state"] != "active":
+            continue
+        current = active.get(row["line_key"])
+        if current is None or (current["prescription_id"] != rx["prescription_id"] and row["prescription_id"] == rx["prescription_id"]):
+            active[row["line_key"]] = row
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
     guards = _recheck_guards(registered, original["lines"])
     recheck_reasons = defaultdict(set)
     for use in (*registered, *drafts):
         if use["state"] == "recheck":
-            recheck_reasons[use["line_key"]].update({"name_only", "check_unit"} & set(use["reasons"]))
+            key = use.get("linked_line_key") or use["line_key"]
+            recheck_reasons[key].update({"name_only", "check_unit", "linked_use_conflict"} & set(use["reasons"]))
     deliveries = {r["line_key"]: r for r in basis["explicit_deliveries"]}
     none = _bound(non_deliveries, original["lines"], "explicit_deliveries")
     if deliveries.keys() & none.keys():
@@ -192,19 +199,23 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         eff = assessment.effective
         key = line["line_key"]
         use, draft, delivery = active.get(key), pending.get(key), deliveries.get(key, {})
+        if use and draft and use["prescription_id"] != rx["prescription_id"] and use["item_key"] != draft["item_key"]:
+            use = None
         checked = confirmed.get(key, {})
-        reasons = [reason for reason in ("name_only", "check_unit") if reason in recheck_reasons[key]]
+        reasons = [reason for reason in ("name_only", "check_unit", "linked_use_conflict") if reason in recheck_reasons[key]]
         guarded = guards.get(key, ())
         if any("name_only" in u["reasons"] for u in guarded) and "name_only" not in reasons:
             reasons.insert(0, "name_only")
         reasons += assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
         item = by_item[(use or draft)["item_key"]] if use or draft else None
-        supply = supplies[key]
+        linked_inquiry = use and use.get("linked_inquiry_id")
+        supply = supplies[key] or (linked_inquiry and followup.matched_inquiry(refs, line, linked_inquiry))
         supply_item = supply and supply["residual_item_key"]
-        inquiry = supply if (supply and supply["kind"] == "inquiry" and supply["inquiry_id"] == eff["applied_inquiry_id"]
+        inquiry = supply if (supply and supply["kind"] == "inquiry"
+                             and supply["inquiry_id"] in {eff["applied_inquiry_id"], linked_inquiry}
                              and (not supply_item or not item or supply_item == item["item_key"])) else None
-        uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id")}
+        uncertain = refs["uncertain"].get(line["ordinal"], set()) - {eff.get("supply_inquiry_id"), linked_inquiry}
         # 照会と元の明細が一致しても、旧版の使用は今回の日数や全量残の計算に使わない。
         prior = historical.get(key)
         pending_answer = line["ordinal"] in refs["pending"]

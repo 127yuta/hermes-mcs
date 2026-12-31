@@ -1066,7 +1066,8 @@ class ResidualReconciliation(TestCase):
         used = self.use(rx, item, line_no=number, used_quantity=quantity)
         for use in (plan, used["uses"][0]):
             self.assertEqual((use["used_quantity"], use["suggested_days"], use["suggested_end"]), (quantity, None, None))
-        row = self.evidence(rx)["reconciliation"]["lines"][number - 1]
+        page = self.evidence(rx)["reconciliation"]
+        row = page["lines"][number - 1]
         self.assertEqual((row["use_id"], row["active_days"]), (used["uses"][0]["use_id"], None))
         return used, row
 
@@ -1191,6 +1192,7 @@ class ResidualReconciliation(TestCase):
                                instructions=[alternate(7, starts_on="2027-01-12")])
             item = self.count(42)
             self.resolve(rx, after, residual_item_key=item["item_key"])
+            shared_use = None
             for paper in (rx, after):
                 pid = paper["prescription_id"]
                 with self.subTest(confirmed=confirmed, pid=pid):
@@ -1198,7 +1200,13 @@ class ResidualReconciliation(TestCase):
                         self.assertEqual(self.candidates(id=pid), {pid: ["unconfirmed"]})
                     else:
                         self.assertEqual(self.use(paper, item, preview=True, days=7)["suggested_end"], "2027-01-10")
-                    item, row = self.register_quantity_only(paper, item, 1, days=21, quantity=21)
+                    if shared_use is None:
+                        used, row = self.register_quantity_only(paper, item, 1, days=21, quantity=21)
+                        item = used
+                        shared_use = used["uses"][0]["use_id"]
+                    else:
+                        row = self.evidence(paper)["reconciliation"]["lines"][0]
+                        self.assertEqual(row["use_id"], shared_use)
                     if confirmed:
                         self.assertEqual((row["route"], row["planned_days"]), ("prior_inquiry", 28))
                         self.assertIn("regimen_changed", row["reasons"])
@@ -1213,13 +1221,19 @@ class ResidualReconciliation(TestCase):
                                institution="合成反映先" + amount)
             item = self.count(14)
             self.resolve(rx, after, residual_item_key=item["item_key"])
+            shared_use = None
             for paper in (rx, after):
                 with self.subTest(amount=amount, pid=paper["prescription_id"]):
                     preview = self.read(paper, **INFORM, draft_uses=[draft(item, used_quantity=7)])
                     effective, = preview["basis"]["effective_after_inquiry"]["lines"]
                     self.assertEqual(effective["regimen_changed"], changed)
                     self.assertEqual((effective["original_total_quantity"], effective["total_quantity"]), ("14", "7"))
-                    item, _ = self.register_quantity_only(paper, item, 1, quantity=7)
+                    if shared_use is None:
+                        used, _ = self.register_quantity_only(paper, item, 1, quantity=7)
+                        item = used
+                        shared_use = used["uses"][0]["use_id"]
+                    else:
+                        self.assertEqual(self.evidence(paper)["reconciliation"]["lines"][0]["use_id"], shared_use)
                     for result in (preview, self.read(paper, **INFORM)):
                         row, = result["lines"]
                         self.assertIsNone(row["active_days"])
@@ -2129,6 +2143,248 @@ class ResidualReconciliation(TestCase):
         with self.assertRaises(InvalidFields):
             self.read(rx, draft_uses=[draft(self.count(patient_id=other), days=7)])
         self.assertEqual(page, self.evidence(rx))
+
+    def test_same_inquiry_use_is_shared_and_existing_duplicates_are_recheck_history(self):
+        rx = self.issue(drug(ended_on=None), institution="合成元")
+        after = self.issue(drug(days=21, ended_on=None), institution="合成先")
+        resolved = self.resolve(rx, after)
+        item = self.count(14)
+        first_item = self.use(rx, item, used_quantity=7)
+        first_id = first_item["uses"][0]["use_id"]
+
+        for record in (rx, after):
+            with self.subTest(prescription=record["prescription_id"], stage="single"):
+                result = self.read(record)
+                row, = result["lines"]
+                self.assertEqual([u["use_id"] for u in result["uses"]], [first_id])
+                self.assertEqual(row["use_id"], first_id)
+                self.assertEqual(row["prior_inquiry_id"], resolved["inquiry_id"])
+                self.assertEqual(result["uses"][0].get("linked_inquiry_id"), resolved["inquiry_id"])
+                self.assertEqual(self.evidence(record)["counts"][0]["remaining"], 7)
+
+        duplicate_item = self.legacy_use(after, first_item, used_quantity=7)
+        duplicate_id = self.db.execute("SELECT max(use_id) FROM pharmacy_residual_uses").fetchone()[0]
+        self.assertNotEqual(duplicate_id, first_id)
+        for record in (rx, after):
+            with self.subTest(prescription=record["prescription_id"], stage="duplicate"):
+                result = self.read(record)
+                row, = result["lines"]
+                self.assertEqual({u["use_id"] for u in result["uses"]}, {first_id, duplicate_id})
+                self.assertIsNone(row["use_id"])
+                self.assertIn("linked_use_conflict", row["reasons"])
+                self.assertTrue(row["double_reduction_guard"])
+                self.assertEqual({u["state"] for u in result["uses"]}, {"recheck"})
+
+        self.use(after, duplicate_item, reason="合成の取消")
+        for record in (rx, after):
+            with self.subTest(prescription=record["prescription_id"], stage="cancelled"):
+                result = self.read(record)
+                row, = result["lines"]
+                states = {u["use_id"]: u["state"] for u in result["uses"]}
+                self.assertEqual(states[first_id], "active")
+                self.assertEqual(states[duplicate_id], "cancelled")
+                self.assertEqual(row["use_id"], first_id)
+                self.assertNotIn("linked_use_conflict", row["reasons"])
+
+    def test_same_inquiry_use_is_shared_when_the_reflected_use_is_first(self):
+        rx = self.issue(drug(ended_on=None), institution="合成元逆順")
+        after = self.issue(drug(days=21, ended_on=None), institution="合成先逆順")
+        resolved = self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(after, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        for record in (rx, after):
+            with self.subTest(prescription=record["prescription_id"]):
+                result = self.read(record)
+                row, = result["lines"]
+                use, = result["uses"]
+                self.assertEqual((use["use_id"], use["state"], use["linked_inquiry_id"]),
+                                 (use_id, "active", resolved["inquiry_id"]))
+                self.assertEqual(row["use_id"], use_id)
+                self.assertEqual(row["prior_inquiry_id"], resolved["inquiry_id"])
+                self.assertEqual(self.evidence(record)["counts"][0]["remaining"], 7)
+
+    def test_cross_use_is_recheck_when_the_reflected_line_is_corrected(self):
+        rx = self.issue(drug(ended_on=None), institution="合成元訂正")
+        after = self.issue(drug(days=21, ended_on=None), institution="合成先訂正")
+        self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(rx, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        result = self.read(after)
+        self.assertEqual(result["lines"][0]["use_id"], use_id)
+        edit = {"lines": [drug(days=14, ended_on=None)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, after["prescription_id"], edit, expected_version=after["version"],
+                                       actor=self.actor)
+        result = self.read(revised)
+        use, = result["uses"]
+        row, = result["lines"]
+        self.assertEqual((use["use_id"], use["state"], use["line_key"]), (use_id, "recheck", None))
+        self.assertIn("target_changed", use["reasons"])
+        self.assertIsNone(row["use_id"])
+        self.assertTrue(row["double_reduction_guard"])
+
+    def test_cross_use_survives_an_unrelated_reflected_line_correction(self):
+        def first():
+            return drug(ended_on=None)
+        def second(days=28):
+            return drug(drug_name="合成薬B", drug_code="690000002", rp_no=2, days=days, ended_on=None)
+        rx = self.issue(first(), institution="合成元無関係訂正")
+        after = self.issue(first(), second(), institution="合成先無関係訂正")
+        resolved = self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(rx, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        edit = {"lines": [first(), second(days=14)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, after["prescription_id"], edit, expected_version=after["version"],
+                                       actor=self.actor)
+        result = self.read(revised, **INFORM)
+        use, = result["uses"]
+        row = result["lines"][0]
+        self.assertEqual((use["use_id"], use["state"], use["line_key"]), (use_id, "active", row["line_key"]))
+        self.assertEqual(row["use_id"], use_id)
+        self.assertTrue(row["double_reduction_guard"])
+        self.assertNotIn("residual_item_unconfirmed", row["reasons"])
+        self.assertEqual(row["prior_inquiry_id"], resolved["inquiry_id"])
+
+    def test_separate_inquiries_for_repeated_product_survive_an_unrelated_correction(self):
+        def repeated(days, amount):
+            timing = "morning" if amount == "1" else "evening"
+            return drug(days=days, amount=amount, timings=[timing], ended_on=None)
+        def third(days, suffix):
+            return drug(drug_name="合成薬C" + suffix, drug_code="690000003", rp_no=2, days=days, ended_on=None)
+        pairs = []
+        for amount in ("1", "2"):
+            source = self.issue(repeated(28, amount), institution="合成元同名分割" + amount)
+            reflected = self.issue(repeated(21, amount), third(28, amount), institution="合成先同名分割" + amount)
+            pairs.append((source, reflected, amount))
+
+        def settle(source, reflected):
+            asked = self.ask(source)
+            answer = self.inquiry("answer", asked, answered_at=DAY + "T09:00",
+                                  answer="合成回答", answer_source="合成先")
+            return self.inquiry("resolve", answer, status="reflected",
+                                reflected_prescription_id=reflected["prescription_id"])
+
+        inquiries = [settle(source, reflected) for source, reflected, _ in pairs]
+        uses = []
+        for source, _, _ in pairs:
+            item = self.count(14)
+            used = self.use(source, item, used_quantity=7)
+            uses.append(used["uses"][0]["use_id"])
+        for index, (source, reflected, amount) in enumerate(pairs):
+            edit = {"lines": [repeated(21, amount), third(7, amount)], "prep_groups": [], "mixes": []}
+            revised = prescriptions.update(self.db, reflected["prescription_id"], edit,
+                                           expected_version=reflected["version"], actor=self.actor)
+            result = self.read(revised)
+            row = result["lines"][0]
+            use_id = uses[index]
+            self.assertEqual(row["use_id"], use_id)
+            use, = result["uses"]
+            self.assertEqual((use["use_id"], use["state"], use["linked_inquiry_id"]),
+                             (use_id, "active", inquiries[index]["inquiry_id"]))
+            self.assertNotEqual(use["linked_inquiry_id"], inquiries[1 - index]["inquiry_id"])
+
+    def test_order_review_uses_one_linked_use_from_either_endpoint(self):
+        for direction in ("source", "reflected"):
+            with self.subTest(direction=direction):
+                rx = self.issue(drug(ended_on=None), institution="合成元" + direction)
+                after = self.issue(drug(days=21, ended_on=None), institution="合成先" + direction)
+                resolved = self.resolve(rx, after)
+                item = self.count(14)
+                recorded = rx if direction == "source" else after
+                other = after if direction == "source" else rx
+                used = self.use(recorded, item, used_quantity=7)
+                use_id = used["uses"][0]["use_id"]
+                order = api.write(self.db, "dispensing.create",
+                                  {"prescription": other["prescription_id"], "expected_version": other["version"]},
+                                  actor=self.actor, registry=kit.REGISTRY)["record"]
+                order_id = order["order_id"]
+                reply = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                          {"id": order_id, "part": "pharmacist-diff"},
+                                          registry=kit.REGISTRY, actor_context=self.ctx)
+                diff = reply["record"]["pharmacist_diff"]
+                use, = diff["residual_uses"]
+                self.assertEqual((use["use_id"], use["line_no"], use["inquiry_id"]), (use_id, 1, resolved["inquiry_id"]))
+                self.assertFalse(use["needs_recheck"])
+                self.assertEqual([row["use_id"] for row in diff["targets"][0]["residual_links"]], [use_id])
+                self.assertEqual(diff["deduplicated_inquiry_ids"], [resolved["inquiry_id"]])
+
+    def test_order_review_keeps_a_linked_use_after_an_unrelated_reflected_correction(self):
+        def first():
+            return drug(ended_on=None)
+        def second(days=28):
+            return drug(drug_name="合成薬B", drug_code="690000002", rp_no=2, days=days, ended_on=None)
+        rx = self.issue(first(), institution="合成元指図訂正")
+        after = self.issue(first(), second(), institution="合成先指図訂正")
+        resolved = self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(rx, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        edit = {"lines": [first(), second(days=14)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, after["prescription_id"], edit, expected_version=after["version"],
+                                       actor=self.actor)
+        order = api.write(self.db, "dispensing.create",
+                          {"prescription": revised["prescription_id"], "expected_version": revised["version"]},
+                          actor=self.actor, registry=kit.REGISTRY)["record"]
+        reply = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                  {"id": order["order_id"], "part": "pharmacist-diff"},
+                                  registry=kit.REGISTRY, actor_context=self.ctx)
+        diff = reply["record"]["pharmacist_diff"]
+        use, = diff["residual_uses"]
+        self.assertEqual((use["use_id"], use["line_no"], use["inquiry_id"]), (use_id, 1, resolved["inquiry_id"]))
+        self.assertFalse(use["needs_recheck"])
+        self.assertEqual([row["use_id"] for row in diff["targets"][0]["residual_links"]], [use_id])
+
+    def test_order_review_marks_a_linked_use_for_recheck_after_the_target_line_is_corrected(self):
+        rx = self.issue(drug(ended_on=None), institution="合成元指図対象訂正")
+        after = self.issue(drug(days=21, ended_on=None), institution="合成先指図対象訂正")
+        self.resolve(rx, after)
+        item = self.count(14)
+        used = self.use(rx, item, used_quantity=7)
+        use_id = used["uses"][0]["use_id"]
+        edit = {"lines": [drug(days=14, ended_on=None)], "prep_groups": [], "mixes": []}
+        revised = prescriptions.update(self.db, after["prescription_id"], edit, expected_version=after["version"],
+                                       actor=self.actor)
+        order = api.write(self.db, "dispensing.create",
+                          {"prescription": revised["prescription_id"], "expected_version": revised["version"]},
+                          actor=self.actor, registry=kit.REGISTRY)["record"]
+        reply = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                  {"id": order["order_id"], "part": "pharmacist-diff"},
+                                  registry=kit.REGISTRY, actor_context=self.ctx)
+        diff = reply["record"]["pharmacist_diff"]
+        use, = diff["residual_uses"]
+        self.assertEqual((use["use_id"], use["line_no"]), (use_id, None))
+        self.assertTrue(use["needs_recheck"])
+        self.assertEqual(diff["targets"][0]["residual_links"], [])
+
+    def test_order_review_keeps_duplicate_linked_uses_for_recheck(self):
+        rx = self.issue(drug(ended_on=None), institution="合成元重複")
+        after = self.issue(drug(days=21, ended_on=None), institution="合成先重複")
+        self.resolve(rx, after)
+        item = self.count(14)
+        first_item = self.use(rx, item, used_quantity=7)
+        first_id = first_item["uses"][0]["use_id"]
+        duplicate_item = self.legacy_use(after, first_item, used_quantity=7)
+        duplicate_id = self.db.execute("SELECT max(use_id) FROM pharmacy_residual_uses").fetchone()[0]
+        order = api.write(self.db, "dispensing.create",
+                          {"prescription": after["prescription_id"], "expected_version": after["version"]},
+                          actor=self.actor, registry=kit.REGISTRY)["record"]
+        reply = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                  {"id": order["order_id"], "part": "pharmacist-diff"},
+                                  registry=kit.REGISTRY, actor_context=self.ctx)
+        diff = reply["record"]["pharmacist_diff"]
+        self.assertEqual({row["use_id"] for row in diff["residual_uses"]}, {first_id, duplicate_id})
+        self.assertEqual({row["line_no"] for row in diff["residual_uses"]}, {None})
+        self.assertTrue(all(row["needs_recheck"] for row in diff["residual_uses"]))
+        self.assertEqual(diff["targets"][0]["residual_links"], [])
+        self.use(after, duplicate_item, reason="合成の取消")
+        reply = homecare_api.read(self.db, "pharmacy/dispensing.order",
+                                  {"id": order["order_id"], "part": "pharmacist-diff"},
+                                  registry=kit.REGISTRY, actor_context=self.ctx)
+        uses = {row["use_id"]: row for row in reply["record"]["pharmacist_diff"]["residual_uses"]}
+        self.assertEqual((uses[first_id]["line_no"], uses[first_id]["needs_recheck"]), (1, False))
+        self.assertTrue(uses[duplicate_id]["cancelled"])
 
     def test_untraceable_old_use_is_retained_and_still_blocks_a_duplicate(self):
         rx, item = self.issue(), self.count()

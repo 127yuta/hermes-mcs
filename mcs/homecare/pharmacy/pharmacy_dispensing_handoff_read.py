@@ -169,14 +169,29 @@ def _backed_old_pack(scope, key, order, current_version, changes, proofs):
 
 def _residual_reference(order, use, *, current_version, current_instruction_version):
     """残薬の使用行は保存済みの患者・処方・版だけを使う。行へ結べなかった use に行番号を補わない。"""
-    if (not isinstance(use, dict) or not _same_prescription(use, order) or not positive(use.get("use_id"))
+    if (not isinstance(use, dict) or not positive(use.get("use_id"))
             or not positive(use.get("prescription_version")) or use.get("cancelled_at") is not None
             or use.get("removed") != 0):
         return None
-    line_no = use.get("line_no") if use["prescription_version"] == current_version and not use.get("unavailable") else None
-    return _base_reference(
+    direct = _same_prescription(use, order)
+    linked = (not direct and use.get("linked_verified") is True and positive(use.get("linked_inquiry_id"))
+              and isinstance(use.get("linked_prescription_ids"), (list, tuple))
+              and any(_same_id(row, order["prescription_id"]) for row in use["linked_prescription_ids"]))
+    if not (direct or linked):
+        return None
+    if linked:
+        line_no = use.get("linked_line_no") if not use.get("unavailable") else None
+        source_version = use["prescription_version"]
+        use = dict(use, prescription_version=current_version)
+    else:
+        line_no = use.get("line_no") if use["prescription_version"] == current_version and not use.get("unavailable") else None
+    ref = _base_reference(
         order, use, "on_hand", f"line:{line_no}" if positive(line_no) else None, None,
         current_version=current_version, current_instruction_version=current_instruction_version)
+    if linked:
+        ref["source_prescription_id"] = use["prescription_id"]
+        ref["source_prescription_version"] = source_version
+    return ref
 
 
 def _inquiry_reference(order, inquiry, *, current_version, current_instruction_version):

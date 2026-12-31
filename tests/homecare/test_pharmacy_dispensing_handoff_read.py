@@ -91,6 +91,17 @@ class ReferenceTest(Fixture):
         self.assertEqual((old["kind"], old["target_key"], old["prescription_version"]), ("on_hand", None, 1))
         self.assertNotIn("instruction_version", old)
 
+    def test_inquiry_linked_use_reference_keeps_the_source_version(self):
+        patient, rx = self.w.pid, self.rx["prescription_id"]
+        linked = _use(patient, rx + 1, 3, 7, linked_verified=True, linked_inquiry_id=51,
+                      linked_prescription_ids=[rx, rx + 1], linked_line_no=1)
+        ref, = self.refs({"residual_uses": [linked]})
+        self.assertEqual((ref["kind"], ref["target_key"], ref["prescription_version"], ref["instruction_version"]),
+                         ("on_hand", "line:1", 2, 1))
+        self.assertEqual((ref["source_prescription_id"], ref["source_prescription_version"]), (rx + 1, 3))
+        unverified = dict(linked, use_id=12, linked_verified=False)
+        self.assertEqual(self.refs({"residual_uses": [unverified]}), [])
+
     def test_only_explicit_current_targets_and_active_uses_link(self):
         patient, rx = self.w.pid, self.rx["prescription_id"]
         target = _target(patient, rx, 2, 1, change_first="2026-12-03", period_unknown=True, non_dispensed=True)

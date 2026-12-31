@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "照会で結ばれた元処方と反映先で同じ残薬使用を二重に数えないようにする",
+  "summary": "残薬の使用が、適用済み照会で結ばれた元処方と反映先のどちらに記録されていても、同じ残薬品目と行対応が確認できる場合は同じ使用として照合します。調剤指図の確認差分でも同じ使用IDをたどれます。照会反映後に関係ない行だけを訂正した場合は、変わっていない行の使用を継続して照合します。",
+  "upgrade": "追加操作は不要です。既存の使用記録は削除せず、日数や数量を再計算で書き換えません。同じ照会に結ばれた有効な使用が複数ある場合は、どちらかを自動採用せず、確認が必要な履歴として表示します。不要になった使用を取消すと、残った有効な使用だけを再び照合します。",
+  "details": [
+    "照会に残薬品目が明示されている場合はその品目だけを対象にし、別の照会や対応づかない処方の使用は同一視しません。同じ製品でも別の処方・別の照会に分かれた使用は、確定した行対応ごとに区別します。",
+    "行や処方内容を一意に確認できない使用は、推測で現在行へ割り当てず、確認理由付きの履歴として残します。照会で結ばれた行そのものが訂正された場合も、使用を自動で移しません。"
+  ],
+  "refs": [
+    "#1795",
+    "mcs/homecare/pharmacy/pharmacy_residual_allocation.py",
+    "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py",
+    "tests/homecare/test_pharmacy_residual_reconciliation.py",
+    "tests/homecare/test_pharmacy_dispensing_handoff_read.py"
+  ]
+}

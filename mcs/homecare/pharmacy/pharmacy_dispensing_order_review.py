@@ -1,6 +1,7 @@
 """調剤指図詳細を開いた薬剤師へ、実 DB の根拠を #1818 の evidence 契約へ変換する読取専用接続。"""
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import homecare_links
@@ -13,6 +14,8 @@ import pharmacy_order_packet_evidence as order_packets
 import pharmacy_order_recheck as order_recheck
 import pharmacy_packet_evidence as packets
 import pharmacy_packet_impact as packet_impact
+import pharmacy_residual_adjustments as residual_adjustments
+import pharmacy_residual_allocation as residual_allocation
 from pharmacy_medication_changes import SLOTS
 from pharmacy_staff import PHARMACIST
 
@@ -253,11 +256,78 @@ def _packet_scopes(db, rx):
     return scopes, incomplete
 
 
-def _use_rows(db, patient, prescription):
-    return [dict(row) for row in db.execute(
+def _complete_prescription_shape(rx):
+    return all(key in rx for key in (
+        "patient_id", "prescription_id", "version", "issued_on", "institution", "lines", "prep_groups", "mixes"))
+
+
+def _inquiry_links(db, rx, courses):
+    try:
+        rows, _, _ = residual_adjustments._rx_rows(rx, positions=False)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return {}
+    return residual_allocation.linked_inquiry_map(db, rx, {"lines": rows}, courses)
+
+
+def _linked_annotations(row, links):
+    linked_key, linked = residual_allocation._inquiry_link(row, links)
+    if linked is None or not residual_allocation.inquiry_item_matches(row, linked):
+        return {}
+    line = linked.get("line")
+    product_match = bool(line and row["drug_system"] == line["code_system"]
+                         and row["drug_key"] == (line["drug_code"] or line["drug_name"]))
+    return {"linked_inquiry_id": linked["inquiry_id"], "inquiry_id": linked["inquiry_id"],
+            "linked_line_key": linked_key, "linked_line_no": line["ordinal"] if line else None,
+            "linked_prescription_ids": sorted({pid for pid, _ in linked["endpoints"]}),
+            "linked_verified": bool(product_match and not linked.get("historical") and not row.get("content_changed"))}
+
+
+def _use_rows(db, patient, prescription, rx=None, ctx=None):
+    direct = [dict(row) for row in db.execute(
         "SELECT u.*,i.removed FROM pharmacy_residual_uses u LEFT JOIN pharmacy_residual_items i "
         "ON i.item_key=u.item_key AND i.patient_id=u.patient_id WHERE u.patient_id=? AND u.prescription_id=?",
         (patient, prescription))]
+    if rx is None or not _complete_prescription_shape(rx):
+        return direct
+    try:
+        links = _inquiry_links(db, rx, residual_adjustments.conversion_courses(db, rx))
+    except (sqlite3.OperationalError, AttributeError, IndexError, KeyError, TypeError, ValueError, RuntimeError):
+        links = {}
+    if not links:
+        return direct
+    residual_allocation.attach_inquiry_items(db, patient, prescription, links)
+    for row in direct:
+        row.update(_linked_annotations(row, links))
+    endpoint_ids = sorted({pid for link in links.values() for pid, _ in link["endpoints"] if pid != prescription})
+    if not endpoint_ids:
+        return direct
+    linked = [dict(row) for row in db.execute(
+        "SELECT u.*,i.removed,p.version AS current_version FROM pharmacy_residual_uses u "
+        "JOIN pharmacy_prescriptions p USING(patient_id,prescription_id) "
+        "LEFT JOIN pharmacy_residual_items i ON i.item_key=u.item_key AND i.patient_id=u.patient_id "
+        "WHERE u.patient_id=? AND u.prescription_id IN (SELECT value FROM json_each(?))",
+        (patient, json.dumps(endpoint_ids)))]
+    digests = {id(row): row.get("prescription_digest") for row in linked}
+    dispensing.attach_content_changes(db, linked, "prescription_id", "prescription_version")
+    result = list(direct)
+    for row in linked:
+        row["prescription_digest"] = digests[id(row)]
+        annotations = _linked_annotations(row, links)
+        if annotations:
+            row.update(annotations)
+            result.append(row)
+    grouped = {}
+    for row in result:
+        if row.get("cancelled_at") is None and row.get("linked_inquiry_id") and row.get("linked_line_key"):
+            grouped.setdefault((row["linked_line_key"], row["linked_inquiry_id"], row["item_key"]), []).append(row)
+    for rows in grouped.values():
+        if len({row["use_id"] for row in rows}) < 2:
+            continue
+        for row in rows:
+            row["linked_verified"] = False
+            row["unavailable"] = True
+            row["linked_use_conflict"] = True
+    return result
 
 
 def _inquiry_rows(db, patient, prescription):
@@ -347,7 +417,7 @@ def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
         unavailable.append("packaging_origin")
     if packet_incomplete:
         unavailable.append("old_pack_review")
-    evidence = {"residual_uses": _use_rows(db, patient, prescription),
+    evidence = {"residual_uses": _use_rows(db, patient, prescription, rx, ctx),
                 "inquiries": _inquiry_rows(db, patient, prescription),
                 "targets": targets, "unavailable_sources": unavailable}
     order_recheck.attach(db, order, rx, evidence)
