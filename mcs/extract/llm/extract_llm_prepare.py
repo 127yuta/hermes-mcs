@@ -490,7 +490,7 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         reserved = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
             and cloud_request_guard.owns_request(ledger.db, route="reextract",
                                                  project_id=r["project_id"], message_id=r["message_id"])
-        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME, route="reextract") if reserved else None
         if loss is not None:
             r['_terminal_cloud_loss'] = loss
         decision = cloud_request_guard.owned_unit_decision(

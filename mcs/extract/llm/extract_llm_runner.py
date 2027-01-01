@@ -308,7 +308,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                                      write_wait_s=write_wait_s, deadline=deadline)
     try:
         terminal_cloud_loss = bool(allow_cloud and not cloud_only
-                                   and cloud_request_guard.terminal_loss_code(load_config()) is not None)
+                                   and cloud_request_guard.terminal_loss_code(load_config(), route="reextract") is not None)
     except Exception:
         terminal_cloud_loss = False
     return _ExtractPass(

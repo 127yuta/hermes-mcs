@@ -312,7 +312,7 @@ def _extraction_pending(ledger, *, recent_only: bool, admitted_ids=None, shard=N
     """Whether run_pending could select extraction work now (``selectable_pending``);
     ``recent_only`` limits it to the new-arrival priority window."""
     try:
-        terminal_loss = cloud_request_guard.terminal_loss_code(load_config()) is not None
+        terminal_loss = cloud_request_guard.terminal_loss_code(load_config(), route="reextract") is not None
     except Exception:
         terminal_loss = False
     return selectable_pending(

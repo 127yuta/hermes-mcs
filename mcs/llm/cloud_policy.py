@@ -551,16 +551,35 @@ def selected_key(root=None, cfg=None, route=None):
     return selected_credential(root, cfg, route=route)[1]
 
 
+def unbound_key_problem(cfg, provider, root):
+    """An automatic fallback's missing key cannot prove loss of a different sender."""
+    def problem(name):
+        key = provider_registry.PROVIDER_MODULES[name].KEY_ENV
+        return private_env_problem(key, root, require_explicit=True)
+
+    reason = problem(provider)
+    if reason not in ("key_missing", "provider_disabled"):
+        return reason
+    configured, errors = cloud_config(cfg)
+    if not errors and configured["provider"] == "auto":
+        for other in configured["provider_order"]:
+            if other == provider:
+                continue
+            other_reason = problem(other)
+            if other_reason in (None, "env_file_missing"):
+                return "env_file_unreadable"  # The snapshot changed during the check.
+            if other_reason != "key_missing":
+                reason = other_reason
+    return reason
+
+
 def selected_key_problem(root, cfg, *, route=None):
     """None when the selected provider's key is usable, else the fixed reason it is not."""
     settings, _ = resolve_settings(cfg, root, route=route)
     provider = settings["provider"]
     if requires_explicit_send(route):
-        # Auto with no opt-in falls back to its first entry. A later registered
-        # sender without a grant is a hold, never proof of permanent key loss.
-        provider = diagnostic_provider(cfg, settings, root)
-    name = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
-    return private_env_problem(name, root, require_explicit=requires_explicit_send(route))
+        return unbound_key_problem(cfg, provider, root)
+    return private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root)
 
 
 def key_stop(cfg, root=None, *, route=None):
@@ -1148,7 +1167,7 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                     raise AnthropicError("contract_error", "scan_snapshot_unverified")
             if verify_sender is not None:
                 # The wait for the accounting writer may have outlived the grant.
-                verify_sender(c)
+                verify_sender()
             artifact_id = ledger.artifact_add_tx(KINDS[0], "{}", project_id=project_id, message_id=message_id,
                                                   model=model, meta=meta)
             # The ledger timestamps the insert independently. Never charge a

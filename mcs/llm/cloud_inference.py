@@ -612,7 +612,8 @@ class _UnitGuard:
             self.unit._refuse("pre_send", "checkpoint_unverified")
             raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
 
-    def __call__(self, *, inference=True):
+    def _check_profile(self, *, inference):
+        """Re-resolve the client's grant without running any caller-supplied input checks."""
         if self.unit.final_disposition is not None:
             # Restoring the old source or scope cannot revive a discarded answer.
             raise CloudFallback("cloud_unit_changed")
@@ -632,7 +633,6 @@ class _UnitGuard:
                 if inference:
                     self._check_semantic_send(live)
                     self._admit_send(now)
-                denied = not self.current()
         except CloudFallback:
             raise
         except Exception:
@@ -640,10 +640,26 @@ class _UnitGuard:
         if denied:
             self.unit._denial_proven = changed
             raise CloudFallback("cloud_unit_changed")
+        return now
+
+    def verify_sender(self):
+        """Neither a wait for the database nor an input check may outlive the grant."""
+        self.check_sender(self._check_profile(inference=True))
+
+    def __call__(self, *, inference=True):
+        self._check_profile(inference=inference)
+        try:
+            if not self.current():
+                self.unit._denial_proven = False
+                raise CloudFallback("cloud_unit_changed")
+        except CloudFallback:
+            raise
+        except Exception:
+            raise CloudObservationIncomplete("cloud_guard_unverified") from None
         if inference and self.dispatch_current is not None:
             self._checkpoint()
-        if inference:
-            self.check_sender(now)
+        if inference and cloud_policy.requires_explicit_send(self.route):
+            self.verify_sender()
 
 
 class CloudInferenceUnit:
@@ -816,7 +832,7 @@ class CloudInferenceUnit:
             guard.reserved_caps.update(current_caps)
             hook = {"on_reserved_tx": on_reserved_tx} if on_reserved_tx is not None else {}
             if cloud_policy.requires_explicit_send(route):
-                hook["verify_sender"] = guard.check_sender
+                hook["verify_sender"] = guard.verify_sender
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,

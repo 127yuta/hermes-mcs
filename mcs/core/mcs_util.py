@@ -462,12 +462,17 @@ def provider_switches():
     }
 
 
-def _send_setting(lines, name, *, require_explicit=False):
-    """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
+def _private_assignments(lines, name):
+    """Include damaged and exported assignments when checking uniqueness."""
     # A BOM is not whitespace to Python. Detect a prefixed assignment as
     # damaged, not an absent opt-out, including when a second line says on.
     assignment = re.compile(r"^[\s\ufeff]*(?:export[\s\ufeff]+)?" + re.escape(name) + r"\b")
-    entries = [line for line in lines if assignment.match(line)]
+    return [line for line in lines if assignment.match(line)]
+
+
+def _send_setting(lines, name, *, require_explicit=False):
+    """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
+    entries = _private_assignments(lines, name)
     if not entries:
         return not require_explicit
     if entries == [name + "=on"]:
@@ -521,6 +526,12 @@ def _private_env_lookup(key: str, root=None, *, stored=False, require_explicit=F
             return None, "provider_switch_invalid"
         if not enabled and not require_explicit:
             return None, "provider_disabled"
+    if require_explicit:
+        lines = _private_assignments(lines, key)
+        if len(lines) > 1:
+            return None, "key_duplicate"
+        if lines and not lines[0].startswith(key + "="):
+            return None, "key_export_prefix" if "export" in lines[0] else "key_whitespace_or_control"
     matches = [line.split("=", 1)[1] for line in lines if line.startswith(key + "=")]
     if not matches:
         exported = any(line.startswith("export " + key + "=") for line in lines)

@@ -405,7 +405,7 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(len({json.loads(r["meta"])["logical_request_fp"] for r in reservations}), 2)
                 self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
-    def unit(self, *, binding="original", max_attempts=2):
+    def unit(self, *, binding="original", max_attempts=2, current=None):
         pin = None
         if self.pinned:
             pin = cloud_profile_contract.route_contract(self.cfg, {"provider": self.original},
@@ -414,7 +414,7 @@ class CloudSwitchSettlement(unittest.TestCase):
             self.assertIsNotNone(pin)
         return cloud_inference.CloudInferenceUnit(self.ledger, self.cfg, route=self.route, project_id=1,
             unit_key="synthetic", message_id=1, deadline=time.monotonic() + 120,
-            current=lambda: self.current, dispatch=lambda call, **kw: call(), transport=self.transport,
+            current=current or (lambda: self.current), dispatch=lambda call, **kw: call(), transport=self.transport,
             input_binding=mcs_util.payload_hash(binding), pin=pin, max_attempts=max_attempts)
 
     def ask(self, unit, prompt="synthetic prompt"):

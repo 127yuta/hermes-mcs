@@ -74,7 +74,7 @@ def classify_unit_stop(stop, *, progress, history, cloud_requested=True):
     return verdict, code, verdict == "local" and (history or stage != "pre_send")
 
 
-def terminal_loss_code(cfg=None, *, root=None, provider=None, settings=None, key_present=None):
+def terminal_loss_code(cfg=None, *, root=None, provider=None, settings=None, key_present=None, route=None):
     """The permanent cloud-loss stop for this installation, or None.
 
     A cloud window whose ``until`` has passed is definitive. A key that is
@@ -84,11 +84,13 @@ def terminal_loss_code(cfg=None, *, root=None, provider=None, settings=None, key
     """
     try:
         import cloud_policy
+        check_candidates = provider is None and cloud_policy.requires_explicit_send(route)
         if settings is None:
             if cfg is None:
                 from mcs_util import load_config
                 cfg = load_config()
-            settings, _errors = cloud_policy.resolve_settings(cfg, root)
+            settings, _errors = (cloud_policy.resolve_settings(cfg, root, route=route) if check_candidates
+                                 else cloud_policy.resolve_settings(cfg, root))
         if cloud_policy.setting_block_reason(settings) == "expired":
             return "expired"
         provider = provider or settings.get("provider")
@@ -98,11 +100,16 @@ def terminal_loss_code(cfg=None, *, root=None, provider=None, settings=None, key
         # ownership scans have no unit yet and use the provider's own reader.
         if module is None:
             return None
-        if key_present is None:
-            key_present = bool(cloud_policy.provider_key(provider, root))
-        if key_present:
-            return None
-        problem = cloud_policy.private_env_problem(module.KEY_ENV, root)
+        if check_candidates:
+            if cfg is None or key_present:
+                return None
+            problem = cloud_policy.unbound_key_problem(cfg, provider, root)
+        else:
+            if key_present is None:
+                key_present = bool(cloud_policy.provider_key(provider, root))
+            if key_present:
+                return None
+            problem = cloud_policy.private_env_problem(module.KEY_ENV, root)
         return problem if problem in TERMINAL_LOSS_CODES else None
     except (AnthropicError, OSError, ValueError, TypeError, KeyError):
         return None
@@ -963,6 +970,16 @@ def _guard_repeated_request(ledger, candidate, *, current_body=None, local_fallb
                 reason = 'resend_refused'   # retryable, but another row already ended the request
             supersede.append(meta)
             supersede_reasons.setdefault(meta['reservation_id'], reason)
+    if supersede and candidate["route"] in ("patient_context", "reextract"):
+        # Recheck the actual senders of the matched receipts, both while
+        # planning local work and in the transaction that ends the requests.
+        # The current automatic choice cannot vouch for an earlier sender.
+        import mcs_util
+        for sender in {model_provider(meta["model"]) for meta in supersede}:
+            module = provider_registry.provider_module(sender)
+            if module is None or mcs_util.private_env_problem(
+                    module.KEY_ENV, require_explicit=True) not in (None, "provider_disabled", *TERMINAL_KEY_LOSS_CODES):
+                raise AnthropicError("budget_exceeded", "cloud_unit_unresolved")
 
 
 def _context_summary_fallback_fp(body, previous):

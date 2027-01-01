@@ -13,6 +13,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
     import _mcs_path  # noqa: F401
 
+import cloud_client
 import cloud_inference
 import cloud_mode
 import cloud_policy
@@ -32,6 +33,84 @@ ROUTES = ("patient_context", "reextract")
 class ExplicitContextSend(unittest.TestCase):
     def setUp(self):
         self.run_cloud = settlement.CloudSwitchSettlement()
+
+    def test_mode_is_resolved_again_after_the_writer_wait_and_source_check(self):
+        case = self.run_cloud
+        for route, stage, mode in product(ROUTES, ("insert", "post"), ("off", "shadow", "dry_run")):
+            with self.subTest(route=route, stage=stage, mode=mode), case.scenario(route):
+                reserve = semantic_runtime.reserve_artifact
+                changed = []
+
+                def revoke():
+                    changed.append(True)
+                    case.block["mode"] = mode
+
+                def after_wait(ledger, check, write):
+                    if stage == "insert":
+                        revoke()
+                    return reserve(ledger, check, write)
+
+                def current():
+                    if stage == "post" and not changed and case.ledger.artifacts("cloud_usage_reserve"):
+                        revoke()
+                    return True
+
+                with patch.object(semantic_runtime, "reserve_artifact", after_wait):
+                    try:
+                        case.ask(case.unit(current=current))
+                    except cloud_inference.CloudFallback:
+                        pass
+                self.assertTrue(changed)
+                results = [json.loads(row["meta"])["http_class"] for row in case.ledger.artifacts("cloud_usage_result")]
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts), results),
+                                 (1, 0, ["not_sent"]) if stage == "post" else (0, 0, []))
+
+    def test_an_exported_duplicate_is_not_a_dispatch_credential(self):
+        case = self.run_cloud
+        for route in ROUTES:
+            with self.subTest(route=route), case.scenario(route):
+                key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+                with case.env.open("a") as stream:
+                    stream.write(f"export {key}=ambiguous\n")
+                try:
+                    case.ask(case.unit())
+                except cloud_inference.CloudFallback:
+                    pass
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts)), (0, 0))
+                self.assertEqual(cloud_policy.selected_key_problem(cloud_inference.HOME, case.cfg, route=route),
+                                 "key_duplicate")
+
+    def test_a_damaged_paid_sender_is_not_the_missing_first_choice(self):
+        case = self.run_cloud
+        for route in ROUTES:
+            with self.subTest(route=route), case.scenario(route):
+                key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+                grant = f"{key}=synthetic-{case.original}\n{mcs_util.provider_switches()[key]}=on\n"
+                case.env.write_text(grant)
+                case.on_post = lambda: None
+                unit = case.unit()
+                case.ask(unit)
+                before = cloud_usage_tally.usage_report(case.ledger)
+                case.env.write_text(grant + f"{key}=ambiguous\n")
+                state, reason = cloud_mode.cloud_route_mode(case.ledger, case.cfg, route, 1)
+                verdict = cloud_request_guard.classify_unit_stop(("pre_send", reason), progress=True, history=True)
+                loss = cloud_request_guard.terminal_loss_code(case.cfg, root=cloud_inference.HOME, route=route)
+                # Untargeted ownership scans retain their existing selection rules.
+                self.assertEqual(cloud_request_guard.terminal_loss_code(case.cfg, root=cloud_inference.HOME),
+                                 "key_missing")
+                if route == "patient_context":
+                    with self.assertRaises(cloud_client.CloudError) as denied:
+                        with case.ledger.db as db:
+                            db.execute("BEGIN IMMEDIATE")
+                            cloud_inference.supersede_context_local(case.ledger, case.cfg, "synthetic prompt",
+                                project_id=1, message_id=1, unit_key=unit.unit_key, owner=unit.owner)
+                    self.assertEqual(denied.exception.detail, "cloud_unit_unresolved")
+                self.assertEqual((state, reason, verdict[2], loss, len(case.ledger.artifacts("cloud_usage_disposition"))),
+                                 ("off", "key_duplicate", False, None, 0))
+                case.env.write_text(grant)
+                self.assertTrue(case.ask(case.unit())["reused_response"])
+                self.assertEqual(case.posts, [case.original])
+                self.assertEqual(cloud_usage_tally.usage_report(case.ledger), before)
 
     def test_a_local_final_needs_no_unapproved_cloud_extraction(self):
         case = self.run_cloud
