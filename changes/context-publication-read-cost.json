@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "公開済みの患者概要を確認する際の原典の重複読み取りを削減",
+  "summary": "公開後に投稿が増えた場合などに、患者概要の確認中に同じ原典一覧を繰り返し取得する処理を減らしました。概要に反映する範囲、原文との照合、公開条件は変わりません。",
+  "upgrade": "追加操作は不要です。設定の既定値や承認条件は変わりません。",
+  "details": ["同じ読み取り処理の中で、患者・設定・データベースの状態が同じ場合に限り、原典一覧を再利用します。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/patient_context_refresh_readiness.py"]
+}
