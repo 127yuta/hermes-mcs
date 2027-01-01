@@ -651,24 +651,28 @@ def _unconfirmed_use(fact):
     if not name or quote.count(name) != 1:
         return False
     tail = quote.partition(name)[2]
-    verb = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?(服用|内服|使用|投与)", tail)
-    if not verb:
-        return False
-    # Polarity sees しない even inside a request. Bind 希望 to this verb
-    # before accepting a denial, without searching a later clause or day.
-    if re.match(r"(?:する|しない)(?:ことを?|ように?)[ \t　]*希望", tail[verb.end():]):
+    lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
+    predicate = tail[lead.end():]
+    verb = re.match(r"(?:服用|内服|使用|投与)(?:は|を|も)?", predicate)
+    if verb and use_unconfirmed(predicate):
         return True
-    if t.get("negated") is True:
+
+    # Use the source reader's full denial, including particles (服用はしない).
+    # Polarity alone also accepts した in したい and したことはありません.
+    denial = _AXIS13_USE_DENIED.match(predicate)
+    if verb and predicate.startswith("した", verb.end()):
+        if denial or re.match(rf"し(?:た(?:い|く|かった|予定|つもり)|{CONDITION_LINK})",
+                              predicate[verb.end():]):
+            return True
+    if denial:
+        end = denial.end()
+    elif verb and (form := re.match(r"する|した|している", predicate[verb.end():])):
+        end = verb.end() + form.end()
+    else:
         return False
-    if use_unconfirmed(tail[verb.start(1):]):
-        return True
-    if not tail.startswith("した", verb.end()):
-        return False
-    # The medication polarity reader accepts the prefix した. Only a modifier
-    # on that verb can withhold the dose. A later effect can follow actual use.
-    return (_AXIS13_USE_DENIED.match(tail, verb.start(1)) is not None
-            or re.match(rf"し(?:た(?:い|く|かった|予定|つもり|{CONDITION_TIME})|{CONDITION_LINK})",
-                        tail[verb.end():]) is not None)
+    # A later wish or condition must not suppress an actual report.
+    return re.match(rf"[ \t　]*(?:(?:ことを?|ように?)[ \t　]*希望|{CONDITION_TIME}|{CONDITION_LINK})",
+                    predicate[end:]) is not None
 
 
 def _correction_targets(facts):
