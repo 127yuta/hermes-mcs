@@ -630,8 +630,10 @@ def test_unverified_return_holds_the_receipt_without_restarting_or_sending(
     marker.write_text("held")
     marker.chmod(0o600)  # The updater verifies the existing marker before retrying a held restore.
     if fault == "tenant":
-        monkeypatch.setattr(update_homecare.mcs_tenant, "tenant_id", lambda _root: "a" * 32)
-        monkeypatch.setattr(rec.mcs_recovery_database, "_read_tenant", lambda: "a" * 32)
+        import tenant_record
+        tenant_record.save(live.parent.parent / tenant_record.NAME, {
+            "schema_version": 1, "tenant_id": "a" * 32, "profession": "pharmacy",
+            "login_sha256": "e" * 64, "account_id": 42}, new=True)
     elif recovery_pass.main:
         monkeypatch.setattr(homecare_store, "connect_readonly", Mock(side_effect=ValueError("private-failure")))
     else:
@@ -676,8 +678,10 @@ def test_recovery_keeps_a_failed_return_when_the_checkout_becomes_uncertain(
     marker = Path(updater.MARKER_PATH)
     marker.write_text("held")
     if fault == "tenant":
-        monkeypatch.setattr(update_homecare.mcs_tenant, "tenant_id", lambda _root: "a" * 32)
-        monkeypatch.setattr(rec.mcs_recovery_database, "_read_tenant", lambda: "a" * 32)
+        import tenant_record
+        tenant_record.save(live.parent.parent / tenant_record.NAME, {
+            "schema_version": 1, "tenant_id": "a" * 32, "profession": "pharmacy",
+            "login_sha256": "e" * 64, "account_id": 42}, new=True)
     elif fault == "unreadable":
         live.write_bytes(b"synthetic invalid database")
     if abort:
@@ -764,7 +768,7 @@ def test_watchdog_preserves_the_return_and_names_the_ledger_problem(
             "login_sha256": "e" * 64, "account_id": 42}, new=True)
         for path, tenant in ((live, "a" * 32), (kept, "b" * 32)):
             with closing(sqlite3.connect(path)) as db:
-                tenant_database.bind(db, "homecare", tenant)
+                tenant_database.bind(db, "homecare", tenant, "pharmacy")
     elif fault == "unreadable":
         kept.write_bytes(b"synthetic invalid database")
     elif fault == "staging":

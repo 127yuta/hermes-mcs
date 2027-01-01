@@ -25,6 +25,14 @@ def _valid_id(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{32}", value) is not None
 
 
+def valid_industry(value):
+    """The shape of an installation-type identifier; the value itself is opaque to the binding.
+
+    The tenant record decides which occupations an installation may register as. The binding only
+    ever compares the stored value for equality, so adding an occupation never edits this file."""
+    return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9]{1,30}", value) is not None
+
+
 def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -67,18 +75,24 @@ def _read(db, kind):
     if len(rows) != 1 or rows[0][1] != 1:
         raise ValueError(_ERROR)
     marker = _document(rows[0][0])
-    if (marker.keys() != {"industry", "tenant_id"} or marker["industry"] != "pharmacy"
+    if (marker.keys() != {"industry", "tenant_id"} or not valid_industry(marker["industry"])
             or not _valid_id(marker["tenant_id"])):
         raise ValueError(_ERROR)
-    return marker["tenant_id"]
+    return marker
 
 
-def read(db, kind) -> str | None:
-    """Read the sole binding. Keep I/O and locking errors distinct from invalid ownership data."""
+def marker(db, kind) -> dict | None:
+    """The sole binding document (industry and tenant id), or None when the database is unmarked."""
     try:
         return _read(db, kind)
     except (ValueError, RecursionError):
         raise ValueError(_ERROR) from None
+
+
+def read(db, kind) -> str | None:
+    """Read the sole binding's tenant id. Keep I/O and locking errors distinct from invalid ownership data."""
+    found = marker(db, kind)
+    return None if found is None else found["tenant_id"]
 
 
 def require_binding_schema(db, kind):
@@ -93,17 +107,22 @@ def require_binding_schema(db, kind):
                 raise ValueError(_ERROR)
 
 
-def verify(db, kind, tenant_id) -> bool:
-    """Accept only a valid, existing binding for this tenant, without starting a write."""
+def verify(db, kind, tenant_id, industry=None) -> bool:
+    """Accept only a valid, existing binding for this tenant, without starting a write.
+
+    With ``industry`` the stored installation type must match as well; the caller passes the
+    office record's profession, so the check never names an occupation itself."""
     try:
-        return _valid_id(tenant_id) and read(db, kind) == tenant_id
+        found = marker(db, kind)
+        return (_valid_id(tenant_id) and found is not None and found["tenant_id"] == tenant_id
+                and (industry is None or found["industry"] == industry))
     except (ValueError, sqlite3.Error):
         return False
 
 
-def _insert_if_absent(db, kind, tenant_id):
+def _insert_if_absent(db, kind, tenant_id, industry):
     # The existence check runs inside the INSERT, after SQLite has reserved the writer.
-    content = json.dumps({"industry": "pharmacy", "tenant_id": tenant_id}, separators=(",", ":"))
+    content = json.dumps({"industry": industry, "tenant_id": tenant_id}, separators=(",", ":"))
     now = time.time()
     if kind == "ledger":
         db.execute("INSERT INTO main.artifacts(kind,content,created_at) "
@@ -115,21 +134,24 @@ def _insert_if_absent(db, kind, tenant_id):
                    (_HOMECARE_KEY, content, now, now, _HOMECARE_KEY))
 
 
-def bind(db, kind, tenant_id) -> None:
-    """Bind only at initialization or after the caller's legacy checks. Never replace an existing mark."""
-    if not _valid_id(tenant_id):
+def bind(db, kind, tenant_id, industry) -> None:
+    """Bind only at initialization or after the caller's legacy checks. Never replace an existing mark.
+
+    ``industry`` is the office record's installation type; an existing mark with the same tenant id
+    but a different type is a mismatch, never a re-stamp."""
+    if not _valid_id(tenant_id) or not valid_industry(industry):
         raise ValueError(_ERROR)
-    existing = read(db, kind)
+    existing = marker(db, kind)
     if existing is not None:
-        if existing != tenant_id:
+        if existing["tenant_id"] != tenant_id or existing["industry"] != industry:
             raise ValueError(_ERROR)
         return
     # A savepoint owns only this insert, including when a migration already owns the transaction.
     try:
         db.execute("SAVEPOINT tenant_database_bind")
         try:
-            _insert_if_absent(db, kind, tenant_id)
-            if read(db, kind) != tenant_id:
+            _insert_if_absent(db, kind, tenant_id, industry)
+            if not verify(db, kind, tenant_id, industry):
                 raise ValueError(_ERROR)
             db.execute("RELEASE tenant_database_bind")
         except BaseException:

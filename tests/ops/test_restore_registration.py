@@ -91,13 +91,13 @@ def transfer(devices, world, tmp_path, monkeypatch, request):
     profile = {"sender_id": record["account_id"] + 1 if case == "other_user" else record["account_id"],
                "sender_id_source": "project" if case == "indirect" else "users/self"}
     with closing(sqlite3.connect(world[0])) as db, db:
-        tenant_database.bind(db, "ledger", other if case == "other_ledger" else tenant)
+        tenant_database.bind(db, "ledger", other if case == "other_ledger" else tenant, "pharmacy")
         db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES('self_profile_v1',?,1)",
                    (json.dumps(profile),))
     if case != "ledger_only":
         _, paired = _paired_homecare(world, monkeypatch)
         with closing(sqlite3.connect(paired)) as db:
-            tenant_database.bind(db, "homecare", other if case == "other_homecare" else tenant)
+            tenant_database.bind(db, "homecare", other if case == "other_homecare" else tenant, "pharmacy")
     bundle = _create(world)
     data = new / "data"
     backup.restore(bundle["bundle"], bundle["sha256"], world[3], lambda: KEY, destination=str(data))

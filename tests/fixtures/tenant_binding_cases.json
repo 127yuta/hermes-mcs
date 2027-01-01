@@ -1,0 +1,31 @@
+{
+  "comment": "Shared acceptance examples for the tenant binding (#2018). Both the runtime (tests/core) and the standalone recovery (tests/meta) must reach the same verdict on every case. A mark is the stored document or one of the malformed variants; the record is the office's registration or absent. Verdicts: accept = the database belongs to this installation; reject = stop before any replacement.",
+  "tenants": {
+    "first": "abababababababababababababababab",
+    "other": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+  },
+  "cases": [
+    {"name": "pharmacy_record_pharmacy_mark", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "first"}, "verdict": "accept"},
+    {"name": "clinic_record_clinic_mark", "record": {"profession": "clinic", "tenant": "first"}, "mark": {"industry": "clinic", "tenant": "first"}, "verdict": "accept"},
+    {"name": "clinic_record_pharmacy_mark", "record": {"profession": "clinic", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "first"}, "verdict": "reject"},
+    {"name": "pharmacy_record_clinic_mark", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "clinic", "tenant": "first"}, "verdict": "reject"},
+    {"name": "other_tenant_same_type", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "other"}, "verdict": "reject"},
+    {"name": "other_tenant_other_type", "record": {"profession": "clinic", "tenant": "first"}, "mark": {"industry": "clinic", "tenant": "other"}, "verdict": "reject"},
+    {"name": "legacy_pair_unmarked", "record": null, "mark": null, "verdict": "accept"},
+    {"name": "record_without_mark", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": null, "verdict": "reject"},
+    {"name": "mark_without_record", "record": null, "mark": {"industry": "pharmacy", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_uppercase", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "Pharmacy", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_too_short", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "p", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_leading_digit", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "1pharmacy", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_with_space", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy x", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_too_long", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacyyyyyyyyyyyyyyyyyyyyyyyyyy", "tenant": "first"}, "verdict": "reject"},
+    {"name": "industry_not_string", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": 1, "tenant": "first"}, "verdict": "reject"},
+    {"name": "tenant_uppercase", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "first_upper"}, "verdict": "reject"},
+    {"name": "tenant_short", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "ab"}, "verdict": "reject"},
+    {"name": "extra_key", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"industry": "pharmacy", "tenant": "first", "extra": true}, "verdict": "reject"},
+    {"name": "missing_industry", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": {"tenant": "first"}, "verdict": "reject"},
+    {"name": "duplicate_keys", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": "duplicate_industry", "verdict": "reject"},
+    {"name": "not_json", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": "not_json", "verdict": "reject"},
+    {"name": "json_list", "record": {"profession": "pharmacy", "tenant": "first"}, "mark": "json_list", "verdict": "reject"}
+  ]
+}

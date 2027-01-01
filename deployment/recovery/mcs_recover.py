@@ -52,7 +52,7 @@ import types
 import linecache
 
 # The entrypoint and each retained .prev select only their own complete generation.
-SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': '8708ad5275572fbbd2edf846e447ac065439e4b7e4add7cf332a5ed67bc82acc'}
+SUPPORT_FILES = {'mcs_recovery_gateway.py': 'c7458d8f4ec76f5012a298278e5cc7ae380edfacf39f136ce75ef0bb51d46148', 'mcs_recovery_core.py': '672b311548479b66464db7beffabd54b603c5078ef55dc66a7ee300d94a74214', 'mcs_recovery_services.py': '5aedc768cba1396703fb4cab5cc2098306c852e59852d594def238985f6279bb', 'mcs_recovery_database.py': '8a0b1a5c8a0a76a15042e55ba4fa83bf7c11a42258a7c22ffb522d5d8713ef3a'}
 
 
 class _PinnedSourceLoader(importlib.abc.SourceLoader):
@@ -847,22 +847,26 @@ def _verified_tenant():
         try:
             os.stat(name, dir_fd=directory, follow_symlinks=False)
         except FileNotFoundError:
-            return _device_tenant(root, None)
+            _device_tenant(root, None)  # can only return None; the device-slot check itself may raise
+            return None
         raw, _ = _private_bytes(directory, name, owner=os.geteuid(), limit=4096)
     finally:
         os.close(directory)
         mcs_recovery_core._check_recovery_root()
     value = _strict_json(raw)
+    # The profession is the office's installation type: an opaque identifier checked for shape and
+    # later compared with each database mark. No occupation name appears in recovery, so adding one
+    # to the application never edits this file.
     if (not isinstance(value, dict)
             or value.keys() != {"schema_version", "tenant_id", "profession", "login_sha256", "account_id"}
             or type(value["schema_version"]) is not int or value["schema_version"] != 1
-            or value["profession"] != "pharmacy"
+            or not isinstance(value["profession"], str) or not re.fullmatch(r"[a-z][a-z0-9]{1,30}", value["profession"])
             or not isinstance(value["tenant_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", value["tenant_id"])
             or not isinstance(value["login_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["login_sha256"])
             or value["account_id"] is not None and (
                 type(value["account_id"]) is not int or not 0 < value["account_id"] < 2**63)):
         raise ValueError("restore_tenant_unverified")
-    return _device_tenant(root, value["tenant_id"])
+    return (value["profession"], _device_tenant(root, value["tenant_id"]))
 
 
 mcs_recovery_database.configure(_verified_developers, _verified_tenant, _strict_json)

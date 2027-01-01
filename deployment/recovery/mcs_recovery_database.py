@@ -385,14 +385,21 @@ def _database_tenant(db, kind):
     if len(rows) != 1 or rows[0][1] != 1 or not isinstance(rows[0][0], str):
         raise ValueError("restore_tenant_unverified")
     mark = _strict_json(rows[0][0].encode("utf-8"))
-    if (not isinstance(mark, dict) or mark.keys() != {"industry", "tenant_id"} or mark["industry"] != "pharmacy"
+    # Same acceptance table as the application's tenant_database: exact keys, the installation type
+    # as an opaque shape-checked identifier, and a lowercase hex tenant id. Consistency with the
+    # office record is the caller's comparison; no occupation name appears here.
+    if (not isinstance(mark, dict) or mark.keys() != {"industry", "tenant_id"}
+            or not isinstance(mark["industry"], str) or not re.fullmatch(r"[a-z][a-z0-9]{1,30}", mark["industry"])
             or not isinstance(mark["tenant_id"], str) or not re.fullmatch(r"[0-9a-f]{32}", mark["tenant_id"])):
         raise ValueError("restore_tenant_unverified")
-    return mark["tenant_id"]
+    return mark["industry"], mark["tenant_id"]
 
 
 def _verify_restore_tenant(db, kind):
-    """Only an unmarked legacy installation can accept an unmarked database."""
+    """The record's installation type and id must both match the mark; unmarked legacy pairs stay accept-compatible.
+
+    The record reader returns ``(profession, tenant id)`` and the database reader ``(industry, tenant id)``;
+    both are None for a legacy installation without any binding, which is the only unmarked pair accepted."""
     try:
         if _read_tenant() == _database_tenant(db, kind):
             return

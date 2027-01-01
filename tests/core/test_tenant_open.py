@@ -131,11 +131,11 @@ def test_new_ledger_retries_after_interrupted_binding(tmp_path, monkeypatch, aft
     path = root / "data/ledger.db"
     bind = tenant_database.bind
 
-    def interrupted(db, kind, tenant_id):
+    def interrupted(db, kind, tenant_id, industry):
         assert kind == "ledger" and db.in_transaction
         assert db.execute("PRAGMA user_version").fetchone()[0] == ledger.SCHEMA_VERSION
         if after_insert:
-            bind(db, kind, tenant_id)
+            bind(db, kind, tenant_id, industry)
             assert tenant_database.read(db, kind) == tenant_id
         raise ValueError("interrupted")
 
@@ -174,7 +174,7 @@ def test_ledger_does_not_claim_a_database_created_after_preflight(tmp_path, monk
 def test_homecare_initial_binding_failure_rolls_back_the_schema(tmp_path, monkeypatch):
     path = homecare_store.default_path(_installation(tmp_path / "site"))
 
-    def interrupted(db, kind, tenant_id):
+    def interrupted(db, kind, tenant_id, industry):
         assert kind == "homecare" and db.in_transaction and homecare_store._has_foundation(db)
         raise ValueError("interrupted")
 

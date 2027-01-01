@@ -263,19 +263,19 @@ def connect(path, modules, *, migrate=True, existing_only=False, timeout=10, enr
         if enrollment is not None:
             db.execute("BEGIN IMMEDIATE")
             mcs_tenant.verify_enrollment(path, db, "homecare", enrollment)
-            tenant_id = None
+            identity = None
         else:
-            tenant_id = mcs_tenant.opening(path, db, "homecare", create=create)
+            identity = mcs_tenant.opening(path, db, "homecare", create=create)
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute("PRAGMA cache_size=-8000")
         if migrate:
             if not already_migrated:
                 # Only a new database needs a writer transaction around both schema and binding.
-                with transaction(db) if tenant_id is not None else nullcontext():
+                with transaction(db) if identity is not None else nullcontext():
                     _migrate(db, plan)
-                    if tenant_id is not None:
-                        tenant_database.bind(db, "homecare", tenant_id)
+                    if identity is not None:
+                        tenant_database.bind(db, "homecare", *identity)
                 # Only once the file has proved itself a home-care database by migrating cleanly.
                 db.execute("PRAGMA journal_mode=WAL")
                 _record_migrated(path, module_sig)

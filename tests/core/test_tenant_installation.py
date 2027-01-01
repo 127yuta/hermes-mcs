@@ -231,7 +231,7 @@ def test_settings_loss_never_turns_an_unsafe_source_into_a_legacy_installation(d
             os.link(other, main)
     elif problem == "invalid":
         with closing(sqlite3.connect(root / "data/homecare.db")) as db:
-            tenant_database.bind(db, "homecare", "a" * 32)
+            tenant_database.bind(db, "homecare", "a" * 32, "pharmacy")
             db.execute("UPDATE homecare_settings SET value_json='{}' WHERE module='internal'")
             db.commit()
     else:
@@ -240,7 +240,7 @@ def test_settings_loss_never_turns_an_unsafe_source_into_a_legacy_installation(d
                 db.execute("INSERT INTO artifacts(kind,content) VALUES('self_profile_v1',?)",
                            (json.dumps({"sender_id_source": "users/self", "sender_id": 91002}),))
             elif problem == "marked":
-                tenant_database.bind(db, "ledger", "a" * 32)
+                tenant_database.bind(db, "ledger", "a" * 32, "pharmacy")
             elif problem == "foreign_schema":
                 db.execute("DROP TABLE patients")
             db.commit()
@@ -351,10 +351,10 @@ def test_enrollment_retries_only_the_same_identity_when_publication_fails(device
     bind = tenant_database.bind
     publish = tenant_record.save
 
-    def interrupt_bind(db, kind, ident):
+    def interrupt_bind(db, kind, tenant_id, industry):
         if kind == "homecare":
             raise sqlite3.OperationalError()
-        bind(db, kind, ident)
+        bind(db, kind, tenant_id, industry)
 
     def interrupt_save(path, record, *, new):
         if Path(path).name == tenant_record.NAME:
