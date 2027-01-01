@@ -1038,6 +1038,11 @@ def test_static_asset_layout_accepts_module_declarations_and_checks_collisions(t
     with pytest.raises(ValueError, match="cyclic js asset order"):
         assets.asset_layout(("one", "two"), {"one": first, "two": second})
 
+    base = assets.ModuleAssets(scripts=(assets.AssetGroup(("base_notes.js",), "search_all.js"),))
+    before_base = assets.ModuleAssets(scripts=(assets.AssetGroup(("shared_notes.js",), "base_notes.js"),))
+    ordered = assets.asset_layout(("base", "shared"), {"base": base, "shared": before_base})
+    assert ordered.scripts.index("shared_notes.js") < ordered.scripts.index("base_notes.js") < ordered.scripts.index("search_all.js")
+
 
 def test_static_asset_delivery_and_execution_follow_combined_module_order(tmp_path, monkeypatch):
     assets = chat.local_chat_assets
