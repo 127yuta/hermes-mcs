@@ -391,7 +391,9 @@ class _Unit:
         # Cloud sends have their own provider_current fence. A local overview
         # can lose its input or publication between the format probe and body.
         if self.generation_claim is not None and self.provider is None and not self.generation_quality:
-            return self.current()
+            # A comparison uses the local pass after it published its own
+            # overview, just as in begin_generation and provider_current.
+            return self.current(after_commit=self.shadow_unit is not None)
         return self.admit() and (self.generation_claim is None or context_quota.owns(
             self.ledger.db, self.pid, self.generation_claim, now=patient_context_refresh_state.time.time()))
 
