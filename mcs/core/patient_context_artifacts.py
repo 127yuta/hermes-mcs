@@ -361,6 +361,7 @@ def _original_columns(inline):
     columns = 'artifact_id,project_id,message_id,meta'
     if inline:
         columns += (",CASE WHEN octet_length('x')=1 AND typeof(content)='text' AND octet_length(content)<=32768 "
+                    "AND json_extract(meta,'$.invalidated') IS NOT 1 "
                     "AND (model IS NULL OR (typeof(model)='text' AND octet_length(model)<=32768)) "
                     "AND typeof(created_at) IN ('null','real','integer') THEN CAST(content AS BLOB) END,"
                     "CASE WHEN octet_length(model)<=32768 THEN CAST(model AS BLOB) END,"
@@ -448,18 +449,26 @@ def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=
                     raise _invalid()
             elif marked:
                 continue
-            ids.append(artifact_id)
             if inline and (row := _inline_original(values)) is not None:
                 rows.append(row)
                 checked[raw] = {key: meta.get(key) for key in ('unit_key', 'chunk_key')}
+            else:
+                ids.append(artifact_id)
     selected = None if artifact_ids is None else set(artifact_ids)
     if selected is not None and any(type(artifact_id) is not int or not 0 < artifact_id < 2**63 for artifact_id in selected):
         raise _invalid()
     if not marked and selected is not None:
         ids = [artifact_id for artifact_id in ids if artifact_id in selected]
-    if len(rows) != len(ids):
-        rows = _rows(db, 'SELECT * FROM artifacts WHERE artifact_id IN (SELECT value FROM json_each(?)) ORDER BY artifact_id',
-                     (json.dumps(ids),))
+    if ids:
+        # Fetch only the parts missing from the first read. A mixed unit must
+        # preserve ledger order without materializing the small parts twice.
+        missing = _rows(db, 'SELECT * FROM artifacts WHERE artifact_id IN (SELECT value FROM json_each(?)) ORDER BY artifact_id',
+                        (json.dumps(ids),))
+        if rows:
+            rows.extend(missing)
+            rows.sort(key=lambda row: row['artifact_id'])
+        else:
+            rows = missing
     if marked:
         if body_size is None and type(source_key) is int:
             found = db.execute('SELECT length(body_text) FROM messages WHERE project_id=? AND message_id=?', (pid, source_key)).fetchone()

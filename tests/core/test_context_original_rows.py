@@ -71,6 +71,25 @@ class OriginalRows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'patient_context_artifact_invalid'):
             self.read()
 
+    def test_large_middle_part_only_fetches_missing_body_and_keeps_order(self):
+        first = self.add(part=2, parts=3)
+        large = json.dumps(dict(chunk_span=[0, 8], part=0, parts=3, facts=[], extra='x' * 33000))
+        middle = self.add(content=large)
+        last = self.add(part=1, parts=3)
+        fetched = []
+
+        def track_full_rows(cursor, values):
+            if len(cursor.description) > 1 and cursor.description[1][0] == 'kind':
+                fetched.append(values[0])
+            return values
+
+        self.db.row_factory = track_full_rows
+        rows = self.read()
+        self.assertEqual(fetched, [middle])
+        self.assertEqual([row['artifact_id'] for row in rows], [first, middle, last])
+        self.assertEqual(rows[1]['content'], large)
+        self.assertEqual(self.read(artifact_ids=[last, first]), [rows[0], rows[2]])
+
     def test_partial_scan_and_legacy_id_filter_keep_their_selection_rules(self):
         self.scan['complete'] = False
         aid = self.add(content=json.dumps(dict(chunk_span=[0, 4], part=0, parts=1, facts=[])))
