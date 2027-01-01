@@ -66,6 +66,7 @@ import datetime
 import homecare_availability
 import homecare_duty
 import homecare_external_ids
+import homecare_imports
 import homecare_shifts
 import homecare_check_results
 import homecare_checks
@@ -615,6 +616,11 @@ def _read_shifts(db, params, ctx):
     grid = homecare_shifts.month(db, year, month_no)
     grid["month"] = f"{year:04d}-{month_no:02d}"
     return grid
+
+
+def _read_import_status(db, params, ctx):
+    """The office's intake overview: per source the last receipt, holds and record states (#632)."""
+    return homecare_imports.status(db)
 
 
 def _read_external_intakes(db, params, ctx):
@@ -1527,6 +1533,7 @@ READS = {
     "duties": homecare_registry.read(_read_duties, subject="office"),
     "shifts": homecare_registry.read(_read_shifts, subject="office"),
     "external-intakes": homecare_registry.read(_read_external_intakes, subject="office"),
+    "import-status": homecare_registry.read(_read_import_status, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),

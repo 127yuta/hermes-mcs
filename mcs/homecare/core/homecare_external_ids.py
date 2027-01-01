@@ -167,6 +167,9 @@ def confirm(db, intake_id, patient_id, *, expected_version, actor, reason=""):
                    (patient_id, now, intake_id))
         after = _intake(db, intake_id)
         audit(db, actor, "external-intake.resolve", intake_id, before, after)
+        # Records held for this number become ready exactly here (#632); never automatic before a human bound it.
+        import homecare_imports
+        homecare_imports.on_link_resolved(db, patient_id, row["source"], row["external_number"], actor=actor)
         return after
 
 
