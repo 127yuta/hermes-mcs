@@ -114,6 +114,27 @@ def configured(cfg, *, permitted=None):
     return names
 
 
+def configured_lenient(cfg):
+    """The enabled modules as a frozenset for read-only selection surfaces, or None when the settings
+    cannot prove the installation. Unlike ``configured`` this never raises: the surface that uses it
+    must not lose its other output over a configuration it cannot change, and None means "unknown",
+    never "no module"."""
+    if cfg is None:
+        return None
+    try:
+        return frozenset(configured(cfg))
+    except ValueError:
+        return None
+
+
+def stat_modules():
+    """The office's enabled occupation set for snapshot stat selection, or None when the settings
+    cannot prove the installation. This is the single resolution every stat surface (CLI, periodic
+    export, reference capture) shares so the same selection applies everywhere."""
+    import mcs_util
+    return configured_lenient(mcs_util.load_config_checked(missing_ok=True))
+
+
 def registry(names):
     """The core plus the named modules, knowing every shipped module's declarations; an unknown name is refused
     rather than ignored."""

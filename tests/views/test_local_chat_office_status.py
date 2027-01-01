@@ -121,6 +121,36 @@ def test_system_status_homecare_file_counts(tmp_path, monkeypatch):
     assert info["days_with_content"] == 1 and info["last_backup"] == "20261103" and info["copy_state"] == "unverified"
 
 
+def test_statistics_for_a_clinic_office_drop_the_pharmacy_stat_counts(env):
+    """#2019: an office without the pharmacy module neither computes nor publishes pharmacy-business
+    counts; an absent entry is not an observable zero, so the keys disappear entirely while the
+    common counts keep their values."""
+    import homecare_catalog
+
+    status, raw = call(env.server, "GET", "/api/ops/statistics", cookie=env.cookie)
+    assert status == 200
+    pharmacy_counts = json.loads(raw)["counts"]
+    # reinstall the office ledger as clinic-only: the registry and its database always move together
+    import homecare_store
+
+    registry = homecare_catalog.registry(("clinic",))
+    clinic_db = env.server.homecare.parent / "homecare-clinic.db"
+    import shutil
+
+    shutil.copy(env.server.homecare, clinic_db)  # keep the redeemed staff session valid
+    homecare_store.connect(clinic_db, registry.modules).close()
+    env.server.homecare_registry = registry
+    env.server.homecare = clinic_db
+    status, raw = call(env.server, "GET", "/api/ops/statistics", cookie=env.cookie)
+    assert status == 200
+    clinic_counts = json.loads(raw)["counts"]
+    for key in ("expiring", "periods", "no_follow", "last_7d", "last_14d", "last_30d", "window", "changes"):
+        assert key in pharmacy_counts, key
+        assert key not in clinic_counts, key
+    for key in ("chat_posts", "open", "posts", "rooms"):
+        assert clinic_counts.get(key) == pharmacy_counts.get(key), key
+
+
 def test_statistics_rejects_restricted_sessions_and_returns_only_numbers(env):
     path = "/api/ops/statistics"
     status, raw = call(env.server, "GET", path, cookie=env.cookie)

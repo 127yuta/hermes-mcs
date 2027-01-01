@@ -628,12 +628,14 @@ class View:
                     "error": "project_scope_mismatch"}
         return receipt
 
-    def stats(self, args: dict) -> dict:
+    def stats(self, args: dict, *, modules=None) -> dict:
         """Cross-project statistics — same snapshot generation, read-only
         (MCS-STAT-PROSPECTIVE §A-3: entry lives in mcs_view, the math in
-        mcs_stats; no own connections, no writes)."""
+        mcs_stats; no own connections, no writes). ``modules`` is the
+        occupation set the caller's selection follows; None keeps the
+        unfiltered legacy surface."""
         import mcs_stats
-        result = mcs_stats.run_stats(self.db, self.meta["generated_at"], args)
+        result = mcs_stats.run_stats(self.db, self.meta["generated_at"], args, modules=modules)
         return {"snapshot": self.meta,
                 "snapshot_age_s": max(0, time.time() - self.meta["generated_at"]),
                 "warnings": WARNINGS,
@@ -845,7 +847,8 @@ def main(argv=None):
                       **view.notification_receipt(
                           args["command_id"], args["payload_hash"])}
         elif args["kind"] == "stats":
-            result = view.stats(args)
+            import homecare_catalog
+            result = view.stats(args, modules=homecare_catalog.stat_modules())
         elif args["kind"] == "signals":
             result = view.signals(args)
         else:

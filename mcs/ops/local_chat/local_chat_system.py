@@ -197,7 +197,9 @@ def statistics(handler, query, *, period=False):
     try:
         with handler._view() as view:
             import mcs_stats
-            report = view.stats({"stats": mcs_stats.OFFICE_STATS, "limit": 1})
+            enabled = {module.name for module in handler.server.homecare_registry.modules}
+            wanted = mcs_stats.stats_available(mcs_stats.OFFICE_STATS, enabled)
+            report = view.stats({"stats": wanted, "limit": 1})
             answer = {"snapshot": report["snapshot"], "counts": office_counts(report["stats"])}
     except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "snapshot_unavailable")
@@ -276,14 +278,16 @@ def office_counts(stats):
                       today=register["due_today"], invalid=register["invalid_due"],
                       undated=buckets["no_due"] - register["invalid_due"],
                       over_week=register["overdue"] - buckets["0-7d"])
-    for window, rows in stats["med_change_burden"].get("windows", {}).items():
+    # Pharmacy-business entries are absent entirely for an office without the module:
+    # a missing stat is not an observable zero and contributes no count at all.
+    for window, rows in stats.get("med_change_burden", {}).get("windows", {}).items():
         if window in ("last_7d", "last_14d", "last_30d"):
             counts[window] = rows["total"]
-    expiry = stats["rx_expiry"]
-    if expiry["status"] == "ok":
+    expiry = stats.get("rx_expiry") or {}
+    if expiry.get("status") == "ok":
         counts.update(expiring=expiry["rooms_with_expiring"], periods=expiry["expiring_periods"]["total"])
-    follow = stats["med_change_followup"]
-    if follow["status"] == "ok":
+    follow = stats.get("med_change_followup") or {}
+    if follow.get("status") == "ok":
         counts.update(window=follow["window_days"], changes=follow["change_mentions_7d_plus"]["numerator"],
                       no_follow=follow["no_followup_record"]["total"])
     signals = stats["open_signals"]

@@ -634,3 +634,70 @@ def test_non_audit_presets_keep_their_old_shape_and_comparison(tmp_path, capsys)
         db.close()
     assert _verify(tmp_path, snapshot=snap) == 0
     assert _last(capsys)["status"] == "match"
+
+
+# ---------- module-aware stat selection (#2019) ----------
+
+def test_capture_pins_the_office_stat_modules(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.save_messages([_msg()])
+    db.close()
+    monkeypatch.setattr(mcs_refstats, "_office_stat_modules", lambda: frozenset(("clinic",)))
+    _capture(tmp_path)
+    ref = json.loads(Path(operation_contract.reference_path(tmp_path, "base", "pending")).read_text())
+    assert ref["stat_modules"] == ["clinic"]
+
+
+def test_capture_without_an_office_set_pins_null(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.save_messages([_msg()])
+    db.close()
+    monkeypatch.setattr(mcs_refstats, "_office_stat_modules", lambda: None)
+    _capture(tmp_path)
+    ref = json.loads(Path(operation_contract.reference_path(tmp_path, "base", "pending")).read_text())
+    assert ref["stat_modules"] is None
+
+
+def test_verify_replays_the_pinned_modules_not_the_current_office(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.save_messages([_msg()])
+    monkeypatch.setattr(mcs_refstats, "_office_stat_modules", lambda: frozenset(("clinic",)))
+    _capture(tmp_path)
+    requests.apply_command(db, _approve_req("base", _pending_hash(tmp_path)))
+    db.close()
+    # the office configuration moved on after approval: verify must still replay the pinned set
+    monkeypatch.setattr(mcs_refstats, "_office_stat_modules", lambda: frozenset(("pharmacy",)))
+    seen = []
+    import mcs_stats as _stats
+    real = _stats.run_stats
+
+    def spy(db_, ts, args, **kw):
+        seen.append(kw.get("modules"))
+        return real(db_, ts, args, **kw)
+
+    monkeypatch.setattr(_stats, "run_stats", spy)
+    assert _verify(tmp_path) == 0
+    assert seen and all(mods == frozenset(("clinic",)) for mods in seen)
+
+
+def test_verify_of_a_legacy_reference_without_the_pin_stays_unfiltered(tmp_path, monkeypatch):
+    db = _db(tmp_path)
+    db.save_messages([_msg()])
+    _capture(tmp_path)
+    pending = Path(operation_contract.reference_path(tmp_path, "base", "pending"))
+    ref = json.loads(pending.read_text())
+    del ref["stat_modules"]
+    pending.write_text(json.dumps(ref, ensure_ascii=False, sort_keys=True, indent=1))
+    requests.apply_command(db, _approve_req("base", _pending_hash(tmp_path)))
+    db.close()
+    seen = []
+    import mcs_stats as _stats
+    real = _stats.run_stats
+
+    def spy(db_, ts, args, **kw):
+        seen.append(kw.get("modules"))
+        return real(db_, ts, args, **kw)
+
+    monkeypatch.setattr(_stats, "run_stats", spy)
+    assert _verify(tmp_path) == 0
+    assert seen and all(mods is None for mods in seen)
