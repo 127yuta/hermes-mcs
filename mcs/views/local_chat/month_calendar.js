@@ -127,7 +127,7 @@ function patientCalendar(patientId, current, {open = false, aim = "", dayActions
     if (!selected) return day.replaceChildren();
     const date = selected, own = marks.filter(mark => mark.date === date);
     const chosen = () => current() && selected === date;
-    const modules = (hc.meta.modules || []).map(({name}) => hc.modules[name]?.dayActions?.({patient: patientId, day: date, current: chosen, changed}));
+    const modules = hc.enabledModules().map(module => module.dayActions?.({patient: patientId, day: date, current: chosen, changed}));
     day.replaceChildren(el("h4", longDay(date)),
       own.length ? el("ul", null, "calendar-list", own.map(mark => calendarMark(mark))) : el("p", missing.length ? "読み込めた印はありません。" : "印はありません。", "hc-quiet"),
       ...[...dayActions(date, own), ...modules].filter(Boolean));

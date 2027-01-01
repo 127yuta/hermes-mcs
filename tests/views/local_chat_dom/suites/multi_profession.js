@@ -38,6 +38,8 @@ async function withSyntheticNursing(body) {
     auditReports: {...run("hcAuditOutputs.reports")},
     auditCopies: {...run("hcAuditOutputs.copies")},
     auditFieldsets: {...run("hcAuditOutputs.fieldsets")},
+    searchOwners: {...run("hcSearchSourceOwners")},
+    contributions: Object.fromEntries(Object.entries(run("hcContributionOwners")).map(([group, owners]) => [group, {...owners}])),
   };
   const host = document.createElement("div");
   document.body.append(host);
@@ -102,6 +104,16 @@ async function withSyntheticNursing(body) {
       for (const key of Object.keys(target)) delete target[key];
       Object.assign(target, original);
     }
+    for (const [name, original] of [["hcSearchSourceOwners", saved.searchOwners]]) {
+      const target = run(name);
+      for (const key of Object.keys(target)) delete target[key];
+      Object.assign(target, original);
+    }
+    for (const [group, original] of Object.entries(saved.contributions)) {
+      const target = run("hcContributionOwners")[group];
+      for (const key of Object.keys(target)) delete target[key];
+      Object.assign(target, original);
+    }
   }
 }
 
@@ -125,6 +137,22 @@ async function checkRegistryAndAuditHooks() {
     assert.equal(hc.moduleForKind("nursing.home_visit")?.name, "nursing");
     assert.equal(hc.moduleForKind("nursing.visit_report")?.name, "nursing");
     assert.equal(hc.moduleForKind("other.visit"), null);
+    assert.equal(hc.visitModules("nursing.home_visit").map(m => m.name).join(","), "nursing");
+    assert.equal(hc.visitModules("core.home_visit").map(m => m.name).join(","), "nursing");
+    assert.equal(hc.visitModules("care").map(m => m.name).join(","), "nursing");
+    assert.equal(hc.visitModules("clinic.home_visit").length, 0);
+    assert.equal(hc.visitModules(undefined).length, 0);
+    assert.equal(hc.moduleState("nursing"), "enabled");
+    assert.equal(hc.moduleState("clinic"), "unloaded");
+    const enabledMeta = hc.meta;
+    hc.meta = {};
+    assert.equal(hc.moduleState("nursing"), "meta_unfetched");
+    assert.equal(hc.moduleForKind("nursing.home_visit"), null);
+    assert.equal(hc.enabledModules().length, 0);
+    hc.meta = {modules: []};
+    assert.equal(hc.moduleState("nursing"), "disabled");
+    assert.equal(hc.moduleForKind("nursing.home_visit"), null);
+    hc.meta = enabledMeta;
     assert.equal(hc.officeLabel(), "訪問看護ステーション");
     assert.equal(run('LOOKUPS.has("nursing/care.preview")'), true);
     assert.equal(run('COUNTS_KEPT.has("nursing/care.preview")'), true);
@@ -134,6 +162,63 @@ async function checkRegistryAndAuditHooks() {
     assert.equal(run('HC_ERRORS.nursing_order_missing'), "訪問看護指示書が未登録です。");
     assert.equal(run('hcAuditOutputs.reports["nursing.report"]'), "訪問看護報告書");
     assert.equal(run('hcAuditOutputs.copies.nursing_vital("36.5℃")'), "バイタル: 36.5℃");
+
+    const collisions = [
+      ["errors", {errors: {nursing_order_missing: "別の文"}}],
+      ["deniedCodes", {deniedCodes: ["nursing_order_missing"]}],
+      ["operations", {lookupOps: ["nursing/care.preview"]}],
+      ["operations", {datedOps: ["nursing/report.issue"]}],
+      ["legacyTabs", {legacyTabs: {nursing: {screen: "office"}}}],
+      ["auditReports", {auditReports: {"nursing.report": "別の帳票"}}],
+      ["auditCopies", {auditCopyFormatters: {nursing_vital: v => String(v)}}],
+      ["auditFieldsets", {auditFieldsets: {nursing_plan: [["other", "別の項目"]]}}],
+    ];
+    for (const [index, [group, hooks]] of collisions.entries()) {
+      const name = `synthetic_collision_${index}`;
+      assert.throws(() => hc.registerModule(name, hooks), new RegExp(`${group} registered by two modules`));
+      assert.equal(hc.modules[name], undefined, `${group} collision does not partially register the module`);
+    }
+    assert.throws(() => hc.registerModule("synthetic_core_collision", {errors: {bad_request: "別の文"}}),
+      /errors registered by two modules/);
+    assert.equal(hc.modules.synthetic_core_collision, undefined);
+    const coreAuditCollisions = [
+      [{auditReports: {"daily-visits": "別の帳票"}}, /auditReports registered by two modules/],
+      [{auditCopyFormatters: {"contact-text": rows => String(rows)}}, /auditCopies registered by two modules/],
+      [{auditFieldsets: {standard: [["other", "別の項目"]]}}, /auditFieldsets registered by two modules/],
+    ];
+    for (const [index, [hooks, pattern]] of coreAuditCollisions.entries()) {
+      const name = `synthetic_core_audit_${index}`;
+      assert.throws(() => hc.registerModule(name, hooks), pattern);
+      assert.equal(hc.modules[name], undefined);
+    }
+    assert.equal(run('HC_ERRORS.nursing_order_missing'), "訪問看護指示書が未登録です。");
+    assert.deepEqual(run('LEGACY_MODE_MAP.nursing'), {screen: "patients"});
+
+    // The legacy variadic core registration API stays available to existing core callers and still participates
+    // in ownership tracking.
+    hc.registerLookupOps("core_legacy_lookup");
+    assert.equal(run('LOOKUPS.has("core_legacy_lookup")'), true);
+    assert.throws(() => hc.registerModule("synthetic_legacy_collision", {lookupOps: ["core_legacy_lookup"]}),
+      /operations registered by two modules/);
+    assert.equal(hc.modules.synthetic_legacy_collision, undefined);
+
+    // Dynamic search declarations stay live, while ownership of the currently declared keys is still checked
+    // before registration. Reversing the two registrations fails in the same way.
+    hc.registerModule("nursing", {get search() {
+      return {nursing_dynamic_orders: {label: "動的看護指示", section: "orders", records: {order_id: "看護指示"}}};
+    }});
+    assert.throws(() => hc.registerModule("synthetic_dynamic_collision", {get search() {
+      return {nursing_dynamic_orders: {label: "別の動的指示", section: "orders", records: {order_id: "指示"}}};
+    }}), /search source registered by two modules/);
+    assert.equal(hc.modules.synthetic_dynamic_collision, undefined);
+    hc.registerModule("synthetic_reverse_first", {errors: {reverse_collision: "先に登録した文"}});
+    assert.throws(() => hc.registerModule("synthetic_reverse_second", {errors: {reverse_collision: "後から置き換える文"}}),
+      /errors registered by two modules/);
+    assert.equal(hc.modules.synthetic_reverse_second, undefined);
+
+    // Additions split across files of the same occupation may repeat the same owner, but never replace another owner.
+    hc.registerModule("nursing", {errors: {nursing_order_missing: "訪問看護指示書が未登録です。"},
+      lookupOps: ["nursing/care.preview"], auditReports: {"nursing.report": "訪問看護報告書"}});
 
     // Without officeLabel override on module or meta, default is neutral "事業所".
     delete hc.modules.nursing.officeLabel;
@@ -444,6 +529,11 @@ async function checkWorklistHooks() {
       },
       appendScheduleWork: (parent, item) => seen.push(["schedule", item.visit_id]),
     });
+    const apiCalls = [], read = sandbox.api;
+    sandbox.api = async (route, ...args) => {
+      apiCalls.push(route);
+      return read(route, ...args);
+    };
     for (const active of [[nursing], []]) {
       hc.meta.modules = active;
       const board = sandbox.todayBoard(null, async () => {}, null);
@@ -453,6 +543,10 @@ async function checkWorklistHooks() {
       sandbox.appendVisitShortcuts(host, visit, sandbox.el("button"));
       assert.equal(content(host).includes("合成の確認作業"), !!active.length);
       assert.deepEqual(seen.splice(0), active.length ? [day, ["today", 21], ["schedule", 21]] : []);
+      if (!active.length) {
+        assert.doesNotMatch(content(host), /処方|調剤|残薬/);
+        assert.equal(apiCalls.filter(route => String(route).includes("pharmacy")).length, 0);
+      }
     }
   });
 }
@@ -507,7 +601,7 @@ async function checkActiveEntries() {
 async function checkVisitOwners() {
   await withSyntheticNursing(async ({hc, host, run, pharmacy: loaded}) => {
     const day = run("siteToday()"), visits = ["pharmacy.home_visit", "nursing.home_visit"].map((kind, i) => ({
-      kind, patient_id: 701, visit_id: 21 * (i + 1), visit_date: day, version: 1, staff_id: 1, status: "done",
+      kind, patient_id: 701, visit_id: 21, visit_date: day, version: 1, staff_id: 1, status: "done",
     }));
     const moves = [], marks = {record: "confirmed", report: "confirmed", provided: "recorded"};
     hc.meta.visit_kinds[visits[0].kind] = "薬局の訪問";
@@ -526,7 +620,7 @@ async function checkVisitOwners() {
         if (path === "hc/nursing/marks") throw new Error("合成の照会失敗");
         return {items: {21: marks}};
       });
-      assert.deepEqual(calls.sort(), [["hc/nursing/marks", "42"], ["hc/pharmacy/visit-marks", "21"]]);
+      assert.deepEqual(calls.sort(), [["hc/nursing/marks", "21"], ["hc/pharmacy/visit-marks", "21"]]);
       assert.match(content(host), /記録 確定/);
       assert.match(content(host), /印を確認できませんでした/);
       assert.ok(button(host, "訪問看護の印が欠けている訪問だけ"));
@@ -538,7 +632,7 @@ async function checkVisitOwners() {
         await button(board.box, "到着を記録").onclick();
         await settle();
       }
-      assert.deepEqual(moves.splice(0), [["pharmacy/visit-run.progress", 21, "onsite"], ["nursing", 42, "onsite"]]);
+      assert.deepEqual(moves.splice(0), [["pharmacy/visit-run.progress", 21, "onsite"], ["nursing", 21, "onsite"]]);
     }
   });
 }

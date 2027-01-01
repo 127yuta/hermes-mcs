@@ -10,7 +10,8 @@ function visitCauseContextDefault(patient, current) {
   const source = current?.workTarget;
   if (!source || source.patient !== patient || !source.current?.()) return {};
   const found = [];
-  for (const [owner, module] of Object.entries(hc.modules || {})) {
+  for (const declaration of hc.enabledModuleDeclarations()) {
+    const owner = declaration.name, module = hc.modules[owner];
     for (const [kind, provider] of Object.entries(module?.causeTargets || {})) {
       let chosen;
       try {
@@ -263,7 +264,8 @@ function visitCausePicker(patient, cause, ref, record = null) {
   ref.errorFocusTarget = choose;
   let turn = 0;
   const targetEntries = () => Object.entries(hc.meta.visit_cause_targets || {})
-    .filter(([, target]) => target.causes?.includes(cause.value));
+    .filter(([key, target]) => target.causes?.includes(cause.value) &&
+      (key.startsWith("core/") || hc.moduleState(key.split("/", 1)[0]) === "enabled"));
   const allowed = value => {
     if (!value) return true;
     if (!cause.value) return false;
@@ -321,6 +323,7 @@ function visitCausePicker(patient, cause, ref, record = null) {
     }
   }
   async function recordChoices(owner, kind, offset) {
+    if (owner !== "core" && hc.moduleState(owner) !== "enabled") throw new Error();
     const provider = hc.modules[owner]?.causeTargets?.[kind];
     if (!provider?.choices) throw new Error();
     const data = await provider.choices(patient, offset, record);
@@ -790,14 +793,20 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const data = await read("hc/visits", {...query, actor: hc.actor});
     if (!showMarks || !data?.items?.length) return data;
     // A failed read leaves only that provider's rows unverified.
-    const marks = new Map();
-    await Promise.all(providers.map(async ({visitWork: work}) => {
+    const marks = new Map(), markKey = (mod, id) => JSON.stringify([mod.name, id]);
+    await Promise.all(providers.map(async mod => {
+      const work = mod.visitWork;
       const ids = data.items.filter(row => needsMarks(row) && visitWork(row.kind) === work).map(row => row.visit_id);
       if (!ids.length) return;
       const reply = await read(work.historyMarks, {patient: patientId, visits: ids.join(",")}).catch(() => null);
-      for (const id of ids) marks.set(id, reply?.items?.[id]);
+      // Record numbers are owner-local. Two occupations may legitimately use the same number for different records.
+      for (const id of ids) marks.set(markKey(mod, id), reply?.items?.[id]);
     }));
-    return {...data, items: data.items.map(row => marks.has(row.visit_id) ? {...row, marks: marks.get(row.visit_id)} : row)};
+    return {...data, items: data.items.map(row => {
+      const owner = hc.visitModules(row.kind).find(mod => mod.visitWork === visitWork(row.kind));
+      const key = owner ? markKey(owner, row.visit_id) : null;
+      return key && marks.has(key) ? {...row, marks: marks.get(key)} : row;
+    })};
   };
   const data = await page(readPart, params).catch(() => null);
   if (!current()) return;
@@ -864,7 +873,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       nextLine.remove();
       nextLine = line;
       if (showMarks && needsMarks(shown)) {
-        row.children[5].replaceChildren(visitHistoryMarks(day?.items?.find(item => item.visit_id === visit.visit_id)?.marks));
+        row.children[5].replaceChildren(visitHistoryMarks(day?.items?.find(item => item.visit_id === visit.visit_id && item.kind === visit.kind)?.marks));
         row.children[5].classList.remove("hc-none");
       }
     };
@@ -946,7 +955,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   const tools = el("div", null, "visit-list-tools", heading, update);
   for (const mod of filters) {
     const key = filterKey(mod), selected = key === missing;
-    const label = filters.length === 1 ? "" : (hc.meta.modules.find(m => m.name === mod.name)?.label || mod.label || mod.name) + "の";
+    const label = filters.length === 1 ? "" : (hc.enabledModuleDeclarations().find(m => m.name === mod.name)?.label || mod.label || mod.name) + "の";
     const text = label + "印が欠けている訪問だけ";
     const toggle = el("button", text, "button visit-missing-toggle", {type: "button",
       "aria-pressed": String(selected), onclick: () => filter(box, date, selected ? false : key).catch(fail)});

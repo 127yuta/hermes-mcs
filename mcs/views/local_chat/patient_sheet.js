@@ -853,7 +853,7 @@ function previsitCarryovers(patientId, visit, current, onError) {
       if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
         ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
       const carryoverIds = items.map(item => item.carryover_id);
-      for (const mod of hc.visitModules(visit?.kind)) {
+      for (const mod of (visit ? hc.visitModules(visit.kind) : hc.enabledModules())) {
         if (mod.outcomeSection) {
           const node = mod.outcomeSection(patientId, current, carryoverIds);
           if (node) box.append(node);
@@ -982,7 +982,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link, expandOriginal: true}))});
       if (shown && live() && link && data?.state_comparison) {
-        for (const mod of hc.visitModules(visit?.kind)) {
+        for (const mod of (visit ? hc.visitModules(visit.kind) : hc.enabledModules())) {
           if (!mod.stateBrief) continue;
           const comparison = mod.stateBrief(id, data.state_comparison, live);
           if (!comparison) continue;
@@ -994,7 +994,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         }
       }
       if (shown && live() && link && (data?.digest?.length || data?.digest_state)) {
-        for (const mod of hc.visitModules(visit?.kind)) {
+        for (const mod of (visit ? hc.visitModules(visit.kind) : hc.enabledModules())) {
           mod.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
         }
       }
@@ -1018,7 +1018,9 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       return same;
     };
-    const owners = hc.visitModules(visit?.kind);
+    // A previsit sheet without a selected visit is patient-level rather than ownerless work: every enabled module
+    // can contribute, while a selected visit remains restricted to the owner of its kind.
+    const owners = visit ? hc.visitModules(visit.kind) : hc.enabledModules();
     const modules = owners.map(mod => mod.previsit?.(id, active, onError, visit)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const onsiteNodes = [];

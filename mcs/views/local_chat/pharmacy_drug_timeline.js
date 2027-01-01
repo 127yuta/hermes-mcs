@@ -23,11 +23,11 @@ const DT_DERIVATION = {...RX_SCHEDULE_DERIVATION, entered_end: "入力された�
   issue_day_substituted: "開始日が未入力のため、交付日から数えた目安"};
 const DT_COMPARE_COLUMNS = 6;
 const DT_NEAR_VISIT_DAYS = 14;
-Object.assign(HC_ERRORS, {
+hc.registerModule("pharmacy", {errors: {
   drug_already_linked: "この2つの薬はすでに同じ行に結ばれています。年表を更新してください。",
   already_cancelled: "すでに取り消されています。最新の記録を確認してください。",
   cause_already_linked: "この記録はすでにこの処方のきっかけとして結ばれています。年表を更新してください。",
-});
+}});
 // What the context row lays over the bars: visits with their purpose, inquiries with their kind and whether the
 // result is confirmed, dispensing changes with their reason. Each is named in words, never by colour alone.
 const DT_RESOLVED = new Set(["reflected", "partial", "rejected"]);

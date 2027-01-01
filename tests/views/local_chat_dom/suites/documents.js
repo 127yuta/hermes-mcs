@@ -3215,9 +3215,9 @@ async function checkReportSearchDestination() {
       let opened;
       sandbox.setScreen = (screen, options) => {opened = options; assert.equal(screen, "patients");};
       await choose(previous)();
-      assert.deepEqual([opened.tab, opened.section, key(previous)], ["edit", "reports", "3:report_id:13"]);
+      assert.deepEqual([opened.tab, opened.section, key(previous)], ["edit", "reports", '["module-record","pharmacy","reports","3:report_id:13"]']);
       await choose(item)();
-      assert.deepEqual([opened.patient, opened.tab, opened.section, key(item)], [3, "edit", "reports", "3:document_id:13"]);
+      assert.deepEqual([opened.patient, opened.tab, opened.section, key(item)], [3, "edit", "reports", '["module-record","pharmacy","reports","3:document_id:13"]']);
       assert.equal(key({...previous, ...item}), null);
       const show = () => {
         showReportsForSearch(hc, opened);

@@ -8,21 +8,87 @@ let closingSession = false;
 const hcNav = {};
 
 // Cross-module audit metadata registered by occupation modules (read by staff.js auditOutput).
+const AUDIT_FIELDSETS = {standard: "基本", address: "住所あり", contact: "連絡先あり", document: "書面",
+  patient: "患者向け", message: "連絡文", facility: "施設向け", organization: "関係機関向け"};
+const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧",
+  "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
+  "schedule-organization": "訪問予定表", document: "文書", "contact-text": "相手に伝える文面"};
+// A text to copy is recorded as print before the clipboard is used.
+const AUDIT_COPIES = {"contact-text": rows => `文面: ${rows}行`};
 const hcAuditOutputs = {reports: {}, copies: {}, fieldsets: {}};
 
 // A whole-board search key names one owner's record type. Later registration must not replace another occupation.
 const hcSearchSourceOwners = {};
-function registerSearchSources(module, declaration) {
+function checkSearchSources(module, declaration) {
   if (!declaration || typeof declaration !== "object") return;
-  const sources = Object.keys(declaration);
-  for (const source of sources) {
+  for (const source of Object.keys(declaration)) {
     const owner = hcSearchSourceOwners[source];
     if (owner && owner !== module) throw new Error(`search source registered by two modules: ${source}`);
   }
-  for (const source of sources) hcSearchSourceOwners[source] = module;
+}
+function registerSearchSources(module, declaration) {
+  if (!declaration || typeof declaration !== "object") return;
+  checkSearchSources(module, declaration);
+  for (const source of Object.keys(declaration)) hcSearchSourceOwners[source] = module;
 }
 
-// Lookup/non-count-changing POST op sets. Occupation modules register their own ops via hc.registerLookupOps / hc.registerDatedOps.
+// Global operations, error wording, compatibility tabs and audit display keys are contributions, not module-local
+// hooks. The owner is registration data rather than a filename or a key prefix, so two occupations cannot silently
+// replace each other; deliberate additions split across files of one occupation remain additive.
+const hcContributionOwners = {errors: {}, deniedCodes: {}, operations: {}, legacyTabs: {},
+  auditReports: {}, auditCopies: {}, auditFieldsets: {}};
+function contributionKeys(value) {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.flat().filter(key => typeof key === "string" && key);
+  if (typeof value === "object") return Object.keys(value);
+  return [];
+}
+function hasContribution(existing, key) {
+  if (Array.isArray(existing)) return existing.some(part => part === key || hasContribution(part, key));
+  return Boolean(existing?.has?.(key) || Object.hasOwn(existing || {}, key));
+}
+function checkContributions(module, group, keys, existing) {
+  for (const key of keys) {
+    const registered = hcContributionOwners[group][key];
+    const owner = registered || (hasContribution(existing, key) ? "core" : null);
+    if (owner && owner !== module) throw new Error(`${group} registered by two modules: ${key}`);
+  }
+}
+function claimContributions(module, group, keys) {
+  for (const key of keys) hcContributionOwners[group][key] = module;
+}
+function checkModuleContributions(module, hooks) {
+  checkContributions(module, "errors", contributionKeys(hooks.errors), HC_ERRORS);
+  checkContributions(module, "deniedCodes", contributionKeys(hooks.deniedCodes), hc.deniedCodes);
+  checkContributions(module, "operations", contributionKeys(hooks.lookupOps), LOOKUPS);
+  checkContributions(module, "operations", contributionKeys(hooks.datedOps), DATED_OPS);
+  checkContributions(module, "legacyTabs", contributionKeys(hooks.legacyTabs), LEGACY_MODE_MAP);
+  checkContributions(module, "auditReports", contributionKeys(hooks.auditReports), [hcAuditOutputs.reports, AUDIT_REPORTS]);
+  checkContributions(module, "auditCopies", contributionKeys(hooks.auditCopyFormatters), [hcAuditOutputs.copies, AUDIT_COPIES]);
+  checkContributions(module, "auditFieldsets", contributionKeys(hooks.auditFieldsets), [hcAuditOutputs.fieldsets, AUDIT_FIELDSETS]);
+  if (Object.getOwnPropertyDescriptor(hooks, "search")?.value) checkSearchSources(module, hooks.search);
+}
+function registerOperationContribution(set, ops, owner) {
+  const keys = contributionKeys(ops);
+  checkContributions(owner, "operations", keys, set);
+  for (const op of keys) {
+    set.add(op);
+    COUNTS_KEPT.add(op);
+  }
+  claimContributions(owner, "operations", keys);
+}
+function claimModuleContributions(module, hooks) {
+  claimContributions(module, "errors", contributionKeys(hooks.errors));
+  claimContributions(module, "deniedCodes", contributionKeys(hooks.deniedCodes));
+  claimContributions(module, "operations", contributionKeys(hooks.lookupOps));
+  claimContributions(module, "operations", contributionKeys(hooks.datedOps));
+  claimContributions(module, "legacyTabs", contributionKeys(hooks.legacyTabs));
+  claimContributions(module, "auditReports", contributionKeys(hooks.auditReports));
+  claimContributions(module, "auditCopies", contributionKeys(hooks.auditCopyFormatters));
+  claimContributions(module, "auditFieldsets", contributionKeys(hooks.auditFieldsets));
+}
+
+// Lookup/non-count-changing POST op sets. Occupation modules register their own ops through hc.registerModule; the direct methods remain for core compatibility.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
 const LOOKUPS = new Set([...ROUTE_LOOKUPS, "visit-proposal.preview"]);
 const DATED_OPS = new Set();
@@ -51,12 +117,21 @@ const hc = {
   },
   registerModule(name, hooks = {}) {
     if (typeof name !== "string" || !name) throw new Error("module name required");
+    // Refuse cross-occupation replacement before adding any hook from this registration. A dynamic search getter
+    // stays live, so keys produced only later are checked again at each read.
+    checkModuleContributions(name, hooks);
     // A chart tab can depend on the current screen. Keep accessors live across navigation.
     const descriptors = Object.getOwnPropertyDescriptors(hooks);
     delete descriptors.name;
     if (descriptors.search?.value) registerSearchSources(name, descriptors.search.value);
     else if (descriptors.search?.get) {
       const readSearch = descriptors.search.get;
+      // Read the current declaration once for registration-time ownership, without freezing it. The installed
+      // getter below still re-reads and validates later declarations because it can depend on the active screen.
+      const previewBase = hc.modules[name] || {name};
+      const preview = Object.create(null, Object.getOwnPropertyDescriptors(previewBase));
+      Object.defineProperties(preview, descriptors);
+      registerSearchSources(name, readSearch.call(preview));
       descriptors.search.get = function() {
         const declaration = readSearch.call(this);
         registerSearchSources(name, declaration);
@@ -65,67 +140,80 @@ const hc = {
     }
     const entry = Object.defineProperties(hc.modules[name] || {name}, descriptors);
     hc.modules[name] = entry;
+    claimModuleContributions(name, hooks);
     if (hooks.errors) Object.assign(HC_ERRORS, hooks.errors);
     if (Array.isArray(hooks.deniedCodes)) {
       const existing = new Set(hc.deniedCodes || []);
       for (const code of hooks.deniedCodes) existing.add(code);
       hc.deniedCodes = [...existing];
     }
-    if (hooks.lookupOps) hc.registerLookupOps(hooks.lookupOps);
-    if (hooks.datedOps) hc.registerDatedOps(hooks.datedOps);
+    if (hooks.lookupOps) registerOperationContribution(LOOKUPS, hooks.lookupOps, name);
+    if (hooks.datedOps) registerOperationContribution(DATED_OPS, hooks.datedOps, name);
     if (hooks.legacyTabs) {
-      for (const [key, target] of Object.entries(hooks.legacyTabs)) hc.registerLegacyTab(key, target);
+      for (const [key, target] of Object.entries(hooks.legacyTabs)) hc.registerLegacyTab(key, target, name);
     }
     if (hooks.auditReports || hooks.auditCopyFormatters || hooks.auditFieldsets) {
       hc.registerAuditOutputs({
         reports: hooks.auditReports,
         copies: hooks.auditCopyFormatters,
         fieldsets: hooks.auditFieldsets,
-      });
+      }, name);
     }
     return entry;
   },
+  moduleState(name) {
+    if (!hc.modules[name]) return "unloaded";
+    if (!Array.isArray(hc.meta?.modules)) return "meta_unfetched";
+    return hc.meta.modules.some(module => module.name === name) ? "enabled" : "disabled";
+  },
+  enabledModuleDeclarations() {
+    if (!Array.isArray(hc.meta?.modules)) return [];
+    return hc.meta.modules.filter(module => hc.modules[module.name]);
+  },
   enabledModules({allowUnloadedMeta = false} = {}) {
     if (Array.isArray(hc.meta?.modules)) {
-      return hc.meta.modules.map(module => hc.modules[module.name]).filter(Boolean);
+      return hc.enabledModuleDeclarations().map(module => hc.modules[module.name]);
     }
     return allowUnloadedMeta ? Object.values(hc.modules).filter(Boolean) : [];
   },
   moduleForKind(kind) {
     if (typeof kind !== "string" || !kind.includes(".")) return null;
     const name = kind.slice(0, kind.indexOf("."));
-    if (Array.isArray(hc.meta?.modules) && !hc.meta.modules.some(module => module.name === name)) return null;
-    return hc.modules[name] || null;
+    return hc.moduleState(name) === "enabled" ? hc.modules[name] : null;
   },
   visitModules(kind) {
-    if (!Array.isArray(hc.meta?.modules)) return [];
-    if (!kind?.includes(".") || kind.startsWith("core.")) return hc.enabledModules();
+    if (!Array.isArray(hc.meta?.modules) || !kind) return [];
+    // Legacy core kinds predate the namespace separator. A non-empty unqualified kind is shared core data;
+    // a missing kind is not a target at all.
+    if (!kind.includes(".") || kind.startsWith("core.")) return hc.enabledModules();
     const owner = hc.moduleForKind(kind);
     return owner ? [owner] : [];
   },
   registerLookupOps(...ops) {
-    for (const op of ops.flat()) {
-      if (typeof op === "string" && op) {
-        LOOKUPS.add(op);
-        COUNTS_KEPT.add(op);
-      }
-    }
+    registerOperationContribution(LOOKUPS, ops, "core");
   },
   registerDatedOps(...ops) {
-    for (const op of ops.flat()) {
-      if (typeof op === "string" && op) {
-        DATED_OPS.add(op);
-        COUNTS_KEPT.add(op);
-      }
+    registerOperationContribution(DATED_OPS, ops, "core");
+  },
+  registerLegacyTab(key, target, owner = "core") {
+    if (typeof key !== "string" || !key || !target) return;
+    checkContributions(owner, "legacyTabs", [key], LEGACY_MODE_MAP);
+    LEGACY_MODE_MAP[key] = target;
+    claimContributions(owner, "legacyTabs", [key]);
+  },
+  registerAuditOutputs({reports = null, copies = null, fieldsets = null} = {}, owner = "core") {
+    const groups = [
+      ["auditReports", reports, hcAuditOutputs.reports, AUDIT_REPORTS],
+      ["auditCopies", copies, hcAuditOutputs.copies, AUDIT_COPIES],
+      ["auditFieldsets", fieldsets, hcAuditOutputs.fieldsets, AUDIT_FIELDSETS],
+    ];
+    for (const [group, values, target, core] of groups) {
+      checkContributions(owner, group, contributionKeys(values), [target, core]);
     }
-  },
-  registerLegacyTab(key, target) {
-    if (typeof key === "string" && key && target) LEGACY_MODE_MAP[key] = target;
-  },
-  registerAuditOutputs({reports = null, copies = null, fieldsets = null} = {}) {
-    if (reports) Object.assign(hcAuditOutputs.reports, reports);
-    if (copies) Object.assign(hcAuditOutputs.copies, copies);
-    if (fieldsets) Object.assign(hcAuditOutputs.fieldsets, fieldsets);
+    for (const [group, values, target] of groups) {
+      if (values) Object.assign(target, values);
+      claimContributions(owner, group, contributionKeys(values));
+    }
   },
   officeLabel() {
     return hc.meta?.office_label || hc.enabledModules().map(mod => mod.officeLabel).find(Boolean) || "事業所";
@@ -444,10 +532,17 @@ function canDraftClinical() {
 // Incremented as soon as a scope switch is requested, before the range is resolved.
 let scopeRequest = 0, settledScopeRequest = 0;
 function careRangeGuard() {
-  const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision} = hc;
+  const {scope, scopeResolved, user, enabled, readOnly, assignmentRevision, meta} = hc;
+  const moduleKeyOf = () => Array.isArray(hc.meta?.modules) ?
+    JSON.stringify(hc.meta.modules.map(module => module.name)) : "unfetched";
+  const moduleKey = moduleKeyOf();
   return () => !closingSession && hc.user === user && hc.scope === scope &&
     hc.scopeResolved === scopeResolved && hc.enabled === enabled && hc.readOnly === readOnly &&
-    hc.assignmentRevision === assignmentRevision;
+    hc.assignmentRevision === assignmentRevision && hc.meta === meta && moduleKeyOf() === moduleKey;
+}
+function careActorPermissionKey(actor) {
+  const person = actor == null ? null : hc.staff.find(row => row.staff_id === actor);
+  return JSON.stringify([person?.active, person?.admin, person?.version, person?.qualifications || []]);
 }
 function careScopeGuard() {
   const {actor} = hc, range = careRangeGuard();
@@ -455,8 +550,10 @@ function careScopeGuard() {
 }
 // A saved return destination can belong to the same operator again. An in-flight read cannot.
 function careOperatorReadGuard() {
-  const operator = careOperator, range = careRangeGuard();
-  return () => careOperator === operator && range();
+  const operator = careOperator, range = careRangeGuard(), permissionKey = careActorPermissionKey(operator.id),
+    writeLevel = hc.meta?.write_level;
+  return () => careOperator === operator && careActorPermissionKey(operator.id) === permissionKey &&
+    hc.meta?.write_level === writeLevel && range();
 }
 function canFocusCareTarget({allowPanel = false} = {}) {
   const active = document.activeElement;

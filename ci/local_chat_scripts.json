@@ -201,6 +201,9 @@
    "name": "homecare_registry.js",
    "provides": [
     "ABSENCE_KINDS",
+    "AUDIT_COPIES",
+    "AUDIT_FIELDSETS",
+    "AUDIT_REPORTS",
     "CALENDAR_MONTH",
     "CONTACTS",
     "COUNTS_KEPT",
@@ -242,17 +245,24 @@
     "canDraftClinical",
     "canFocusCareReturn",
     "canFocusCareTarget",
+    "careActorPermissionKey",
     "careOperator",
     "careOperatorReadGuard",
     "careRangeGuard",
     "careScopeGuard",
+    "checkContributions",
+    "checkModuleContributions",
+    "checkSearchSources",
     "chooseOperator",
+    "claimContributions",
+    "claimModuleContributions",
     "clipped",
     "closePrintSheet",
     "closingSession",
     "confirmedTimeLabel",
     "conflictingEvent",
     "continuePatientRows",
+    "contributionKeys",
     "copyOrSelect",
     "dayLabel",
     "dayOf",
@@ -268,8 +278,10 @@
     "focusOperator",
     "focusPatientTab",
     "groupLabel",
+    "hasContribution",
     "hc",
     "hcAuditOutputs",
+    "hcContributionOwners",
     "hcMain",
     "hcNav",
     "hcOutput",
@@ -327,6 +339,7 @@
     "refreshAfterWrite",
     "refreshNavBadges",
     "registerCard",
+    "registerOperationContribution",
     "registerRecord",
     "registerSearchSources",
     "registerSection",
@@ -3300,10 +3313,7 @@
   {
    "name": "staff.js",
    "provides": [
-    "AUDIT_COPIES",
-    "AUDIT_FIELDSETS",
     "AUDIT_FORMATS",
-    "AUDIT_REPORTS",
     "AUDIT_SOURCES",
     "AUDIT_TABS",
     "AVAILABILITY_WEEKDAYS",
@@ -3374,6 +3384,9 @@
      "tabs"
     ],
     "homecare_registry.js": [
+     "AUDIT_COPIES",
+     "AUDIT_FIELDSETS",
+     "AUDIT_REPORTS",
      "HC_ERRORS",
      "careScopeGuard",
      "downloadBlob",
@@ -9447,7 +9460,7 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "HC_ERRORS"
+     "hc"
     ]
    }
   },
@@ -9872,6 +9885,7 @@
     "homecare_registry.js": [
      "canFocusCareReturn",
      "canFocusCareTarget",
+     "careOperatorReadGuard",
      "careScopeGuard",
      "dayLabel",
      "hc",
@@ -10166,7 +10180,6 @@
     ],
     "homecare_registry.js": [
      "ABSENCE_KINDS",
-     "HC_ERRORS",
      "VISIT_STATUS",
      "careRangeGuard",
      "dayLabel",
@@ -10243,7 +10256,7 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "HC_ERRORS"
+     "hc"
     ],
     "pharmacy_time_axis.js": [
      "axisDayCount"
@@ -10494,9 +10507,6 @@
     ]
    },
    "needs_at_load": {
-    "homecare_registry.js": [
-     "HC_ERRORS"
-    ],
     "patient_coverages.js": [
      "COVERAGE_PERIOD",
      "coverageRequest"
@@ -12515,7 +12525,6 @@
      "rowTable"
     ],
     "homecare_registry.js": [
-     "HC_ERRORS",
      "PATIENT_STATUS",
      "careScopeGuard",
      "dayLabel",
@@ -12691,7 +12700,6 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "HC_ERRORS",
      "hc",
      "hcScreens"
     ],
@@ -12860,7 +12868,7 @@
    },
    "needs_at_load": {
     "homecare_registry.js": [
-     "HC_ERRORS",
+     "hc",
      "hcScreens"
     ]
    }

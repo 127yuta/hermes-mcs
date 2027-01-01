@@ -1571,7 +1571,7 @@ function visitContactSaved(visit, row) {
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
   const back = () => dayChartTarget(link, link.closest(".day-visits"));
-  for (const mod of hc.enabledModules()) mod.appendScheduleWork?.(parent, visit, back);
+  for (const mod of hc.visitModules(visit.kind)) mod.appendScheduleWork?.(parent, visit, back);
   const effort = visitWork(visit.kind)?.effort?.(visit);
   if (effort) {
     link.visitEffort = effort;

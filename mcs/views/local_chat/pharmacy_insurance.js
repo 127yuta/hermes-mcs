@@ -1,8 +1,5 @@
 "use strict";
 // The pharmacy's card of insurance periods and count exceptions. The form and the list are the core's (patient_coverages.js).
-Object.assign(HC_ERRORS, {
-  coverage_migration_pending: "薬局の記録の移行が済んでいません。薬局を有効にすると登録できます。",
-});
 const PHARMACY_COVERAGE = {...COVERAGE_PERIOD, draftScope: "pharmacy", request: coverageRequest("pharmacy/coverage"),
   effects: (row, next) => row.kind === "care" && ["kind", "care_level", "started_on", "cert_valid_until"].some(key => next[key] !== row[key]) ?
     [["請求・集金", next.kind === "care"

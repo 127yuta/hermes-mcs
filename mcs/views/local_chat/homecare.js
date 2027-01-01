@@ -58,13 +58,14 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
         }
         controls.inert = false;
         if (!box.isConnected || actor !== hc.actor) return;
-        if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
+        // A refusal is safe to show after the guard expires: it does not apply the old response.
         message.textContent = request.notice || "";
         if (request.notice) {
           if (request.stale) {controls.disabled = true; readBack();}
           else resume();
           return;
         }
+        if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
       }
       const {op, body, review, saved, warning, failure, onResult} = request;
       const asked = {...review, owner: box}, notes = reviewNotes(asked.controls), key = reviewKey(actor, op, asked);
@@ -80,9 +81,10 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
       const choice = review === null || await reviewAction(asked);
       if (!choice && box.isConnected && actor === hc.actor) {request.cancelFocus?.focus(); resume();}
       if (!choice || !box.isConnected || actor !== hc.actor) return;
-      if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
+      // A current refusal is safe to show after the guard expires: it does not apply the old answer.
       const blocked = request.blocked?.();
       if (blocked) {message.textContent = blocked; message.focus(); return;}
+      if (!allowed()) {message.textContent = WRITE_GUARD_MOVED; return;}
       controls.disabled = true;
       message.textContent = request.progress || "保存しています…";
       box.closest("form")?.setAttribute("aria-busy", "true");
@@ -880,7 +882,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => showHcPatient(patientId, tab, section, onShown, null, workTarget));
   // A child list belongs to a work card even when the rest of the register is deferred.
   const parent = tab === "edit" && typeof section === "string" && section &&
-    hc.meta.modules?.map(({name}) => hc.modules[name]?.registerParents?.[section]).find(key => typeof key === "string");
+    hc.enabledModules().map(module => module.registerParents?.[section]).find(key => typeof key === "string");
   if (parent) {
     if (workTarget && (workTarget.patient !== patientId || !workTarget.current())) return;
     workTarget = {...workTarget, section: parent, patient: patientId, current: careScopeGuard()};
@@ -970,7 +972,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   });
 }
 hcNav.modulePatientTabs = function() {
-  const enabled = name => hc.meta.modules?.some(module => module.name === name);
+  const enabled = name => hc.moduleState(name) === "enabled";
   return Object.entries(hc.modules)
     .filter(([name]) => enabled(name))
     .map(([, view]) => view.patientTab)
@@ -1126,13 +1128,13 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     params.register = "1";
     const work = current.workTarget;
     if (work?.patient === patientId && work.section && work.current() &&
-        hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork?.includes(work.section))) {
+        hc.enabledModules().some(module => module.registerWork?.includes(work.section))) {
       params.register_focus = "work";
       params.register_entry = work.section;
-    } else if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork)) {
+    } else if (hc.enabledModules().some(module => module.registerWork)) {
       params.register_entry = "all";
     }
-    if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
+    if (hc.enabledModules().some(module => module.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   const personal = tab === "sheet" || params.register || params.visits;
   if (hc.actor != null && personal) params.actor = hc.actor;

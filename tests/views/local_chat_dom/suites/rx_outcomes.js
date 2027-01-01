@@ -65,7 +65,7 @@ async function previsitPlan() {
     const use = {patient_id: 1, inquiry_id: 3, kind: "use", result: "unknown", outcome_id: 8, carryover_id: 7,
       observed_at: "2026-12-10", precision: "day", review_on: "2026-12-11", ...proposal.lines[0]};
     h.answers[route] = {...sample, items: [{...proposal, history: [use]}]};
-    const view = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22"}, () => true, e => {throw e;});
+    const view = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22", kind: "pharmacy.home_visit"}, () => true, e => {throw e;});
     host.append(view.box);
     await view.ready;
     assert.equal(h.reads.length, 1);
@@ -81,7 +81,7 @@ async function previsitPlan() {
     h.answers[route] = {...sample, plans: [], items: [{...proposal, history: [
       {...use, carryover_id: null}, {...use, outcome_id: 9, review_on: "2026-12-16", carryover_id: null},
       {...use, outcome_id: 10, review_on: "2026-12-01", stale: true}]}]};
-    const dated = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22"}, () => true, e => {throw e;});
+    const dated = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22", kind: "pharmacy.home_visit"}, () => true, e => {throw e;});
     host.replaceChildren(dated.box);
     await dated.ready;
     assert.equal(h.reads.length, 3, "opening the visit does not fetch any outcomes");

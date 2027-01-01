@@ -87,6 +87,71 @@ async function changeScope() {
   });
 }
 
+async function professionSwitchDiscards() {
+  await workday(async ({home, host, signal, calls, rows, reply}) => {
+    home.staff = [
+      {staff_id: 1, active: true, name: "合成 事務", qualifications: ["core.clerk"]},
+      {staff_id: 2, active: true, name: "合成 薬剤師", qualifications: ["pharmacy.pharmacist"]},
+    ];
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    await panel.load(DAY);
+    assert.equal(calls.length, 0, "a clerk never reads the pharmacist worklist");
+
+    let finish;
+    sandbox.api = (route, params, options) => {calls.push({params, signal: options?.signal}); return new Promise(resolve => {finish = resolve;});};
+    home.actor = 2;
+    const pending = panel.load(DAY);
+    home.actor = 1;
+    finish(reply(rows));
+    await pending;
+    assert.equal(calls.length, 1, "the pharmacist starts one read");
+    assert.doesNotMatch(content(host), /旧版で準備|作業4件/);
+
+    await panel.load(DAY);
+    assert.equal(calls.length, 1, "switching back to the clerk does not read it again");
+    assert.doesNotMatch(content(host), /旧版で準備|作業4件/);
+
+    home.actor = 2;
+    home.meta.write_level = "clinical_confirm";
+    sandbox.api = (route, params, options) => {calls.push({params, signal: options?.signal}); return new Promise(resolve => {finish = resolve;});};
+    const permissionRead = panel.load(DAY);
+    home.meta.write_level = "nonclinical_write";
+    finish(reply(rows));
+    await permissionRead;
+    assert.equal(calls.length, 2, "the pharmacist starts a second read");
+    assert.doesNotMatch(content(host), /旧版で準備|作業4件/, "a response read without clinical permission is not applied");
+
+    sandbox.api = (route, params, options) => {calls.push({params, signal: options?.signal}); return reply(rows);};
+    home.meta.write_level = "clinical_confirm";
+    await panel.load(DAY);
+    assert.equal(calls.length, 3, "a later read with permission starts afresh");
+    assert.match(content(host), /旧版で準備/);
+  });
+}
+
+async function settingsReloadDiscards() {
+  await workday(async ({home, host, signal, calls, rows, reply}) => {
+    for (const mutate of [
+      () => {home.meta = {...home.meta, modules: []};},
+      () => {home.meta.modules.splice(0);},
+    ]) {
+      home.meta = {...home.meta, modules: [{name: "pharmacy"}]};
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.replaceChildren(panel.box);
+      let finish;
+      sandbox.api = (route, params, options) => {calls.push({params, signal: options?.signal}); return new Promise(resolve => {finish = resolve;});};
+      const pending = panel.load(DAY);
+      mutate();
+      finish(reply(rows));
+      await pending;
+      assert.doesNotMatch(content(host), /旧版で準備|作業4件/);
+      host.replaceChildren();
+    }
+    assert.equal(calls.length, 2);
+  });
+}
+
 async function visitBatch() {
   await workday(async ({home, host, calls, moves}) => {
     home.mode = "visits";
@@ -123,6 +188,8 @@ module.exports = [
   whenPharmacy(collected("1588 折返しの終了や元版の変更を新規入力に置き換えない", staleCallback)),
   whenPharmacy(collected("1588 正本と期限を読み、担当ごとに再照会して同じ宛先へ戻る", worklistBoard)),
   whenPharmacy(collected("1588 非表示と職員交代を越えて旧患者を表示しない", changeScope)),
+  whenPharmacy(collected("1971 設定再読込で職種構成が変わった応答を捨てる", settingsReloadDiscards)),
+  whenPharmacy(collected("1971 事務と薬剤師の交代で専用一覧と旧応答を残さない", professionSwitchDiscards)),
   whenPharmacy(collected("1588 同日再訪を一括で読み職員交代後は開かない", visitBatch)),
 ];
 
@@ -336,7 +403,7 @@ async function worklistOrderAndDocumentVersions() {
         if (renderedVersion != null) {
           const entry = sandbox.el("details", null, "rx-entry", sandbox.el("summary", "処方 8"));
           entry.registerVersion = renderedVersion;
-          sandbox.registerRecord(entry, {patient_id: 1, prescription_id: 8, version: renderedVersion}, "prescription_id");
+          sandbox.registerRecord(entry, {patient_id: 1, prescription_id: 8, version: renderedVersion}, "prescription_id", "pharmacy");
           nodes.push(entry);
         }
         const card = sandbox.card("処方", nodes, {wide: true});
