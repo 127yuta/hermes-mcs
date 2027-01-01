@@ -1,11 +1,22 @@
 {
   "category": "security",
   "title": "稼働状況の共有時にローカルLLMの応答から任意の短い文字列を除外",
-  "summary": "ローカルLLMの状態を共有する際は、正常応答を確認できた場合だけ llm_health に ok を記録します。ほかの応答は値を載せず、取得できた処理枠の件数と停止開始時刻は引き続き共有します。",
-  "upgrade": "追加操作は不要です。独自の状態コードを返す環境では、llm_health は unavailable に載ります。",
+  "summary": "状態スナップショットと端末の稼働報告には、ローカルLLMの正常応答を確認できた場合だけ ok を記録します。処理枠の件数に加え、スナップショットでは停止開始時刻、端末の報告では停止からの経過秒数を引き続き共有します。",
+  "upgrade": "追加操作は不要です。独自の状態コードを返す環境では、スナップショットで llm_health を unavailable に載せ、端末の稼働報告では health を省略します。",
   "details": [
-    "ホスト情報の作成時と状態スナップショットの出力時に、同じ許可リストで状態コードを確認します。",
-    "状態を確認できないときも、使用中の処理枠が0件であることと件数が不明なことを区別します。"
+    "ローカルLLMの状態取得とスナップショットの出力に共通の許可リストを使います。端末の報告を組み立てる際も、正常応答を示す値だけを受け付けます。",
+    "状態を確認できないときも、使用中の処理枠が0件であることと件数が不明なことを区別します。",
+    "旧版で作成した送信待ちの報告に未知の状態コードが含まれる場合、その報告は送信せず、通常の保管期限や件数上限まで残します。ほかの報告は内容を変えずに再送できます。"
   ],
-  "refs": ["mcs/ops/status_snapshot.py", "tests/ops/test_status_snapshot.py"]
+  "refs": [
+    "mcs/ops/status_snapshot.py",
+    "tests/ops/test_status_snapshot.py",
+    "mcs/llm/transport/local_llm.py",
+    "adapters/sdc/telemetry.py",
+    "tests/llm/test_local_slot_evidence.py",
+    "tests/adapters/sdc/test_sdc_telemetry.py",
+    "adapters/sdc/telemetry_sender.py",
+    "tests/adapters/sdc/test_sdc_telemetry_sender.py"
+  ],
+  "meaning_contract": "unchanged"
 }

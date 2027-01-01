@@ -279,6 +279,14 @@ def test_collect_llm_circuit_record_and_facts(tmp_path):
     assert collect_llm(str(data), {}, now=NOW) is None
 
 
+def test_collect_llm_omits_unrecognized_health_even_when_well_formed(tmp_path):
+    facts = {'llm_health': 'synthetic_status'}
+    assert collect_llm(str(tmp_path), facts, now=NOW) is None
+    facts.update(llm_slots_total=2, llm_slots_busy=0)
+    assert collect_llm(str(tmp_path), facts, now=NOW) == {
+        'schema_version': 'sdc.telemetry.llm.v1', 'slots_total': 2, 'slots_busy': 0}
+
+
 def test_collect_llm_drops_inconsistent_slots_and_bad_tokens(tmp_path):
     data = tmp_path / 'data'
     data.mkdir()

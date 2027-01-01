@@ -456,7 +456,9 @@ def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
     return slots
 
 
-_PROBE_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
+# Only known server states may leave the probe. A token-shaped string can
+# still be an arbitrary value, even when the HTTP status is 200.
+REPORTED_HEALTH_CODES = ("ok",)
 
 
 def probe_status(endpoint: str, deadline: float | None = None, request=None) -> dict:
@@ -479,7 +481,7 @@ def probe_status(endpoint: str, deadline: float | None = None, request=None) -> 
             if status == 200 and len(raw) <= bounded_http.MAX_RESPONSE_BYTES:
                 body = json.loads(raw.decode("utf-8"))
                 value = body.get("status") if isinstance(body, dict) else None
-                if isinstance(value, str) and _PROBE_CODE.fullmatch(value):
+                if isinstance(value, str) and value in REPORTED_HEALTH_CODES:
                     out["health"] = value
         except Exception:
             pass   # an unavailable endpoint is unknown, not evidence of health

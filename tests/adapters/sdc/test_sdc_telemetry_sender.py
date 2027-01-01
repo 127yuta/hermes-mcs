@@ -142,6 +142,28 @@ def test_retryable_error_backs_off_and_terminal_error_stops(world):
 
 
 
+def test_old_unrecognized_health_neither_sends_nor_blocks_a_valid_retry(world):
+    from adapters.sdc import telemetry_outbox
+
+    store, peer, clock, _, sender = world
+    peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_RETRY_LATER'
+    first = peer.calls[0][1]
+    previous = {'schema_version': 'sdc.device-telemetry.v1', 'report_id': '55555555-5555-4555-8555-555555555555',
+                'sequence': 2, 'observed_at': NOW * 1000,
+                'sections': {'llm': {'schema_version': 'sdc.telemetry.llm.v1', 'health': 'synthetic_status'}}}
+    telemetry_outbox.enqueue(store, previous, enqueued_at=NOW * 1000, priority=True)
+    peer.error = None
+    advance(store, clock, 301)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_ACCEPTED'
+    assert [raw for _, raw, _ in peer.calls] == [first, first]
+    advance(store, clock, 301)
+    assert sender.tick(FACTS) == 'SDC_TELEMETRY_BACKOFF'
+    assert len(peer.calls) == 2
+    entry, = telemetry_outbox.read(store)['entries']
+    assert entry['report'] == previous and entry['attempts'] == 0
+
+
 def test_retryable_error_retransmits_same_durable_report(world):
     store, peer, clock, collected, sender = world
     peer.error = TransportError(503, 'SDC_STORAGE_UNAVAILABLE', 30)

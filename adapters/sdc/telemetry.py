@@ -10,6 +10,7 @@ import uuid
 
 SCHEMA = 'sdc.device-telemetry.v1'
 SECTIONS = ('hardware', 'operations', 'host', 'logs', 'mcs', 'llm', 'errors', 'performance', 'jobs', 'extraction', 'release')
+LLM_HEALTH_OK = 'ok'
 MAX_REPORT_BYTES = 16384
 MAX_LOG_BYTES = 131072
 LOG_WINDOW_SECONDS = 3600
@@ -325,8 +326,9 @@ def collect_llm(data_dir, facts, *, now=None):
                 section['down_for_seconds'] = age
     if isinstance(facts, dict):
         probed = facts.get('llm_health')
-        if isinstance(probed, str) and _TOKEN.fullmatch(probed):
-            section['health'] = probed
+        # The adapter accepts injected facts independently of the host probe.
+        if probed == LLM_HEALTH_OK:
+            section['health'] = LLM_HEALTH_OK
         for source, target in (('llm_slots_total', 'slots_total'), ('llm_slots_busy', 'slots_busy')):
             value = _finite_int(facts.get(source))
             if value is not None:
