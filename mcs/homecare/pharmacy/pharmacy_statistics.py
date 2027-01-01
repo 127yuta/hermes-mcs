@@ -169,10 +169,15 @@ def coverage_rows(db, day):
         "WHERE started_on<=? AND (ended_on='' OR ended_on>=?)", (day, day)).fetchall()
 
 
-def expected_next(db, patient_ids):
-    """The day the latest prescription runs out plus one, as {patient_id: ISO day}; patients without one are left out."""
+def expectation_periods(db, patient_ids):
+    """Current end-of-dosing expectations in the office report's shared shape.
+
+    The dates are inclusive last dosing days. The report no longer applies the pharmacy-specific
+    next-day conversion shared by other occupations, and patients without a current effective target are
+    measured zeros rather than a failure to calculate."""
     import pharmacy_expected
-    return {patient: day for patient in patient_ids if (day := pharmacy_expected.expected_next(db, patient))}
+    periods = pharmacy_expected.expectation_periods_many(db, patient_ids)
+    return {"medication_end": {"title": "最新処方の服用終了見込み", **periods}}
 
 
 def confirmed_records_by_staff(db, r, cohort, cohort_args):
@@ -411,5 +416,5 @@ def _with_tables(hook, db_at=1):
 office_report = {"prescriptions": _with_tables(prescriptions), "documents": _with_tables(documents),
                  "current_documents": _with_tables(current_documents), "cooperation": _with_tables(cooperation),
                  "facility_standards": _with_tables(facility_standards_report),
-                 "coverage_rows": coverage_rows, "expected_next": _with_tables(expected_next, db_at=0),
+                 "coverage_rows": coverage_rows, "expectation_periods": _with_tables(expectation_periods, db_at=0),
                  "confirmed_records_by_staff": confirmed_records_by_staff}

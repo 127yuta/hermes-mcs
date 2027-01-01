@@ -106,6 +106,49 @@ def test_only_daily_lines_set_the_expectation(world):
                actor=actor)
     assert expected.expected_next(db, pid) == "2026-02-07"
 
+def test_report_periods_keep_each_same_day_document_and_the_patient_day(world):
+    """同日2件の処方は文書件数に2件残し、患者の期限は従来どおり全体の最長終了日に従う。"""
+    db, actor, pid = world
+    first = _prescription(db, actor, pid, "2026-01-01", 7)
+    second = _prescription(db, actor, pid, "2026-01-01", 14, create=create_separate)
+    periods = expected.expectation_periods_many(db, [pid])
+    rows = {(row["target_id"], row["version"]): row for row in periods["entries"]}
+    assert set(rows) == {(first["prescription_id"], 1), (second["prescription_id"], 1)}
+    assert rows[first["prescription_id"], 1]["end_date"] == "2026-01-07"
+    assert rows[second["prescription_id"], 1]["end_date"] == "2026-01-14"
+    assert {row["patient_end_date"] for row in rows.values()} == {"2026-01-14"}
+    assert periods["uncomputable"] == []
+
+
+def test_report_periods_name_the_unreadable_same_day_document(world):
+    """同日に読める処方があっても、読めない1件がある日は全体を計算不能にし、その文書を特定する。"""
+    db, actor, pid = world
+    historical(db, {"patient_id": pid, "issued_on": "2026-01-01",
+                    "lines": [{"drug_name": "合成薬", "started_on": "2026-01-01", "days": 7}]}, actor=actor)
+    unreadable = historical(db, {"patient_id": pid, "issued_on": "2026-01-01",
+                                 "lines": [{"drug_name": "合成薬", "started_on": "9999-12-31", "days": 2}]}, actor=actor)
+    periods = expected.expectation_periods_many(db, [pid])
+    assert periods["entries"] == []
+    assert [(row["target_id"], row["version"]) for row in periods["uncomputable"]] == [(unreadable["prescription_id"], 1)]
+
+
+def test_report_periods_separate_uncomputable_and_voided_current_work(world):
+    """読めない現行処方は実測0ではなく計算不能。取消し済みは現在業務にも文書にも残らない。"""
+    db, actor, pid = world
+    historical(db, {"patient_id": pid, "issued_on": "2026-01-01",
+                    "lines": [{"drug_name": "合成薬", "started_on": "9999-12-31", "days": 2}]}, actor=actor)
+    periods = expected.expectation_periods_many(db, [pid])
+    assert periods["entries"] == []
+    assert [(row["patient_id"], row["target_id"], row["version"]) for row in periods["uncomputable"]] == [(pid, 1, 1)]
+
+    other = homecare_records.create(db, "patient", {"name": "合成 別人", "phone": "0"}, actor=actor,
+                                    registry=REGISTRY)["patient_id"]
+    rx = _prescription(db, actor, other, "2026-01-01", 14)
+    prescriptions.void(db, rx["prescription_id"], "entry_error", "合成取消", expected_version=rx["version"], actor=actor)
+    periods = expected.expectation_periods_many(db, [other])
+    assert periods == {"entries": [], "uncomputable": []}
+
+
 def _rx_lines(db, actor, pid, issued_on, lines):
     return prescriptions.create(db, {"patient_id": pid, "issued_on": issued_on, "institution": "合成医院",
                                      "department": "", "prescriber": "合成医", "note": "", "lines": lines},

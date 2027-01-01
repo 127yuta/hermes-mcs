@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "事業所レポートの期限見込みを職種と文書ごとに集計",
+  "summary": "期間比較の事業所レポートで、服用終了見込みなどの期限は、職種・見込みの種類・文書・版を分けて数えるようになりました。別の職種が同じ患者に期限を返しても、登録順で人数が変わったり片方の見込みに上書きされたりしません。",
+  "upgrade": "追加操作は不要です。薬局だけを使っている事業所では、これまでの患者数の意味は変わりません。期限の当日を含めて数え、患者数とは別に文書件数も表示します。期限を計算できない現行の文書は、対象がない実測0とは分けて表示します。",
+  "details": [
+    "薬局の表を一度も持たない台帳では、「最新処方の服用終了見込み」を0人の見出しとして出しません。",
+    "無効にした職種の保存済み文書は過去の実績として残りますが、現在の期限見込みには数えません。"
+  ],
+  "refs": [
+    "mcs/views/office_report_homecare.py",
+    "mcs/homecare/core/homecare_received_documents.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py",
+    "mcs/homecare/pharmacy/pharmacy_statistics.py",
+    "mcs/views/office_report.py",
+    "mcs/ops/local_chat/local_chat_system.py",
+    "docs/specs/homecare-module-contract.md"
+  ]
+}

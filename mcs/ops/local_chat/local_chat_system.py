@@ -181,7 +181,8 @@ def statistics(handler, query, *, period=False):
             return
         try:
             with handler._view() as view:
-                answer = office_report.build(view, handler.server.homecare, parsed)
+                enabled = tuple(module.name for module in handler.server.homecare_registry.modules)
+                answer = office_report.build(view, handler.server.homecare, parsed, enabled)
         except (OSError, sqlite3.Error, ValueError):
             handler._error(503, "snapshot_unavailable")
             return

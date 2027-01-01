@@ -2,16 +2,21 @@
 
 The occupation modules' parts come from their ``statistics.office_report`` hooks (#1025): whole sections
 (``prescriptions``, ``documents``, ``current_documents``, ``cooperation``) and the parts of the shared sections
-(``coverage_rows``, ``expected_next``, ``confirmed_records_by_staff``). Every shipped module is asked, enabled or
-not, because each reads its own tables and the report has always followed which tables the ledger holds. The one
-exception is the pharmacy's ``coverage_rows``: it reads the core's ``patient_coverages``, so it answers without them.
+(``coverage_rows``, ``expectation_periods``, ``confirmed_records_by_staff``). Every shipped module is asked, enabled or
+not, because each reads its own tables and the report has always followed which tables the ledger holds. Current
+expectations are different: ``expectation_periods`` answers inclusive end dates by occupation, expectation kind, target,
+base date and version, and the core groups only enabled occupations without first-module-wins overwriting or a
+pharmacy-specific next-day conversion. The one exception is the pharmacy's ``coverage_rows``: it reads the core's
+``patient_coverages``, so it answers without them.
 """
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 import json
+import sqlite3
 
 import homecare_catalog
 from homecare_facilities import RESIDENT_ON_VISIT
+from homecare_modules import read_hook
 from office_report_values import UNREAD, average, day_at, middle, ratio
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
@@ -169,7 +174,156 @@ def current_documents(r, db):
         hook(r, db, cohort, args)
 
 
-def forecast(r, db, today):
+def _iso_day(value):
+    """One ISO calendar day from a module's expectation entry; malformed entries fail the section."""
+    if not isinstance(value, str):
+        raise ValueError("bad expectation day")
+    return date.fromisoformat(value)
+
+
+def _expectation_entry(raw, *, current):
+    """The validated identity and dates of one module-computed expectation document."""
+    if not isinstance(raw, dict) or not {"patient_id", "target_id", "version", "base_date"} <= raw.keys():
+        raise ValueError("bad expectation entry")
+    target_id, version = raw["target_id"], raw["version"]
+    patient_id = raw["patient_id"]
+    if (type(patient_id) is not int or patient_id < 1
+            or not isinstance(target_id, (int, str)) or isinstance(target_id, bool) or target_id == ""
+            or type(target_id) is int and target_id < 1
+            or not isinstance(version, (int, str)) or isinstance(version, bool) or version == ""
+            or type(version) is int and version < 1):
+        raise ValueError("bad expectation identity")
+    entry = {"patient_id": patient_id, "target_id": target_id, "version": version,
+             "base_date": _iso_day(raw["base_date"])}
+    if current:
+        if not {"end_date", "patient_end_date"} <= raw.keys():
+            raise ValueError("bad expectation entry")
+        entry["end_date"] = _iso_day(raw["end_date"])
+        entry["patient_end_date"] = _iso_day(raw["patient_end_date"])
+    return entry
+
+
+def _received_order_groups(db, active, enabled):
+    """The current periods of order receipts declared by enabled modules, grouped by occupation and kind."""
+    if not table_exists(db, "received_documents"):
+        return []
+    import homecare_received_documents
+
+    enabled_names = frozenset(homecare_catalog.AVAILABLE) if enabled is None else frozenset(enabled)
+    declarations = []
+    for module in sorted(homecare_catalog.AVAILABLE.values(), key=lambda item: item.name):
+        if module.name not in enabled_names:
+            continue
+        for kind, declared in sorted(module.received_kinds.items()):
+            if declared.order:
+                declarations.append((module, kind, declared.label))
+    rows = homecare_received_documents.current_order_periods(db, {kind for _, kind, _ in declarations}, active)
+    by_kind = defaultdict(lambda: {"entries": [], "uncomputable": []})
+    for row in rows:
+        base = row["valid_from"] or row["issued_on"] or row["received_on"]
+        item = {"patient_id": row["patient_id"], "target_id": row["receipt_id"], "version": 1, "base_date": base}
+        if row["valid_until"]:
+            by_kind[row["kind"]]["entries"].append({**item, "end_date": row["valid_until"],
+                                                    "patient_end_date": row["valid_until"]})
+        else:
+            by_kind[row["kind"]]["uncomputable"].append(item)
+    return [{"module": module, "kind": f"received_order.{kind}", "title": f"{label}の期限",
+             "entries": [_expectation_entry(raw, current=True) for raw in by_kind[kind]["entries"]],
+             "uncomputable": [_expectation_entry(raw, current=False) for raw in by_kind[kind]["uncomputable"]]}
+            for module, kind, label in declarations]
+
+
+def _expectation_groups(db, active, enabled_modules=None):
+    """Every shipped module's current expectation kinds, independently of module registration order.
+
+    ``None`` from a hook means the module was never introduced in this ledger. Otherwise even empty lists are a
+    measured answer, so an introduced module with no ending documents is a measured zero rather than a missing section."""
+    enabled = None if enabled_modules is None else frozenset(enabled_modules)
+    groups = []
+    for module in sorted(homecare_catalog.AVAILABLE.values(), key=lambda item: item.name):
+        if enabled is not None and module.name not in enabled:
+            continue
+        hook = _hook(module, "expectation_periods")
+        if hook is None:
+            continue
+        answer = read_hook(hook, db, active)
+        if answer is None:
+            continue
+        if not isinstance(answer, dict) or not all(isinstance(kind, str) and kind for kind in answer):
+            continue
+        for kind in sorted(answer):
+            part = answer[kind]
+            if not isinstance(part, dict) or not isinstance(part.get("title"), str) or not part["title"]:
+                continue
+            entries, uncomputable = [], []
+            entries_by_key, uncomputable_by_key = {}, {}
+            try:
+                for raw in part.get("entries", ()):
+                    entry = _expectation_entry(raw, current=True)
+                    key = (entry["patient_id"], entry["target_id"], entry["version"], entry["base_date"])
+                    held = entries_by_key.get(key)
+                    if held is not None:
+                        if held != entry:
+                            raise ValueError("conflicting expectation identity")
+                        continue
+                    entries_by_key[key] = entry
+                    entries.append(entry)
+                for raw in part.get("uncomputable", ()):
+                    entry = _expectation_entry(raw, current=False)
+                    key = (entry["patient_id"], entry["target_id"], entry["version"], entry["base_date"])
+                    if key in entries_by_key:
+                        raise ValueError("conflicting expectation identity")
+                    held = uncomputable_by_key.get(key)
+                    if held is not None:
+                        if held != entry:
+                            raise ValueError("conflicting expectation identity")
+                        continue
+                    uncomputable_by_key[key] = entry
+                    uncomputable.append(entry)
+            except (sqlite3.Error, ValueError, TypeError, OverflowError, OSError, KeyError, IndexError):
+                continue
+            groups.append({"module": module, "kind": kind, "title": part["title"],
+                           "entries": entries, "uncomputable": uncomputable})
+    groups.extend(_received_order_groups(db, active, enabled))
+    groups.sort(key=lambda group: (group["module"].name, group["kind"]))
+    titles = Counter(group["title"] for group in groups)
+    for group in groups:
+        if titles[group["title"]] > 1:
+            group["title"] = f'{group["module"].label}の{group["title"]}'
+    titles = Counter(group["title"] for group in groups)
+    for group in groups:
+        if titles[group["title"]] > 1:
+            group["title"] = f'{group["title"]}（{group["kind"]}）'
+    return groups
+
+
+def _expectation_rows(group, active, today, upcoming):
+    """Patient and document counts of one expectation kind, both with the same inclusive end dates."""
+    entries = [entry for entry in group["entries"] if entry["patient_id"] in active]
+    uncomputable = [entry for entry in group["uncomputable"] if entry["patient_id"] in active]
+    patient_days = defaultdict(set)
+    for entry in entries:
+        patient_days[entry["patient_id"]].add(entry["patient_end_date"])
+
+    rows = []
+    for n in (7, 14, 30):
+        until = today + timedelta(days=n)
+        rows.extend(((f"今日から{n}日間",
+                      sum(any(today <= day < until for day in days) for days in patient_days.values()), "人"),
+                     (f"今日から{n}日間・文書",
+                      sum(today <= entry["end_date"] < until for entry in entries), "件")))
+    nearest = {patient: min(day for day in days if day >= today) for patient, days in patient_days.items()
+               if any(day >= today for day in days)}
+    rows.extend((("30日以内に終了・次回訪問が終了後または未定",
+                  sum(today <= day < today + timedelta(days=30)
+                      and (patient not in upcoming or upcoming[patient] > day)
+                      for patient, day in nearest.items()), "人"),
+                 ("計算不能の患者", len({entry["patient_id"] for entry in uncomputable}), "人"),
+                 ("計算不能の文書", len(uncomputable), "件")))
+    return rows
+
+
+def forecast(r, db, today, enabled_modules=None):
     tomorrow = today + timedelta(days=1)
     next_month = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
     last = (next_month.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
@@ -217,15 +371,15 @@ def forecast(r, db, today):
         active = (assigned | set(upcoming)) & all_active
     else:
         active = all_active
-    expected = {}
-    for hook in _hooks("expected_next"):  # the first module to name a day for a patient decides it
-        expected.update(hook(db, active - expected.keys()) or {})
-    ends = {patient: date.fromisoformat(day) - timedelta(days=1) for patient, day in expected.items()}
-    r.add("最新処方の服用終了見込み", *((f"今日から{n}日間", sum(today <= day < today + timedelta(days=n)
-          for day in ends.values()), "人") for n in (7, 14, 30)),
-          ("30日以内に終了・次回訪問が終了後または未定", sum(today <= day < today + timedelta(days=30)
-           and (p not in upcoming or upcoming[p] > day) for p, day in ends.items()), "人"),
-          ("次回訪問予定がない利用中", len(active - set(upcoming)), "人"))
+    groups = _expectation_groups(db, active, enabled_modules)
+    no_upcoming = ("次回訪問予定がない利用中", len(active - set(upcoming)), "人")
+    for index, group in enumerate(groups):
+        rows = _expectation_rows(group, active, today, upcoming)
+        if index == 0:
+            rows.append(no_upcoming)
+        r.add(group["title"], *rows)
+    if not groups:
+        r.add("次回訪問予定", no_upcoming)
 
 
 def cooperation(r, db):

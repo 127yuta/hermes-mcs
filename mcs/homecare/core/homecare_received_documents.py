@@ -17,7 +17,7 @@ import time
 import homecare_orders as orders
 import homecare_records as records
 import homecare_settings
-from homecare_store import Conflict, audit
+from homecare_store import Conflict, audit, in_values
 from homecare_visits import site_today
 
 FIELDS = ("patient_id", "kind", "received_on", "organization_id", "document_version", "issued_on", "valid_from",
@@ -152,6 +152,26 @@ def reverse_tx(db, registry, receipt_id, *, actor):
         raise Conflict("not_reversible")
     copied = {field: row[field] for field in (*FIELDS, "organization_name") if field not in ("supersedes", "note")}
     return _insert(db, {**copied, "note": f"記録 {receipt_id} の打ち消し"}, reverses=receipt_id, actor=actor)
+
+
+# ---- office statistics ----
+
+def current_order_periods(db, kinds, patient_ids):
+    """Current order receipts of ``kinds`` for the report, including ones whose dates cannot be read.
+
+    Rows are the append-only receipts in force, never reversed or superseded history. ``valid_until`` is the inclusive
+    last valid day exactly as the period type stores it; no next-day conversion belongs in the shared report."""
+    ids = sorted({int(patient_id) for patient_id in patient_ids})
+    kinds = sorted(kinds)
+    if not ids or not kinds:
+        return []
+    patient_marks, patient_args = in_values(ids)
+    kind_marks, kind_args = in_values(kinds)
+    return [dict(row) for row in db.execute(
+        "SELECT d.receipt_id,d.patient_id,d.kind,d.issued_on,d.valid_from,d.valid_until,d.received_on "
+        "FROM received_documents d JOIN patients p USING(patient_id) "
+        f"WHERE p.status='active' AND {_CURRENT} AND d.patient_id IN ({patient_marks}) AND d.kind IN ({kind_marks}) "
+        "ORDER BY d.patient_id,d.valid_until,d.receipt_id", (*patient_args, *kind_args))]
 
 
 # ---- how near the end of a period is ----

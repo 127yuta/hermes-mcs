@@ -321,7 +321,8 @@ def test_cooperation_reads_stubbed_tables():
     db.close()
 
 
-def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14", *, modules=None):
+def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=None, today="2026-12-14", *, modules=None,
+                  enabled_modules=None):
     """Rebuild the synthetic scene, mutate stores before the first read, and build the report."""
     import homecare_visits
 
@@ -343,7 +344,7 @@ def build_mutated(tmp_path, monkeypatch, mutate_snapshot=None, mutate_homecare=N
             db.close()
     view = mcs_view.View(snapshot)
     try:
-        return office_report.build(view, homecare, office_report.options("start=2026-12-01&end=2026-12-07"))
+        return office_report.build(view, homecare, office_report.options("start=2026-12-01&end=2026-12-07"), enabled_modules)
     finally:
         view.close()
 
@@ -752,15 +753,186 @@ def test_the_supply_forecast_checks_the_pharmacy_tables_once_for_all_patients(mo
     import pharmacy_expected
     import pharmacy_statistics
 
-    monkeypatch.setattr(pharmacy_expected, "expected_next", lambda db, patient: None if patient == 2 else "2026-12-20")
+    periods = {"entries": [{"patient_id": 1, "target_id": 7, "version": 2, "base_date": "2026-12-03",
+                            "end_date": "2026-12-19", "patient_end_date": "2026-12-19"}],
+               "uncomputable": [{"patient_id": 2, "target_id": 8, "version": 1, "base_date": "2026-12-03"}]}
+    monkeypatch.setattr(pharmacy_expected, "expectation_periods_many", lambda db, patient_ids: periods)
     db = sqlite3.connect(":memory:")
-    hook = pharmacy_statistics.office_report["expected_next"]
+    hook = pharmacy_statistics.office_report["expectation_periods"]
     assert hook(db, {1, 2, 3}) is None
     db.execute("CREATE TABLE pharmacy_prescriptions(prescription_id INTEGER)")
     statements = []
     db.set_trace_callback(statements.append)
-    assert hook(db, {1, 2, 3}) == {1: "2026-12-20", 3: "2026-12-20"}
+    assert hook(db, {1, 2, 3}) == {"medication_end": {"title": "最新処方の服用終了見込み", **periods}}
     assert sum("sqlite_master" in statement for statement in statements) == 1
+
+
+def _drop_module_tables(db, prefix):
+    names = [row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE ?", (prefix + "%",))]
+    for name in names:
+        db.execute(f'DROP TABLE "{name}"')
+
+
+def _instruction_module(name, label, entries, uncomputable=()):
+    import homecare_modules
+
+    answer = {"instruction_deadline": {"title": "診療指示の期限", "entries": entries,
+                                       "uncomputable": list(uncomputable)}}
+    statistics = SimpleNamespace(office_report={"expectation_periods": lambda db, patient_ids: answer})
+    return homecare_modules.Module(name, label, statistics=statistics)
+
+
+def _instruction_entry(patient, target, version, end):
+    return {"patient_id": patient, "target_id": target, "version": version, "base_date": "2026-12-01",
+            "end_date": end, "patient_end_date": end}
+
+
+def test_instruction_deadline_counts_documents_and_uncomputable_rows(tmp_path, monkeypatch):
+    """複数の現行指示は患者数ではなく文書件数に表れ、計算不能は実測0と別に出る。"""
+    import homecare_catalog
+
+    entries = [_instruction_entry(1, 11, 1, "2026-12-14"), _instruction_entry(1, 11, 2, "2026-12-14"),
+               _instruction_entry(1, 20, 1, "2026-12-10"), _instruction_entry(2, 11, 1, "2027-01-10")]
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", _instruction_module("clinic", "合成診療", entries,
+        [{"patient_id": 2, "target_id": 13, "version": 1, "base_date": "2026-12-01"}]))
+    result = build_mutated(tmp_path, monkeypatch)
+    rows = rows_of(result["current"], "診療指示の期限")
+    assert rows["今日から7日間"] == (1, "人")
+    assert rows["今日から7日間・文書"] == (2, "件")
+    assert rows["今日から30日間"] == (2, "人")
+    assert rows["今日から30日間・文書"] == (3, "件")
+    assert rows["30日以内に終了・次回訪問が終了後または未定"] == (1, "人")
+    assert rows["計算不能の患者"] == (1, "人")
+    assert rows["計算不能の文書"] == (1, "件")
+
+
+def test_expectation_report_does_not_depend_on_module_registration_order(tmp_path, monkeypatch):
+    """2職種が同じ患者に別の期限を返しても、登録順を逆にしても人数と文書数は同じ。"""
+    import homecare_catalog
+    import homecare_modules
+
+    def entries(first_day, second_day):
+        return {
+            "alpha": {"instruction_deadline": {"title": "甲の指示期限",
+                       "entries": [_instruction_entry(1, "a", 1, first_day)], "uncomputable": []}},
+            "zeta": {"instruction_deadline": {"title": "乙の指示期限",
+                      "entries": [_instruction_entry(1, "z", 1, second_day)], "uncomputable": []}},
+        }
+
+    answers = entries("2026-12-18", "2026-12-26")
+    outputs = []
+    for order in (("alpha", "zeta"), ("zeta", "alpha")):
+        for name in order:
+            statistics = SimpleNamespace(office_report={"expectation_periods": lambda db, patient_ids, name=name: answers[name]})
+            monkeypatch.setitem(homecare_catalog.AVAILABLE, name,
+                                homecare_modules.Module(name, name, statistics=statistics))
+        root = tmp_path / "-".join(order)
+        root.mkdir()
+        result = build_mutated(root, monkeypatch)
+        outputs.append({title: rows_of(result["current"], title) for title in ("甲の指示期限", "乙の指示期限")})
+        for name in order:
+            del homecare_catalog.AVAILABLE[name]
+    assert outputs[0] == outputs[1]
+    assert outputs[0]["甲の指示期限"]["今日から7日間"] == (1, "人")
+    assert outputs[0]["乙の指示期限"]["今日から7日間"] == (0, "人")
+    assert outputs[0]["乙の指示期限"]["今日から14日間"] == (1, "人")
+
+
+def test_clinic_only_ledger_has_no_pharmacy_forecast_heading(tmp_path, monkeypatch):
+    """薬局の表を一度も持たない台帳では、0人の薬局見出しではなく診療側の意味だけを出す。"""
+    import homecare_catalog
+
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", _instruction_module(
+        "clinic", "合成診療", [_instruction_entry(1, 11, 1, "2026-12-20")]))
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=lambda db: _drop_module_tables(db, "pharmacy_"))
+    assert "診療指示の期限" in result["current"]["sections"]
+    assert "最新処方の服用終了見込み" not in result["current"]["sections"]
+
+
+def test_received_order_deadlines_use_valid_until_and_ignore_superseded_versions(tmp_path, monkeypatch):
+    """受け取った指示書は valid_until の当日を含め、次の版へ移った古い版は現在の件数に入れない。"""
+    import homecare_catalog
+    import homecare_modules
+
+    module = homecare_modules.Module(
+        "clinic", "合成診療",
+        received_kinds={"clinic.instruction": homecare_modules.ReceivedKind("診療指示", order=True, max_months=6)})
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", module)
+
+    def add_rows(db):
+        db.execute("INSERT INTO organizations(organization_id,name,kind,created_at,updated_at) VALUES(1,'合成医院','medical',1,1)")
+        rows = [
+            (1, 1, "clinic.instruction", "2026-11-01", "2026-11-01", "2026-11-01", "2026-12-15", None, None),
+            (2, 1, "clinic.instruction", "2026-12-01", "2026-12-01", "2026-12-01", "2026-12-14", 1, None),
+            (3, 1, "clinic.instruction", "2026-12-02", None, None, None, None, None),
+        ]
+        db.executemany(
+            "INSERT INTO received_documents(receipt_id,patient_id,kind,received_on,organization_id,organization_name,"
+            "document_version,issued_on,valid_from,valid_until,file_id,supersedes,reverses,note,actor,created_at)"
+            " VALUES(?,?,?,?,1,'合成医院','',?,?,?,NULL,?,?,'',1,1)",
+            [(rid, patient, kind, received, issued, start, until, supersedes, reverses)
+             for rid, patient, kind, received, issued, start, until, supersedes, reverses in rows])
+        db.executemany("INSERT INTO received_orders(receipt_id,physician_name) VALUES(?, '合成医')", [(1,), (2,)])
+
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=add_rows)
+    rows = rows_of(result["current"], "診療指示の期限")
+    assert rows["今日から7日間"] == (1, "人")
+    assert rows["今日から7日間・文書"] == (1, "件")
+    assert rows["計算不能の患者"] == (1, "人")
+    assert rows["計算不能の文書"] == (1, "件")
+
+
+def test_a_malformed_expectation_entry_does_not_become_a_measured_zero(tmp_path, monkeypatch):
+    """A defective module answer fails closed instead of silently looking like zero current work."""
+    import homecare_catalog
+    import homecare_modules
+
+    broken = SimpleNamespace(office_report={"expectation_periods": lambda db, patient_ids: {
+        "instruction_deadline": {"title": "診療指示の期限", "entries": [
+            {"patient_id": 1, "target_id": 11, "version": 1, "base_date": "2026-12-01"}], "uncomputable": []}}})
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic",
+                        homecare_modules.Module("clinic", "診療所", statistics=broken))
+    result = build_mutated(tmp_path, monkeypatch)
+    assert "診療指示の期限" not in result["current"]["sections"]
+    assert "最新処方の服用終了見込み" in result["current"]["sections"]
+
+
+def test_a_disabled_modules_deadlines_are_not_current_work(tmp_path, monkeypatch):
+    """無効化した職種の保存済み文書は現在の期限見込みに混ぜず、有効な職種だけを数える。"""
+    import homecare_catalog
+
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", _instruction_module(
+        "clinic", "合成診療", [_instruction_entry(1, 11, 1, "2026-12-20")]))
+    disabled_root = tmp_path / "disabled"
+    disabled_root.mkdir()
+    disabled = build_mutated(disabled_root, monkeypatch, enabled_modules=("core", "pharmacy"))
+    assert "診療指示の期限" not in disabled["current"]["sections"]
+    active_root = tmp_path / "active"
+    active_root.mkdir()
+    active = build_mutated(active_root, monkeypatch, enabled_modules=("core", "pharmacy", "clinic"))
+    assert rows_of(active["current"], "診療指示の期限")["今日から7日間"] == (1, "人")
+
+
+def test_introduced_pharmacy_without_current_targets_is_a_measured_zero(tmp_path, monkeypatch):
+    """薬局の表があるのに現行の対象がない場合は、見出しを消さず計算不能とも分けて0件と出す。"""
+    def clear(db):
+        db.execute("DELETE FROM pharmacy_prescription_lines")
+        db.execute("DELETE FROM pharmacy_prescriptions")
+    result = build_mutated(tmp_path, monkeypatch, mutate_homecare=clear)
+    rows = rows_of(result["current"], "最新処方の服用終了見込み")
+    assert rows["今日から7日間"] == (0, "人")
+    assert rows["今日から7日間・文書"] == (0, "件")
+    assert rows["計算不能の患者"] == (0, "人")
+
+
+def test_pharmacy_forecast_uses_the_inclusive_end_day_without_a_core_conversion(tmp_path, monkeypatch):
+    """12/3開始14日分は12/16終了。coreは翌日へ戻さず、患者と文書を別に数える。"""
+    result = build_mutated(tmp_path, monkeypatch)
+    rows = rows_of(result["current"], "最新処方の服用終了見込み")
+    assert rows["今日から7日間"] == (1, "人")
+    assert rows["今日から7日間・文書"] == (1, "件")
+    assert rows["計算不能の患者"] == (0, "人")
 
 
 def test_a_second_modules_visits_are_sorted_by_its_declaration(tmp_path, monkeypatch):
