@@ -346,7 +346,8 @@ function previsitComparisonState({state, unchosen}, fallback = "") {
     return el("p", `${which}の処方で指示の対象の薬を特定できないため、比較できません。原本を確認してください。`,
       "hc-caution", {role: "status"});
   }
-  const states = {none: "比較できる処方の記録がありません。", none_before_visit: "この訪問日までに発行された処方はありません。後の日付の処方とは比べていません。",
+  const states = {none: "比較できる処方の記録がありません。", none_before_visit: "この訪問日までに発行された有効な処方の記録はありません。",
+    temporary_only: "この訪問日までの有効な処方は臨時のみです。臨時の処方は比較に含めません。",
     first: "前回の処方がないため、まだ比較できません。",
     no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",

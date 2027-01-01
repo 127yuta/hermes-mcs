@@ -9,6 +9,7 @@ import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_discharge
 import pharmacy_expected as expected
+import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 
@@ -17,6 +18,10 @@ def _prescription_diff(db, patient_id, target=None):
     before = target["visit_date"] if target else None
     current = copying.newest_comparable(db, patient_id, before)
     empty = "none_before_visit" if before else "none"
+    if before and current is None and db.execute(
+            f"SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
+            "AND issued_on<=? AND prescription_kind='temporary' LIMIT 1", (patient_id, before)).fetchone():
+        empty = "temporary_only"
     diff_section = {"items": [], "state": empty, "evidence": [], "unchosen": None}
     if current is not None:
         selection = copying.select_comparison(db, current)

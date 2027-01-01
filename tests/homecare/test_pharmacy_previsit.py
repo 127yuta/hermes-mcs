@@ -224,6 +224,40 @@ def test_selected_visit_does_not_fall_back_to_a_future_first_prescription(world)
     assert previsit.sheet(db, pid)["prescription_diff"]["evidence"][0]["prescription_id"] == later["prescription_id"]
 
 
+def test_selected_visit_distinguishes_temporary_only_and_late_entry_with_bounded_reads(world):
+    import homecare_visits as visits
+    import pharmacy_api
+
+    db, actor, pid = world
+    target = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                          "visit_date": "2026-12-07", "status": "planned"}, actor=actor)
+    params = {"patient": str(pid), "part": "prescription_diff", "visit": str(target["visit_id"]),
+              "visit_version": str(target["version"])}
+    later = _rx(db, pid, actor, "2026-12-08", "合成A院")
+
+    def read(state):
+        statements = []
+        before = db.total_changes
+        db.set_trace_callback(statements.append)
+        try:
+            sheet = pharmacy_api.read(db, "previsit-sheet", params, registry=REGISTRY)["sheet"]
+        finally:
+            db.set_trace_callback(None)
+        assert db.total_changes == before
+        assert sheet["current_comparison_basis"]["prescription_id"] == later["prescription_id"]
+        diff = sheet["prescription_diff"]
+        assert diff["state"] == state
+        return [item["prescription_id"] for item in diff["evidence"]], len(statements)
+
+    ids, initial = read("none_before_visit")
+    assert not ids
+    for day in ("07", "06", "05"):
+        _rx(db, pid, actor, "2026-12-" + day, "合成A院", kind="temporary")
+        assert read("temporary_only") == ([], initial)
+    late = _rx(db, pid, actor, "2026-12-01", "合成A院")
+    assert read("first")[0] == [late["prescription_id"]]
+
+
 def test_visit_boundary_includes_same_day_separate_paper_but_not_the_next_day(world):
     db, actor, pid = world
     import homecare_visits as visits
