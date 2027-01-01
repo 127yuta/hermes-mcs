@@ -16,11 +16,11 @@ from site_time import JST as _JST
 
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _ACTION = re.compile(r"開始|継続|変更|中止|保留|再開")
-_DELIVERY_ACTION = re.compile(
-    r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
+_SERVICE_ACTION = re.compile(
+    r"(?:配達|配送|訪問|往診|受診|デイサービス|送迎|面会)(?:日時|日程?|時刻|時間帯?|予定|先)?"
     rf"(?:[をはもが](?P<modifier>[^を、，,。．！？!?;；\n]*?)|の?)[ \t　]*(?:{_ACTION.pattern})")
 _MEDICATION_TARGET = re.compile(
-    r"用量|用法|薬量|使用量|薬剤|錠数|回数|半量|増量|減量"
+    r"用量|用法|薬量|使用量|薬剤|錠数|回数|回量|半量|増量|減量|薬(?:を|は|が|も)"
     r"|(?:処方|服用|内服|服薬|投与|投薬|与薬)(?!(?:の|する|した|直)?(?:[0-9０-９]+(?:分|時間))?[前後])")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")
 _WEEKDAY_PAIR = re.compile(
@@ -643,23 +643,27 @@ def _correction_scope(fact):
     return (entity, attrs or None)
 
 
-def _delivery_only(quote, start):
-    """A second medication target or dose ends the delivery action's scope."""
+def _service_actions_only(sentence):
+    """Discount a separate sentence only when every action has a non-drug target."""
     from extract_schema import RX_DOSE_ONE
 
-    match = _DELIVERY_ACTION.match(quote, start)
-    if not match:
-        return False
-    modifier = (match["modifier"] or "").strip()
-    # A second topic or object belongs to its own predicate. A time such as
-    # 服用前に and an adverb such as もう一度 can qualify the delivery itself.
-    return not (modifier.endswith(("も", "は", "が"))
-                or _MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier))
+    actions = {action.end() for action in _ACTION.finditer(sentence)}
+    if not actions:
+        return True
+    for match in _SERVICE_ACTION.finditer(sentence):
+        # A second topic or object belongs to its own predicate. A time such as
+        # 服用前に and an adverb such as もう一度 can qualify the delivery itself.
+        modifier = (match["modifier"] or "").strip()
+        if (modifier.endswith(("も", "は", "が"))
+                or _MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier)):
+            return False
+        actions.discard(match.end())
+    return not actions
 
 
 def _unconfirmed_use(fact):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
-    from clinical_scope import CONDITION_LINK, CONDITION_TIME, MEDICATION_REFERENCE, _AXIS13_USE_DENIED
+    from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
     from extract_request_cues import _REQUEST_END
     from extract_schema import RX_DOSE, RX_PARTICLE
@@ -671,18 +675,17 @@ def _unconfirmed_use(fact):
     quote = fact.get("evidence") or ""
     if not name or quote.count(name) != 1:
         return False
-    before, _, tail = quote.partition(name)
-    if t.get("action"):
-        # Keep actions bound to this drug (same sentence or back-reference);
-        # ignore an unrelated action in another sentence (e.g. 訪問時間を変更しました).
-        sentence_start = max((before.rfind(mark) for mark in "。．！!;；\n"), default=-1) + 1
-        end_mark = re.search(r"[。．！!;；\n]", tail)
-        sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
-        # Preserve ambiguous medication references. Only discount a reference
-        # that explicitly attaches the action to delivery (この薬の配達時間).
-        if _ACTION.search(sentence) or any(
-                not _delivery_only(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
-            return False
+    tail = quote.partition(name)[2]
+    # Several actions leave temporal.action unset and both reports uncertain.
+    if t.get("action") or t.get("unknown") and _ACTION.search(quote):
+        # The next sentence may change a dose without repeating the drug name.
+        # Keep ambiguous actions in scope just like direct ones.
+        for sentence in re.split(r"[。．！!?？;；\n]", quote):
+            if name in sentence:
+                if _ACTION.search(sentence):
+                    return False
+            elif not _service_actions_only(sentence):
+                return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
     verb = re.match(r"(?:服用|内服|使用|投与)(?:は|を|も)?", predicate)

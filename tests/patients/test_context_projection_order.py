@@ -286,6 +286,7 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "服用してはいけません", "服用しないほうがよい", "服用したほうがよい",
                       "飲まないといけません", "飲まなくてはいけません", "飲む必要があります",
                       "服用しないといけません。訪問時間を変更しました",
+                      "服用しないといけません。服用前に訪問時間を変更しました",
                       "服用しないといけません。この薬の配達時間を変更しました",
                       "服用しないといけません。この薬の配達時間を午後に変更しました",
                       "服用しないといけません。この薬の配達時間をもう一度変更しました",
@@ -339,6 +340,18 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
         changed = _dose(14, "10mg", f"服用しないといけません。同薬の配達を待ち{target}変更しました")
         for order in permutations([actual, changed]):
             assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], target
+    for other in ("医師が用量を5mgから変更しました。", "医師が用量を変更しました。",
+                  "1回量は倍に変更しました。"):
+        changed = _dose(15, "10mg", "服用しないといけません。" + other)
+        for order in permutations([actual, changed]):
+            assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], other
+    # Multiple actions in one extraction are ambiguous. Do not turn either
+    # dose into a confirmed current dose by dropping the other one.
+    mixed = _dose(16, "10mg", "服用しないといけません。訪問時間を変更し、用量も変更しました。")
+    for order in permutations([actual, mixed]):
+        groups = state.project(order)["groups"]
+        assert groups["unknown"] == [f["id"] for f in order]
+        assert not groups["current"] and not groups["conflict"]
 
 
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
