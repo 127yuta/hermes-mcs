@@ -41,6 +41,26 @@ def use(db, actor, row, record, op="use", allowed=None, **values):
     return pharmacy_api.write(db, "residual." + op, body, actor=actor, registry=kit.REGISTRY, allowed=allowed)
 
 
+def same_stock_counts(world):
+    db, actor, clerk, older, record = world
+    newer = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": older["patient_id"], "drug_name": older["drug_name"],
+        "quantity": 14, "unit": older["unit"], "reuse": True,
+        "code_system": older["code_system"], "drug_code": older["drug_code"],
+        "stock_ref": older["stock_ref"], "counted_at": "2026-12-08T09:00"}}, actor=clerk)["record"]
+    assert (older["counted_at"], older["quantity"], newer["counted_at"], newer["quantity"]) == (
+        "2026-12-01T09:00", 14, "2026-12-08T09:00", 14)
+    assert (older["drug_code"], older["stock_ref"]) == (newer["drug_code"], newer["stock_ref"])
+    return db, actor, older, newer, record
+
+
+def take_back(db, actor, row, quantity, at):
+    return pharmacy_api.write(db, "residual.take-back", {
+        "item_key": row["item_key"], "expected_version": row["version"],
+        "values": {"taken_at": at, "taken_by": actor, "taken_quantity": quantity,
+                   "disposition": "returned_to", "disposition_to": "合成薬局"}}, actor=actor)["record"]
+
+
 def _schedule(scope="line", number=1, status="confirmed", value=None, **period):
     target = {"scope": scope}
     if scope != "prescription":
@@ -349,6 +369,41 @@ def test_recount_supersedes_without_visit_and_cannot_charge_same_rx_again(world)
     with pytest.raises(ValueError, match="residual_recounted"):
         use(db, actor, original, record, "preview", days=1)
     assert use(db, actor, newer, record, days=1)["record"]["remaining"] == 10
+
+
+def test_take_back_from_old_count_blocks_use_from_newer_same_stock_count(world):
+    db, actor, older, newer, record = same_stock_counts(world)
+    take_back(db, actor, older, 14, "2026-12-09T10:00")
+
+    reviewed, = pharmacy_api.read(db, "residuals", {"patient": older["patient_id"], "id": newer["item_key"]})["items"]
+    assert (reviewed["available_quantity"], reviewed["related_taken_quantity"]) == (0, 14)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        use(db, actor, newer, record, used_quantity=14, used_at="2026-12-10T10:00")
+
+
+def test_use_from_newer_count_blocks_later_take_back_from_old_count(world):
+    db, actor, older, newer, record = same_stock_counts(world)
+    used = use(db, actor, newer, record, used_quantity=14, used_at="2026-12-10T10:00")["record"]
+    assert used["remaining"] == 0
+
+    with pytest.raises(ValueError, match="residual_recounted"):
+        take_back(db, actor, older, 14, "2026-12-10T11:00")
+
+
+@pytest.mark.parametrize(("used_quantity", "succeeds"), [(10, True), (14, False)])
+def test_partial_take_back_leaves_only_the_unreturned_quantity_available(world, used_quantity, succeeds):
+    db, actor, older, newer, record = same_stock_counts(world)
+    take_back(db, actor, older, 4, "2026-12-09T10:00")
+    reviewed, = pharmacy_api.read(db, "residuals", {"patient": older["patient_id"], "id": newer["item_key"]})["items"]
+    assert (reviewed["available_quantity"], reviewed["related_taken_quantity"]) == (10, 4)
+
+    if succeeds:
+        use(db, actor, newer, record, used_quantity=used_quantity, used_at="2026-12-10T10:00")
+        after, = pharmacy_api.read(db, "residuals", {"patient": older["patient_id"], "id": newer["item_key"]})["items"]
+        assert after["available_quantity"] == 0
+    else:
+        with pytest.raises(ValueError, match="invalid_fields"):
+            use(db, actor, newer, record, used_quantity=used_quantity, used_at="2026-12-10T10:00")
 
 
 def test_multiple_rps_choose_one_and_compare_content(world):
