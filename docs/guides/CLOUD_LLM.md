@@ -523,7 +523,9 @@ Jevへの送信前に利用枠を予約します。予約後、送信までの�
 |---|---|
 | `patient_context_enabled` | 設定で `extract.patient_context.enabled` を `false` にする |
 | `cloud_not_paused` | `cloud-llm stop` で外部AIの送信を止める |
-| `quality_claim_active`・`generation_active`・`cloud_in_flight`・`jev_in_flight` | 実行中の処理が終わるまで（10分程度）待って再実行する。`generation_active` は、今も有効な概況作成の担当があるときだけ出ます。読めない生成枠の記録や未来の時刻の記録では出ず、それらは消去で消えます |
+| `cloud_in_flight` | クラウドへの送信で、費用がまだ確定していません。精算が済むか、予約から「送信の待ち時間＋905秒」が経過した後に、手順2からやり直してください。待ち時間が不明な旧予約では合計1505秒です。未精算のまま消去すると、予約額を使用額に引き継ぎます |
+| `jev_in_flight` | Jev の品質確認の結果を待っています。結果が届くか、確認の記録を作成してから10分が経過した後に、手順2からやり直してください |
+| `quality_claim_active`・`generation_active` | 実行中の処理が終わってから、手順2からやり直してください。`generation_active` は、今も有効な概況作成の担当があるときだけ出ます。読めない生成枠の記録や未来の時刻の記録では出ず、それらは消去で消えます |
 | `accounting_unverified`・`accounting_inconsistent` | 会計記録を確認できないため消去しない。`cloud-llm check` の内容を開発者に連絡する |
 | `preview_changed` | 手順2で確認した内容と現在の内容が異なる。`context-reset-plan` で再確認する |
 | `spend_changed` | 消去の前後で使用額、要求件数、未精算件数などの会計集計が一致しなかったため、消去を取り消した。再実行せず、開発者に不一致の調査を依頼する |
