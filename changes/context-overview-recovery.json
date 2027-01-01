@@ -3,5 +3,6 @@
   "title": "保存した概況が壊れたときに根拠から作り直せるよう修正",
   "summary": "要約や根拠の参照が壊れた概況は表示せず、確認済みの資料を使って概況だけを作り直します。根拠が不足している間や、必要な品質確認が終わるまでは公開しません。",
   "upgrade": "追加操作は不要です。生成回数の上限と公開条件は変わりません。",
+  "details": ["同じ事実を重複して選んだ概況や、文字列が壊れて根拠を照合できない概況も作り直します。"],
   "refs": ["mcs/patients/patient_context_refresh_sources.py", "mcs/patients/patient_context_refresh_work.py"]
 }

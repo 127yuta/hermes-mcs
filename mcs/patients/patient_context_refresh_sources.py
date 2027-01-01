@@ -754,7 +754,11 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
     if db is not None and valid_hash(meta.get("quality_audit_key")) and meta.get("quality_audit_status") != "SKIPPED":
         parts.append(patient_context_quality_receipts._summary_restore_evidence(
             db, pid, meta["quality_audit_key"], verdict))
-    return patient_context_refresh_state._digest(parts)
+    try:
+        return patient_context_refresh_state._digest(parts)
+    except UnicodeEncodeError:
+        # A corrupt overview cannot be the input the previous wait was bound to.
+        return None
 
 
 def _reask_due(scan):
@@ -1006,15 +1010,21 @@ def _summary_structure_valid(doc, sources, *, allow_historical=False):
         if not source or source.get("historical") and not allow_historical:
             return False
         by_id[fact["id"]] = fact
+    selected = set()
     for sentence in summary:
         if not isinstance(sentence, dict) or set(sentence) != {"text", "fact_ids"}:
             return False
         ids = sentence["fact_ids"]
         if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or ids[0] not in by_id or sentence["text"] != context_selection.summary_text(by_id[ids[0]])):
+                or ids[0] in selected or ids[0] not in by_id
+                or sentence["text"] != context_selection.summary_text(by_id[ids[0]])):
             return False
-    return (doc.get("facts_sig") == patient_context_refresh_state._facts_sig(facts)
-            and (bool(summary) if facts else summary == []))
+        selected.add(ids[0])
+    try:
+        return bool(summary) == bool(facts) and doc.get("facts_sig") == patient_context_refresh_state._facts_sig(facts)
+    except UnicodeEncodeError:
+        # Escaped unpaired surrogates survive JSON decoding but cannot be signed.
+        return False
 
 
 def _summary_valid(db, pid, doc, sources, *, allow_historical=False):

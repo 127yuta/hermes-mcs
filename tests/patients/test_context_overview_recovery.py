@@ -58,14 +58,20 @@ class OverviewRecovery(unittest.TestCase):
             broken["summary"] = None
         elif field == "fact_ids":
             broken["summary"][0]["fact_ids"] = ["missing"]
-        else:
+        elif field == "duplicate":
+            broken["summary"] = [doc["summary"][0]] * 2
+        elif field == "surrogate":
+            broken["facts"][0]["text"] = "\ud800"
+        elif field == "source_key":
             broken["facts"][0]["source_key"] = []
+        else:
+            self.fail(field)
         with db:
             db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(broken), row))
         return doc
 
     def check_recovery(self, *, quality):
-        for field in ("summary", "fact_ids", "source_key"):
+        for field in ("summary", "fact_ids", "source_key", "duplicate", "surrogate"):
             with self.subTest(field=field):
                 self.doCleanups()
                 fixture = self.cloud() if quality else self.local()
@@ -101,6 +107,17 @@ class OverviewRecovery(unittest.TestCase):
 
     def test_cloud_summary_waits_for_quality_before_republication(self):
         self.check_recovery(quality=True)
+
+    def test_unencodable_text_invalidates_the_previous_quality_wait(self):
+        fixture = self.cloud()
+        fixture.remove_pass()
+        with patch.object(publication.receipts, "_quality_answers_pass", return_value=False):
+            held = fixture.step()
+        self.assertEqual(held.get("reason"), "summary_quality_held", held)
+        self.damage(fixture.db, "surrogate")
+        self.assertIsNone(readiness.context_view_input(fixture.db, 1, cfg=fixture.cfg))
+        result = fixture.step()
+        self.assertEqual((result.get("lane"), result["done"]), ("A", 1), result)
 
     def test_private_rebuild_keeps_an_independent_publication(self):
         fixture = self.cloud(publish=False)
