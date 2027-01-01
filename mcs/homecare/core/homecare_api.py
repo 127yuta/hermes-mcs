@@ -69,6 +69,7 @@ import homecare_external_ids
 import homecare_imports
 import homecare_referrals
 import homecare_disasters
+import homecare_meeting_inquiries
 import homecare_shifts
 import homecare_check_results
 import homecare_checks
@@ -249,6 +250,14 @@ def _read_recipient_schedule(db, params, ctx):
                                                    month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month, patients=inside)}
+
+
+def _read_meeting_inquiries(db, params, ctx):
+    return homecare_meeting_inquiries.of_meeting(db, int(params["meeting_id"]))
+
+
+def _read_meeting_inquiry_history(db, params, ctx):
+    return {"items": homecare_meeting_inquiries.history(db, int(params["inquiry_id"]))}
 
 
 def _read_meetings(db, params, ctx):
@@ -1553,6 +1562,8 @@ READS = {
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
+    "meeting-inquiries": homecare_registry.read(_read_meeting_inquiries, subject="patient"),
+    "meeting-inquiry-history": homecare_registry.read(_read_meeting_inquiry_history, subject="patient"),
     "meetings-on": homecare_registry.read(_read_meetings_on, subject="office"),
     "suggestions": homecare_registry.read(_read_suggestions, subject="office"),
     "external-visits": homecare_registry.read(_read_external_visits, subject="patient"),
@@ -2458,6 +2469,20 @@ def _write_referral_create(db, body, op, ctx):
     return {"record": homecare_referrals.create(db, body.get("values"), actor=body.get("actor"))}
 
 
+def _write_meeting_inquiry_ask(db, body, op, ctx):
+    return homecare_meeting_inquiries.ask(db, body["id"], body.get("values"), actor=body.get("actor"))
+
+
+def _write_meeting_inquiry_revise(db, body, op, ctx):
+    return homecare_meeting_inquiries.revise(db, body["id"], body.get("values"),
+                                             expected_version=body.get("expected_version"), actor=body.get("actor"))
+
+
+def _write_meeting_inquiry_answer(db, body, op, ctx):
+    return homecare_meeting_inquiries.answer(db, body["id"], body.get("values"),
+                                             expected_version=body.get("expected_version"), actor=body.get("actor"))
+
+
 def _write_disaster_create(db, body, op, ctx):
     return homecare_disasters.create(db, body.get("values") or {}, actor=body.get("actor"))
 
@@ -3214,6 +3239,9 @@ WRITES = {
     "facility-contact.create": homecare_registry.write(_write_facility_contact_create, level="nonclinical_write"),
     "facility-contact.update": homecare_registry.write(_write_facility_contact_update, level="nonclinical_write"),
     "referral.create": homecare_registry.write(_write_referral_create, level="nonclinical_write"),
+    "meeting-inquiry.ask": homecare_registry.write(_write_meeting_inquiry_ask, level="nonclinical_write"),
+    "meeting-inquiry.revise": homecare_registry.write(_write_meeting_inquiry_revise, level="nonclinical_write"),
+    "meeting-inquiry.answer": homecare_registry.write(_write_meeting_inquiry_answer, level="nonclinical_write"),
     "disaster.create": homecare_registry.write(_write_disaster_create, level="nonclinical_write"),
     "disaster.end": homecare_registry.write(_write_disaster_end, level="nonclinical_write"),
     "disaster.record": homecare_registry.write(_write_disaster_record, level="nonclinical_write"),
