@@ -453,9 +453,12 @@ def _plan(db, row, rx, body, uses, *, courses):
         amount = float(Decimal(str(daily)) * days)
     if not quantity(amount) or not amount or counts.balance(row["available_quantity"], [amount]) is None:
         raise InvalidFields(["used_quantity"])
+    import pharmacy_residual_allocation as allocation
+    allocation.validate_use(db, rx, row, number, amount, courses=courses)
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
-        ratio = Decimal(str(amount)) / Decimal(str(daily)) if daily and not name_only and not course.reasons else None
+        dated = line.get("started_on") or course.effective.get("started_on")
+        ratio = Decimal(str(amount)) / Decimal(str(daily)) if dated and daily and not name_only and not course.reasons else None
         days = int(ratio) if ratio and ratio == int(ratio) and ratio <= 9999 else None
         if days and course.day_reason(days):
             days = None

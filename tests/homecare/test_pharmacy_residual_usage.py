@@ -28,6 +28,16 @@ class ResidualUsage(TestCase):
                 self.assertIsNone(used["uses"][0]["suggested_days"])
                 self.assertIsNone(used["uses"][0]["suggested_end"])
 
+    def test_without_a_start_only_explicit_days_are_days(self):
+        case = self.ledger()
+        rx = case.issue(drug(amount="2", started_on=None, ended_on=None))
+        item = case.count(14)
+        explicit = case.use(rx, item, preview=True, days=7)
+        self.assertEqual((explicit["suggested_days"], explicit["suggested_end"]), (7, None))
+        for plan in (case.use(rx, item, preview=True, used_quantity=14),
+                     case.use(rx, item, used_quantity=14)["uses"][0]):
+            self.assertEqual((plan["used_quantity"], plan["suggested_days"], plan["suggested_end"]), (14, None, None))
+
     def test_morning_evening_dosing_is_still_daily(self):
         case = self.ledger()
         rx = case.issue(drug(usage="1日2回朝夕食後", amount="2"))
