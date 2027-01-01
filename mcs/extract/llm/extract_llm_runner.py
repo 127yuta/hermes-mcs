@@ -47,6 +47,7 @@ from extract_llm_context import (
     _frame_refs,
     _guard_superseded_request,
     frozen_karte_current,
+    has_karte_prefix,
 )
 from extract_llm_engine import (
     first_request_prompts,
@@ -80,7 +81,6 @@ from extract_llm_prepare import (
 )
 from extract_llm_prompts import (
     _CLOUD_CACHE_HEADS,
-    _KARTE_HEAD,
     _batch_prompt,
     _hint_coverage,
     _response_has_required_fields,
@@ -996,7 +996,7 @@ class _ExtractPass:
             r["_superseded_guard"] = permitted   # runs inside the adoption transaction
         # Older local frames without medication hints bypass the engine's
         # medication guard. Keep their permit/financial checks on every call.
-        if provider is None and _frame_medications(r) is None and ctx and ctx.startswith(_KARTE_HEAD):
+        if provider is None and _frame_medications(r) is None and has_karte_prefix(ctx):
             prior_guard = request_guard
 
             def request_guard(prompt, kind="first"):

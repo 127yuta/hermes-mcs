@@ -127,9 +127,13 @@ def _format_karte_block(row, posted_at):
     return _KARTE_HEAD + _sanitize_ctx(comment[:_KARTE_MAX]) + _KARTE_TAIL
 
 
+def has_karte_prefix(text: str | None) -> bool:
+    return bool(text) and text.startswith(_KARTE_HEAD)
+
+
 def karte_source_meta(db, target, text):
     """Pin the original under the frame writer's lock, outside the request payload."""
-    if not text or not text.startswith(_KARTE_HEAD):
+    if not has_karte_prefix(text):
         return {}
     row = _karte_row(db, target["project_id"])
     block = _format_karte_block(row, target["posted_at"])
@@ -141,7 +145,7 @@ def karte_source_meta(db, target, text):
 def frozen_karte_current(db, target, frame):
     """Recheck a frozen summary on retry and before dispatch, without rewriting it."""
     text = (frame or {}).get("text")
-    if not text or not text.startswith(_KARTE_HEAD):
+    if not has_karte_prefix(text):
         return True
     # Legacy frames only have the insertion boundary. For new ones also
     # require the exact source: an older identical summary cannot replace it.
