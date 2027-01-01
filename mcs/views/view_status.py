@@ -2,7 +2,7 @@
 import json
 
 from mcs_queries import incomplete_reply_roots
-from karte_summary_queries import karte_summary_bound
+from karte_summary_queries import bound_karte_meta
 from mcs_util import loads_dict, payload_hash
 
 REASONS = frozenset({
@@ -119,8 +119,8 @@ def karte_summary_state(view, pid):
         "ORDER BY artifact_id DESC LIMIT 1", (pid,)).fetchone()
     if not row:
         return None, None
-    content, meta = loads_dict(row["content"]), loads_dict(row["meta"])
-    if content is None or not karte_summary_bound(meta, karte_id):
+    content, meta = loads_dict(row["content"]), bound_karte_meta(row["meta"], karte_id)
+    if content is None or meta is None:
         return None, None
     at = meta.get("fetched_at")
     empty = content.get("empty")
