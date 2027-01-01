@@ -3,5 +3,6 @@
   "title": "残薬調整から医師への提供記録と報告書を照合",
   "summary": "残薬調整から提供先と提供記録を選び、対応する報告書の確定版を確認できます。調剤指図で開いたときは、指図が参照する処方と版を見出しに表示します。",
   "upgrade": "追加操作は不要です。",
+  "details": ["医師への提供記録を参照した後、残薬調整の確認に戻れます。"],
   "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/pharmacy_reports.js"]
 }

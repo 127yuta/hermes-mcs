@@ -9325,36 +9325,49 @@
    "name": "pharmacy_residuals.js",
    "provides": [
     "RESIDUAL_ACTIONS",
+    "RESIDUAL_COUNT_REASONS",
     "RESIDUAL_DESTINATIONS",
+    "RESIDUAL_MEASUREMENT",
     "RESIDUAL_REASONS",
     "RESIDUAL_STATES",
     "pharmacyResiduals",
     "residualActions",
+    "residualAvailable",
+    "residualBalance",
     "residualBase",
+    "residualCanCorrect",
     "residualChange",
     "residualChecks",
+    "residualComparison",
     "residualCorrection",
     "residualCorrectionFacts",
     "residualCount",
+    "residualCountBase",
     "residualCountText",
     "residualCourseControl",
     "residualCourseFits",
     "residualDecisionFacts",
+    "residualDeliveryWarnings",
     "residualDescription",
+    "residualDrugKey",
     "residualDrugRows",
     "residualEntry",
     "residualEvidence",
     "residualEvidenceText",
     "residualFollowUp",
     "residualForm",
+    "residualHeld",
     "residualLatestRx",
     "residualLineLabel",
+    "residualMayMatch",
     "residualOfferMatches",
     "residualOfferText",
     "residualPeriod",
     "residualPeriodText",
     "residualPeriods",
     "residualPlaceText",
+    "residualQuantityCheck",
+    "residualRelated",
     "residualReportChecks",
     "residualRxScope",
     "residualSplit",
@@ -9362,14 +9375,17 @@
     "residualSplitEvidence",
     "residualSplitFields",
     "residualStepper",
+    "residualUnitNotice",
     "residualUseEntry",
     "residualUseForm",
     "residualValidDay",
+    "residualVisitObservations",
     "visitResiduals",
     "watchResidualPosition"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "csrfPost",
      "el",
      "fmt",
@@ -9384,14 +9400,19 @@
      "hc",
      "hcPost",
      "longDay",
+     "patientReadDenied",
      "sameReader",
      "scopeAllowsPatient",
      "shiftDay",
+     "showNotice",
      "visitWhen"
     ],
     "app_runtime.js": [
      "api",
      "scroller"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "RECORD_SAVE_DELAY",
@@ -9405,13 +9426,20 @@
      "isDayValue",
      "pharmacyEvidence",
      "pharmacyPart",
+     "pharmacyReadPanel",
      "pharmacyReferenceDenied",
      "rxPatient",
      "rxProfession"
     ],
     "pharmacy_home_observations.js": [
+     "HOME_PLACE",
+     "homeObservationBasis",
+     "homeObservationSummary",
      "homeObservationText",
      "pharmacyHomeObservations"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugText"
     ],
     "pharmacy_rp_table.js": [
      "rxEditingKey",
@@ -9456,6 +9484,9 @@
     ],
     "pharmacy_records.js": [
      "pharmacyRecordContents"
+    ],
+    "pharmacy_reports.js": [
+     "residualReportReferences"
     ],
     "pharmacy_dispensing.js": [
      "removalHistory"
@@ -10943,6 +10974,8 @@
     "previsitRequests",
     "previsitResiduals",
     "previsitReview",
+    "rxFollowupReference",
+    "rxVisitFollowups",
     "supplyCorrections",
     "supplyCount",
     "supplyDay",
@@ -10965,10 +10998,12 @@
      "el",
      "kv",
      "readProblem",
+     "sectionRuntime",
      "tabbedPanels"
     ],
     "homecare_registry.js": [
      "VISIT_STATUS",
+     "careOperatorReadGuard",
      "careScopeGuard",
      "dayLabel",
      "hc",
@@ -11003,6 +11038,7 @@
     "pharmacy_parts.js": [
      "pharmacyEvidence",
      "pharmacyPart",
+     "pharmacyReferenceDenied",
      "rxPatient",
      "rxProfession",
      "rxSourceName"
@@ -11016,14 +11052,23 @@
     "pharmacy_lines.js": [
      "rxRpNumbers"
     ],
+    "pharmacy_dose_view.js": [
+     "rxDoseValidDay"
+    ],
+    "pharmacy_read_review.js": [
+     "rxUnlistedReview"
+    ],
     "pharmacy_editor.js": [
      "rxPatientHeading"
     ],
     "pharmacy_receipts.js": [
-     "rxPaperForm"
+     "rxPaperForm",
+     "rxPaperList"
     ],
     "pharmacy_residuals.js": [
-     "residualDescription"
+     "residualChange",
+     "residualDescription",
+     "residualRelated"
     ],
     "pharmacy_matching.js": [
      "rxMentionReview"
@@ -11034,7 +11079,8 @@
      "rxChangeImpact",
      "rxHeadline",
      "rxSummary",
-     "rxVoidKinds"
+     "rxVoidKinds",
+     "rxZeroDispenseReview"
     ],
     "pharmacy_requirements.js": [
      "contactDocDisplay",
@@ -11955,6 +12001,9 @@
     "pharmacy_defaults.js": [
      "rxPrepChangeNotes"
     ],
+    "pharmacy_previsit.js": [
+     "rxVisitFollowups"
+    ],
     "pharmacy_report_set.js": [
      "visitReportRunName",
      "visitReportSet"
@@ -12735,6 +12784,7 @@
     "rxInstructionSourceTarget",
     "rxOrderDeliveryLabel",
     "rxOrderDeliveryPanel",
+    "rxOrderFollowupPanel",
     "rxOrderOrigins",
     "rxOrderPacket",
     "rxOrderPacketPanel",
@@ -12757,10 +12807,12 @@
      "kv",
      "plainRow",
      "readProblem",
-     "rowTable"
+     "rowTable",
+     "sectionRuntime"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
+     "careOperatorReadGuard",
      "careRangeGuard",
      "careScopeGuard",
      "dayLabel",
@@ -12856,6 +12908,9 @@
      "rxIdentity",
      "rxLineLabel",
      "rxReadView"
+    ],
+    "pharmacy_previsit.js": [
+     "rxFollowupReference"
     ]
    },
    "needs_at_load": {
