@@ -10,6 +10,8 @@ const RESIDUAL_ACTIONS = {unknown: "未定", continue: "継続使用", adjust: "
 const RESIDUAL_REASONS = {"": "未記入", forgot: "飲み忘れ", stopped: "中止", prn: "頓服", surplus: "余り", other: "その他"};
 const RESIDUAL_DESTINATIONS = {returned_to: "返納", disposed: "処分", kept_at_office: "薬局で保管"};
 const RESIDUAL_STATES = {none: "残薬なし", unchecked: "未確認", present: "残薬あり"};
+const RESIDUAL_MEASUREMENT = [["counted_at", "数えた日時（分かる場合）", "datetime-local"],
+  ["stock_ref", "別の現物を区別する目印（任意）"]];
 
 function residualBase(row) {
   return {item_key: row.item_key, expected_version: row.version};
@@ -28,7 +30,8 @@ const RESIDUAL_COUNT_REASONS = {
 };
 function residualAvailable(row) {
   if (row.removed || row.visit_cancelled || row.taken_at || row.recounted_on || row.count_reasons?.length) return null;
-  const amount = Object.hasOwn(row, "available_quantity") || row.count_revision ? row.available_quantity : row.remaining;
+  const amount = Object.hasOwn(row, "available_after_reservations") ? row.available_after_reservations :
+    Object.hasOwn(row, "available_quantity") || row.count_revision ? row.available_quantity : row.remaining;
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
@@ -36,6 +39,8 @@ function residualBalance(row) {
   const available = residualAvailable(row), unit = row.unit || "";
   const reasons = [...new Set((row.count_reasons || []).map(key => RESIDUAL_COUNT_REASONS[key] || "実測と履歴を要確認"))];
   const details = [row.used_quantity > 0 && "活用済み " + row.used_quantity + unit,
+    row.related_used_quantity > 0 && "関連明細で活用済み " + row.related_used_quantity + unit,
+    row.related_taken_quantity > 0 && "関連明細で持ち帰り " + row.related_taken_quantity + unit,
     row.reserved_quantity > 0 && "他の処方で予定 " + row.reserved_quantity + unit,
     row.taken_at && "持ち帰り " + row.taken_quantity + unit,
     Number.isFinite(row.remaining) && "台帳残り " + row.remaining + unit].filter(Boolean);
@@ -50,40 +55,99 @@ function residualBalance(row) {
       el("details", null, "hc-details", el("summary", "実測後の内訳"), el("p", details.join(" ・ "))) : null);
 }
 
+function residualUnitNotice(form, row, entries = null) {
+  if (row.item_key || !row.unit_conflict) return;
+  const saved = (row.conflicting_items || []).map(item =>
+    item.drug_name + "・" + (item.quantity == null ? "未計数" : item.quantity) + (item.unit || "（単位未記入）") + "（明細 " + item.item_key + "）");
+  form.append(el("p", [saved.length ? "保存済み　" + saved.join("、") : "",
+    entries ? "同じ薬の可能性があります。処方の規格と単位を確認してください。" :
+      "規格と単位を確認するまで保存しません。", "この候補からは保存しません。"
+  ].filter(Boolean).join("　"), "hc-caution", {role: "status"}));
+  for (const control of form.querySelectorAll("input, button")) control.disabled = true;
+  for (const item of row.conflicting_items || []) {
+    const entry = entries?.get(item.item_key);
+    if (entry) form.append(el("button", "保存済みの明細 " + item.item_key + "へ", "text-button", {type: "button", onclick: () => {
+      const target = entry.querySelector('[name="quantity"]') || entry;
+      if (target === entry) target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "nearest"});
+    }}));
+  }
+}
+
+// The old number belongs to the original unit and stock. A restored draft is not a fresh measurement.
+function residualQuantityCheck(form, original) {
+  const quantity = form.querySelector('[name="quantity"]'), unit = form.querySelector('[name="unit"]');
+  const drug = form.querySelector('[name="drug_name"]'), stock = form.querySelector('[name="stock_ref"]');
+  const changed = row => row.quantity != null && (unit.value.trim() !== (row.unit || "") ||
+    stock && stock.value.trim() !== (row.stock_ref || "") || drug && (drug.value.trim() !== row.drug_name ||
+      drug.dataset.code !== (row.drug_code || "") || drug.dataset.system !== (row.code_system || "")));
+  const note = el("p", "", "hc-caution", {hidden: true, role: "status"});
+  form.append(note);
+  let measured = false;
+  const check = () => {
+    const row = original();
+    note.hidden = !changed(row) || measured || quantity.value !== "" && Number(quantity.value) !== row.quantity;
+    note.textContent = note.hidden ? "" : "前の実測は" + row.quantity + row.unit + "です。現物を数え直し、数量を入力してください。";
+    return note.textContent;
+  };
+  form.addEventListener("input", event => {
+    if ([unit, stock, drug].includes(event.target)) measured = false;
+    if (event.target === quantity) measured = !event.draftRestored && quantity.value !== "" && !quantity.validity?.badInput;
+    check();
+  });
+  return check;
+}
+
 async function residualForm(patient, reload, row = {}, counter = null) {
-  const spec = counter ? [["quantity", row.drug_name, "number"], ["unit", "単位"]] :
+  const fixed = counter && !counter.free;
+  const same = rxPaperReadGuard();
+  const spec = fixed ? [["quantity", row.drug_name, "number"], ["unit", "単位"]] :
     [["drug_name", "薬剤名（必須）"], ["quantity", "数量（未計数なら空欄）", "number"],
     ["unit", "単位"], ["reason", "残った理由", "select", RESIDUAL_REASONS], ["storage", "保管状態"],
     ["appearance", "外観"], ["action", "対応", "select", RESIDUAL_ACTIONS],
     ["reuse", "この薬の残薬を活用する", "checkbox", false], ["note", "メモ", "textarea"]];
+  spec.push(...RESIDUAL_MEASUREMENT);
   if (!counter && !row.item_key) spec.unshift(["visit_id", "訪問", "select", await rxPaperChoices(patient, true)]);
   const context = [rxPatient(patient)];
-  if (counter) context.push(["訪問", visitWhen(counter.visit)], ["薬剤", row.drug_name]);
+  if (counter) context.push(["訪問", visitWhen(counter.visit)]);
+  if (fixed) context.push(["薬剤", row.drug_name]);
   const form = rxPaperForm("残薬を保存", "residual.save", spec, row, reload, values => {
     if (!row.item_key && row.unit_conflict) return "保存を保留しています。上の注意を確認してください。";
-    if (counter && values.quantity === "") return "未確認の薬は保存しません。数えて残っていなければ0を入れてください。";
+    if (fixed && values.quantity === "") return "未確認の薬は保存しません。数えて残っていなければ0を入れてください。";
     if (values.quantity !== "" && !values.unit.trim()) return "数量の単位を入力してください。";
-    if (counter && row.item_key && row.quantity === Number(values.quantity) && row.unit === values.unit.trim())
+    if (fixed && row.item_key && row.quantity === Number(values.quantity) && row.unit === values.unit.trim() &&
+        (row.counted_at || "") === values.counted_at && (row.stock_ref || "") === values.stock_ref.trim())
       return "この数量と単位は保存済みです。";
-    const code = counter ? row.drug_code : drug.dataset.code;
-    const system = counter ? row.code_system : drug.dataset.system;
-    return {...(row.item_key ? residualBase(row) : {}), values: {...values, patient_id: patient,
+    const issue = checkQuantity();
+    if (issue) return issue;
+    const code = fixed ? row.drug_code : drug.dataset.code;
+    const system = fixed ? row.code_system : drug.dataset.system;
+    const identity = {drug_code: code || "", code_system: system || "", drug_name: fixed ? row.drug_name : values.drug_name.trim()};
+    if (counter?.free && counter.items.some(item => residualMayMatch(item, identity)))
+      return "同じ薬の記録があります。保存済みの明細で規格と単位を確認してください。";
+    return {...(row.item_key ? residualCountBase(row) : {}), ...(counter ? {expected_visit_version: counter.visit.version} : {}),
+      values: {...values, patient_id: patient, ...identity,
       visit_id: row.visit_id || Number(values.visit_id) || null, quantity: values.quantity === "" ? null : Number(values.quantity),
-      drug_code: code || "", code_system: system || "", drug_name: counter ? row.drug_name : values.drug_name}};
+      counted_at: values.counted_at || null, stock_ref: values.stock_ref.trim(),
+      quantity_confirmed: values.quantity !== ""}};
   }, context, {draft: () => [patient, row.item_key ?? "create", row.version ?? 0, row.visit_id ?? null,
     counter?.visit.version ?? null, counter?.visit.visit_date ?? null, row.item_key ? null : counter?.source ?? null], inline: counter ? {
+    current: () => same() && (!counter.current || counter.current()), once: counter.free,
     verify: (record, values) => record.item_key > 0 && record.patient_id === patient &&
       record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
-      record.unit === values.unit.trim() && record.drug_name === row.drug_name &&
-      record.code_system === values.code_system && record.drug_code === values.drug_code,
-    saved: record => {row = record; return counter.refresh();},
+      record.unit === values.unit.trim() && record.drug_name === values.drug_name &&
+      record.code_system === values.code_system && record.drug_code === values.drug_code &&
+      (record.stock_ref || "") === values.stock_ref && (record.counted_at || null) === values.counted_at,
+    saved: record => {row = record; return counter.refresh(record);},
   } : null});
   const quantity = form.querySelector('[name="quantity"]');
   quantity.step = "any";
-  if (counter) {
+  form.querySelector('[name="stock_ref"]').maxLength = 80;
+  const checkQuantity = residualQuantityCheck(form, () => row);
+  if (fixed) {
     residualStepper(form, quantity, row.drug_name);
-    if (!row.item_key && row.unit_conflict)
-      form.append(el("p", "同じ薬で単位の違う行があります。処方の行を確認するまで、この候補からは保存しません。", "hc-caution", {role: "status"}));
+    residualUnitNotice(form, row);
     return form;
   }
   const drug = form.querySelector('[name="drug_name"]');
@@ -108,17 +172,24 @@ function residualCount(patient, visit, row, current, counted) {
   const status = el("div", null, "record-result", {role: "status"});
   const root = el("div", null, "visit-task-form residual-counter", {},
     el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
+  const measurement = el("details", null, "hc-details", el("summary", "実測日時・現物の目印"),
+    RESIDUAL_MEASUREMENT.map(spec => rxPaperField(spec, row[spec[0]])));
+  root.append(measurement);
+  const time = measurement.querySelector('[name="counted_at"]'), stock = measurement.querySelector('[name="stock_ref"]');
+  stock.maxLength = 80;
   root.dataset.autosave = "true";
   residualStepper(root, quantity, name);
-  if (!row.item_key && row.unit_conflict)
-    root.append(el("p", "同じ薬で単位の違う行があります。処方の行を確認するまで保存しません。", "hc-caution"));
+  residualUnitNotice(root, row);
   const active = visitAutosaveGuard(root, status, current);
   let saved = row, sending = null, timer = null, composing = false, stopped = false, doubt = null;
-  const shown = () => ({quantity: quantity.value === "" ? null : Number(quantity.value), unit: unit.value.trim()});
+  const checkQuantity = residualQuantityCheck(root, () => saved);
+  const shown = () => ({quantity: quantity.value === "" ? null : Number(quantity.value), unit: unit.value.trim(),
+    counted_at: time.value || null, stock_ref: stock.value.trim()});
   // A medicine that was never saved has nothing to keep until it is counted.
   const unsent = () => {
-    if (quantity.validity?.badInput) return true;
+    if (quantity.validity?.badInput || time.validity?.badInput) return true;
     const now = shown();
+    if (now.counted_at !== (saved.counted_at || null) || now.stock_ref !== (saved.stock_ref || "")) return true;
     if (!saved.item_key) return now.quantity !== null;
     return now.quantity !== saved.quantity || now.unit !== (saved.unit || "");
   };
@@ -149,9 +220,13 @@ function residualCount(patient, visit, row, current, counted) {
     const now = shown();
     if (!saved.item_key && row.unit_conflict) return "保存を保留しています。上の注意を確認してください。";
     if (quantity.validity?.badInput) return "数量を数字で入力してください。";
+    if (time.validity?.badInput) return "数えた日時を最後まで入力してください。";
+    if (!saved.item_key && now.quantity === null) return "数量を入力すると、実測日時と現物の目印も保存します。";
     if (now.quantity === null) return "保存した数は空欄に戻せません。数え直した数を入れてください。記録を取り消すときは、患者の「処方」の「残薬」で取り消します。";
     if (!(now.quantity >= 0 && now.quantity <= 9999)) return "数量は0から9999までで入力してください。";
     if (!now.unit) return "数量の単位を入力してください。";
+    const issue = checkQuantity();
+    if (issue) return issue;
     if (!hc.actor) return HC_ERRORS.actor_required;
     return "";
   };
@@ -176,7 +251,7 @@ function residualCount(patient, visit, row, current, counted) {
   const keep = record => {
     saved = record;
     if (root.isConnected) say(composing || unsent() ? "変更した残薬の数や単位は未保存です。" : "保存しました。");
-    counted?.();
+    counted?.(record);
     return true;
   };
   // Answers true when the ledger holds the write, null when it never arrived, false when that is unknown or it differs.
@@ -199,13 +274,14 @@ function residualCount(patient, visit, row, current, counted) {
   const write = async () => {
     if (!active()) return false;
     const sent = shown(), before = saved, actor = hc.actor;
-    const values = {patient_id: patient, visit_id: visit.visit_id, quantity: sent.quantity, unit: sent.unit, drug_name: name,
-      drug_code: row.drug_code || "", code_system: row.code_system || ""};
-    const body = {...(before.item_key ? residualBase(before) : {}), expected_visit_version: visit.version, values};
+    const values = {patient_id: patient, visit_id: visit.visit_id, ...sent, drug_name: name,
+      drug_code: row.drug_code || "", code_system: row.code_system || "", quantity_confirmed: true};
+    const body = {...(before.item_key ? residualCountBase(before) : {}), expected_visit_version: visit.version, values};
     // A different operator can save the same count on the very next version while the reply is lost.
     const matches = record => record?.item_key > 0 && (!before.item_key || record.item_key === before.item_key) &&
       record.version === (before.item_key ? before.version + 1 : 1) && record.patient_id === patient &&
       record.visit_id === visit.visit_id && record.quantity === sent.quantity && record.unit === sent.unit &&
+      (record.counted_at || null) === sent.counted_at && (record.stock_ref || "") === sent.stock_ref &&
       record.drug_name === name && record.code_system === values.code_system && record.drug_code === values.drug_code &&
       record.actor_staff_id === actor && !record.taken_at && !record.removed && !record.visit_cancelled;
     say("保存しています…");
@@ -1810,12 +1886,13 @@ function residualStepper(form, quantity, name) {
   const amount = () => Number(quantity.value);
   const fraction = () => quantity.value !== "" && !quantity.validity?.badInput && amount() > 0 && amount() < 1;
   const explain = () => {
+    const unit = form.querySelector?.('[name="unit"]')?.value.trim();
+    quantity.setAttribute("aria-description", unit ? "単位 " + unit : "単位未記入");
     if (!fraction()) {
       guidance.hidden = true;
       guidance.textContent = "";
       return;
     }
-    const unit = form.querySelector?.('[name="unit"]')?.value.trim();
     guidance.textContent = name + (unit ? "（" + unit + "）" : "") + "は1未満です。数を直接入力してください。";
     guidance.hidden = false;
   };
@@ -1855,45 +1932,38 @@ function residualStepper(form, quantity, name) {
   explain();
 }
 
-// Match the ledger's visit-level uniqueness rule. A repeated medicine in another RP is counted once,
-// but rows measured in different units are held apart instead of borrowing the first row's unit.
+// A missing code permits a possible match, never an automatic transfer to a coded product.
+function residualMayMatch(a, b) {
+  return a.drug_code && b.drug_code ? a.code_system === b.code_system && a.drug_code === b.drug_code :
+    a.drug_name === b.drug_name;
+}
+
 function residualDrugRows(visit, rx, items) {
-  const baseKey = line => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name]);
-  const key = (line, unit) => JSON.stringify([line.code_system || "", line.drug_code || line.drug_name, unit || ""]);
-  const saved = new Map(items.map(row => [key(row, row.unit), row]));
-  const rows = new Map(), units = new Map();
-  const sourceUnit = (line, index) => rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || "";
+  const key = row => JSON.stringify([row.code_system || "", row.drug_code || "", row.drug_name, row.unit || ""]);
+  const candidates = new Map();
   for (const [index, line] of (rx?.lines || []).entries()) {
-    const unit = sourceUnit(line, index), base = baseKey(line);
-    if (!units.has(base)) units.set(base, new Set());
-    units.get(base).add(unit);
-    const id = key(line, unit);
-    if (rows.has(id)) continue;
-    rows.set(id, {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
-      drug_code: line.drug_code, code_system: line.code_system, quantity: null, unit});
+    const unit = rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || "";
+    const row = {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
+      drug_code: line.drug_code, code_system: line.code_system, quantity: null, unit};
+    const id = key(row);
+    if (candidates.has(id)) {
+      // An RP repeated in the same prescription is counted once, but is not a unique observation target.
+      candidates.get(id).rx_position = null;
+    } else candidates.set(id, row);
   }
-  const used = new Set();
-  for (const [id, row] of rows) {
-    const found = saved.get(id);
-    if (!found) continue;
-    rows.set(id, found);
-    used.add(id);
-  }
-  for (const [id, row] of saved) {
-    if (used.has(id)) continue;
-    const candidates = [...rows].filter(([, candidate]) => !candidate.item_key && baseKey(candidate) === baseKey(row));
-    if (candidates.length !== 1) continue;
-    const [candidateId, candidate] = candidates[0];
-    if (!candidate.unit || !row.unit || candidate.unit === row.unit) {
-      rows.set(candidateId, row);
-      used.add(id);
+  const saved = new Set(items.map(key)), rows = [...items];
+  for (const [id, row] of candidates) {
+    if (saved.has(id)) continue;
+    const related = items.filter(item => residualMayMatch(row, item));
+    // No source unit is not a second product. Leave the existing unit on its saved row only.
+    if (!row.unit && related.length === 1 && key({...row, unit: related[0].unit}) === key(related[0])) continue;
+    if (related.length || [...candidates.values()].some(other => other !== row && residualMayMatch(row, other))) {
+      row.unit_conflict = true;
+      row.conflicting_items = related;
     }
+    rows.push(row);
   }
-  for (const [id, row] of rows) {
-    if (!row.item_key && (units.get(baseKey(row))?.size || 0) > 1) rows.set(id, {...row, unit_conflict: true});
-  }
-  for (const [id, row] of saved) if (!rows.has(id) && !used.has(id)) rows.set(id, row);
-  return [...rows.values()];
+  return rows;
 }
 
 const residualValidDay = day => isDayValue(day) && Number.isFinite(dayOf(day).getTime()) && shiftDay(day, 0) === day;
@@ -1931,6 +2001,26 @@ function residualRxScope(latest) {
   return "訪問日までの処方が見つかりません。保存済みの残薬がある場合だけ表示します。";
 }
 
+// A prescription-only observation has no residual key. Show its original targets within this visit,
+// without copying them to an item or inferring a match from the name, date or position.
+function residualVisitObservations(visit, current) {
+  return pharmacyReadPanel(visit.patient_id, "この訪問の現物確認", async (_reload, valid, _summary, original) => {
+    const data = await original("hc/pharmacy/home-observations", {});
+    if (!valid() || data.patient_id !== visit.patient_id || !Array.isArray(data.items) ||
+        data.items.some(row => row.patient_id !== visit.patient_id)) throw new Error();
+    const records = data.items.filter(row => row.visit_id === visit.visit_id);
+    const list = el("div", null, "previsit-lines");
+    for (const row of records) {
+      const detail = el("details", null, "hc-details", homeObservationSummary(row, row, 1), homeObservationBasis(row, true));
+      const sources = row.targets.some(target => target.prescription_id) ? "処方時の現物確認" : "現物確認";
+      detail.firstChild.prepend(el("span", [sources, row.place, HOME_PLACE[row.place_kind]].filter(Boolean).join(" ・ ")));
+      list.append(detail);
+    }
+    if (!records.length) list.append(el("p", "この訪問の現物確認の記録は見つかりません。", "hc-quiet"));
+    return list;
+  }, {current, className: "hc-details", cancelReads: true});
+}
+
 // ``inDraft`` is the count inside the visit record's draft: it saves by itself, and "no leftovers" is the draft's own mark.
 function visitResiduals(visit, current, inDraft = false) {
   const patient = visit.patient_id;
@@ -1966,35 +2056,97 @@ function visitResiduals(visit, current, inDraft = false) {
       return area;
     });
     const part = pharmacyPart("薬ごとの残薬", current, async () => {
-      const first = initialRows ? opening : read(0);
-      initialRows = false;
-      const [latest, initial] = await Promise.all([residualLatestRx(patient, current, visit.visit_date), first]);
-      const rx = latest?.record;
       const items = [];
       while (current()) {
-        const page = items.length ? await read(items.length) : initial;
+        const pending = initialRows ? opening : read(items.length);
+        initialRows = false;
+        const page = await pending;
         checkOf(page);
         items.push(...page.items);
         if (!page.more) break;
         if (!page.items.length) throw new Error();
       }
-      const counter = {visit, refresh: status.refresh};
-      const rows = residualDrugRows(visit, rx, items);
-      const editors = await Promise.all(rows.map((row, index) => row.taken_at ? residualDescription(row) :
-        inDraft ? residualCount(patient, visit, row, current, status.refresh) :
-          residualForm(patient, () => leaveEditors(counts, part.refresh), row, {...counter,
-            source: row.item_key ? null : [rx.prescription_id, rx.version, index]})));
-      const forms = editors.flatMap((editor, index) => {
-        const row = rows[index];
-        const target = row.item_key ? {item_key: row.item_key, version: row.version} :
-          {prescription_id: rx.prescription_id, version: rx.version, position: row.rx_position};
-        return [editor, pharmacyHomeObservations(patient, current, {visit, target})];
+      return items;
+    }, items => {
+      const saved = el("div"), added = el("div"), entries = new Map();
+      let updateWarnings;
+      const remember = record => {
+        const index = items.findIndex(item => item.item_key === record.item_key);
+        if (index < 0) items.push(record);
+        else items[index] = {...items[index], ...record};
+        updateWarnings?.();
+        return status.refresh();
+      };
+      const render = (row, rx = null) => {
+        const group = el("div"), reference = el("div");
+        if (row.unit_conflict) {
+          group.append(el("strong", row.drug_name + " ・ " + (row.unit || "単位未記入")));
+          residualUnitNotice(group, row, entries);
+          return group;
+        }
+        if (row.item_key) entries.set(row.item_key, group);
+        const observe = item => {
+          const target = item.item_key ? {item_key: item.item_key, version: item.version} :
+            {prescription_id: rx.prescription_id, version: rx.version, position: item.rx_position};
+          return pharmacyHomeObservations(patient, current, {visit, target});
+        };
+        let pendingTarget;
+        const sync = () => {
+          if (!pendingTarget || reference.firstChild?.open || hasEditors(reference)) return;
+          const panel = observe(pendingTarget);
+          panel.addEventListener("toggle", sync);
+          reference.replaceChildren(panel);
+          pendingTarget = null;
+        };
+        const refresh = record => {
+          // Never replace an open observation editor or retarget an unsent observation.
+          pendingTarget = record;
+          entries.set(record.item_key, group);
+          sync();
+          return remember(record);
+        };
+        const recorded = row.taken_at || row.recounted_on || row.visit_cancelled || row.uses?.some(use => !use.cancelled_at);
+        const editor = recorded ? residualDescription(row) : inDraft ? residualCount(patient, visit, row, current, refresh) :
+          pharmacyPart("残薬の入力欄", current, () => residualForm(patient, () => leaveEditors(counts, part.refresh), row,
+            {visit, current, refresh, source: row.item_key ? null : [rx.prescription_id, rx.version, row.rx_position, row.unit]}),
+          form => form).box;
+        group.append(editor);
+        if (row.item_key || row.rx_position) {
+          pendingTarget = row;
+          sync();
+        }
+        group.append(reference);
+        return group;
+      };
+      saved.append(...items.map(row => render(row)));
+      // A failed prescription read has its own retry. The saved counts and the other editors stay mounted.
+      const candidates = pharmacyPart("処方からの残薬候補", current,
+        () => residualLatestRx(patient, current, visit.visit_date), latest => {
+          const area = el("div", null, "", el("p", residualRxScope(latest), "hc-quiet"));
+          const rows = residualDrugRows(visit, latest.record, items).filter(row => !row.item_key);
+          const warnings = el("div");
+          updateWarnings = (source = residualDrugRows(visit, latest.record, items)) =>
+            warnings.replaceChildren(...source.filter(row => row.unit_conflict).map(row => render(row, latest.record)));
+          updateWarnings(rows);
+          area.append(warnings, ...rows.filter(row => !row.unit_conflict).map(row => render(row, latest.record)));
+          return area;
+        });
+      const extra = rxPaperAction("候補にない薬を記録", () => {
+        const input = pharmacyPart("候補にない薬", current, () =>
+          residualForm(patient, () => leaveEditors(counts, part.refresh), {visit_id: visit.visit_id},
+            {visit, items, current, free: true, refresh: record => {
+              added.append(render(record));
+              showNotice("残薬を保存しました。", "done");
+              input.refresh();
+              return remember(record);
+            }}), form => form);
+        return input.box;
       });
-      return {rx, forms, latest};
-    }, ({rx, forms, latest}) => el("div", null, "",
-      el("p", residualRxScope(latest), "hc-quiet"),
-      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ" +
-        (inDraft ? "ます。数は下書きと同じく自動で保存します。" : "、薬ごとに保存します。"), "hc-quiet"), forms));
+      return el("div", null, "",
+        el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ" +
+          (inDraft ? "ます。数は下書きと同じく自動で保存します。" : "、薬ごとに保存します。"), "hc-quiet"),
+        residualVisitObservations(visit, current), saved, candidates.box, added, extra);
+    });
     counts.append(part.box);
     box.append(counts, status.box);
     // The draft's own mark changes the result for the whole visit.
