@@ -1003,7 +1003,7 @@ def test_grouped_pharmacy_backup_restores_without_later_counts(world, monkeypatc
         _, paired = _paired_homecare(world, legacy)
         original = backup.file_sha256(paired)
         receipt = _create(world)
-    parent = tmp_path / f"pharmacy-{version}"
+    parent = tmp_path / f"restore-pharmacy-{version}"
     parent.mkdir(mode=0o700)
     target = parent / "data"
     backup.restore(receipt["bundle"], receipt["sha256"], world[3], lambda: KEY, destination=str(target))

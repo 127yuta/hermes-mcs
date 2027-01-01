@@ -185,8 +185,9 @@ class PeriodDeliveryReview(TestCase):
     def test_merged_source_does_not_move_the_date_of_a_stopped_or_retimed_row(self):
         w = self.w
         alias = w.create(w.values("2026-11-01", [_drug("C")], institution="合成旧院"))
+        # 前回は朝と昼を別々に服用。昼だけを夕へ移し、朝の中止とは区別する。
         old = w.create(w.values("2026-12-04", [
-            _drug("A", 1, started_on="2026-12-04"), _drug("A", 2, amount="2", started_on="2026-12-11"),
+            _drug("A", 1, started_on="2026-12-04"), _drug("A", 2, amount="2", slots=("noon",), started_on="2026-12-11"),
             _drug("B", 3, started_on="2026-12-04")]), confirm_periods=True)
         sources.merge(w.db, alias["source_id"], old["source_id"], "合成統合", expected_version=1, actor=w.actor)
         draft = [_drug("B", 1), _drug("A", 2, amount="2", slots=("evening",)), _drug("A", 3)]
@@ -288,11 +289,13 @@ class PeriodDeliveryReview(TestCase):
         self.assertEqual(done["version"], edited["version"] + 1)
         self.assertEqual(done["lines"], edited["lines"])
 
-    def adopt_a(self, old):
+    def adopt_a(self, old, *, copy=True):
         w = self.w
         body = w.request(old)
         for key in ("request_key", "expected_digest"):
             del body[key]
+        if not copy:
+            del body["values"]["copied_from"], body["expected_source_version"], body["expected_previous_key"]
         body["period_origins"][1] = {"origin": "manual"}
         body["carryover"]["targets"].pop(1)
         shown = w.write("prescription.preview", **body)
@@ -331,8 +334,16 @@ class PeriodDeliveryReview(TestCase):
         w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
 
     def test_legacy_adoption_uses_the_version_at_registration_and_requires_unique_history(self):
+        # 複製元の版を指定せず、手入力の処方に前回の開始日案だけを採用する。
+        self.check_legacy_adoption(copy=False)
+
+    def test_legacy_copy_requires_review_when_a_source_memo_advances_the_edition(self):
+        self.check_legacy_adoption(copy=True)
+
+    def check_legacy_adoption(self, *, copy):
         w, old = self.w, self.previous()
-        saved = self.adopt_a(old)
+        saved = self.adopt_a(old, copy=copy)
+        self.assertIsNone(self.review(saved))
         self.edit(old, note="合成メモ")
 
         def legacy(raw):
@@ -341,8 +352,13 @@ class PeriodDeliveryReview(TestCase):
             return audit
 
         with patch("pharmacy_carryover_registration.loads_dict", legacy):
-            self.assertIsNone(self.review(saved))
+            if copy:
+                self.assertEqual(self.review(saved)["positions"], [1])
+                w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
+            else:
+                self.assertIsNone(self.review(saved))
             with patch("pharmacy_carryover_registration.archived_prescriptions", return_value={}):
+                w.refused(Conflict, "version_conflict", lambda: self.review(saved))
                 w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
 
     def test_same_day_manual_reentry_drops_a_even_if_the_book_changes_after_preview(self):

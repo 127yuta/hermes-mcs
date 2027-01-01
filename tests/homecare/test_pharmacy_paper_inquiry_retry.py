@@ -270,11 +270,11 @@ class PaperInquiryRetry(TestCase):
         changes = self.db.total_changes
         plan = self.write("prescription.preview", {**body, "regular_starts": True})["regular_starts"]
         self.assertEqual(self.db.total_changes, changes)
-        # A は一部反映の照会が残るので保留。B は処方せんQR由来の前回なので、確定済みでも自動採用しない。
+        # 手帳は訂正前の版に結び付いたままなので両剤の交付内訳が未確認。A は一部反映の照会も残る。
         self.assertIsNone(plan["carryover"])
         self.assertEqual([(row["decision"], row["reasons"], row["previous_ended_on"]) for row in plan["lines"]],
-                         [("reference_only", ["inquiry_pending"], END_21),
-                          ("reference_only", ["source_validation_failed"], END_28)])
+                         [("reference_only", ["ambiguous_dispense_breakdown", "inquiry_pending"], END_21),
+                          ("reference_only", ["ambiguous_dispense_breakdown"], END_28)])
         # B の自動案を画面の外から組み立てても、引継ぎの検査で拒む。
         window = {"started_on": "2027-01-15", "ended_on": "2027-02-11"}
         forced = {"patient_id": self.pid, "prescription_id": rid, "version": source["version"],
