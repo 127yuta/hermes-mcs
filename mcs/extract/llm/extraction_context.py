@@ -94,7 +94,7 @@ def _source_occurrence_sql(db):
         return 'NULL'
     return '(SELECT COALESCE(MAX(r.seq),1) FROM message_revisions r WHERE r.message_id=m.message_id)'
 
-def history(db, target, *, version):
+def history(db, target, *, version, patient_state_modules=None):
     """Read at most 200 earlier source messages, with current reader precedence."""
     target = dict(target)
     stamp = target.get("posted_at_ts")
@@ -126,7 +126,7 @@ def history(db, target, *, version):
         if row["message_id"] in seen:
             continue
         seen.add(row["message_id"])
-        reports.extend(_reports(row, version))
+        reports.extend(_reports(row, version, patient_state_modules=patient_state_modules))
     return reports
 
 
@@ -137,11 +137,7 @@ def _source_json_value(value):
     return value
 
 
-def _reports(row, version):
-    document, meta = loads_dict(row["content"]) or {}, loads_dict(row["meta"]) or {}
-    if row["kind"] not in ("extract_llm", "canonical_projection", "semantic_facts_v4"):
-        return []
-    reports = patient_context.pharmacy_state_items(document, row)
+def _finish_reports(row, version, reports, document, meta):
     occurrence = row.get('source_occurrence')
     source_known = type(occurrence) is int and 0 < occurrence < 2**63
     binding = _digest({'contract': 'pharmacy-reference-source/v1', 'occurrence': occurrence,
@@ -157,6 +153,23 @@ def _reports(row, version):
                   and bool(meta["actual_model"]) and meta["actual_model"] == row["model"])
                  if row["kind"] == "extract_llm" else _canonical_report(document, report)))
     return reports
+
+
+def _reports(row, version, *, patient_state_modules=None):
+    document, meta = loads_dict(row["content"]) or {}, loads_dict(row["meta"]) or {}
+    if row["kind"] not in ("extract_llm", "canonical_projection", "semantic_facts_v4"):
+        return []
+    reports = patient_context.patient_state_items(document, row, modules=patient_state_modules)
+    return _finish_reports(row, version, reports, document, meta)
+
+
+def _reference_reports(row, version, owner, key):
+    """Reproduce one frozen antecedent without letting today's enabled modules widen or narrow it."""
+    document, meta = loads_dict(row["content"]) or {}, loads_dict(row["meta"]) or {}
+    if row["kind"] not in ("extract_llm", "canonical_projection", "semantic_facts_v4"):
+        return []
+    reports = patient_context.state_items_for_reference(document, row, owner, key)
+    return _finish_reports(row, version, reports, document, meta)
 
 
 def reference_current(db, target, reference, *, version, published_v12=False):
@@ -196,8 +209,10 @@ def reference_current(db, target, reference, *, version, published_v12=False):
     # the reference, whether it was already re-extracted or is still generation 12.
     if published_v12 and row["kind"] == "extract_llm" and (loads_dict(row["meta"]) or {}).get("extract_version") == 12:
         version = 12
-    group = [report for report in _reports(row, version)
-             if report["key"] == reference["key"] and report["drug_names"] == reference["drug_names"]]
+    owner = reference.get("owner", patient_context.legacy_state_owner)
+    group = [report for report in _reference_reports(row, version, owner, reference["key"])
+             if report.get("owner", patient_context.legacy_state_owner) == owner
+             and report["key"] == reference["key"] and report["drug_names"] == reference["drug_names"]]
     _, candidates = format_state(group)
     expected = {key: value for key, value in reference.items() if key != "token"}
     return any(candidate == expected for candidate in candidates.values())
@@ -212,10 +227,11 @@ def format_state(reports, *, budget=STATE_MAX):
         # Other people's reports must not hide this patient's earlier report.
         if report["subject"] != "patient":
             continue
-        key = (report["message_id"], tuple(report["drug_names"]), report["key"])
+        owner = report.get("owner", patient_context.legacy_state_owner)
+        key = (report["message_id"], tuple(report["drug_names"]), report["key"], owner)
         groups.setdefault(key, []).append(report)
-    for (_, names, key), group in groups.items():
-        identity = (names, key)
+    for (_, names, key, owner), group in groups.items():
+        identity = (names, key, owner)
         if identity in blocked:
             continue
         blocked.add(identity)  # A newer ambiguous/negative report forbids older fallback.
@@ -232,18 +248,22 @@ def format_state(reports, *, budget=STATE_MAX):
             date = datetime.fromtimestamp(report["posted_at_ts"], JST).strftime("%Y-%m-%d")
         except (ValueError, OverflowError, OSError):
             continue
-        line = (f"[{token}] {date} {key} 薬剤=" + json.dumps(list(names), ensure_ascii=False)
+        occupation = "" if owner == patient_context.legacy_state_owner else " 職種=" + json.dumps(owner, ensure_ascii=False)
+        line = (f"[{token}] {date} {key}{occupation} 薬剤=" + json.dumps(list(names), ensure_ascii=False)
                 + " 値=" + json.dumps(report["value"], ensure_ascii=False) + "\n")
         if len(text) + len(line) > min(budget, STATE_MAX):
             continue
         refs[token] = {field: report[field] for field in (
             "key", "value", "drug_names", "project_id", "message_id", "content_hash",
             "fingerprint", "parent_fingerprint", "posted_at_ts")}
+        if owner != patient_context.legacy_state_owner:
+            refs[token]["owner"] = owner
         text += line
     return (text if refs else ""), refs
 
 
-def _binding(target, model, contract, attempt, enabled, medication_hints=None, example_ids=None):
+def _binding(target, model, contract, attempt, enabled, medication_hints=None, example_ids=None,
+             patient_state_signature=None):
     payload = {"target": _source(target),
         "source_binding": target.get("_source_binding"),
         "model": model, "contract": contract, "attempt": attempt, "enabled": enabled}
@@ -251,6 +271,8 @@ def _binding(target, model, contract, attempt, enabled, medication_hints=None, e
         payload["medication_hints"] = medication_hints
     if example_ids is not None:
         payload["example_ids"] = example_ids
+    if patient_state_signature is not None:
+        payload["patient_state_modules"] = patient_state_signature
     return _digest(payload)
 
 
@@ -282,6 +304,8 @@ def _frame_payload(frame):
         payload["medication_hints"] = frame["medication_hints"]
     if "example_ids" in frame:
         payload["example_ids"] = frame["example_ids"]
+    if "patient_state_modules" in frame:
+        payload["patient_state_modules"] = frame["patient_state_modules"]
     return payload
 
 
@@ -304,7 +328,8 @@ def _matches_any_attempt(frame, target, *, model, contracts, attempts, enabled):
         return (frame.get("source") == _source(target) and frame.get("enabled") is enabled
                 and frame.get("digest") == _digest(_frame_payload(frame))
                 and any(frame.get("binding") == _binding(target, model, contract, attempt, enabled, snapshot,
-                                                         frame.get("example_ids"))
+                                                         frame.get("example_ids"),
+                                                         patient_state_signature=frame.get("patient_state_modules"))
                         for attempt in attempts for contract in contracts))
     except (TypeError, ValueError, RecursionError):
         return False
@@ -424,7 +449,7 @@ def _earlier_attempts(attempt):
 
 
 def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, version, medication_hints=None,
-            compatible_contracts=(), guard=None, example_ids=None):
+            compatible_contracts=(), guard=None, example_ids=None, patient_state_modules=None):
     """Persist the full attempt frame before inference; retries reuse it byte for byte.
 
     ``guard`` optionally receives the built (or reused) frame document after
@@ -455,8 +480,15 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
     if (not isinstance(compatible_contracts, tuple)
             or any(not isinstance(known, str) or not known for known in compatible_contracts)):
         raise ValueError("invalid_context_options")
-    binding = _binding(target, model, contract, attempt, enabled, medication_hints, example_ids)
-    bindings = {binding, *(_binding(target, model, known, attempt, enabled, medication_hints, example_ids)
+    from patient_state_configuration import extraction_signature, modules_from_config
+    state_modules = modules_from_config(None, modules=patient_state_modules)
+    state_signature = extraction_signature(state_modules)
+    # Disabled reference input is empty under every occupation composition, so its frame is shared.
+    bound_state_signature = state_signature if enabled else None
+    binding = _binding(target, model, contract, attempt, enabled, medication_hints, example_ids,
+                       patient_state_signature=bound_state_signature)
+    bindings = {binding, *(_binding(target, model, known, attempt, enabled, medication_hints, example_ids,
+                                    patient_state_signature=bound_state_signature)
                           for known in compatible_contracts)}
     # Do not include mutable history or summary text in the lookup binding.
     with ledger.db:
@@ -506,10 +538,19 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
                 # refusals below, which compare this attempt's model, contract
                 # and settings, no change of them can make it readable.
                 raise ValueError("context_snapshot_unreadable")
+            try:
+                intact = doc.get("digest") == _digest(_frame_payload(doc))
+            except (TypeError, ValueError, RecursionError):
+                intact = False
+            if intact and doc.get("patient_state_modules") != bound_state_signature:
+                # A declared change of the adopted occupations supersedes the immutable frame.
+                # Without that declaration mismatch, a binding mismatch stays an integrity failure.
+                continue
             if doc.get("binding") in bindings or "medication_hints" in doc and old is None:
                 raise ValueError("context_snapshot_invalid")
         prefix = (base_context or "") + ("\n" if base_context and not base_context.endswith("\n") else "")
-        state, refs = (format_state(history(ledger.db, target, version=version),
+        state, refs = (format_state(history(ledger.db, target, version=version,
+                                            patient_state_modules=state_modules),
                                    budget=TOTAL_MAX - len(prefix)) if enabled else ("", {}))
         if state:
             text = prefix + state
@@ -520,6 +561,8 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
             payload["medication_hints"] = medication_hints
         if example_ids is not None:
             payload["example_ids"] = example_ids
+        if bound_state_signature is not None:
+            payload["patient_state_modules"] = bound_state_signature
         doc = {**payload, "digest": _digest(payload)}
         if guard is not None:
             guard(doc)

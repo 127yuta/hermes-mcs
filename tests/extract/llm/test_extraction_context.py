@@ -37,9 +37,10 @@ def target(led):
 
 
 def frame(led, row, **kwargs):
+    options = {"enabled": True, **kwargs}
     return state.prepare(led, row, model="synthetic-model", contract="synthetic-contract/1",
-                         attempt={"human": None, "qc": None, "thin": None}, enabled=True,
-                         base_context=None, version=extract_llm.EXTRACT_VERSION, **kwargs)
+                         attempt={"human": None, "qc": None, "thin": None},
+                         base_context=None, version=extract_llm.EXTRACT_VERSION, **options)
 
 
 def test_prior_reports_are_bounded_dated_and_bound_to_the_exact_source(tmp_path):
@@ -426,6 +427,34 @@ def test_unparseable_snapshot_is_reported_without_an_untyped_worker_exception(tm
         led.close()
 
 
+def test_reference_current_keeps_same_named_items_separate_by_owner(tmp_path):
+    from patient_state_contract import PatientStateItem, PatientStateModule
+
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        row = target(led)
+        nursing = PatientStateModule("nursing", "看護の報告", (
+            PatientStateItem("residual_quantity", "残薬"),))
+        frozen = frame(led, row, patient_state_modules=(nursing,))
+        ref = {**frozen["refs"]["S1"], "token": "S1"}
+        assert ref["owner"] == "nursing"
+        assert state.reference_current(led.db, row, ref, version=extract_llm.EXTRACT_VERSION)
+        ownerless = {key: value for key, value in ref.items() if key != "owner"}
+        assert not state.reference_current(led.db, row, ownerless, version=extract_llm.EXTRACT_VERSION)
+        assert not state.reference_current(led.db, row, {**ref, "owner": "pharmacyx"},
+                                           version=extract_llm.EXTRACT_VERSION)
+
+        legacy = frame(led, row)
+        legacy_ref = {**legacy["refs"]["S1"], "token": "S1"}
+        assert "owner" not in legacy_ref
+        assert state.reference_current(led.db, row, legacy_ref, version=extract_llm.EXTRACT_VERSION)
+        assert not state.reference_current(led.db, row, {**legacy_ref, "owner": "nursing"},
+                                           version=extract_llm.EXTRACT_VERSION)
+    finally:
+        led.close()
+
+
 @pytest.mark.parametrize("change", ["edited", "deleted", "extraction", "quality", "held", "time"])
 def test_reference_current_checks_the_exact_source_without_substituting_a_new_value(tmp_path, change):
     led = _ledger(tmp_path)
@@ -739,5 +768,90 @@ def test_history_does_not_materialize_large_older_artifacts_in_python(tmp_path):
         finally:
             led.db.row_factory = original_factory
         assert actual == expected and actual[0]['reference_eligible'] is True
+    finally:
+        led.close()
+
+
+def test_disabled_patient_state_input_shares_frames_across_declarations(tmp_path):
+    from patient_state_contract import PatientStateItem, PatientStateModule
+
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        row = target(led)
+        nursing = PatientStateModule("nursing", "看護の報告", (
+            PatientStateItem("residual_quantity", "残薬"),))
+        combined = (PatientStateModule("pharmacy", "服薬管理の報告", tuple(
+            PatientStateItem(key, key) for key in sorted({
+                "inquiry_result", "storage_status", "storage_place", "medication_manager",
+                "interaction_check", "support_method", "residual_quantity", "missed_doses", "followup"}))),
+            nursing)
+        first = frame(led, row, enabled=False, patient_state_modules=combined)
+        assert "patient_state_modules" not in first and first["refs"] == {}
+        assert frame(led, row, enabled=False)["artifact_id"] == first["artifact_id"]
+        enabled = frame(led, row, patient_state_modules=combined)
+        assert enabled["artifact_id"] != first["artifact_id"]
+        assert enabled["patient_state_modules"] != first.get("patient_state_modules")
+    finally:
+        led.close()
+
+
+def test_pharmacy_display_or_limit_declaration_does_not_reframe_extraction(tmp_path):
+    from patient_state_configuration import pharmacy_module
+    from patient_state_contract import PatientStateModule
+
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        row = target(led)
+        first = frame(led, row)
+        custom = PatientStateModule("pharmacy", "薬局の表示だけ変更", pharmacy_module().items, limit=50)
+        assert frame(led, row, patient_state_modules=(custom,))["artifact_id"] == first["artifact_id"]
+    finally:
+        led.close()
+
+
+def test_patient_state_declaration_change_supersedes_a_frame_without_corruption_error(tmp_path):
+    from patient_state_configuration import pharmacy_module
+    from patient_state_contract import PatientStateItem, PatientStateModule
+
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        row = target(led)
+        first = frame(led, row)
+        assert "patient_state_modules" not in first
+        nursing = PatientStateModule("nursing", "看護の報告",
+                                     (PatientStateItem("residual_quantity", "残薬"),))
+        combined = (pharmacy_module(), nursing)
+        second = frame(led, row, patient_state_modules=combined)
+        assert second["artifact_id"] != first["artifact_id"]
+        assert "patient_state_modules" in second
+        assert '職種="nursing"' in second["text"]
+        assert frame(led, row, patient_state_modules=combined) == second
+        # Returning to the exact legacy declaration reuses the intact legacy frame.
+        assert frame(led, row) == first
+    finally:
+        led.close()
+
+
+def test_patient_state_declaration_change_supersedes_a_medication_hint_frame(tmp_path):
+    import extraction_medications
+    from patient_state_configuration import pharmacy_module
+    from patient_state_contract import PatientStateItem, PatientStateModule
+
+    led = _ledger(tmp_path)
+    try:
+        seed(led)
+        row = target(led)
+        import time
+        hints = extraction_medications.build(led.db, {}, row["body_text"], private=True,
+                                             deadline=time.monotonic() + 10)
+        first = frame(led, row, medication_hints=hints)
+        nursing = PatientStateModule("nursing", "看護の報告",
+                                     (PatientStateItem("residual_quantity", "残薬"),))
+        second = frame(led, row, medication_hints=hints,
+                       patient_state_modules=(pharmacy_module(), nursing))
+        assert second["artifact_id"] != first["artifact_id"]
     finally:
         led.close()

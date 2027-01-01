@@ -1,0 +1,26 @@
+{
+  "category": "changed",
+  "title": "患者の時系列状態を職種ごとの宣言で集約する",
+  "summary": "まちそいが患者の報告を集約・通知・抽出へ渡す仕組みを、職種ごとの軽い宣言で使えるようにしました。薬局だけを使っている事業所では、表示・件数・抽出参照は変わりません。",
+  "upgrade": "追加操作は不要です。既存の抽出結果・患者集約・承認済みの意味づけはそのまま使われ、再抽出や全患者の再集約は行いません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "職種は患者の時系列状態に採用する抽出済み項目・表示名・項目ごとの上限・全体の保持件数を宣言します。出所・本人かどうか・日付・否定・訂正・重複・未取得の処理は共通側が担い、共通側に職種名や処方の判断を足しません。",
+    "同じ項目名を複数の職種が採用しても、所有職種を含めて区別します。薬局だけの従来構成では項目の順序・値・fingerprint・薬局の集約キー・抽出参照の形を変えません。",
+    "第2職種を足した構成や、集計・抽出に効く職種宣言を変えた構成では、その入力の識別を集計世代と抽出 frame に含め、古い frame を壊れた記録と混同せず必要な範囲だけ作り直します。表示名だけの変更では保存済みの集計や抽出をやり直しません。",
+    "通知では職種の表示名ごとに節を分け、原文が今も同じ報告を示すときだけ抜粋します。薬局だけの既存の通知文は変えません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_state_contract.py",
+    "mcs/patients/patient_state_configuration.py",
+    "mcs/core/homecare_module_config.py",
+    "mcs/homecare/pharmacy/pharmacy_patient_state.py",
+    "mcs/patients/patient_context.py",
+    "mcs/patients/rollup_builder.py",
+    "mcs/notify/notify_patient_summary.py",
+    "mcs/extract/llm/extraction_context.py",
+    "docs/specs/homecare-module-contract.md",
+    "docs/specs/patient-context.md",
+    "docs/roadmap/occupation-module-designs.md"
+  ]
+}

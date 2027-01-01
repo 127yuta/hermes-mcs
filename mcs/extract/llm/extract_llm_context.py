@@ -405,7 +405,7 @@ def _pending_frames(db, r, model):
     return frames
 
 
-def _pending_context_frame(db, r, *, attempt, enabled):
+def _pending_context_frame(db, r, *, attempt, enabled, patient_state_signature=None):
     """Resume the exact frozen attempt before creating any new medication reference inputs."""
     records = _pending_records(db, r, r["_target"][1])
     if not records:
@@ -426,6 +426,8 @@ def _pending_context_frame(db, r, *, attempt, enabled):
         # A verified older source or a different retry keeps its own history.
         if (target["_source_binding"] != r["_source_binding"]
                 or frame["source"] != extraction_context._source(r)):
+            continue
+        if frame.get("patient_state_modules") != patient_state_signature:
             continue
         if not any(extraction_context.matches_attempt(frame, r, model=r["_target"][1],
                 contract=contract, attempt=attempt, enabled=enabled) for contract in contracts):

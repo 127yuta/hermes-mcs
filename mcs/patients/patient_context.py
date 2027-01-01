@@ -160,6 +160,8 @@ _DRUG_OWNER = re.compile(
     rf"(?:さん|様)?(?:が|は)?(?:自分|自身)?の{_DRUG_NOUN}")
 
 
+# Lowercase on purpose: this compatibility spelling is data, not a semantic-policy constant.
+legacy_state_owner = "pharmacy"
 PHARMACY_STATE_KEYS = frozenset({"inquiry_result", "storage_status", "storage_place",
     "medication_manager", "interaction_check", "support_method", "residual_quantity",
     "missed_doses", "followup"})
@@ -170,8 +172,20 @@ def valid_reference_hash(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
-def pharmacy_state_items(artifact, message) -> list[dict]:
-    """Source-grounded pharmacy reports from one decoded current extraction, preserving each parent."""
+def _default_state_modules():
+    from patient_state_configuration import legacy_pharmacy_module
+    return (legacy_pharmacy_module(),)
+
+
+def _state_items(artifact, message, modules, *, include_owner) -> list[dict]:
+    """Source-grounded state reports from one decoded current extraction, preserving each parent.
+
+    The source/message validation, parent preservation, evidence fingerprint shape and row order are
+    the frozen pharmacy behavior. ``modules`` only chooses which already-extracted detail keys each
+    occupation adopts; it never adds a clinical or prescription judgment here."""
+    for module in modules:
+        if not module.keys <= DETAIL_KEYS:
+            raise ValueError("patient_state_item_unknown")
     message = dict(message)
     external = message.get("source") == "attachment_ocr"
     if (message.get("body_state") not in (None, "full")
@@ -214,27 +228,71 @@ def pharmacy_state_items(artifact, message) -> list[dict]:
             identity["source"] = [message["project_id"], message["source_key"], message["content_hash"], message["_source_binding"]]
         parent_fp = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         names = sorted({detail["value"] for detail in parent["details"] if detail["key"] == "drug_name"})
-        for detail in parent["details"]:
-            if detail["key"] not in PHARMACY_STATE_KEYS:
-                continue
-            own_detail = {key: detail[key] for key in ("key", "value", "evidence")}
-            fingerprint = hashlib.sha256(json.dumps([parent_fp, own_detail, names],
-                sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-            stamp = message.get("posted_at_ts")
-            result.append({**detail, "parent": parent, "parent_fingerprint": parent_fp,
-                "fingerprint": fingerprint, "drug_names": names, "subject": parent["subject"],
-                "project_id": message["project_id"], "message_id": message["message_id"],
-                "content_hash": message["content_hash"], "posted_at": message.get("posted_at"),
-                "posted_at_ts": stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None,
-                "source": "attachment_ocr" if external else "chat", **source_fields})
+        for module in modules:
+            keys = module.keys
+            owner = module.owner
+            legacy = owner == legacy_state_owner
+            for detail in parent["details"]:
+                if detail["key"] not in keys:
+                    continue
+                own_detail = {key: detail[key] for key in ("key", "value", "evidence")}
+                fingerprint_payload = [parent_fp, own_detail, names]
+                # The historical pharmacy fingerprint is exactly these three values. A second owner binds
+                # its namespace so the same key/value/evidence cannot be replayed as another occupation's item.
+                if not legacy:
+                    fingerprint_payload = [*fingerprint_payload, owner]
+                fingerprint = hashlib.sha256(json.dumps(fingerprint_payload,
+                    sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+                stamp = message.get("posted_at_ts")
+                row = {**detail, "parent": parent, "parent_fingerprint": parent_fp,
+                    "fingerprint": fingerprint, "drug_names": names, "subject": parent["subject"],
+                    "project_id": message["project_id"], "message_id": message["message_id"],
+                    "content_hash": message["content_hash"], "posted_at": message.get("posted_at"),
+                    "posted_at_ts": stamp if type(stamp) in (int, float) and math.isfinite(stamp) else None,
+                    "source": "attachment_ocr" if external else "chat", **source_fields}
+                if include_owner:
+                    row["owner"] = owner
+                result.append(row)
     return result
+
+
+def patient_state_items(artifact, message, *, modules=None) -> list[dict]:
+    """Owner-aware reports adopted by the configured lightweight patient-state declarations."""
+    if modules is None:
+        modules = _default_state_modules()
+    else:
+        from patient_state_contract import validate_modules
+        modules = validate_modules(modules)
+    return _state_items(artifact, message, modules, include_owner=True)
+
+
+def pharmacy_state_items(artifact, message) -> list[dict]:
+    """The historical pharmacy-only rows, byte-compatible in fields, order, values and fingerprints."""
+    rows = _state_items(artifact, message, _default_state_modules(), include_owner=False)
+    # Custom declarations never enter this legacy API: its contract is exactly the nine historical keys.
+    return [row for row in rows if row["key"] in PHARMACY_STATE_KEYS]
+
+
+def state_items_for_reference(artifact, message, owner=None, key=None) -> list[dict]:
+    """Ungated candidates for one frozen reference key, used only to reproduce that exact identity.
+
+    No new reference is admitted through this path. It lets validation check whether the exact antecedent
+    still exists even when the current enabled-module configuration differs from the one that created it."""
+    from patient_state_contract import PatientStateItem, PatientStateModule
+    owner = owner if isinstance(owner, str) and owner else legacy_state_owner
+    if key not in DETAIL_KEYS:
+        return []
+    probe = PatientStateModule(owner, owner, (PatientStateItem(key, key),))
+    return _state_items(artifact, message, (probe,), include_owner=True)
 
 
 def reference_item(value):
     """Read a resolved reference identity without fetching or substituting its value."""
     fields = {"token", "key", "value", "drug_names", "project_id", "message_id", "content_hash",
               "fingerprint", "parent_fingerprint", "posted_at_ts"}
-    if (not isinstance(value, dict) or set(value) != fields
+    if (not isinstance(value, dict) or set(value) not in (fields, fields | {"owner"})
+            or ("owner" in value and (not isinstance(value.get("owner"), str)
+                                      or not re.fullmatch(r"[a-z][a-z0-9]{1,30}", value["owner"])))
             or not isinstance(value.get("token"), str) or not re.fullmatch(r"S[1-9][0-9]*", value["token"])
             or not isinstance(value.get("key"), str) or value["key"] not in DETAIL_KEYS
             or not isinstance(value.get("value"), str) or not value["value"].strip()

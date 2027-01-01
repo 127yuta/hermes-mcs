@@ -617,7 +617,7 @@ def _case_context(case, mode):
     if mode == "off" or not case.get("patient_state"):
         return base, {}
     import extraction_context
-    from patient_context import pharmacy_state_items
+    import patient_context
     history = case["patient_state"]
     if not isinstance(history, list) or len(history) > 200:
         raise ValueError("invalid_patient_state_history")
@@ -625,6 +625,10 @@ def _case_context(case, mode):
     if posted.tzinfo is None or (base is not None and len(base) > 1200):
         raise ValueError("invalid_patient_state_target")
     stamp = posted.timestamp()
+    state_modules = None
+    if "patient_state_modules" in case:
+        from patient_state_contract import frozen_modules
+        state_modules = frozen_modules(case["patient_state_modules"])
     reports = []
     for source in history:
         if not isinstance(source, dict) or not isinstance(source.get("message"), dict):
@@ -634,7 +638,8 @@ def _case_context(case, mode):
                 or type(message.get("posted_at_ts")) not in (int, float)
                 or not math.isfinite(message["posted_at_ts"]) or message["posted_at_ts"] >= stamp):
             raise ValueError("invalid_patient_state_time_or_scope")
-        for report in pharmacy_state_items(source.get("extraction"), message):
+        for report in patient_context.patient_state_items(source.get("extraction"), message,
+                                                          modules=state_modules):
             reports.append({**report, "reference_eligible": True})
     reports.sort(key=lambda item: (item["posted_at_ts"], item["message_id"]), reverse=True)
     prefix = (base or "") + ("\n" if base and not base.endswith("\n") else "")

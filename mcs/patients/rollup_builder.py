@@ -323,7 +323,7 @@ def _close_rollup_cursor(cursor):
 
 
 def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, deadline=None,
-                 count_all_requests=False) -> dict:
+                 count_all_requests=False, patient_state_modules=None) -> dict:
     # All source, artifact and progress checks must observe the same snapshot.
     # Releasing a nested savepoint leaves the caller's transaction untouched.
     _check_deadline(deadline)
@@ -331,7 +331,7 @@ def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIM
     try:
         with contextlib.ExitStack() as resources:
             result = _build_rollup(db, project_id, request_limit=request_limit, cfg=cfg, resources=resources, deadline=deadline,
-                                count_all_requests=count_all_requests)
+                                count_all_requests=count_all_requests, patient_state_modules=patient_state_modules)
             _check_deadline(deadline)
     except BaseException as error:
         try:
@@ -347,9 +347,12 @@ def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIM
 
 
 def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, resources, deadline=None,
-                  count_all_requests=False) -> dict:
+                  count_all_requests=False, patient_state_modules=None) -> dict:
     patient = db.execute("SELECT patient_name FROM patients WHERE project_id=?", (project_id,)).fetchone()
     patient_name = patient[0] if patient else None
+    from patient_state_configuration import modules_from_config
+    state_modules = modules_from_config(cfg, modules=patient_state_modules)
+    state_counts = {module.owner: {} for module in state_modules}
     measurement_complete, fetch_status, history_status, pending_jobs = _acquisition_state(db, project_id)
     attachments = _attachment_count(db, project_id)
     measurement_complete = measurement_complete and attachments == 0
@@ -403,7 +406,11 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                 **item, "source": "karte_summary", "updated_at": ks.get("updated_at"),
                 "fetched_at": ks.get("fetched_at")})
     out["patient_context"] = {"memo": context, "chat": {}}
-    out["pharmacy_state"] = {"items": [], "total": 0, "truncated": False, "source": "chat"}
+    patient_states = {module.owner: {"items": [], "total": 0, "truncated": False, "source": "chat"}
+                      for module in state_modules}
+    out["pharmacy_state"] = patient_states.get(patient_context.legacy_state_owner, {"items": [], "total": 0, "truncated": False, "source": "chat"})
+    if any(module.owner != patient_context.legacy_state_owner for module in state_modules):
+        out["patient_states"] = patient_states
     from registered_data import registered_data
     registered = registered_data(db, "aggregate", project_id, None)
     if registered is not None and registered["total"]:
@@ -471,12 +478,23 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
                     "content_hash": m["content_hash"], "source": "chat", "state": "reported"})
             for category, items in message_context.items():
                 out["patient_context"]["chat"].setdefault(category, items)
-            state = out["pharmacy_state"]
-            for report in patient_context.pharmacy_state_items({"patient_context": reported_context}, m):
+            for report in patient_context.patient_state_items({"patient_context": reported_context}, m,
+                                                              modules=state_modules):
+                owner = report["owner"]
+                state = patient_states.get(owner)
+                module = next((module for module in state_modules if module.owner == owner), None)
+                if state is None or module is None:
+                    continue
                 state["total"] += 1
-                if len(state["items"]) < PHARMACY_STATE_LIMIT:
+                item = module.item(report["key"])
+                counts = state_counts[owner]
+                item_count = counts.get(report["key"], 0)
+                counts[report["key"]] = item_count + 1
+                if len(state["items"]) < module.limit and (item.limit is None or item_count < item.limit):
+                    if owner == patient_context.legacy_state_owner:
+                        report = {key: value for key, value in report.items() if key != "owner"}
                     state["items"].append(report)
-            state["truncated"] = state["total"] > len(state["items"])
+                state["truncated"] = state["total"] > len(state["items"])
             if summary is None and isinstance(lm.get("summary"), str) \
                     and lm["summary"]:
                 summary = {"text": lm["summary"], "at": m["posted_at"]}

@@ -9,6 +9,7 @@ from backup_config import validate_backup_config as _backup_config
 import bounded_http
 import chat_destination
 import health_heartbeat
+from homecare_module_config import module_list as _homecare_module_list, module_list_problem as _homecare_module_shape_problem
 import install_options_contract
 from mcs_util import REPO
 from stats_math import finite_number
@@ -207,18 +208,12 @@ def register_homecare_module_validator(validator):
 
 def homecare_module_list(v):
     """Read the list and report malformed outer blocks. Only an omitted list gets the historical default."""
-    if not isinstance(v, dict) or set(v) - {"modules"}:
-        return None, "modulesだけを持つJSONオブジェクトを指定してください"
-    return v.get("modules", [INSTALLATION_MODULE]), None
+    return _homecare_module_list(v, INSTALLATION_MODULE)
 
 
 def homecare_module_list_problem(names):
     """Malformed enabled-module lists, independent of what this installation permits."""
-    if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
-        return "modules: 有効にするモジュール名の文字列の並びを指定してください"
-    if len(set(names)) != len(names):
-        return "modules: 同じモジュールを重ねて指定しないでください"
-    return None
+    return _homecare_module_shape_problem(names)
 
 
 def installation_module_list_problem(names):

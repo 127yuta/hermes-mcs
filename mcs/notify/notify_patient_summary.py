@@ -5,7 +5,8 @@ import json
 import sqlite3
 from local_chat_vocabulary import ACQUISITION_STATES
 from mcs_queries import karte_summary_block, karte_summary_bound
-from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context, pharmacy_state_items
+import patient_context
+from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context
 from mcs_queries import incomplete_reply_roots
 from notify_card_footer import today_jst
 from notify_card_identity import inline_text, mmdd
@@ -87,12 +88,23 @@ def _patient_context_lines(db, project_id, roll, summary=_UNREAD) -> list[str]:
     return lines
 
 
-def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
-    """Private excerpts of pharmacy reports, rechecked against their unchanged source."""
+def _module_state_lines(db, project_id, roll, module, *, cfg=None) -> list[str]:
+    """Private excerpts of one occupation's reports, rechecked against their unchanged source."""
     from read_model import message_patient_context, reference_text
-    state = roll.get("pharmacy_state") or {}
+    if module.owner == patient_context.legacy_state_owner:
+        state = roll.get("pharmacy_state") or {}
+    else:
+        states = roll.get("patient_states") if isinstance(roll.get("patient_states"), dict) else {}
+        state = states.get(module.owner) or {}
     items = state.get("items") if isinstance(state, dict) else None
     items = items if isinstance(items, list) else []
+
+    def current_rows(document, source):
+        rows = patient_context.patient_state_items(document, source, modules=(module,))
+        if module.owner == patient_context.legacy_state_owner:
+            return [{key: value for key, value in row.items() if key != "owner"} for row in rows]
+        return rows
+
     sources, valid = {}, []
     for report in items:
         if (not isinstance(report, dict) or type(report.get("project_id")) is not int
@@ -106,7 +118,7 @@ def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
             context = message_patient_context(db, dict(source)) if source else []
             current, references = [], {}
             for item in context:
-                reports = pharmacy_state_items({"patient_context": [item]}, source)
+                reports = current_rows({"patient_context": [item]}, source)
                 current.extend(reports)
                 for candidate in reports:
                     for detail in item.get("details", []):
@@ -116,7 +128,7 @@ def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
         source, fingerprints, references = sources[mid]
         # A correction can remove an assertion without changing the message body.
         if (source and report.get("fingerprint") in fingerprints
-                and report in pharmacy_state_items({"patient_context": [report["parent"]]}, source)):
+                and report in current_rows({"patient_context": [report["parent"]]}, source)):
             valid.append({**report, "_reference": references.get(report["fingerprint"])})
     import attachment_extraction
     import original_source_keys
@@ -129,15 +141,16 @@ def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
                 or any(source.get(key) != raw[key] for key in
                        ('content_hash', 'parent_message_id', 'attachment_id', 'page', 'source_artifact_id'))):
             continue
-        for report in pharmacy_state_items(source['document'], source):
+        for report in current_rows(source['document'], source):
             if report['fingerprint'] not in seen:
                 valid.append(report)
                 seen.add(report['fingerprint'])
     if not items and not valid:
         return []
-    lines = ["■ 服薬管理の報告"]
+    lines = [f"■ {module.label}"]
     for report in valid[:8]:
-        label = DETAIL_LABELS[report["key"]][0]
+        declared = module.item(report["key"])
+        label = declared.label if declared is not None else DETAIL_LABELS[report["key"]][0]
         subject = {"patient": "本人", "family": "家族", "other": "他者", "unspecified": "主体未確認"}[report["subject"]]
         names = "・".join(report["drug_names"])
         origin = (f"文書日時未確認・親投稿#{report['parent_message_id']}・添付#{report['attachment_id']}・{report['page']}ページ"
@@ -154,8 +167,26 @@ def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
     if len(valid) > 8:
         lines.append(f"  他{len(valid) - 8}報告（原文確認）")
     if isinstance(state, dict) and state.get("truncated") is True:
-        lines.append("  集約は最新100報告まで（原文確認）")
+        if len(items) >= module.limit:
+            lines.append(f"  集約は最新{module.limit}報告まで（原文確認）")
+        else:
+            lines.append("  集約は宣言の上限まで（原文確認）")
     return lines
+
+
+def _patient_state_lines(db, project_id, roll, *, cfg=None, patient_state_modules=None) -> list[str]:
+    """Private excerpts of every enabled occupation's source-grounded patient-state reports."""
+    from patient_state_configuration import modules_from_config
+    lines = []
+    for module in modules_from_config(cfg, modules=patient_state_modules):
+        lines.extend(_module_state_lines(db, project_id, roll, module, cfg=cfg))
+    return lines
+
+
+def _pharmacy_state_lines(db, project_id, roll, *, cfg=None) -> list[str]:
+    """Private excerpts of pharmacy reports, rechecked against their unchanged source."""
+    from patient_state_configuration import legacy_pharmacy_module
+    return _module_state_lines(db, project_id, roll, legacy_pharmacy_module(), cfg=cfg)
 
 
 REGISTERED_NAMES = {"medication_periods": "薬剤登録", "observation_items": "観測項目", "observation_values": "観測値"}
