@@ -9,6 +9,7 @@ from mcs_util import loads_dict, positive
 import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
+import pharmacy_order_delivery as order_delivery
 import pharmacy_order_packet_evidence as order_packets
 import pharmacy_order_recheck as order_recheck
 import pharmacy_period_confirmation_guard as period_guard
@@ -389,6 +390,7 @@ def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
                 "targets": targets, "unavailable_sources": unavailable}
     valid = order_recheck.attach(db, order, rx, evidence)
     if valid:
+        order_delivery.attach(db, order, evidence, ctx=ctx)
         try:
             if order_recheck.recheck_origins(db, rx, targets[:len(lines)], periods, actor=ctx.actor_context["staff_id"]):
                 evidence["unavailable_sources"].remove("evidence_recheck")

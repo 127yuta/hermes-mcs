@@ -174,9 +174,14 @@ def _residual_reference(order, use, *, current_version, current_instruction_vers
             or use.get("removed") != 0):
         return None
     line_no = use.get("line_no") if use["prescription_version"] == current_version and not use.get("unavailable") else None
-    return _base_reference(
+    ref = _base_reference(
         order, use, "on_hand", f"line:{line_no}" if positive(line_no) else None, None,
         current_version=current_version, current_instruction_version=current_instruction_version)
+    ref["use_id"] = use["use_id"]
+    if use.get("source_prescription_id") and use["source_prescription_id"] != order["prescription_id"]:
+        ref.update(source_prescription_id=use["source_prescription_id"],
+                   source_prescription_version=use["source_prescription_version"], target_key=None)
+    return ref
 
 
 def _inquiry_reference(order, inquiry, *, current_version, current_instruction_version):

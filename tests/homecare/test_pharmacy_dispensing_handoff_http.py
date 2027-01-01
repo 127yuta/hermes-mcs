@@ -81,6 +81,7 @@ class HandoffHttp(TestCase):
         self.assertEqual((answer["dated_on"], answer["destination"], answer["line"]), ("2026-12-03", "inquiry", None))
         use, = [r for r in view["links"] if r["kind"] == "on_hand"]
         self.assertEqual((use["destination"], use["line"], use["target_key"]), ("line", 2, "line:2"))
+        self.assertEqual(use["use_id"], view["diff"]["targets"][1]["residual_links"][0]["use_id"])
         self.assertFalse(any(r["kind"] == "not_dispensed" for r in view["links"]))
         self.assertNotIn("links", self.read("dispensing.order", self.detail, staff=self.clerk)["handoff"])
 

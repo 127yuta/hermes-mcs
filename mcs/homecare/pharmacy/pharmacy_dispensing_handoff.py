@@ -121,6 +121,7 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         raise InvalidFields(["evidence.references"])
     shown = [target["target_key"] for target in diff["targets"]]
     inquiries = {row["inquiry_id"] for row in (*diff["inquiries"], *diff["residual_uses"]) if row["inquiry_id"]}
+    use_ids = {row["use_id"] for row in diff["residual_uses"] if _positive(row["use_id"]) and not row["cancelled"]}
     current = diff["versions"]["current"]
     # record が指す処方の版・内容と違う処方を渡された場合は、行へ移らない。
     line_allowed = not set(diff["status_flags"]) - _LINE_SAFE_FLAGS and all(
@@ -159,6 +160,8 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
             "kind": kind, "destination": "line" if line else _DESTINATIONS[kind], "line": line, "target": target,
             "inquiry_id": inquiry_id, "dated_on": dated,
             "target_key": key if isinstance(key, str) and key in shown else None})
+        if kind == "on_hand" and _positive(ref.get("use_id")) and ref["use_id"] in use_ids:
+            links[-1]["use_id"] = ref["use_id"]
     return links, "verified" if complete else "partial_unavailable"
 
 

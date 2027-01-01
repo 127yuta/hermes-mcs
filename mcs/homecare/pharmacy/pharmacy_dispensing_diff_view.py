@@ -67,6 +67,15 @@ def _strip_forbidden(v):
     return copy.deepcopy(v)
 
 
+def _delivery_view(row):
+    data = row.get("delivery")
+    if not isinstance(data, dict) or not (clean := _strip_forbidden(data)):
+        return None
+    clean.setdefault("records", [])
+    clean.setdefault("reasons", [])
+    return clean
+
+
 def project_general_order(order) -> dict:
     """一般の一覧・通常指図応答向けに許可項目のみを複製投影する（薬剤師限定情報は一切含めない）。"""
     _validate_order(order)
@@ -292,6 +301,7 @@ def build_pharmacist_diff_view(
         tkey, lno = row.get("target_key"), row.get("line_no")
         targets.append({
             "target_key": tkey, "effective_instruction": _strip_forbidden(row.get("effective_instruction")) if allow_eff and row_ver is not None else None,
+            "delivery": _delivery_view(row) if row_ver and v_origins is None and allowed_origins is None else None,
             "evidence_recheck": _strip_forbidden(row.get("evidence_recheck")),
             "original_diff": _strip_forbidden(row.get("original_diff")), "packaging_origin": pkg, "date_origin": dt, "non_dispensed": bool(row.get("non_dispensed")),
             "residual_links": [u for u in residuals if (_pos_int(lno) and _same_id(u["line_no"], lno)) or (tkey is not None and type(u["item_key"]) is type(tkey) and u["item_key"] == tkey)],
