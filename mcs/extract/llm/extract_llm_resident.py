@@ -398,12 +398,12 @@ def _context_role(ledger, *, cloud_worker, cloud_on):
         ledger.__dict__.pop(_TAKEOVER, None)
         return "any"
     alive = cloud_backlog.role_alive(HOME, cloud_backlog.ROLE_CLOUD)
-    if (alive is None) != ledger.__dict__.get("_context_role_probe_unavailable", False):
+    if alive is None and ledger.__dict__.get("_context_child_alive", False) is not None:
         # One record when the probe becomes unavailable, not one per pass.
-        ledger.__dict__["_context_role_probe_unavailable"] = alive is None
-        if alive is None:
-            print(json.dumps({"event": "context_role_probe_unavailable", "pid": os.getpid(), "ts": time.time()}),
-                  file=sys.stderr, flush=True)
+        print(json.dumps({"event": "context_role_probe_unavailable", "pid": os.getpid(), "ts": time.time()}),
+              file=sys.stderr, flush=True)
+    # The local role alone cannot tell record_status whether a child was actually observed.
+    ledger.__dict__["_context_child_alive"] = alive
     if alive is not False:
         ledger.__dict__.pop(_CHILD_ABSENT, None)
         ledger.__dict__.pop(_TAKEOVER, None)

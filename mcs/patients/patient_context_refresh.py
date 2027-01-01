@@ -233,7 +233,8 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     if unit is None:
         if record_status_enabled:
             # One bounded slice of the counts doctor reads; it never changes this unit.
-            _record_status_quietly(ledger, cfg, deadline)
+            child_alive = role == "local" and ledger.__dict__.get("_context_child_alive") is True
+            _record_status_quietly(ledger, cfg, deadline, child_alive=child_alive)
         unit = _run_due(ledger, cfg, deadline=deadline, admit=admit,
                         complete=complete, local_admit=local_admit, role=role)
     try:
@@ -262,7 +263,7 @@ STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
 
 
-def record_status(ledger, cfg, *, deadline):
+def record_status(ledger, cfg, *, deadline, child_alive=False):
     """Advance this worker's count of every patient's work state by one slice, storing it once complete.
 
     Each call resumes after the last patient counted, so the count finishes however many
@@ -287,8 +288,14 @@ def record_status(ledger, cfg, *, deadline):
     if "started" not in count:
         if stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S:
             return "fresh"
-        age = patient_context_status.recorded_work_counts(db, wall_now)["age_s"]
+        recorded = patient_context_status.recorded_work_counts(db, wall_now)
+        age = recorded["age_s"]
         if age is not None and age < STATUS_RECORD_INTERVAL_S:
+            return "fresh"
+        # A live child need not be index 0. Give it at most one extra interval to
+        # refresh a usable count, leaving an hour before doctor marks it stale.
+        if (child_alive and stored_at is not None and recorded["state"] == "fresh"
+                and age < 2 * STATUS_RECORD_INTERVAL_S):
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
@@ -356,10 +363,10 @@ def record_status(ledger, cfg, *, deadline):
         os.close(fd)
 
 
-def _record_status_quietly(ledger, cfg, deadline):
+def _record_status_quietly(ledger, cfg, deadline, *, child_alive):
     """Run ``record_status`` for a unit; a failure is reported with fixed fields and never reaches the unit."""
     try:
-        return record_status(ledger, cfg, deadline=deadline)
+        return record_status(ledger, cfg, deadline=deadline, child_alive=child_alive)
     except Exception as exc:
         # The count may hold part of a failed slice: drop it and wait an interval before a new one.
         ledger.__dict__[_STATUS_COUNT] = {"since": patient_context_refresh_state.time.monotonic()}
