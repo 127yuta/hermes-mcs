@@ -77,9 +77,11 @@ def _file_body(stream, length, query):
         if not line.endswith(b"\n"):
             raise ValueError("bad_request")
         values = strict_json(line.decode("utf-8"))
-        if (not isinstance(values, dict) or set(values) != {"patient_id", "kind", "title", "taken_on"}
+        if (not isinstance(values, dict) or not {"patient_id", "kind", "title", "taken_on"} <= set(values)
+                or not set(values) <= {"patient_id", "kind", "title", "taken_on", "replaces"}
                 or type(values["patient_id"]) is not int
-                or not all(isinstance(values[key], str) for key in ("kind", "title", "taken_on"))):
+                or not all(isinstance(values[key], str) for key in ("kind", "title", "taken_on"))
+                or ("replaces" in values and type(values["replaces"]) is not int)):
             raise ValueError("bad_request")
         length -= len(line)
     if length > MAX_UPLOAD:

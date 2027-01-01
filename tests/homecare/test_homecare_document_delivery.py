@@ -149,6 +149,16 @@ def test_an_output_is_recorded_without_text_and_returns_the_confirmed_version(wo
     assert documents.get(db, REGISTRY, note["document_id"]) == note  # 文書は変わらない
 
 
+def test_an_output_alone_marks_nothing_as_provided_or_confirmed(world):
+    """#943: 出力は記録だけ。提供済みにも確認済みにもならない。"""
+    db, actor, _visit, note, letter = world
+    output(db, actor, letter)
+    output(db, actor, note)
+    assert db.execute("SELECT count(*) FROM document_provisions").fetchone()[0] == 0
+    assert delivery.provisions(db, letter["document_id"]) == []
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='document.provided'").fetchone()[0] == 0
+
+
 def test_each_output_is_one_record(world):
     db, actor, _visit, note, _letter = world
     assert output(db, actor, note)["output_id"] != output(db, actor, note)["output_id"]

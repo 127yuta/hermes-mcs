@@ -1,4 +1,5 @@
 """Patient files: metadata stripping, format validation by leading bytes, withdrawal, view recording."""
+import json
 import sqlite3
 import threading
 import time
@@ -514,3 +515,66 @@ def test_prune_reads_retention_after_acquiring_the_writer(db, monkeypatch):
         assert files.prune_withdrawn(db, root, now=now) == 0
     assert (root / written["sha256"]).exists()
     assert files.prune_withdrawn(db, root, now=now + 60 * 86400) == 1
+
+
+def _jpeg_variant(tag):
+    """Two uploads must differ in content or the same hash row test is meaningless."""
+    return _jpeg()[:-len(b"TRAILINGGARBAGE")] + tag + b"TRAILINGGARBAGE"
+
+
+def test_reregistered_file_is_linked_to_the_version_it_replaces(db):
+    actor, patient = _setup(db)
+    first = files.add(db, {"patient_id": patient, "kind": "document", "title": "指示書"},
+                      _jpeg_variant(b"ONE-----"), actor=actor)
+    second = files.add(db, {"patient_id": patient, "kind": "document", "title": "指示書（再発行）",
+                            "replaces": first["file_id"]}, _jpeg_variant(b"TWO-----"), actor=actor)
+    rows = {row["file_id"]: row for row in files.of_patient(db, patient)}
+    assert rows[second["file_id"]]["replaces"] == first["file_id"]
+    assert rows[first["file_id"]]["replaces"] is None
+    # The original stays registered and openable: replacing never withdraws it.
+    assert rows[first["file_id"]]["withdrawn_at"] is None
+    audits = db.execute(
+        "SELECT after_json FROM audit_events WHERE kind='file.add' AND entity_id=?",
+        (second["file_id"],)).fetchall()
+    assert json.loads(audits[0][0])["replaces"] == first["file_id"]
+
+
+def test_replaces_must_reference_an_active_file_of_the_same_patient(db):
+    actor, patient = _setup(db)
+    other_patient = records.create(db, "patient", {"name": "合成 太郎", "phone": "111"},
+                                   actor=actor, registry=REGISTRY)["patient_id"]
+    foreign = files.add(db, {"patient_id": other_patient, "kind": "document", "title": "別の患者"},
+                        _jpeg_variant(b"FOREIGN-"), actor=actor)
+    own = files.add(db, {"patient_id": patient, "kind": "document", "title": "指示書"},
+                    _jpeg_variant(b"OWN-----"), actor=actor)
+    files.withdraw(db, own["file_id"], actor=actor)
+    bad_values = [
+        {"patient_id": patient, "kind": "document", "title": "差替え", "replaces": foreign["file_id"]},
+        {"patient_id": patient, "kind": "document", "title": "差替え", "replaces": 999999},
+        {"patient_id": patient, "kind": "document", "title": "差替え", "replaces": "12"},
+    ]
+    for values in bad_values:
+        with pytest.raises(files.InvalidFields):
+            files.add(db, values, _jpeg_variant(b"REJECT--"), actor=actor)
+    with pytest.raises(ValueError, match="replaces_withdrawn"):
+        files.add(db, {"patient_id": patient, "kind": "document", "title": "差替え",
+                       "replaces": own["file_id"]}, _jpeg_variant(b"REJECT--"), actor=actor)
+    # Nothing was written by the rejected attempts.
+    assert db.execute(
+        "SELECT count(*) FROM patient_files WHERE patient_id=? AND title='差替え'", (patient,)).fetchone()[0] == 0
+
+
+def test_replacement_can_chain_across_versions(db):
+    actor, patient = _setup(db)
+    versions = []
+    previous = None
+    for tag, title in ((b"V1-------", "指示書"), (b"V2-------", "指示書 第2版"), (b"V3-------", "指示書 第3版")):
+        values = {"patient_id": patient, "kind": "document", "title": title}
+        if previous is not None:
+            values["replaces"] = previous
+        written = files.add(db, values, _jpeg_variant(tag), actor=actor)
+        versions.append(written["file_id"])
+        previous = written["file_id"]
+    rows = {row["file_id"]: row for row in files.of_patient(db, patient)}
+    assert rows[versions[1]]["replaces"] == versions[0]
+    assert rows[versions[2]]["replaces"] == versions[1]
