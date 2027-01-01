@@ -38,6 +38,7 @@ import homecare_schedule
 import homecare_outputs
 import homecare_scope
 from homecare_scope import empty_list as _empty_list, no_items as _no_items
+import homecare_sendable
 import homecare_sheet
 import homecare_trial
 from homecare_settings import launch_level
@@ -1209,6 +1210,12 @@ def _read_profile_fields(db, params, ctx):
     return {"pages": homecare_profile_fields.projection(ctx.registry)["pages"]}
 
 
+def _read_sendable_rooms(db, params, ctx):
+    # 送信先に使ってよい部屋と使えない理由。送る側（#674 #677）はこの読取りだけを使う（#726）
+    patient_id = _id(params.get("patient"))
+    return homecare_sendable.sendable_rooms(db, patient_id, rooms=ctx.mcs_patients(), allowed=ctx.allowed)
+
+
 def _read_linked(db, params, ctx):
     # The room's kind comes from MCS, so a page can ask before linking; a group room never names one person.
     project = _id(params.get("project"))
@@ -1548,6 +1555,7 @@ READS = {
     "patient": homecare_registry.read(_read_patient, subject="self"),
     "patient-profile-fields": homecare_registry.read(_read_profile_fields, subject="reference"),
     "linked": homecare_registry.read(_read_linked, subject="self"),
+    "sendable-rooms": homecare_registry.read(_read_sendable_rooms, subject="patient"),
     "link-candidates": homecare_registry.read(_read_link_candidates, subject="self"),
     "notifications": homecare_registry.read(_read_notifications, subject="office"),
     "notifications.poll": homecare_registry.read(_read_notifications_poll, subject="office"),
