@@ -63,6 +63,8 @@ TABLES = {
     # 職員の勤務の表（#656）。種類は符号で持ち、日ごとの割当は直した日だけ行になる。
     "shift_kinds": Table(MUTABLE_ROOT, audit="audited as shift_kind.*"),
     "staff_shifts": Table(MUTABLE_ROOT, audit="audited as shift.*"),
+    "patient_external_ids": Table(MUTABLE_ROOT, audit="audited as external-id.*"),
+    "external_patient_intakes": Table(MUTABLE_ROOT, audit="audited as external-intake.*"),
     "suggestions": Table(MUTABLE_ROOT, audit="audited as suggestion.*",
                          allow=("mutable_root.updated_at",),
                          note="content is immutable once written (trigger-guarded); status transitions carry "
@@ -285,7 +287,7 @@ BACKUP_UNCOUNTED = frozenset({
     "patient_organizations", "patient_preferences", "patient_professionals", "patient_profiles",
     "patient_residencies", "report_favorites", "schedule_check_dismissals", "schedule_handovers",
     "schedule_output_summaries", "staff_availability", "staff_bookmarks", "staff_device_events",
-    "staff_devices", "staff_duties", "staff_enrollments", "staff_events", "staff_identities", "shift_kinds", "staff_shifts",
+    "staff_devices", "staff_duties", "staff_enrollments", "staff_events", "staff_identities", "shift_kinds", "staff_shifts", "patient_external_ids", "external_patient_intakes",
     "staff_notification_prefs", "staff_notifications", "staff_passkeys", "staff_sessions", "suggestions",
     "tenant_message_acks", "tenant_message_mentions", "tenant_message_reactions", "tenant_messages",
     "tenant_task_comments", "tenant_tasks", "visit_batch_items", "visit_batches", "visit_map_updates",

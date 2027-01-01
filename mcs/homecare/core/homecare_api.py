@@ -65,6 +65,7 @@ from mcs_util import payload_hash, positive
 import datetime
 import homecare_availability
 import homecare_duty
+import homecare_external_ids
 import homecare_shifts
 import homecare_check_results
 import homecare_checks
@@ -614,6 +615,12 @@ def _read_shifts(db, params, ctx):
     grid = homecare_shifts.month(db, year, month_no)
     grid["month"] = f"{year:04d}-{month_no:02d}"
     return grid
+
+
+def _read_external_intakes(db, params, ctx):
+    """Held external-number records with their graded candidates and any active binding (#634)."""
+    rows = homecare_external_ids.pending(db, include_resolved=params.get("all") == "1")
+    return {"items": rows}
 
 
 def _read_duty_now(db, params, ctx):
@@ -1519,6 +1526,7 @@ READS = {
     "availability": homecare_registry.read(_read_availability, subject="reference"),
     "duties": homecare_registry.read(_read_duties, subject="office"),
     "shifts": homecare_registry.read(_read_shifts, subject="office"),
+    "external-intakes": homecare_registry.read(_read_external_intakes, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
@@ -1789,6 +1797,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "duty-assignment.create", "duty-assignment.update", "duty-assignment.end",
     "duty-kind.create", "duty-kind.update", "duty-kind.end", "duty-swap.request", "duty-swap.decide",
     "shift.set", "shift.clear", "shift-kind.create", "shift-kind.update", "shift-kind.end", "shift-kind.seed",
+    "external-intake.record", "external-id.confirm", "external-id.unlink", "external-intake.dismiss",
     "session.revoke_staff", "session.revoke", "passkey.revoke", "team.assign", "notification.read",
     "notification.mark-unread", "notification.read-all", "notification.dismiss", "notification.undismiss",
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
@@ -2256,6 +2265,28 @@ def _write_shift_kind_update(db, body, op, ctx):
 def _write_shift_kind_end(db, body, op, ctx):
     return {"record": homecare_shifts.end_kind(db, body.get("code"),
                                                expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_external_intake_record(db, body, op, ctx):
+    return {"record": homecare_external_ids.record_intake(db, body.get("values") or {}, actor=body.get("actor"))}
+
+
+def _write_external_id_confirm(db, body, op, ctx):
+    return {"record": homecare_external_ids.confirm(db, _id(body.get("intake_id")), _id(body.get("patient_id")),
+                                                    expected_version=body.get("expected_version"),
+                                                    actor=body.get("actor"), reason=body.get("reason") or "")}
+
+
+def _write_external_id_unlink(db, body, op, ctx):
+    return {"record": homecare_external_ids.unlink(db, _id(body.get("patient_id")), body.get("source") or "",
+                                                   body.get("external_number") or "",
+                                                   actor=body.get("actor"), reason=body.get("reason") or "")}
+
+
+def _write_external_intake_dismiss(db, body, op, ctx):
+    return {"record": homecare_external_ids.dismiss(db, _id(body.get("intake_id")),
+                                                    expected_version=body.get("expected_version"),
+                                                    actor=body.get("actor"), reason=body.get("reason") or "")}
 
 
 def _write_duty_swap_request(db, body, op, ctx):
@@ -3053,6 +3084,10 @@ WRITES = {
     "duty-assignment.update": homecare_registry.write(_write_duty_assignment_update, level="nonclinical_write"),
     "duty-assignment.end": homecare_registry.write(_write_duty_assignment_end, level="nonclinical_write"),
     "duty-kind.create": homecare_registry.write(_write_duty_kind_create, level="nonclinical_write"),
+    "external-intake.record": homecare_registry.write(_write_external_intake_record, level="nonclinical_write"),
+    "external-id.confirm": homecare_registry.write(_write_external_id_confirm, level="nonclinical_write"),
+    "external-id.unlink": homecare_registry.write(_write_external_id_unlink, level="nonclinical_write"),
+    "external-intake.dismiss": homecare_registry.write(_write_external_intake_dismiss, level="nonclinical_write"),
     "shift.set": homecare_registry.write(_write_shift_set, level="nonclinical_write"),
     "shift.clear": homecare_registry.write(_write_shift_clear, level="nonclinical_write"),
     "shift-kind.create": homecare_registry.write(_write_shift_kind_create, level="nonclinical_write"),
