@@ -964,10 +964,13 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
             if isinstance(ref, dict) and valid_hash(ref.get("repair_input_key")):
                 keys.add(ref["repair_input_key"])
             yield row
-        for key in sorted(keys):
+        if keys:
+            # One pass over this patient's candidates. The stored digest orders the
+            # 64-character hex keys lexically, then each key's rows by artifact ID.
+            key = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_input_key') END"
             for row in db.execute("SELECT message_id,content,meta FROM artifacts WHERE kind=? "
-                    "AND project_id=? AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_input_key') END=? "
-                    "ORDER BY +artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, key)):
+                    f"AND project_id=? AND {key} IN (SELECT value FROM json_each(?)) "
+                    f"ORDER BY {key},+artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, json.dumps(sorted(keys)))):
                 yield tuple(row)
     return _digest_iter(rows())
 

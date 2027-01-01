@@ -129,8 +129,8 @@ def test_scan_sig_reads_by_kind_and_keeps_artifact_order(tmp_path, with_analyze,
             state._scan_sig(db, 1)
         finally:
             db.set_trace_callback(None)
-        # The scan rows, then the candidates of each repair key the rows name.
-        assert len(statements) == 1 + min(count, 2)
+        # One scan read, then at most one read for all the referenced repair keys.
+        assert len(statements) == 1 + int(count > 0)
         for sql in statements:
             plan = ' '.join(row[3] for row in db.execute('EXPLAIN QUERY PLAN ' + sql))
             assert 'idx_artifacts_lookup' in plan and 'idx_artifacts_project' not in plan

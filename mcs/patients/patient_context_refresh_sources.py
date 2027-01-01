@@ -1,5 +1,5 @@
 """Bounded context snapshots, source scan proof and original repair checkpoints."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
 import json
 import math
@@ -1082,7 +1082,7 @@ def _quality_input_key(db, pid, snapshot, all_facts, state):
     return _quality_input_basis(db, pid, snapshot, all_facts, state)[0]
 
 
-def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None, proof_for=None):
     """Read the overview facts and exact quality input key inside one SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
@@ -1091,6 +1091,8 @@ def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_pro
         cutoff=snapshot.get('publication_cutoff'))
     if quality_snapshot['source_sig'] != snapshot['source_sig']:
         raise ValueError('patient_context_source_changed')
+    if read_proof is None and proof_for is not None:
+        read_proof = proof_for(quality_snapshot, cfg)
     facts, total, state, quality_facts, quality_state = _all_facts(
         db, pid, quality_snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
     try:
@@ -1113,14 +1115,29 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
     rather than silently reused. If an alternate cannot be recomputed, ``None``
     makes the receipt comparison fail closed.
     """
-    facts, total, state, input_key = _summary_quality_input_facts(
-        db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
-    keys = [input_key]
-    if db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind IN (?,?) LIMIT 1",
-                  (pid, patient_context_refresh_state.QUALITY_FAIL,
-                   patient_context_refresh_state.QUALITY_PASS)).fetchone() is None:
-        return facts, total, state, tuple(keys)
-    current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
+    if not db.in_transaction:
+        raise RuntimeError("patient_summary_snapshot_required")
+    has_receipts = db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind IN (?,?) LIMIT 1",
+                              (pid, patient_context_refresh_state.QUALITY_FAIL,
+                               patient_context_refresh_state.QUALITY_PASS)).fetchone() is not None
+    # A scope alias may share the scan checks, never the signed quality input.
+    # A different route or source binding gets its own proof from this read.
+    with _scan_read_owner(db, pid) if has_receipts else nullcontext() as proof_for:
+        facts, total, state, input_key = _summary_quality_input_facts(
+            db, pid, cfg, snapshot, workday_id, read_proof=read_proof, proof_for=proof_for)
+        if not has_receipts:
+            return facts, total, state, (input_key,)
+        keys = _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for)
+        return facts, total, state, tuple(dict.fromkeys([input_key, *keys]))
+
+
+def _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for):
+    """Recheck only the scope and route combinations not already read."""
+    keys = []
+    source_keys = [context_plan.source_key(source) for source in snapshot['sources']]
+    current_keys = set(source_keys)
+    scoped = snapshot.get('source_scope')
+    other_scope = source_keys if scoped is None else None
     routes = [snapshot['route']]
     opposite = dict(snapshot['route'])
     if opposite.get('provider') is not None:
@@ -1137,24 +1154,18 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
         routes.append(opposite)
     try:
         for route_index, route in enumerate(routes):
-            scoped = snapshot.get('source_scope')
-            variants = [_snapshot(
-                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=scoped)]
-            other_scope = ([context_plan.source_key(source) for source in snapshot['sources']]
-                           if scoped is None else None)
-            variants.append(_snapshot(
-                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=other_scope))
-            for variant_index, representation in enumerate(variants):
+            for scope in ((other_scope,) if route_index == 0 else (scoped, other_scope)):
+                representation = _snapshot(
+                    db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=scope)
                 if {context_plan.source_key(source) for source in representation['sources']} != current_keys:
                     continue
-                if route_index == 0 and variant_index == 0:
-                    continue
                 _, _, _, alternate_key = _summary_quality_input_facts(
-                    db, pid, cfg, representation, workday_id)
+                    db, pid, cfg, representation, workday_id,
+                    read_proof=read_proof if route_index == 0 else None, proof_for=proof_for)
                 keys.append(alternate_key)
     except (ValueError, TypeError, KeyError):
         keys.append(None)
-    return facts, total, state, tuple(dict.fromkeys(keys))
+    return keys
 
 
 def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
@@ -1202,18 +1213,23 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
             or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
             or not snapshot["attachment_coverage"]["complete"]):
         raise ValueError("patient_summary_quality_source_incomplete")
-    scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
-    for source in snapshot["sources"]:
-        if source.get("body_state") not in (None, "full", "deleted"):
-            raise ValueError("patient_summary_quality_source_incomplete")
-        if source.get("body_state") != "deleted" and not isinstance(source.get("body_text"), str):
-            raise ValueError("patient_summary_quality_source_incomplete")
-        if context_plan.source_usable(source):
-            scan = scans.get(context_plan.source_key(source), {})
-            if not _scan_usable(scan):
+    # Only this capture's completeness and fact reads share a proof. The next
+    # capture (including the save-time recheck) observes its own snapshot.
+    with _scan_read_owner(db, pid) if read_proof is None else nullcontext() as proof_for:
+        if read_proof is None:
+            read_proof = proof_for(snapshot, cfg)
+        scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
+        for source in snapshot["sources"]:
+            if source.get("body_state") not in (None, "full", "deleted"):
                 raise ValueError("patient_summary_quality_source_incomplete")
-    _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
-    identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)
+            if source.get("body_state") != "deleted" and not isinstance(source.get("body_text"), str):
+                raise ValueError("patient_summary_quality_source_incomplete")
+            if context_plan.source_usable(source):
+                scan = scans.get(context_plan.source_key(source), {})
+                if not _scan_usable(scan):
+                    raise ValueError("patient_summary_quality_source_incomplete")
+        _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
+        identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)
     return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
 
 

@@ -1,9 +1,15 @@
 """One source read per candidate of the patient-context selection (synthetic only)."""
+from contextlib import closing
+import sqlite3
+
 import pytest
 
 import mcs_queries
 import patient_context_refresh as refresh
+import patient_context_refresh_readiness as readiness
+import patient_context_refresh_selection as selection
 import patient_context_refresh_sources as sources
+import semantic_intake_unstored
 from test_context_cloud_update_identity import runtime
 from test_patient_context_refresh import CFG, seed, step
 
@@ -16,6 +22,65 @@ def _seeded(runtime, patients=2, posts=3):
         for index in range(posts):
             seed(ledger, mid=pid * 10 + index, pid=pid, body=f'本人は合成の居室{pid}-{index}で生活しています。')
     return ledger
+
+
+def test_candidate_probes_intake_once_and_keeps_priority_after_a_timeout(runtime, monkeypatch):
+    _seeded(runtime, patients=3, posts=5)
+    _, clock, calls = runtime
+    monkeypatch.setattr(selection, '_priority_projects', lambda *_: {2, 3})
+    checked, probes = [], []
+    eligible = readiness._eligible_source_keys
+
+    def timed(reader, pid, cfg, snapshot, *, deadline):
+        checked.append(pid)
+        reader.db.set_trace_callback(lambda sql: probes.append(sql) if 'semantic_intake_' in sql else None)
+        try:
+            keys = eligible(reader, pid, cfg, snapshot, deadline=deadline)
+        finally:
+            reader.db.set_trace_callback(None)
+        if pid == 2:
+            clock.mono = deadline
+        return keys
+
+    monkeypatch.setattr(readiness, '_eligible_source_keys', timed)
+    first = _select(runtime)
+    assert first[1] is None and first[2][-1] == 1 and checked == [2]
+    best, pid, counters, _ = _select(runtime)
+    assert pid == 3 and checked == [2, 3] and counters[-1] == 0
+    assert best['B'][0]['source_scope'] == list(range(30, 35))
+    assert len(probes) == 6  # Three marker reads per patient, independent of post count.
+    assert not calls
+
+
+@pytest.mark.parametrize('marker', ['held', 'unstored', 'global'])
+def test_new_intake_marker_on_other_connection_invalidates_candidate_proof(runtime, marker):
+    ledger = _seeded(runtime, patients=1)
+    _, clock, calls = runtime
+    deadline = clock.mono + 600
+    args = dict(deadline=deadline, complete=None, allow_dependency_repair=True, source_keys=[10, 11, 12])
+    ready, proof, _ = readiness._capture_readiness(ledger, 1, CFG, **args)
+    assert ready and proof is not None
+    path = ledger.db.execute('PRAGMA database_list').fetchone()[2]
+    with closing(sqlite3.connect(path)) as peer, peer:
+        if marker == 'held':
+            peer.execute("INSERT INTO artifacts(kind,project_id,model,content,meta,created_at) "
+                         "VALUES('semantic_intake_hold_v1',1,'11','{}','{}',1)")
+        else:
+            peer.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state,attempts,"
+                         "next_try,created_at,updated_at) VALUES(?,1,?,'{}','pending',1,0,1,1)",
+                         (semantic_intake_unstored.UNSTORED_ROOT_KIND, 0 if marker == 'global' else 11))
+    assert ledger.db.total_changes == proof['writer_changes']
+    with sources._candidate_reader(ledger, deadline) as reader:
+        assert not proof['witness'].matches(reader.db, reader.db.scan_until, lambda: clock.mono)
+        whole = sources._snapshot(reader.db, 1, CFG, hydrate=False)
+        keys = readiness._eligible_source_keys(reader, 1, CFG, whole, deadline=deadline)
+        assert keys == (() if marker == 'global' else (10, 12))
+    ledger.db.execute('BEGIN IMMEDIATE')
+    try:
+        assert readiness._readiness_for_write(ledger, 1, CFG, proof, **args)[0] == 'unknown'
+    finally:
+        ledger.db.rollback()
+    assert not calls
 
 
 def _count_source_reads(monkeypatch):

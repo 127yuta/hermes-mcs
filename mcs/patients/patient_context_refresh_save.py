@@ -17,7 +17,9 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import writer_lock
-from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot
+from patient_context_refresh_unit import (
+    _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot, _selected_occurrence_matches,
+)
 
 
 # failure breakdown beside the attempt count: the scan row is where lane B
@@ -85,13 +87,13 @@ def _read_save_proofs(u):
         if proofs is None:
             return _quality_source_changed("save_proof_changed")
         u.source_pass_content, u.refreshed_quality = proofs
-    u.data_version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
     _, u.write_proof, ready_snapshot = patient_context_refresh_readiness._capture_readiness(ledger, pid, cfg, deadline=u.deadline,
         complete=u.complete, allow_dependency_repair=u.lane != "A", source_keys=source_keys,
         write_scope={'source_key': context_plan.source_key(u.selected_source) if u.selected_source is not None else None,
                      'cloud': u.cloud_input is not None})
-    u.fresh = ready_snapshot or patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-    u.scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
+    if u.quality_identity is not None or u.source_quality_identity is not None:
+        u.fresh = ready_snapshot or patient_context_refresh_sources._snapshot(
+            ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
     return None
 
 
@@ -163,9 +165,8 @@ def _wait_run_lock(u):
                     return None, {"status": "source_changed", "done": 0}
                 except ValueError:
                     return None, {"status": "source_changed", "done": 0}
-            u.data_version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
-            u.fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-            u.scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
+            if u.fresh is not None:
+                u.fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
             u.waited = 0
             continue
         u.discard_if_changed()
@@ -323,23 +324,18 @@ def _recheck_inputs(u):
     ledger, pid, snapshot, source_keys = u.ledger, u.pid, u.snapshot, u.source_keys
     ready, actual, write_state = patient_context_refresh_readiness._readiness_for_write(ledger, pid, u.cfg, u.write_proof, deadline=u.deadline,
         complete=u.complete, allow_dependency_repair=u.lane != "A", source_keys=source_keys)
-    actual = _observed_snapshot(u, actual)
-    fresh, scans_now = u.fresh, u.scans_now
-    if actual is not None:
-        fresh = actual
-    if write_state is not None:
-        scans_now = write_state['scan_sig']
-    elif ledger.db.execute("PRAGMA data_version").fetchone()[0] != u.data_version:
-        scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
-    selected_now = next((row for row in fresh["sources"] if u.selected_source is not None
-                         and context_plan.source_key(row) == context_plan.source_key(u.selected_source)), None)
-    if ready != 'verified':
+    fresh = _observed_snapshot(u, actual)
+    if ready != 'verified' or fresh is None:
         ledger.db.rollback()
-        changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
-        if changed and u.provider is not None and u.answer_stale(actual):
+        changed = fresh is not None and fresh['source_sig'] != snapshot['source_sig']
+        if changed and u.provider is not None and u.answer_stale(fresh):
             u.provider.discard()
         return {"status": "source_changed" if changed else "deferred", "done": 0,
                 **({"reason": "patient_context_readiness_unverified"} if not changed else {})}
+    # Only a replayed write proof covers the pre-lock scan rows. SQLite data_version
+    # misses commits made on this same connection while the completed unit waited.
+    scans_now = (write_state['scan_sig'] if write_state is not None else
+                 patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
     moved = (u.generation_claim is not None and not context_quota.owns(
                  ledger.db, pid, u.generation_claim, now=patient_context_refresh_state.time.time())
              or fresh["source_sig"] != snapshot["source_sig"] or scans_now != u.frozen_scan_sig
@@ -347,12 +343,7 @@ def _recheck_inputs(u):
              or (u.rescan and patient_context_refresh_sources._rescan_sig(
                  ledger.db, pid, context_plan.source_key(u.selected_source)) != u.frozen_rescan_sig)
              or snapshot["contract"].get(VERSION_KEY) != patient_context_refresh_state.CURRENT_VERSION
-             or u.selected_source is not None and (selected_now is None
-                 or (write_state['occurrence'] if write_state is not None
-                     and write_state['source_key'] == context_plan.source_key(u.selected_source)
-                     else patient_context_refresh_state._digest(
-                         patient_context_refresh_sources._source_occurrence(ledger.db, pid, selected_now)))
-                 != patient_context_refresh_state._digest(u.selected_occurrence)))
+             or not _selected_occurrence_matches(u, fresh, write_state))
     if moved or patient_context_refresh_state.time.monotonic() >= u.deadline:
         # another publisher (a second lane-3 process) wrote this
         # patient's context or progress since selection: our

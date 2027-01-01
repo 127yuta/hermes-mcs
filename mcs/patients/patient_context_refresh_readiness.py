@@ -1414,7 +1414,7 @@ def _extraction_qc_ready(db, pid, policy, *, deadline=None, message_id=None, mes
           AND CASE WHEN json_valid(a.meta) AND json_type(a.meta)='object'
               THEN json_extract(a.meta,'$.prefilter') IS NULL END
           AND NOT EXISTS (SELECT 1 FROM artifacts q WHERE q.kind=?
-              AND q.message_id=m.message_id {current_qc_pred('q', version=version)})
+              AND q.message_id=m.message_id {current_qc_pred('q', version=version, pinned_source='a')})
         """, (pid, *params, *target_params, semantic_policy.QC_ARTIFACT))
     for missing in missing_qc:
         if (deadline is not None and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline
@@ -1439,6 +1439,34 @@ def _intake_check(db):
                 or semantic_intake_unstored.has_unstored_root(db, pid, root))
 
     return check
+
+
+def _candidate_intake_check(db, pid, rows):
+    """Prove absence of intake holds once on the candidate's read-only snapshot.
+
+    A recorded observation performs its own probes so a new hold invalidates
+    its witness. Writers and callers without a fixed snapshot keep live checks.
+    """
+    import semantic_intake_unstored
+
+    check = _intake_check(db)
+    if (not isinstance(db, patient_context_refresh_sources._ScanConnection)
+            or not db.in_transaction or len(rows) < 2):
+        return check
+    roots = {row['parent_id'] or row['message_id'] for row in rows}
+    if any(type(root) is not int for root in roots):
+        return check
+    if (semantic_intake_unstored.has_unstored_roots(db, pid, sorted(roots))
+            or db.execute("SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
+                          "WHERE kind='semantic_intake_hold_v1' AND project_id=? LIMIT 1", (pid,)).fetchone()):
+        return check
+
+    def held(project_id, root):
+        if project_id == pid and root in roots:
+            return False
+        return check(project_id, root)
+
+    return held
 
 
 def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False,
@@ -1559,7 +1587,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
     pending = {row[0] for row in db.execute(f'SELECT m.message_id FROM messages m WHERE m.project_id=? '
         f'AND (({extract_llm.pending_pred(db, include_thin=False)}) OR EXISTS ({extract_llm._hold_sql()}))', (pid,))}
     ocr_invalid = attachment_ocr.config_error(cfg)
-    intake_check = _intake_check(db)
+    intake_check = _candidate_intake_check(db, pid, rows.values())
     checked, ocr_parents, keys = {}, {}, []
     for source in snapshot['sources']:
         patient_context_refresh_sources._scan_check(db)
@@ -1642,7 +1670,7 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
             "SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
             "LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?" + selected_sql,
             params).fetchall()
-        intake_check = _intake_check(db)
+        intake_check = _candidate_intake_check(db, pid, rows)
         for row in rows:
             if not _message_ready(ledger, row, cfg, policy, deadline=deadline,
                                   attachment_mode=snapshot['attachment_coverage']['mode'],

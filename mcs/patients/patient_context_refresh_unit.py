@@ -113,6 +113,22 @@ def _observed_snapshot(unit, latest):
     return patient_context_refresh_sources._on_provider(latest, sender) if paid else latest
 
 
+def _selected_occurrence_matches(unit, latest, write_state):
+    """Check the same source occurrence before sending and before saving."""
+    if unit.selected_source is None:
+        return True
+    key = context_plan.source_key(unit.selected_source)
+    actual = next((row for row in latest["sources"] if context_plan.source_key(row) == key), None)
+    if actual is None:
+        return False
+    if write_state is not None and write_state["source_key"] == key:
+        occurrence = write_state["occurrence"]
+    else:
+        occurrence = patient_context_refresh_state._digest(
+            patient_context_refresh_sources._source_occurrence(unit.ledger.db, unit.pid, actual))
+    return occurrence == patient_context_refresh_state._digest(unit.selected_occurrence)
+
+
 class _Unit:
     """One claimed unit: its frozen inputs, the cloud mode it runs under and the state its stages share."""
 
@@ -216,9 +232,7 @@ class _Unit:
         self.source_pass_content = None
         self.refreshed_quality = None
         self.live_cfg = None
-        self.data_version = None
         self.fresh = None
-        self.scans_now = None
         self.completed_receipts = None
         self.waited = 0
 
@@ -317,43 +331,34 @@ class _Unit:
                 ready, observed, write_state = patient_context_refresh_readiness._readiness_for_write(
                     ledger, pid, cfg, self.write_proof, deadline=self.deadline,
                     complete=self.complete, allow_dependency_repair=lane != "A", source_keys=source_keys)
-                latest = _observed_snapshot(self, observed)
-                self.readiness_state = "moved" if latest is not observed and ready == "changed" else ready
-                if ready != 'verified' or latest is None:
-                    if latest is not None and latest['source_sig'] != snapshot['source_sig']:
-                        self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
-                    return False
             else:
                 write_state = None
-                observed = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-                latest = _observed_snapshot(self, observed)
+                # Compare the very rows readiness inspected, including when it refused.
+                observation = {}
                 ready = patient_context_refresh_readiness._inference_ready(ledger, pid, cfg, deadline=self.deadline, complete=self.complete,
-                                         allow_dependency_repair=lane != "A", source_keys=source_keys)
-                self.readiness_state = 'verified' if ready else 'unknown'
-                if latest['source_sig'] != snapshot['source_sig']:
-                    self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                    allow_dependency_repair=lane != "A", source_keys=source_keys, observed_out=observation)
+                observed = observation.get("snapshot") or patient_context_refresh_sources._snapshot(
+                    ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
                 ready = 'verified' if ready else 'unknown'
-            actual = next((row for row in latest["sources"] if self.selected_source is not None
-                           and context_plan.source_key(row) == context_plan.source_key(self.selected_source)), None)
+            latest = _observed_snapshot(self, observed)
+            self.readiness_state = "moved" if latest is not observed and ready == "changed" else ready
+            if latest is not None and latest["source_sig"] != snapshot["source_sig"]:
+                self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                return False
+            if ready != "verified" or latest is None:
+                return False
+            key = context_plan.source_key(self.selected_source) if self.selected_source is not None else None
             cached = (write_state is not None and latest is observed and write_state['cloud'] == (self.cloud_input is not None)
-                and write_state['source_key'] == (context_plan.source_key(self.selected_source)
-                                                  if self.selected_source is not None else None))
-            unchanged = (latest["source_sig"] == snapshot["source_sig"]
-                    and (self.cloud_input is None or (write_state['cloud_input'] if cached
+                      and write_state['source_key'] == key)
+            unchanged = ((self.cloud_input is None or (write_state['cloud_input'] if cached
                          else patient_context_refresh_state._cloud_input_binding(ledger.db, pid, latest)) == self.cloud_input)
-                    and ready == "verified"
                     and (after_commit or (write_state['scan_sig'] if cached
                                           else patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
                          == self.frozen_scan_sig
                          and patient_context_refresh_state._published_version(ledger.db, pid) == self.frozen_ver)
-                    and (self.selected_source is None or actual is not None
-                         and (write_state['occurrence'] if cached
-                              else patient_context_refresh_state._digest(
-                                  patient_context_refresh_sources._source_occurrence(ledger.db, pid, actual)))
-                             == patient_context_refresh_state._digest(self.selected_occurrence)))
+                    and _selected_occurrence_matches(self, latest, write_state if cached else None))
             if not unchanged:
-                if ready == 'verified':
-                    self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
                 return False
             if (not self.admit() or self.generation_claim is not None
                     and not context_quota.owns(ledger.db, pid, self.generation_claim,

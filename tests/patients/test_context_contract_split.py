@@ -70,8 +70,9 @@ REVIEWED = {
              # group and retain grounded replies before a later page stops. scan_plan
              # locates known quotes in the full source; scan_source reuses those originals
              # and gives chunk-relative positions only to new answers (test_context_scan_wire).
-             # This digest includes the last fixes made before generation 5 shipped in v1.5.0.
-             5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
+             # split_scan counts the same nested sentence groups without rebuilding
+             # each plan. The first shorter level, cursor and spans are unchanged.
+             5: 'e69d438a7f67e00e4bf0c63bad1df02519f0bde362fb1b49daf8f9040e0613d8'},
     # The history reader batches the original fields and revision at one snapshot.
     # The occurrence digest and the inputs selected for a patient summary are unchanged.
     # The new daily-dose and correction checks touch only clinical medication facts.
