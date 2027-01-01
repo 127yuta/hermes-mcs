@@ -573,11 +573,52 @@ function residualUseDetails() {
   const older = sandbox.residualEntry({...row, remaining: 4, recounted_on: "2026-12-08"}, () => {});
   assert.match(content(older), /12月8日に数え直しています/);
   assert.equal(button(older, "使った残薬を記録"), null);
+  const related = sandbox.residualEntry({...row, remaining: 4, recounted_on: "2026-12-08", related_item_keys: [8, 9],
+    later_counts: [{item_key: 8, visit_id: 6, counted_at: "2026-12-08T15:30"},
+      {item_key: 9, visit_id: 7, visit_date: "2026-12-07"}]}, () => {});
+  assert.match(content(related), /後の実測.*明細 8.*訪問 6.*2026-12-08 15:30.*2026-12-07（実測時刻不明）/s);
   const cancelled = sandbox.residualEntry({...row, remaining: 4, visit_cancelled: true}, () => {});
   assert.match(content(cancelled), /取り消した訪問の記録/);
   assert.equal(button(cancelled, "使った残薬を記録"), null);
 }
 module.exports.push(whenPharmacy(collected("436 residual uses", residualUseDetails)));
+
+async function residualTakeReview() {
+  const {document} = require("../runtime");
+  const hc = require("node:vm").runInContext("hc", sandbox), prior = {...hc};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const host = document.createElement("div"), posts = [], reviews = [];
+  document.body.append(host);
+  try {
+    Object.assign(hc, {actor: 1, patient: 7, scope: "all"});
+    const row = {patient_id: 7, item_key: 1, version: 2, quantity: 14, remaining: 14, unit: "錠",
+      drug_name: "合成薬", count_revision: "before", reuse: 1};
+    const later = {...row, count_revision: "after", recounted_on: "2026-12-08", later_counts: [
+      {item_key: 2, visit_id: 9, counted_at: "2026-12-08T15:30"}]};
+    sandbox.api = async (_path, query) => {
+      assert.equal(query.id, 1);
+      return {items: [later]};
+    };
+    sandbox.reviewAction = async review => {reviews.push(review); return true;};
+    sandbox.hcPost = async (_op, body) => {
+      posts.push(body);
+      throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});
+    };
+    const form = sandbox.residualTakeForm(row, [], () => {});
+    host.append(form);
+    const values = {taken_at: "2026-12-09T09:00", taken_by: "1", taken_quantity: "4.5",
+      disposition: "kept_at_office", disposition_to: "合成保管先"};
+    for (const [name, value] of Object.entries(values)) form.querySelector('[name="' + name + '"]').value = value;
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 1);
+    assert.match(content(form), /後の実測.*2026-12-08 15:30/s);
+    for (const [name, value] of Object.entries(values)) assert.equal(form.querySelector('[name="' + name + '"]').value, value);
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(posts.map(b => [b.item_key, b.count_revision, b.values.taken_quantity]), [[1,"before",4.5],[1,"after",4.5]]);
+    assert.match(JSON.stringify(reviews[1].fields), /明細 2/);
+  } finally {host.remove(); Object.assign(hc, prior); Object.assign(sandbox, saved);}
+}
+module.exports.push(whenPharmacy(collected("2034 review later counts before a take-back", residualTakeReview)));
 
 async function residualSchedule() {
   const {document} = require("../runtime");

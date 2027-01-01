@@ -2,7 +2,7 @@
 from contextlib import nullcontext
 from decimal import Decimal
 
-from homecare_records import InvalidFields, require_actor, require_same_version
+from homecare_records import InvalidFields, calendar_date, require_actor, require_same_version
 from homecare_store import read_snapshot
 from mcs_util import payload_hash, positive
 import pharmacy_dispensing_comparison as comparison
@@ -13,15 +13,40 @@ import pharmacy_read_matches as matching
 import pharmacy_residual_adjustments as adjustments
 
 
+def _split_periods(row):
+    """交付の対象日は、資料の版と明細を指定した照合入力だけから読む。"""
+    parts = row["delivery_periods"]
+    ids = {"read_source_id", "version", "source_position"}
+    if ("days" not in row or {"times", "amount", "unit"}.intersection(row)
+            or not isinstance(parts, list) or not 2 <= len(parts) <= 999):
+        raise InvalidFields(["explicit_deliveries"])
+    seen = set()
+    for part in parts:
+        if (not isinstance(part, dict) or set(part) != ids | {"started_on", "ended_on"}
+                or not all(positive(part[k]) for k in ids)
+                or not calendar_date(part["started_on"]) or not calendar_date(part["ended_on"])
+                or part["started_on"] > part["ended_on"]):
+            raise InvalidFields(["explicit_deliveries"])
+        key = part["read_source_id"], part["source_position"]
+        if key in seen:
+            raise InvalidFields(["explicit_deliveries"])
+        seen.add(key)
+
+
 def _values(name, rows, targets):
     """Bind only supplied values to the selected edition, never to a displayed ordinal or drug name."""
     if not isinstance(rows, (list, tuple)):
         raise InvalidFields([name])
     by_key = {row["line_key"]: row for row in targets.values()}
     result = {}
+    allowed = {"line_key", "position", "days", "times", "amount", "unit"}
+    if name == "explicit_deliveries":
+        allowed.add("delivery_periods")
     for row in rows:
-        if not isinstance(row, dict) or row.keys() - {"line_key", "position", "days", "times", "amount", "unit"}:
+        if not isinstance(row, dict) or row.keys() - allowed:
             raise InvalidFields([name])
+        if "delivery_periods" in row:
+            _split_periods(row)
         key, pos = row.get("line_key"), row.get("position")
         if "position" in row and not positive(pos) or "line_key" in row and not isinstance(key, str):
             raise InvalidFields([name])
@@ -171,11 +196,44 @@ def _book_quantity(books, unit, reasons):
     return None
 
 
-def delivery_balance(eff, use, delivery, books, *, required, unit, full, explicit_zero, comparable):
+def _split_quantity(books, delivery, period, unit, reasons):
+    """各資料の調剤日を服用開始日とみなさず、明示した範囲と実際の交付日数を照合する。"""
+    parts = delivery["delivery_periods"]
+    sources = {(b.get("read_source_id"), b.get("version"), b.get("source_position")): b for b in books}
+    if not period or not period.get("started_on") or not period.get("ended_on") or len(sources) != len(books):
+        return None
+    previous, dispensed, days, total = None, None, 0, Decimal(0)
+    for part in sorted(parts, key=lambda p: p["started_on"]):
+        key = part["read_source_id"], part["version"], part["source_position"]
+        book = sources.pop(key, None)
+        if not book:
+            return None
+        amount = _book_quantity([book], unit, reasons)
+        if amount is None or not calendar_date(book.get("dispensed_on")):
+            return None
+        first, last = part["started_on"], part["ended_on"]
+        if (first < period["started_on"] or last > period["ended_on"]
+                or prescriptions.period_end(first, book["days"]) != last
+                or previous and prescriptions.period_end(previous, 2) != first
+                or dispensed and dispensed >= book["dispensed_on"]):
+            return None
+        total += amount
+        days += book["days"]
+        previous, dispensed = last, book["dispensed_on"]
+    return total if not sources and days == delivery["days"] else None
+
+
+def delivery_balance(eff, use, delivery, books, *, required, unit, full, explicit_zero, comparable, period=None):
     """手持ちの充当、明示した交付、資料の記録を照合する。未保存の値を資料に加えない。"""
     reasons = set()
     reported = _reported_quantity(delivery, eff, unit, reasons)
-    recorded = _book_quantity(books, unit, reasons)
+    split = "delivery_periods" in delivery
+    if split:
+        recorded = _split_quantity(books, delivery, period, unit, reasons)
+        if recorded is None:
+            reasons.add("delivery_incomplete")
+    else:
+        recorded = _book_quantity(books, unit, reasons)
     has_record = any(b["source"] and not b["recheck_required"] for b in books)
     supplied = bool(delivery and not explicit_zero or has_record)
     if explicit_zero and has_record:
@@ -183,7 +241,7 @@ def delivery_balance(eff, use, delivery, books, *, required, unit, full, explici
     elif full and supplied:
         reasons.add("full_stock_and_delivery")
     elif (reported is not None and recorded is not None and reported != recorded
-          or positive(delivery.get("days")) and any(b.get("days") and b["days"] != delivery["days"]
+          or not split and positive(delivery.get("days")) and any(b.get("days") and b["days"] != delivery["days"]
               for b in books if not b["recheck_required"]) and "delivery_incomplete" not in reasons):
         reasons.add("delivery_inconsistent")
     # 明示した0も充当量との合計に含める。使用量の記録と交付量の両方がそろわないときは補わない。
@@ -196,7 +254,9 @@ def delivery_balance(eff, use, delivery, books, *, required, unit, full, explici
                 reasons.add("delivery_excess" if balance > 0 else "delivery_shortage")
     conflict = bool(reasons.intersection({"zero_and_delivery", "full_stock_and_delivery", "delivery_inconsistent",
                                           "delivery_excess", "delivery_shortage"}))
-    if has_record:
+    if reasons.intersection({"delivery_incomplete", "delivery_stale"}) or has_record and "delivery_missing" in reasons:
+        state = "unverified"
+    elif has_record:
         state = "recorded"
     elif "delivery_missing" in reasons:
         state = "missing"

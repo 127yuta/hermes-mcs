@@ -68,11 +68,16 @@ def _same_product(left, right):
 def check_duplicate(db, row, key):
     if row["visit_id"] is None:
         return
-    peers = db.execute("""SELECT drug_name,code_system,drug_code FROM pharmacy_residual_items
-                          WHERE patient_id=? AND visit_id=? AND stock_ref=? AND removed=0 AND item_key<>?""",
+    peers = db.execute("""SELECT item_key,version,drug_name,code_system,drug_code FROM pharmacy_residual_items
+                          WHERE patient_id=? AND visit_id=? AND stock_ref=? AND removed=0 AND item_key<>?
+                          ORDER BY item_key""",
                        (row["patient_id"], row["visit_id"], row["stock_ref"], key))
-    if any(_same_product(row, other) for other in peers):
-        raise Conflict("residual_duplicate")
+    candidates = [(other["item_key"], other["version"]) for other in peers if _same_product(row, other)]
+    if candidates:
+        # Only ledger references leave the transaction. The reader must check scope and edition again.
+        conflict = Conflict("residual_duplicate")
+        conflict.residual_candidates = candidates
+        raise conflict
 
 
 def visits(db, patient):
@@ -179,7 +184,7 @@ def _movement_effect(row, other, reasons):
 
 
 def _compare(row, other, reasons):
-    """確定した後続記録の日付だけを返す。取消後も実際に動いた数量は別に照合する。"""
+    """確定した後続記録を返す。取消後も実際に動いた数量は別に照合する。"""
     if other["visit_status"] == "cancelled" and not any(_movements(other)):
         return None
     if row["visit_id"] and row["visit_id"] == other["visit_id"]:
@@ -194,7 +199,7 @@ def _compare(row, other, reasons):
             reasons.add("count_missing")
             return None
         reasons.add("recounted")
-        return other["first"][:10]
+        return other
     reasons.add("count_order")
     return None
 
@@ -278,14 +283,20 @@ class Counts:
             reasons.add("count_time")
         related = self.related(row)
         current = [other for other in related if not other["removed"]]
-        later = [_compare(row, other, reasons) for other in current]
-        recounted = max(filter(None, later), default=None)
+        later = [next_row for other in current if (next_row := _compare(row, other, reasons))]
+        later.sort(key=lambda r: r["first"], reverse=True)
+        recounted = later[0]["first"][:10] if later else None
+        later_counts = [{k: r[k] for k in ("item_key", "visit_id", "visit_date", "counted_at")}
+                        for r in later if r["visit_status"] != "cancelled"]
         checks = [c for c in self.checks if not _before(c.end, row["first"])]
+        review_visits = []
         for check in checks:
             if check.status == "cancelled" or not check.reason:
                 continue
             if check.visit_id != row["visit_id"] or check.reason != "unchecked":
                 reasons.add(check.reason)
+                review_visits.append(dict(visit_id=check.visit_id, visit_date=check.start and check.start[:10],
+                                          reason=check.reason))
         used = [u["used_quantity"] for u in row["uses"] if u["cancelled_at"] is None]
         own = [row["taken_quantity"] or 0, *used]
         moved = [movement for other in current for movement in _movement_effect(row, other, reasons)]
@@ -299,12 +310,12 @@ class Counts:
             available = None
         # A note edit is not a recount. Include cancellations even when they restore the same arithmetic balance.
         basis = [{k: v for k, v in r.items() if k != "version"} for r in (row, *related)]
-        return dict(recounted_on=recounted, remaining=remaining, available_quantity=available,
+        return dict(recounted_on=recounted, later_counts=later_counts, remaining=remaining, available_quantity=available,
                     counted_from=row["first"], counted_until=row["last"], count_reasons=sorted(reasons),
                     used_quantity=float(sum(Decimal(str(v)) for v in used)),
                     related_taken_quantity=float(sum(Decimal(str(v)) for v in taken_elsewhere)),
                     related_used_quantity=float(sum(Decimal(str(v)) for v in used_elsewhere)),
-                    related_item_keys=[r["item_key"] for r in current],
+                    related_item_keys=[r["item_key"] for r in current], review_visits=review_visits,
                     related_visit_ids=sorted({c.visit_id for c in checks} | {r["visit_id"] for r in current if r["visit_id"]}),
                     count_revision=payload_hash([basis, checks]))
 

@@ -729,6 +729,10 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   const reserved = {...legacy, reuse: 1, available_quantity: 14, available_after_reservations: 0, reserved_quantity: 14};
   assert.match(content(sandbox.residualDescription(reserved)), /全量予定済み/);
   assert.equal(button(sandbox.residualEntry(reserved, () => {}), "使った残薬を記録"), null);
+  const planned = {...reserved, version: 1, drug_code: "abc", code_system: "synthetic", count_revision: "c1",
+    reserved_for: [{prescription_id: 1, version: 2, line_no: 1, quantity: 14}]};
+  assert.ok(button(sandbox.residualEntry(planned, () => {}), "予定した残薬の活用を記録"));
+  assert.equal(button(sandbox.residualEntry({...planned, available_quantity: 0}, () => {}), "予定した残薬の活用を記録"), null);
   const original = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const posts = [];
   answers["hc/pharmacy/prescriptions"] = () => ({items: [{patient_id: 7, prescription_id: 1, version: 2,
@@ -757,6 +761,33 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
       } finally {form.remove();}
     }
     assert.equal(posts.length, 2);
+    answers["hc/pharmacy/prescriptions"] = () => ({items: [1, 2].map(prescription_id => ({
+      patient_id: 7, prescription_id, version: 2, issued_on: "2026-12-01", instructions: [], residual_day_reasons: ["", ""],
+      lines: [planned, planned]}))});
+    const form = await sandbox.residualUseForm(planned, () => {});
+    document.body.append(form);
+    try {
+      const select = form.querySelector('[name="prescription"]');
+      assert.deepEqual([...select.querySelectorAll("option")].map(o => o.value), ["", "1:1"]);
+      assert.match(content(select), /予定 14錠/);
+      select.value = "1:1";
+      form.querySelector('[name="amount"]').value = "14";
+      sandbox.reviewAction = async ({fields}) => {
+        assert.ok(fields.some(([label, amount]) => label === "この処方に使える量" && amount === "14錠"));
+        return true;
+      };
+      sandbox.hcPost = async (op, body) => {
+        posts.push([op, {...body}]);
+        if (op === "pharmacy/residual.preview") return {plan: {used_quantity: 14}, count_revision: "c1",
+          allocation_revision: "r1", quantity_limit: 14, available_for_prescription: 14};
+        throw Object.assign(new Error("合成の再確認"), {code: "invalid_fields", fields: ["lines.1.residual_reserved"]});
+      };
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(posts.at(-1)[0], "pharmacy/residual.use");
+      assert.equal(posts.at(-1)[1].allocation_revision, "r1");
+      assert.match(content(form), /1行目.*予定分を除いた残量/);
+      assert.equal(form.querySelector('[name="amount"]').value, "14");
+    } finally {form.remove();}
   } finally {Object.assign(sandbox, original);}
   const stock = {...page(6, 5, true), total: 6, available_total: 2};
   const measured = (key, quantity, used, reserved, available, reasons = []) => ({
@@ -765,6 +796,7 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
     reserved_quantity: reserved, available_quantity: available, count_reasons: reasons});
   stock.items = [measured(6, 14, 14, 0, 0), measured(5, 15, 0, 14, 1), measured(4, 14, 0, 14, 0),
     measured(3, 15, 14, 0, 1), measured(2, null, 0, 0, null, ["count_order"])];
+  stock.items[4].review_visits = [{visit_id: 11, visit_date: "2026-12-09", reason: "declared_none"}];
   calls.length = 0;
   answers[route] = params => params.before ? {...page(1, 1), total: 6, available_total: 2,
     items: [measured(1, 0.5, 0.5, 0, 0)]} : stock;
@@ -773,6 +805,13 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   assert.equal(calls.filter(([kind]) => kind === route).length, 1, "the first page already carries both totals");
   assert.match(content(balances), /実測 14錠[\s\S]*今回使える量 0錠（全量活用済み）[\s\S]*活用済み 14錠 ・ 台帳残り 0錠/);
   assert.match(content(balances), /全量予定済み/);
+  const previousScreen = sandbox.setScreen;
+  try {
+    let destination;
+    sandbox.setScreen = (screen, {patient, tab, section}) => { destination = [screen, patient, tab, section.visit, section.date]; };
+    button(balances, "「残薬なし」の記録を見る（2026-12-09 ・ 訪問 11）").onclick();
+    assert.deepEqual(destination, ["patients", 7, "visits", 11, "2026-12-09"]);
+  } finally {sandbox.setScreen = previousScreen;}
   assert.match(content(balances), /未計数[\s\S]*数えた順序が不明/);
   assert.equal((content(balances).match(/今回使える量 1錠/g) || []).length, 2);
   assert.equal((content(balances).match(/活用する/g) || []).length, 2);
@@ -784,6 +823,10 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   await button(stale, "残り1件を見る").onclick();
   assert.match(content(stale), /残薬の記録が変わりました/);
   assert.doesNotMatch(content(stale), /合成薬/);
+  answers[route] = params => ({...page(params.before ? 2 : 7, params.before ? 2 : 5, !params.before),
+    revision: 58, total: 7, available_total: 1});
+  await button(stale, "もう一度読み込む").onclick();
+  assert.match(content(document.activeElement), /合成薬2・/);
   let answerCount, answerLast;
   answers[route] = params => {
     queries.push(params);

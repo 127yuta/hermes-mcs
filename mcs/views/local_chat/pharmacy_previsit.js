@@ -586,18 +586,51 @@ function previsitResiduals(patientId, current, readPart) {
     page.items.every((row, i, rows) => row.patient_id === patientId && !row.visit_cancelled &&
       !row.recounted_on && !row.removed && Number.isSafeInteger(row.item_key) && row.item_key > 0 &&
       row.item_key < (i ? rows[i - 1].item_key : before));
+  let resume = null;
   const entry = row => {
     const node = residualDescription(row);
+    if (resume && (row.item_key === resume.key || row.related_item_keys?.includes(resume.key))) {
+      node.dataset.countReturn = "true";
+      node.tabIndex = -1;
+    }
     const related = residualRelated(row, current);
     if (related) node.append(related);
     if (row.version && row.count_revision) node.append(rxPaperList("この明細の計数・持ち帰り履歴", "residual.history",
       patientId, current, residualChange, null, {item_key: row.item_key}));
+    for (const visit of row.review_visits || []) {
+      if (!Number.isSafeInteger(visit.visit_id) || visit.visit_id <= 0 || visit.visit_id === row.visit_id) continue;
+      const reason = {declared_none: "「残薬なし」", unchecked: "残薬未確認", declaration_conflict: "回答不一致"}[visit.reason];
+      const label = [visit.visit_date, "訪問 " + visit.visit_id].filter(Boolean).join(" ・ ");
+      node.append(el("button", (reason || "再確認") + "の記録を見る（" + label + "）", "text-button", {type: "button",
+        onclick: () => current() && node.isConnected && setScreen("patients", {patient: patientId, tab: "visits",
+          section: {visit: visit.visit_id, date: visit.visit_date}})}));
+    }
     if (row.visit_id) node.append(el("button", "残薬を確認した訪問を見る", "text-button", {type: "button",
       onclick: () => current() && node.isConnected && setScreen("patients", {patient: patientId, tab: "visits",
         section: {visit: row.visit_id, date: row.visit_date}})}));
     return node;
   };
-  return pharmacyPart("残薬の記録", current, () => request({part: "previsit"}), (first, reload) => {
+  const compatible = (first, page, before, rest) => valid(page, before) && page.revision === first.revision &&
+    page.total === first.total && page.available_total === first.available_total &&
+    page.items.length === Math.min(rest, 50) && page.more === (rest > 50);
+  const read = async () => {
+    const first = await request({part: "previsit"});
+    const pages = [];
+    // Only an explicit retry can reload earlier pages. Never reuse rows from the expired revision.
+    if (resume && totals(first) && valid(first, Infinity) && first.items.length === PREVISIT_RESIDUALS) {
+      let page = first, shown = page.items.length;
+      while (current() && page.more && shown <= resume.shown && page.items.at(-1).item_key > resume.key &&
+             !page.items.some(r => r.related_item_keys?.includes(resume.key))) {
+        const before = page.items.at(-1).item_key;
+        page = await request({part: "previsit", before});
+        if (!compatible(first, page, before, first.total - shown)) throw new Error();
+        pages.push(page);
+        shown += page.items.length;
+      }
+    }
+    return {first, pages};
+  };
+  return pharmacyPart("残薬の記録", current, read, ({first, pages}, reload) => {
     const counted = "available_total" in first || "total" in first;
     if (!valid(first, Infinity) || counted && (!totals(first) || first.items.length !== Math.min(first.total, PREVISIT_RESIDUALS) ||
         first.more !== (first.total > PREVISIT_RESIDUALS)) || first.items.length > PREVISIT_RESIDUALS ||
@@ -629,7 +662,10 @@ function previsitResiduals(patientId, current, readPart) {
     };
     const changed = () => {
       const waiting = tail.contains(document.activeElement);
-      list.replaceChildren(readProblem("残薬の記録が変わりました。", null, reload));
+      list.replaceChildren(readProblem("残薬の記録が変わりました。", null, () => {
+        resume = {key: before, shown};
+        return reload();
+      }));
       if (waiting) list.querySelector("button").focus();
     };
     const showCount = total => {
@@ -645,9 +681,7 @@ function previsitResiduals(patientId, current, readPart) {
         try {
           const page = await request({part: "previsit", before});
           if (!live()) return;
-          if (!valid(page, before) || page.revision !== first.revision ||
-              page.total !== first.total || page.available_total !== first.available_total ||
-              page.items.length !== Math.min(rest, 50) || page.more !== (rest > 50)) return changed();
+          if (!compatible(first, page, before, rest)) return changed();
           const rows = page.items.map(entry), waiting = document.activeElement === more;
           before = page.items.at(-1).item_key;
           addRows(rows, page.more);
@@ -673,9 +707,18 @@ function previsitResiduals(patientId, current, readPart) {
       }
     };
     list.append(tail);
+    for (const page of pages) {
+      before = page.items.at(-1).item_key;
+      addRows(page.items.map(entry), page.more);
+    }
     if (counted) showCount(first.total);
     else readCount();
     return list;
+  }, (box, focus) => {
+    if (!focus || !resume) return null;
+    const target = box.querySelector('[data-count-return="true"]') || box.querySelector("button");
+    resume = null;
+    return target;
   });
 }
 function pharmacyPrevisit(patientId, current, onError = () => {}, visit = null) {

@@ -2,6 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
+from homecare_records import InvalidFields
 import test_pharmacy_residual_reconciliation as cases
 
 
@@ -77,4 +78,37 @@ class DeliveryBalance(TestCase):
         with patch("pharmacy_residual_dispensing._records", return_value=([book, other], [])):
             self.assertEqual(self.read()["lines"][0]["delivery_reasons"], ["delivery_inconsistent"])
             other.update(dispensed_on="2027-01-05")
-            self.assertEqual(self.read()["lines"][0]["delivery_reasons"], ["delivery_incomplete"])
+            partial = self.read()["lines"][0]
+            self.assertEqual(partial["delivery_reasons"], ["delivery_incomplete"])
+            self.assertEqual(partial["delivery_state"], "unverified")
+            self.assertIsNone(partial["recorded_quantity"])
+
+    def test_explicit_split_periods_cover_the_current_sources_once(self):
+        self.case.use(self.rx, self.case.count(14), used_quantity=14)
+        original = self.read()
+        key = original["lines"][0]["line_key"]
+        book = dict(line_key=key, version=2, source_position=1, read_source_id=1, dispensed_on=cases.DAY, days=7,
+                    same_daily_dose=True, source={"amount": "2", "unit": "錠"}, not_dispensed=False, recheck_required=False)
+        other = dict(book, read_source_id=2, dispensed_on="2027-01-17", days=14)
+        first = dict(read_source_id=1, version=2, source_position=1, started_on="2027-01-11", ended_on="2027-01-17")
+        last = dict(first, read_source_id=2, started_on="2027-01-18", ended_on=cases.END)
+        with patch("pharmacy_residual_dispensing._records", return_value=([book, other], [])):
+            before = self.read()
+            row = self.read(days=21, delivery_periods=[last, first])["lines"][0]
+            self.assertEqual((row["recorded_quantity"], row["reported_quantity"], row["delivery_reasons"]), ("42", "42", []))
+            self.assertTrue(row["delivery_preview"])
+            self.assertEqual(row["planned_days"], 28)
+            for patch_first in (dict(version=1), dict(source_position=2),
+                                dict(started_on="2027-01-12", ended_on="2027-01-18"),
+                                dict(started_on="2027-01-10", ended_on="2027-01-16"),
+                                dict(started_on="2026-12-31", ended_on="2027-01-06")):
+                row = self.read(days=21, delivery_periods=[dict(first, **patch_first), last])["lines"][0]
+                self.assertEqual((row["delivery_state"], row["recorded_quantity"]), ("unverified", None))
+                self.assertIn("delivery_incomplete", row["delivery_reasons"])
+            with self.assertRaises(InvalidFields):
+                self.read(days=21, delivery_periods=[first, first])
+            with patch("pharmacy_residual_dispensing._records", return_value=([book, dict(other, recheck_required=True)], [])):
+                stale = self.read(days=21, delivery_periods=[first, last])["lines"][0]
+                self.assertIn("delivery_stale", stale["delivery_reasons"])
+                self.assertIsNone(stale["recorded_quantity"])
+            self.assertEqual(self.read(), before)

@@ -229,18 +229,28 @@ def write_tx(db, op, body, *, actor):
     return after
 
 
-def attach_reservations(db, patient, rows, *, exclude=None):
-    """一覧では全予約を、処方の照合では他の処方の予約を除いた数量を別の値で示す。"""
+def attach_reservations(db, patient, rows, *, prescription=None):
+    """一覧では全予約を、処方の照合では他の処方の予約だけを除いた数量を別の値で示す。"""
     if not rows:
         return
-    unconfirmed = set()
-    reserved = reservations.reserved_quantities(db, patient, rows, exclude=exclude, unconfirmed=unconfirmed)
+    unconfirmed, destinations = set(), {}
+    reserved = reservations.reserved_quantities(db, patient, rows, unconfirmed=unconfirmed, destinations=destinations)
+    if prescription is not None:
+        unconfirmed = set()
+        reserved = reservations.reserved_quantities(db, patient, rows, exclude=prescription, unconfirmed=unconfirmed)
     for row in rows:
         amount = reserved.get(row["item_key"], Decimal(0))
-        row["reserved_quantity"] = float(amount)
         available = row["available_quantity"]
-        row["available_after_reservations"] = (None if available is None or row["item_key"] in unconfirmed else
-                                               float(max(Decimal(0), Decimal(str(available)) - amount)))
+        targets = destinations.get(row["item_key"], [])
+        row["reserved_for"] = []
+        row["reserved_quantity"] = float(amount)
+        free = None
+        if available is not None and row["item_key"] not in unconfirmed:
+            balance = Decimal(str(available))
+            if balance >= amount:
+                row["reserved_for"] = [dict(t, quantity=float(t["quantity"])) for t in targets]
+            free = max(Decimal(0), balance - amount)
+        row["available_after_reservations"] = None if free is None else float(free)
 
 
 def _previsit(db, patient, params):
@@ -267,7 +277,8 @@ def _previsit(db, patient, params):
         entries[key] = dict(row, **result)
     attach_reservations(db, patient, list(entries.values()))
     # The UI compares a positive safe integer across page requests, including a separate count request.
-    edition = [(key, r["version"], r["count_revision"], r["reserved_quantity"]) for key, r in entries.items()]
+    edition = [(key, r["version"], r["count_revision"], r["reserved_quantity"], r["reserved_for"],
+                r["available_after_reservations"]) for key, r in entries.items()]
     revision = int(payload_hash(edition)[:13], 16) + 1
     summary = dict(patient_id=patient, revision=revision, total=len(entries),
                    available_total=sum((r["available_after_reservations"] or 0) > 0 for r in entries.values()))
@@ -285,7 +296,7 @@ def _previsit(db, patient, params):
         details = {k: row[k] for k in (
             "remaining", "available_after_reservations", "reserved_quantity", "used_quantity", "count_revision",
             "counted_from", "counted_until", "related_used_quantity", "related_taken_quantity",
-            "count_reasons", "related_item_keys", "related_visit_ids")}
+            "count_reasons", "related_item_keys", "related_visit_ids", "review_visits")}
         rows.append(dict(found, available_quantity=row["available_after_reservations"], **details))
     return dict(summary, items=rows, more=len(keys) > limit)
 
@@ -415,7 +426,7 @@ def daily_day_reasons(rx):
             for line, reason in zip(regimen.scheduled_lines(rx), day_reasons(rx), strict=True)]
 
 
-def _plan(db, row, rx, body, uses, *, courses):
+def _plan(db, row, rx, body, uses, *, courses, review=None):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")
     if row.get("visit_cancelled") or row.get("visit_status") == "cancelled":
@@ -457,7 +468,9 @@ def _plan(db, row, rx, body, uses, *, courses):
     if not quantity(amount) or not amount or counts.balance(row["available_quantity"], [amount]) is None:
         raise InvalidFields(["used_quantity"])
     import pharmacy_residual_allocation as allocation
-    allocation.validate_use(db, rx, row, number, amount, courses=courses)
+    checked = allocation.validate_use(db, rx, row, number, amount, courses=courses)
+    if review is not None:
+        review.update(checked)
     if "days" not in body:
         # An explicit quantity remains usable even when it cannot be expressed in whole days.
         dated = line.get("started_on") or course.effective.get("started_on")
@@ -479,7 +492,7 @@ def use_tx(db, op, body, *, actor, registry):
     require_pharmacist(db, actor, registry)
     cancel = op == "residual.cancel-use"
     keys = ("reason",) if cancel else (
-        "used_quantity", "days", "prescription_version", "line_no", "count_revision", "used_at")
+        "used_quantity", "days", "prescription_version", "line_no", "count_revision", "used_at", "allocation_revision")
     if unknown_fields(body, ("actor", "item_key", "expected_version", "prescription", *keys)):
         raise InvalidFields(["values"])
     row = item(db, body.get("item_key"))
@@ -511,14 +524,17 @@ def use_tx(db, op, body, *, actor, registry):
         reviewed = dict(row, uses=uses, visit_status=measured["visit_status"], **snapshot.review(key))
         if "count_revision" in body and body["count_revision"] != reviewed["count_revision"]:
             raise Conflict("version_conflict")
-        plan = _plan(db, reviewed, rx, body, uses, courses=courses)
+        review = {}
+        plan = _plan(db, reviewed, rx, body, uses, courses=courses, review=review)
+        if "allocation_revision" in body and body["allocation_revision"] != review["allocation_revision"]:
+            raise Conflict("version_conflict")
         if "used_at" in body:
             stamp = body["used_at"]
             if not local_minute(stamp) or measured["first"] and stamp < measured["first"]:
                 raise InvalidFields(["used_at"])
             plan["used_at"] = stamp
         if op == "residual.preview":
-            return {"plan": plan, "count_revision": reviewed["count_revision"]}
+            return {"plan": plan, "count_revision": reviewed["count_revision"], **review}
         before = None
         use_id = db.execute(
             "INSERT INTO pharmacy_residual_uses(patient_id,item_key,created_by,created_at,updated_at,"

@@ -98,6 +98,17 @@ function homeMatches(t, target) {
   return t.prescription_id === target.prescription_id && t.prescription_version === target.version &&
     (!target.position || t.position === target.position);
 }
+// Only an observation explicitly targeting both editions can identify a prescription from a count.
+function homeCountPrescription(row, target, visit) {
+  if (!target?.item_key || !target.unit || !visit || row.visit_id !== visit.visit_id ||
+      !row.current || row.stale || row.cancelled || row.visit_cancelled || row.targets.length !== 2) return null;
+  const item = row.targets.find(t => homeMatches(t, target));
+  const line = row.targets.find(t => t.prescription_id && t.position && t.prescription_version);
+  if (!item?.drug_code || !item.code_system || item.stale || !line || line.stale ||
+      item.code_system !== line.code_system || item.drug_code !== line.drug_code ||
+      line.dosage?.unit !== target.unit) return null;
+  return line;
+}
 function homePacketScope({visit, place_kind, place, timing, starts_on, ends_on, day, time}) {
   if (!visit) return "訪問を選んでください。";
   if (!place_kind || !place.trim() ||
@@ -626,6 +637,9 @@ function pharmacyHomeObservations(patient, current, options = {}) {
         if (!rows.length) continue;
         const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
         const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));
+        const source = homeCountPrescription(first, target, visit);
+        if (source && rows.every(r => homeCountPrescription(r, target, visit)?.digest === source.digest))
+          detail.firstChild.prepend(el("span", "処方時の現物確認　" + homeTargetEdition(source)));
         for (const r of rows) {
           detail.append(homeObservationBasis(r, true));
           if (editable && r.current && !r.visit_cancelled && data.visits.some(v => v.visit_id === r.visit_id && v.staff_id === hc.actor)) {

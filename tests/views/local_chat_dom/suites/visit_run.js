@@ -1757,6 +1757,31 @@ async function checkResidualComparison() {
     await tap(free, "入力を破棄して保存済みを採用");
     assert.equal(adopted.item_key, item.item_key);
     assert.equal(attempts, 1);
+    let shown;
+    const another = await sandbox.residualForm(3, () => {}, {visit_id: 5},
+      {visit, free: true, items: [], showCandidate: row => {shown = row;}, refresh: () => {}});
+    host.append(another);
+    sandbox.hcPost = async () => {
+      attempts++;
+      throw Object.assign(new Error("重複"), {code: "residual_duplicate",
+        residualCandidates: [{item_key: fresh.item_key, version: fresh.version}]});
+    };
+    sandbox.api = async () => ({...read(), items: [fresh]});
+    for (const [name, value] of Object.entries({drug_name: item.drug_name, quantity: "2", unit: "錠", stock_ref: item.stock_ref}))
+      enter(another.querySelector('[name="' + name + '"]'), value);
+    await another.onsubmit({preventDefault() {}});
+    await tap(another, "保存内容を照合");
+    assert.equal(button(another, "入力を破棄して保存済みを採用"), null);
+    await tap(another, "保存済みの明細 8へ");
+    assert.equal(shown.item_key, 8);
+    await tap(another, "別の現物として数え直す");
+    assert.equal(document.activeElement, another.querySelector('[name="stock_ref"]'));
+    enter(another.querySelector('[name="stock_ref"]'), "合成の別包");
+    await another.onsubmit({preventDefault() {}});
+    assert.equal(attempts, 2, "a distinct reference still needs a fresh count");
+    enter(another.querySelector('[name="quantity"]'), "3");
+    await another.onsubmit({preventDefault() {}});
+    assert.equal(attempts, 3);
     let resume;
     sandbox.api = () => new Promise(resolve => {resume = resolve;});
     const pending = tap(blocked, "保存内容を照合");

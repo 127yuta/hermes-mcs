@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "予約した処方で残薬を活用し、確認中に変わった割当を再確認",
+  "summary": "手持ちを全量予約していても、その処方の行で「予定した残薬の活用を記録」を選べます。ほかの処方に予約した分や使用済みの量を除き、処方に充てられる量を確認できます。確認中に予約や照会先での活用が変わった場合は保存を止めます。",
+  "upgrade": "追加操作は不要です。保存が止まったときは、最新の実測と予約先を確認してください。",
+  "details": ["訪問前の残薬一覧では「残薬なし」などの確認があった訪問を開けます。ページ移動中に情報が変わった場合は、読み直した一覧で同じ明細か関連する実測に戻ります。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_residual_allocation.py", "mcs/homecare/pharmacy/pharmacy_residual_reservations.py", "mcs/views/local_chat/pharmacy_previsit.js", "tests/homecare/test_pharmacy_residual_reservations.py"]
+}

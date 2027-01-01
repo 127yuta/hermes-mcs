@@ -3170,6 +3170,9 @@ def error_body(exc):
         body = {"error": code if known else "bad_request"}
         if known and getattr(exc, "fields", None):
             body["fields"] = exc.fields
+        if known and code == "residual_duplicate" and getattr(exc, "residual_candidates", None):
+            body["residual_candidates"] = [{"item_key": key, "version": version}
+                                           for key, version in exc.residual_candidates]
         if known and getattr(exc, "provision_target_date", None):
             body["provision_target_date"] = exc.provision_target_date
         if code == "version_conflict" and getattr(exc, "prior_decision", None):

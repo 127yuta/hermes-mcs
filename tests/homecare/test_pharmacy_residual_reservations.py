@@ -165,6 +165,36 @@ class ResidualReservations(TestCase):
                 allowed = self.reading("薬剤師", "residual.preview", self.use(second[0], 1))
                 self.assertEqual(allowed["plan"]["used_quantity"], 1)
 
+    def test_new_reservation_invalidates_a_preview_even_if_one_tablet_still_fits(self):
+        a, b = self.pair()
+        request = self.use(b[0], 1)
+        seen = self.reading("薬剤師", "residual.preview", request)
+        self.assertEqual(seen["available_for_prescription"], 15)
+        self.save(a)
+        before = self.ledger()
+        self.refused("薬剤師", "residual.use", dict(request, allocation_revision=seen["allocation_revision"]),
+                     "version_conflict")
+        self.assertEqual(self.ledger(), before)
+        current = self.reading("薬剤師", "residual.preview", request)
+        self.assertEqual(current["available_for_prescription"], 1)
+        self.ok("薬剤師", "residual.use", dict(request, allocation_revision=current["allocation_revision"]))
+
+    def test_full_reservation_only_opens_the_selected_target(self):
+        a, b = self.pair(14)
+        saved = self.save(a)
+
+        def listing():
+            row, = residuals.listing(self.db, self.pid, None, {"id": self.stock["item_key"]})["items"]
+            return row
+
+        row = listing()
+        self.assertEqual(row["available_after_reservations"], 0)
+        self.assertEqual(row["reserved_for"], [dict(prescription_id=saved["prescription_id"], version=saved["version"],
+                                                    line_no=1, quantity=14)])
+        self.refused("薬剤師", "residual.preview", self.use(b[0], 1), "invalid_fields")
+        self.ok("薬剤師", "residual.use", self.use(saved, 14))
+        self.assertEqual(listing()["reserved_for"], [])
+
     def test_partial_use_full_use_and_cancellation_do_not_double_deduct(self):
         a, b = self.pair()
         saved = self.save(a)
