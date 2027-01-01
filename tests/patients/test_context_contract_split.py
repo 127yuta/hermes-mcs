@@ -106,7 +106,9 @@ REVIEWED = {
     # review may resolve their own previously unverified dependency gaps.
     # A displaced stop needs a recorded barrier for that drug and day. An
     # unresolved retraction also blocks its target, with no new positive input.
-    'summary': {1: '44a408780142cfd257ced3dda458ea3ef07ab994775d4ab1a8613b393e3d804f'},
+    # A verified withdrawal of a quoted post applies only to that post and
+    # its bound content. Medication stops keep their cross-post scope.
+    'summary': {1: 'd18359ebf2d1cfe2ff47d1000db2d5928a7e1b0142dc64bada65e614f77bf8cc'},
 }
 
 

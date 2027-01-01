@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "途中の版にある撤回の対象を限定",
+  "summary": "撤回が明確でないときは照合を保留します。撤回を確認した場合も、同じ薬について別の投稿に残る情報は維持します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "撤回の対象は投稿と本文の版で照合します。薬の中止が同時に記載されているときも、対象の投稿が後から届けば元の引用を使って再確認します。",
+    "薬の中止は、別の投稿に残る同じ薬の情報にも引き続き反映します。"
+  ],
+  "refs": [
+    "mcs/core/inference_dependency_loss.py",
+    "mcs/patients/patient_context_projection.py",
+    "tests/patients/test_context_chat_revision_review.py",
+    "tests/patients/test_context_contract_split.py"
+  ]
+}

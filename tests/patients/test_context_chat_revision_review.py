@@ -410,3 +410,66 @@ class ChatRevisionReview(unittest.TestCase):
             f.step()
         self.assertEqual(json.loads(f.db.execute("SELECT progress FROM chat_revision_evidence").fetchone()[0]),
                          progress)
+
+    def test_uncertain_withdrawal_is_not_verified_like_an_explicit_denial(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+        self.assertFalse(loss.read(self.f.db, 1)["losses"])
+
+    def test_declared_nonwithdrawal_does_not_require_a_new_target(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回しません。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 0)
+        self.assertTrue(loss.read(self.f.db, 1)["complete"])
+        self.assertFalse(loss.read(self.f.db, 1)["losses"])
+
+    def test_accompanying_drug_stop_keeps_the_reference_for_a_late_target(self):
+        f = self.f
+        msg = "本人は投稿#2の「本人は本日、合成薬Aを服用しています。」を撤回しました。"
+        stop = "本人は本日、合成薬Bを中止しました。"
+        self.displace(msg + stop)
+        def answer(owner, text, **kwargs):
+            payload = json.loads(text)
+            return fixture.wire.reply(fixture.wire.scan_answer(payload, [
+                {"category": "medication_management", "subject": "patient", "evidence": msg, "details": []},
+                {"category": "medication_management", "subject": "patient", "evidence": stop,
+                 "details": [{"key": "drug_name", "value": "合成薬B"}]}]))
+        with patch.object(fixture.state.local_llm, "admitted_chat", side_effect=answer):
+            f.step()
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(f.db, 1, source_keys=(3,))["complete"])
+        f.post(2, 10902, "本人は本日、合成薬Aを服用しています。")
+        source, item = self.prove_target()
+        f.open_ledger()
+        with patch.object(controller, "_scan", side_effect=AssertionError("no historical resend")):
+            self.assertEqual(f.step().get("revision_checked"), 1)
+        proof = loss.read(f.db, 1)
+        self.assertTrue(proof["complete"])
+        self.assertEqual(self.originals(), 0)
+        self.assertEqual(len(proof["losses"]), 3)
+        self.assertTrue(any(record.get("target_origin", {}).get("message_id") == 2 for record in proof["losses"]))
+        for mid, drug in ((2, "合成薬A"), (3, "合成薬B")):
+            text = source["body_text"].replace("合成薬A", drug)
+            fact = projection.clinical_state_fact({**source, "message_id": mid, "body_text": text},
+                {**item, "name": drug, "evidence": text}, "medications")
+            self.assertIn(fact["id"], projection.project([fact], dependency_losses=proof["losses"])["groups"]["unknown"])
+
+    def test_explicit_withdrawal_only_blocks_the_exact_post_and_body(self):
+        f = self.f
+        self.displace("本人は投稿#2の「本人は本日、合成薬Aを服用しています。」を撤回しました。")
+        f.post(2, 10902, "本人は本日、合成薬Aを服用しています。")
+        source, item = self.prove_target()
+        self.review_medication(named=False)
+        self.assert_withdrawn(source, item)
+        proof = loss.read(f.db, 1)
+        for mid, body in ((3, source["body_text"]), (4, "本人は本日、合成薬Aを服用しました。"),
+                          (2, "本人は本日、合成薬Aを服用しています。再確認しました。")):
+            with self.subTest(mid=mid):
+                f.post(mid, 10903, body)
+                other = dict(f.db.execute("SELECT * FROM messages WHERE message_id=?", (mid,)).fetchone())
+                fact = projection.clinical_state_fact(other, {**item, "evidence": body.split("再確認")[0]}, "medications")
+                self.assertIn(fact["id"], projection.project([fact])["groups"]["current"])
+                view = projection.project([fact], dependency_losses=proof["losses"])
+                self.assertIn(fact["id"], view["groups"]["current"])

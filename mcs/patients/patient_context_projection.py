@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 
+import chat_revision_receipts
 import clinical_scope
 import patient_medication_reports
 from mcs_util import locate_quote_span
@@ -421,15 +422,18 @@ def _displaced_mentions(body):
 def displaced_scope(body):
     """Save only the possible target ids. An unbound stop can affect any other post."""
     refs, targets, unmatched, stops = _displaced_mentions(body)
+    scope = {"review_targets": sorted(targets)} if targets else {}
     if stops or any(ref.re is _PRIOR_CORRECTION for ref in refs) or (unmatched and not targets):
-        return {"review_unscoped": True}
-    return {"review_targets": sorted(targets)} if targets else {}
+        scope["review_unscoped"] = True
+    return scope
 
 
 def displaced_actions_covered(body, facts, recorded):
     """Require both the quoted relation and a stored barrier for each affirmative drug stop."""
     refs, _, unmatched, stops = _displaced_mentions(body)
-    relations = {tuple(ref["span"]) for fact in facts for ref in fact["temporal"].get("corrections", ())}
+    relations = {tuple(ref["span"]) for fact in facts for ref in fact["temporal"].get("corrections", ())
+                 if ref["affirmed"] or source_polarity(body, ref["span"][0], len(body),
+                                                      target_end=ref["span"][1]) is True}
     if unmatched or any(ref.span() not in relations for ref in refs):
         return False
     for fact in facts:
@@ -452,10 +456,17 @@ def displaced_actions_covered(body, facts, recorded):
 
 def _dependency_barriers(losses):
     indexed = {}
+    retracted = set()
     for loss in losses:
         key = (loss.get('entity'), loss.get('axis'))
-        group = indexed.setdefault(key, {})
         origin = loss.get('origin') or {}
+        target = loss.get('target_origin')
+        if origin.get('kind') == chat_revision_receipts.KIND and target:
+            # A signed quote withdraws just this post and body. A drug stop
+            # remains an entity-wide barrier, including on the same date.
+            retracted.add((*key, target['message_id'], target['content_hash']))
+            continue
+        group = indexed.setdefault(key, {})
         origin_key = (origin.get('message_id'), origin.get('source_key', origin.get('message_id')))
         source = group.setdefault(origin_key, {'bindings': set(), 'revision': 0, 'latest': None, 'unknown': False})
         source['bindings'].add(origin.get('binding'))
@@ -464,7 +475,7 @@ def _dependency_barriers(losses):
         source['unknown'] |= day is None
         if day is not None:
             source['latest'] = max(source['latest'] or day, day)
-    return {key: (sources,
+    return retracted, {key: (sources,
         sorted(((source['latest'], origin) for origin, source in sources.items() if source['latest'] is not None),
                key=lambda row: row[0], reverse=True)[:2],
         sum(source['unknown'] for source in sources.values())) for key, sources in indexed.items()}
@@ -476,8 +487,11 @@ def _dependency_blocked(fact, barriers):
     day = temporal.get('as_of_day') or temporal.get('event_day')
     origin_key = (fact.get('message_id'), fact.get('source_key', fact.get('message_id')))
     proof = fact.get('dependency_origin') or {}
+    retracted, general = barriers
     for axis in dependency_axes(fact):
-        barrier = barriers.get((entity, axis))
+        if (entity, axis, fact.get("message_id"), fact.get("content_hash")) in retracted:
+            return True
+        barrier = general.get((entity, axis))
         if barrier is None:
             continue
         sources, latest, unknown = barrier

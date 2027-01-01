@@ -828,6 +828,15 @@ def _valid_loss(doc):
         return False
     if doc.get('gap') or doc.get('coverage') is True:
         return True
+    if origin.get('kind') == reviews.KIND:
+        target = doc.get('target_origin')
+        if target is not None and (not isinstance(target, dict) or type(target.get('message_id')) is not int
+                or not 0 < target['message_id'] < 2**63 or targets and target['message_id'] not in targets
+                or not isinstance(target.get('content_hash'), str)
+                or not re.fullmatch('[0-9a-f]{64}', target['content_hash'])):
+            return False
+        if origin.get('relation') != _digest([target, doc.get('day')]):
+            return False
     if (not isinstance(doc.get('entity'), str) or re.fullmatch('[0-9a-f]{64}', doc['entity']) is None
             or doc.get('axis') not in ('actual_dose', 'actual_frequency', 'residual_quantity', 'medication_manager',
                 'supporter', 'storage_place', 'value', 'self_management', 'swallowing', 'food_texture',
