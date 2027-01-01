@@ -145,10 +145,16 @@ def karte_source_meta(db, target, text):
 
 
 def frozen_karte_current(db, target, frame):
-    """Recheck a frozen summary on retry and before dispatch, without rewriting it."""
+    """Recheck a frozen summary on retry, before dispatch and at adoption."""
     text = (frame or {}).get("text")
     if not has_karte_prefix(text):
         return True
+    links = _frozen_karte_links(db, target, frame)
+    return links is not None and links[0] == links[1]
+
+
+def _frozen_karte_links(db, target, frame):
+    """Return the verified original and current karte IDs, or None if either is unknown."""
     # Legacy frames only have the insertion boundary. For new ones also
     # require the exact source: an older identical summary cannot replace it.
     row = db.execute(
@@ -161,21 +167,22 @@ def frozen_karte_current(db, target, frame):
         "ORDER BY +a.artifact_id DESC LIMIT 1",
         (frame["artifact_id"], extraction_context.KIND, target["project_id"])).fetchone()
     if not row or mcs_queries.bound_karte_meta(row[5], row[0]) is None:
-        return False
+        return None
     try:
         meta = strict_json(row[4])
     except (TypeError, ValueError, RecursionError):
-        return False
+        return None
     if not isinstance(meta, dict):
-        return False
+        return None
+    original = row[0]  # A legacy frame cannot establish a switch.
     if "karte_source" in meta:
         pin = meta["karte_source"]
         if (not isinstance(pin, dict) or type(pin.get("artifact_id")) is not int
-                or pin["artifact_id"] != row[3] or type(pin.get("karte_id")) is not int
-                or pin["karte_id"] != row[0]):
-            return False
-    block = _format_karte_block(row, target["posted_at"])
-    return bool(block) and text.startswith(block)
+                or pin["artifact_id"] != row[3] or type(pin.get("karte_id")) is not int):
+            return None
+        original = pin["karte_id"]
+    block = _format_karte_block((original, *row[1:4]), target["posted_at"])
+    return (original, row[0]) if block and frame["text"].startswith(block) else None
 
 
 def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:

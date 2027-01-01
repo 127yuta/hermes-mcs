@@ -336,17 +336,152 @@ def test_karte_switch_after_prepare_blocks_local_cloud_and_shadow_dispatch(tmp_p
         assert not led.db.in_transaction
         assert local.call_count == 1
 
-        # A retry of this attempt cannot silently substitute the new source.
-        # An independent attempt can prepare and adopt the new karte.
+        # An explicit retry of this exact attempt cannot substitute another source.
         with pytest.raises(ValueError, match="^context_source_changed$"):
             prepare({})
-        fresh = prepare({"auto_retry": 1})
-        assert fresh["artifact_id"] != row["_frame"]["artifact_id"]
-        assert extract_llm_context.frozen_karte_current(led.db, row, fresh)
-        with patch.object(extract_llm_source_contract, "_writer_current", return_value=True):
-            assert extract_llm._replace_current(led, {**row, "_frame": fresh}, '{"summary":"合成の新候補"}', ctx=True)
-        [saved] = led.artifacts(extract_llm.KIND, message_id=row["message_id"])
-        assert json.loads(saved["meta"])["context_snapshot"] == fresh["artifact_id"]
+    finally:
+        led.close()
+
+
+@pytest.mark.parametrize("checkpoint,change", [
+    (False, "same_text"), (True, "same_text"), (True, "different_text"),
+    (True, "unlinked"), (True, "missing_original"), (True, "unverified_pin"), (True, "reservation"),
+    (True, "reserved_before_send"), (False, "reserved_before_commit"),
+])
+def test_local_karte_switch_reprepares_after_commit_hold(tmp_path, checkpoint, change):
+    from unittest.mock import patch
+
+    import extract_llm_prepare
+    import extract_llm_runner as runner
+
+    led = _ledger(tmp_path)
+    calls = []
+    cfg = {"cloud_llm": {"mode": "off"}}
+
+    def reserve():
+        # Stored, unresolved evidence only. No provider is constructed.
+        led.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=999,
+                         meta={"route": "reextract", "unit_key": "999"})
+
+    def local(body, **options):
+        assert not led.db.in_transaction and options["medication_guard"]()
+        assert not options["chunks_in"] and "provider" not in options
+        if calls and change == "reserved_before_send":
+            reserve()
+            assert options["request_guard"]("synthetic") == "cloud_unit_unresolved"
+            return runner._DEFERRED
+        if options["request_guard"] is not None:
+            assert options["request_guard"]("synthetic") is None
+        calls.append(led.karte_id(1))
+        result = {"summary": "合成の旧候補" if len(calls) == 1 else "合成の新候補"}
+        if len(calls) == 1:
+            if change == "unlinked":
+                _link_karte(led, None)
+            elif change == "different_text":
+                _link_karte(led, 20, comment="合成の別文")
+            else:
+                _link_karte(led, 20)
+            if change == "missing_original":
+                with led.db:
+                    led.db.execute("DELETE FROM artifacts WHERE kind='karte_summary' AND artifact_id=("
+                                   "SELECT MIN(artifact_id) FROM artifacts WHERE kind='karte_summary')")
+            elif change == "unverified_pin":
+                with led.db:
+                    led.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.karte_source') WHERE kind=?",
+                                   (state.KIND,))
+            elif change == "reservation":
+                reserve()
+        elif change == "reserved_before_commit":
+            reserve()
+        if checkpoint:
+            assert options["on_chunk"](0, result)
+            options["chunks_out"][0] = result
+        return result
+
+    def run():
+        return extract_llm.run_pending(led, limit=1, budget_s=30, allow_cloud=False)
+
+    try:
+        led.ensure_patient(1)
+        row = target(led)
+        _link_karte(led, 10)
+        with (patch.object(runner, "_resolved_llm", return_value=("", "synthetic-model")),
+              patch.object(runner, "llm_extract", local),
+              patch.object(runner, "load_config", return_value=cfg),
+              patch.object(extract_llm_prepare, "load_config", return_value=cfg)):
+            first = run()
+            assert first["done"] == 0 and first["defer_reasons"] == {"commit_context": 1}
+            assert not led.artifacts(extract_llm.KIND)
+            [old] = led.artifacts(state.KIND)
+            chunks = [dict(a) for a in led.artifacts("extract_llm_chunk")]
+            assert len(chunks) == int(checkpoint)
+            until = led.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim'").fetchone()[0]
+            led.close()
+            led = _ledger(tmp_path)
+            with patch("time.time", return_value=until - 1):
+                assert run()["selected"] == 0 and calls == [10]
+            with patch("time.time", return_value=until + 1):
+                retry = run()
+                assert [dict(a) for a in led.artifacts("extract_llm_chunk")] == chunks
+                assert dict(led.db.execute("SELECT * FROM artifacts WHERE artifact_id=?",
+                                           (old["artifact_id"],)).fetchone()) == dict(old)
+                if change not in ("same_text", "different_text"):
+                    assert retry["done"] == 0 and retry["deferred"] == 1
+                    assert calls == ([10, 20] if change == "reserved_before_commit" else [10])
+                    assert not led.artifacts(extract_llm.KIND)
+                    late = change in ("reserved_before_send", "reserved_before_commit")
+                    assert len(led.artifacts(state.KIND)) == 1 + int(late)
+                    assert len(led.artifacts("cloud_usage_reserve")) == int(late or change == "reservation")
+                    return
+                assert retry["done"] == 1, retry.get("defer_reasons")
+                assert run()["selected"] == 0
+            assert calls == [10, 20]
+            [saved] = led.artifacts(extract_llm.KIND)
+            assert json.loads(saved["content"])["summary"] == "合成の新候補"
+            current_id = json.loads(saved["meta"])["context_snapshot"]
+            fresh = state.load(led.db, current_id, row)
+            assert fresh["digest"] != json.loads(old["content"])["digest"]
+            assert len(led.artifacts(state.KIND)) == 2
+            assert not led.artifacts("cloud_usage_reserve")
+    finally:
+        led.close()
+
+
+def test_local_relinked_frame_survives_restart_and_stays_history_after_source_edit(tmp_path):
+    from unittest.mock import patch
+
+    import extract_llm_prepare
+
+    led = _ledger(tmp_path)
+
+    def prepare():
+        rows, _ = extract_llm._select_pending(led, 1, None, None, False)
+        jobs, _, blocked = extract_llm._prepare_jobs(led, rows, ("", "synthetic-model"), False, allow_cloud=False)
+        assert len(jobs) == 1 and not blocked
+        return jobs[0][0]["_frame"]
+
+    try:
+        led.ensure_patient(1)
+        row = target(led)
+        with patch.object(extract_llm_prepare, "load_config", return_value={"cloud_llm": {"mode": "off"}}):
+            _link_karte(led, 10)
+            first = prepare()
+            _link_karte(led, 20)
+            second = prepare()
+            assert first["text"] == second["text"] and first["digest"] != second["digest"]
+            led.close()
+            led = _ledger(tmp_path)
+            assert prepare() == second
+            _link_karte(led, 10)
+            assert prepare() == first
+            _link_karte(led, 20)
+            assert prepare() == second
+            # A new occurrence with the same body must recognize both earlier bindings.
+            led.save_messages([replace(_message(mid=row["message_id"], body=row["body_text"],
+                                                posted_at=row["posted_at"]), sender_id=2)])
+            third = prepare()
+            assert third["digest"] not in (first["digest"], second["digest"])
+            assert len(led.artifacts(state.KIND)) == 3
     finally:
         led.close()
 

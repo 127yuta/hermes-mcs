@@ -370,6 +370,14 @@ _RETIRED_FRAME_CONTRACTS = (
 )
 
 
+def karte_attempts(attempt, meta):
+    """Reproduce both original and relinked local bindings from a stored source pin."""
+    pin = meta.get("karte_source") if isinstance(meta, dict) else None
+    if isinstance(attempt, dict) and isinstance(pin, dict) and type(pin.get("karte_id")) is int:
+        return (attempt, {**attempt, "karte_id": pin["karte_id"]})
+    return (attempt,)
+
+
 def _prior_source_attempt(doc, meta, target, *, model, contract, attempt, compatible_contracts=()):
     # A different metadata hash alone is not proof of history. Link the stored
     # source fence back to the immutable attempt binding before ignoring it.
@@ -393,9 +401,10 @@ def _prior_source_attempt(doc, meta, target, *, model, contract, attempt, compat
         if not isinstance(value, dict) or reference_item({**value, "token": token}) is None:
             return False
     old_target = {**target, **doc["source"], "_source_binding": meta["source_binding"]}
+    attempts = (variant for item in _earlier_attempts(attempt) for variant in karte_attempts(item, meta))
     return _matches_any_attempt(doc, old_target, model=model,
                                 contracts=(contract, *compatible_contracts, *_RETIRED_FRAME_CONTRACTS),
-                                attempts=_earlier_attempts(attempt), enabled=doc["enabled"])
+                                attempts=attempts, enabled=doc["enabled"])
 
 
 def _earlier_attempts(attempt):
@@ -527,6 +536,8 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
             payload["example_ids"] = example_ids
         doc = {**payload, "digest": _digest(payload)}
         source_meta = karte_source_meta(ledger.db, target, text)
+        if "karte_id" in attempt and attempt["karte_id"] != source_meta.get("karte_source", {}).get("karte_id"):
+            raise ValueError("context_source_changed")
         if guard is not None:
             guard(doc)
         aid = ledger.artifact_add_tx(KIND, json.dumps(doc, ensure_ascii=False),

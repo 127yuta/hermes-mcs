@@ -74,6 +74,7 @@ from extract_llm_pass_guards import (
 from extract_llm_prepare import (
     _backlog_report,
     _ensure_v1,
+    _karte_relink_unowned,
     _plan_units,
     _prefilter_enabled,
     _prepare_jobs,
@@ -994,6 +995,18 @@ class _ExtractPass:
                 except (ValueError, TypeError, KeyError, sqlite3.Error, OSError, RuntimeError):
                     return local_rebuild.UNVERIFIED
             r["_superseded_guard"] = permitted   # runs inside the adoption transaction
+        elif r.get("_karte_relinked"):
+            # A reservation can land between preparation and the local claim.
+            def unowned():
+                try:
+                    return _karte_relink_unowned(self.ledger.db, r)
+                except sqlite3.Error:
+                    return False
+
+            def request_guard(prompt, kind="first"):
+                return None if self._owner_call(unowned) else "cloud_unit_unresolved"
+
+            r["_superseded_guard"] = unowned
         # Older local frames without medication hints bypass the engine's
         # medication guard. Keep their permit/financial checks on every call.
         if provider is None and _frame_medications(r) is None and has_karte_prefix(ctx):
