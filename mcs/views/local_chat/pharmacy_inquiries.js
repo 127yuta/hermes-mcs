@@ -219,19 +219,34 @@ function inquiryPrescription(row, id, label, owner, reflected) {
 
 function inquiryAdjustmentHistory(row, owner, reload, readOnly) {
   return pharmacyReadPanel(row.patient_id, "残薬による非交付の記録", async (_refresh, valid, _summary, original) => {
+    const readHistory = async () => {
+      const items = [];
+      let last = Infinity;
+      for (;;) {
+        const page = await original("hc/pharmacy/zero-dispense-adjustments", {inquiry: row.inquiry_id, offset: items.length});
+        if (page.patient_id !== row.patient_id || !Array.isArray(page.items) || page.more && !page.items.length) throw new Error();
+        for (const a of page.items) {
+          // A new record between pages can shift the offset. Never display an older version as the latest.
+          if (!Number.isSafeInteger(a.adjustment_id) || a.adjustment_id <= 0 || a.adjustment_id >= last ||
+              a.patient_id !== row.patient_id || a.inquiry_id !== row.inquiry_id ||
+              a.prescription_id !== row.reflected_prescription_id || a.source_prescription_id !== row.prescription_id)
+            throw new Error();
+          items.push(a);
+          last = a.adjustment_id;
+        }
+        if (!page.more) return items;
+      }
+    };
     const [result, history] = await Promise.all([
-      original("hc/pharmacy/inquiries", {id: row.inquiry_id, part: "sent-prescription"}),
-      original("hc/pharmacy/zero-dispense-adjustments", {inquiry: row.inquiry_id})
+      original("hc/pharmacy/inquiries", {id: row.inquiry_id, part: "sent-prescription"}), readHistory()
     ]);
     const latest = result.items?.length === 1 && result.items[0], rx = latest?.sent_prescription;
     if (latest?.patient_id !== row.patient_id || latest.inquiry_id !== row.inquiry_id || latest.version !== row.version ||
-        latest.target_wrong_patient || latest.reflected_wrong_patient || latest.reflected_prescription_id !== row.reflected_prescription_id ||
-        history.patient_id !== row.patient_id || history.items.some(a => a.patient_id !== row.patient_id ||
-          a.inquiry_id !== row.inquiry_id || a.prescription_id !== row.reflected_prescription_id ||
-          a.source_prescription_id !== row.prescription_id)) throw new Error();
-    if (!history.items.length) return el("p", "この照会に結び付いた非交付の記録はありません。", "hc-quiet");
+        latest.target_wrong_patient || latest.reflected_wrong_patient || latest.reflected_prescription_id !== row.reflected_prescription_id)
+      throw new Error();
+    if (!history.length) return el("p", "この照会に結び付いた非交付の記録はありません。", "hc-quiet");
     const content = el("div"), seen = new Set();
-    for (const a of history.items) {
+    for (const a of history) {
       const line = rx?.patient_id === row.patient_id && rx.prescription_id === a.source_prescription_id &&
         rx.version === a.source_prescription_version && rx.lines?.[a.source_position - 1];
       const label = [line && rx.issued_on, "第" + a.source_prescription_version + "版 " + a.source_position + "行目",
@@ -266,7 +281,6 @@ function inquiryAdjustmentHistory(row, owner, reload, readOnly) {
             record.source_position === a.source_position && Boolean(record.cancelled_at) === cancel
         })));
     }
-    if (history.more) content.append(el("p", "直近の記録だけを表示しています。", "hc-quiet"));
     return content;
   }, {current: () => owner.open && owner.isConnected});
 }

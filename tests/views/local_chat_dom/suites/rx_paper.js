@@ -1572,13 +1572,21 @@ async function checkInquiryAdjustment() {
     assert.equal(h.posts.length, 1, content(form));
     assert.equal(saved.source_position, 1);
     h.answers["hc/pharmacy/inquiries"] = {items: [latest]};
-    h.answers["hc/pharmacy/zero-dispense-adjustments"] = {patient_id: 1, items: [saved]};
+    h.answers["hc/pharmacy/zero-dispense-adjustments"] = ({offset, inquiry}) => {
+      assert.equal(inquiry, 12);
+      if (!offset) return {patient_id: 1, items: [saved], more: true};
+      assert.equal(offset, 1);
+      return {patient_id: 1, items: [{...saved, adjustment_id: 3, valid: false, cancelled_at: 1,
+        reason: "取消前の合成理由", cancel_reason: "合成の訂正"}], more: false};
+    };
     for (const readOnly of [true, false]) {
       const panel = sandbox.inquiryAdjustmentHistory(latest, {open: true, isConnected: true}, () => {}, readOnly);
       host.replaceChildren(panel);
       panel.open = true;
       await panel.ontoggle();
       assert.match(content(panel), /合成薬A.*処方から外れた.*合成の残薬調整/s);
+      assert.match(content(panel), /取消前の合成理由/);
+      assert.doesNotMatch(content(panel), /訂正した内容を記録/);
       assert.equal(content(panel).includes("非交付の記録を取り消す"), !readOnly);
       if (readOnly) continue;
       button(panel, "非交付の記録を取り消す").onclick();
