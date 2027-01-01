@@ -127,7 +127,7 @@ def test_interrupted_enrollment_on_an_adopted_backup_only_unblocks_enrollment(
                 tenant_enrollment.enroll(root, cfg)
             assert tenant_record.read(root / tenant_record.PENDING) == pending
             with db:
-                tenant_database.bind(db, "ledger", pending["tenant_id"])
+                tenant_database.bind(db, "ledger", pending["tenant_id"], "pharmacy")
     for marker in (mcs_restore.BLOCKED, writer_lock.UPDATE_MARKER_NAME):
         (restored / marker).touch()
         with pytest.raises(mcs_tenant.TenantError):
@@ -154,7 +154,7 @@ def test_same_schema_retry_never_releases_a_hold_for_an_unmarked_copy(installati
     _mk_schema(str(live), 7)
     _mk_schema(str(copy), 7)
     with closing(sqlite3.connect(live)) as db:
-        tenant_database.bind(db, "ledger", mcs_tenant.tenant_id(installation))
+        tenant_database.bind(db, "ledger", mcs_tenant.tenant_id(installation), "pharmacy")
     with closing(sqlite3.connect(copy)) as db:
         assert tenant_database.read(db, "ledger") is None
     for name, value in (("DATA", data), ("LEDGER", live)):
@@ -190,7 +190,7 @@ def _mark(path, kind, tenant):
         else:
             db.execute("CREATE TABLE homecare_settings(key,module,value_json,version DEFAULT 1,"
                        "updated_by,updated_at,created_at)")
-        tenant_database.bind(db, kind, tenant)
+        tenant_database.bind(db, kind, tenant, "pharmacy")
 
 
 @pytest.mark.parametrize("linked", [False, True])

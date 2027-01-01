@@ -94,7 +94,7 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             tables = {r[0] for r in self.db.execute(
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             empty = not tables and self.db.execute("PRAGMA page_count").fetchone()[0] == 0
-            tenant_id = mcs_tenant.opening(path, self.db, "ledger", create=empty)
+            identity = mcs_tenant.opening(path, self.db, "ledger", create=empty)
             os.chmod(path, 0o600)   # PHI store: never umask-loose
             ledger_schema.preflight(self.db, tables, version=version,
                                     schema_version=SCHEMA_VERSION)
@@ -104,11 +104,11 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             # Set before _init so the first schema writes/migration are covered.
             self.db.execute("PRAGMA fullfsync=ON")
             self.db.execute("PRAGMA checkpoint_fullfsync=ON")
-            if tenant_id is None:
+            if identity is None:
                 self._fts = ledger_schema.initialize(self.db, schema_version=SCHEMA_VERSION)
             else:
                 with ledger_schema.create(self.db, schema_version=SCHEMA_VERSION) as self._fts:
-                    tenant_database.bind(self.db, "ledger", tenant_id)
+                    tenant_database.bind(self.db, "ledger", *identity)
             ledger_relation_guards.install_relation_guards(self.db,
                 new_database=not tables, audit=version != SCHEMA_VERSION)
             ledger_cloud_usage_guard.install_cloud_usage_guard(self.db)

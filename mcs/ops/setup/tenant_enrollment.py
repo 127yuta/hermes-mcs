@@ -32,7 +32,7 @@ def _bind_existing(root, record, sources, stack):
         databases["homecare"] = stack.enter_context(closing(homecare_store.connect(
             sources["homecare"], (), migrate=False, existing_only=True, timeout=1, enrollment=record)))
     for kind, db in databases.items():
-        tenant_database.bind(db, kind, record["tenant_id"])
+        tenant_database.bind(db, kind, record["tenant_id"], record["profession"])
     for db in databases.values():
         db.commit()
 

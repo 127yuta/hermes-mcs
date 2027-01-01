@@ -117,7 +117,7 @@ class StartupContextTests(unittest.TestCase):
     def test_no_registration_or_credentials_for_other_ledger(self):
         self.install("hermes")
         self.scan()
-        tenant_database.bind(self.db, "ledger", "a" * 32)
+        tenant_database.bind(self.db, "ledger", "a" * 32, "pharmacy")
         result, stored, output = self.setup_login("hermes")
         self.assertEqual((result, stored), (1, 0), output)
         self.assertNotIn("mcs_login_id", json.loads(self.config.read_text()))

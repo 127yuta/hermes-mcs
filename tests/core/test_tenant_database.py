@@ -59,7 +59,7 @@ def _closed(db, kind):
     with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
         tenant.read(db, kind)
     with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
-        tenant.bind(db, kind, FIRST)
+        tenant.bind(db, kind, FIRST, "pharmacy")
     assert db.total_changes == before
 
 
@@ -69,7 +69,7 @@ def test_binding_is_private_and_cannot_be_replaced(store):
     assert tenant.read(db, kind) is None
     assert not tenant.verify(db, kind, FIRST)
     assert tenant.check_legacy(db, kind, None)
-    tenant.bind(db, kind, FIRST)
+    tenant.bind(db, kind, FIRST, "pharmacy")
     assert not db.in_transaction
     rows = db.execute(f"SELECT {payload} FROM {table} WHERE {column}=?", (key,)).fetchall()
     assert len(rows) == 1 and json.loads(rows[0][0]) == {"industry": "pharmacy", "tenant_id": FIRST}
@@ -79,9 +79,9 @@ def test_binding_is_private_and_cannot_be_replaced(store):
     assert not tenant.check_legacy(db, kind, None)
     changes = db.total_changes
     db.execute("PRAGMA query_only=ON")
-    tenant.bind(db, kind, FIRST)
+    tenant.bind(db, kind, FIRST, "pharmacy")
     with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
-        tenant.bind(db, kind, OTHER)
+        tenant.bind(db, kind, OTHER, "pharmacy")
     assert db.total_changes == changes and not db.in_transaction
     db.execute("PRAGMA query_only=OFF")
     if kind == "homecare":
@@ -98,7 +98,7 @@ def test_binding_is_private_and_cannot_be_replaced(store):
         db.backup(restored)
         assert tenant.verify(restored, kind, FIRST)
         with pytest.raises(ValueError):
-            tenant.bind(restored, kind, OTHER)
+            tenant.bind(restored, kind, OTHER, "pharmacy")
         assert tenant.read(restored, kind) == FIRST
 
 
@@ -107,17 +107,17 @@ def test_binding_respects_the_callers_transaction_and_invalid_input(store):
     for invalid in (None, True, 1, "", FIRST[:-1], FIRST + "0", FIRST.upper(), "０" * 32, "x" * 32):
         assert not tenant.verify(db, kind, invalid)
         with pytest.raises(ValueError, match="^tenant_database_mismatch$"):
-            tenant.bind(db, kind, invalid)
+            tenant.bind(db, kind, invalid, "pharmacy")
     assert tenant.read(db, kind) is None
     db.execute("BEGIN")
-    tenant.bind(db, kind, FIRST)
+    tenant.bind(db, kind, FIRST, "pharmacy")
     assert tenant.read(db, kind) == FIRST and db.in_transaction
     with pytest.raises(ValueError):
-        tenant.bind(db, kind, OTHER)
+        tenant.bind(db, kind, OTHER, "pharmacy")
     assert db.in_transaction and tenant.read(db, kind) == FIRST
     db.rollback()
     assert tenant.read(db, kind) is None
-    tenant.bind(db, kind, OTHER)
+    tenant.bind(db, kind, OTHER, "pharmacy")
     assert tenant.read(db, kind) == OTHER
 
 
@@ -126,13 +126,23 @@ def test_malformed_marks_and_unknown_kinds_are_never_legacy(store):
     table, column, key, payload = STORES[kind]
     _closed(db, "unknown")
     _closed(db, "ledger" if kind == "homecare" else "homecare")
-    tenant.bind(db, kind, FIRST)
+    tenant.bind(db, kind, FIRST, "pharmacy")
     original = db.execute(f"SELECT {payload} FROM {table} WHERE {column}=?", (key,)).fetchone()[0]
-    for damaged in ("not-json", "[]", "{}", original.encode(), original.replace("pharmacy", "other"),
+    # Another well-formed occupation identifier is a valid mark: it mismatches the office record
+    # at comparison time, never at read time. Malformed shapes stay unreadable.
+    for damaged in ("not-json", "[]", "{}", original.encode(), original.replace("pharmacy", "Other"),
+                    original.replace("pharmacy", "p"), original.replace("pharmacy", "1pharmacy"),
+                    original.replace("pharmacy", "pharmacy extra"),
                     original.replace(FIRST, FIRST.upper()), original[:-1] + ',"industry":"pharmacy"}',
                     original[:-1] + ',"account_id":123}'):
         db.execute(f"UPDATE {table} SET {payload}=? WHERE {column}=?", (damaged, key))
         _closed(db, kind)
+    db.execute(f"UPDATE {table} SET {payload}=? WHERE {column}=?",
+               (original.replace("pharmacy", "midwifery"), key))
+    assert tenant.read(db, kind) == FIRST
+    assert tenant.verify(db, kind, FIRST)
+    assert not tenant.verify(db, kind, FIRST, "pharmacy")
+    assert tenant.verify(db, kind, FIRST, "midwifery")
     db.execute(f"UPDATE {table} SET {payload}=? WHERE {column}=?", (original, key))
     if kind == "ledger":
         db.execute("INSERT INTO artifacts(kind,content,created_at) VALUES (?,?,1)", (key, original))
@@ -161,7 +171,7 @@ def test_parallel_first_bind_preserves_one_winner(tmp_path, kind):
         with closing(sqlite3.connect(path)) as db:
             ready.wait(timeout=5)
             try:
-                tenant.bind(db, kind, tenant_id)
+                tenant.bind(db, kind, tenant_id, "pharmacy")
             except ValueError:
                 return None
             return tenant_id
@@ -397,6 +407,6 @@ def test_a_failed_insert_only_rolls_back_its_own_savepoint():
                    "BEGIN UPDATE artifacts SET model='other' WHERE artifact_id=NEW.artifact_id; END")
         db.execute("INSERT INTO artifacts(kind) VALUES('synthetic')")
         with pytest.raises(ValueError):
-            tenant.bind(db, "ledger", FIRST)
+            tenant.bind(db, "ledger", FIRST, "pharmacy")
         assert db.in_transaction
         assert db.execute("SELECT kind FROM artifacts").fetchall() == [("synthetic",)]

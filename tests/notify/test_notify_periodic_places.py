@@ -190,7 +190,7 @@ def test_foreign_or_damaged_binding_never_supplies_a_place(led, tmp_path, monkey
     hc = _homecare_ledger(_site(tmp_path, monkeypatch) / "data")
     try:
         _resident(hc, "台帳 花子", "101", link=11, absence="hospital")
-        tenant_database.bind(hc, "homecare", "ab" * 16)
+        tenant_database.bind(hc, "homecare", "ab" * 16, "pharmacy")
         if binding == "damaged":
             hc.execute("UPDATE homecare_settings SET value_json='{' WHERE module='internal'")
         else:

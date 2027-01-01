@@ -159,9 +159,10 @@ def validate_change(root, before, after, *, confirm=False):
 
 def _check_old(db, kind, record, *, require_profile=False):
     tenant_database.require_binding_schema(db, kind)
-    existing = tenant_database.read(db, kind)
+    existing = tenant_database.marker(db, kind)
     if existing is not None:
-        if existing != record["tenant_id"]:
+        if (existing["tenant_id"] != record["tenant_id"]
+                or ("profession" in record and existing["industry"] != record["profession"])):
             raise TenantError(_WRONG_DATA)
     elif not tenant_database.check_legacy(db, kind, record["account_id"], require_profile=require_profile):
         raise TenantError(_WRONG_DATA)
@@ -299,7 +300,12 @@ def confirm_account(root, cfg):
 def verify_database(root, db, kind):
     """Check a restore source against the destination, never including it in the setup."""
     try:
-        if tenant_database.read(db, kind) == tenant_id(root):
+        record = _record(Path(root))
+        found = tenant_database.marker(db, kind)
+        if record and found is not None and found["tenant_id"] == record["tenant_id"] \
+                and found["industry"] == record["profession"]:
+            return
+        if record is None and found is None:
             return
     except ValueError:
         pass
@@ -337,7 +343,7 @@ def verify_pending_database(root, path, db, kind, pending):
     reserved, installed = pending_registration(root, pending)
     # No marks can precede the slot. Every mark must precede the final registration.
     if ((not reserved and tenant_database.read(db, kind) is not None)
-            or (installed and tenant_database.read(db, kind) != pending["tenant_id"])):
+            or (installed and not tenant_database.verify(db, kind, pending["tenant_id"], pending["profession"]))):
         raise TenantError(_WRONG_DATA)
     _check_old(db, kind, pending, require_profile=_populated_file(root / "data/homecare.db"))
 
@@ -365,26 +371,37 @@ def validate_database_path(root, path):
         raise TenantError(_WRONG_DATA)
 
 
+def _identity(root):
+    record = _record(Path(root))
+    return (record["tenant_id"], record["profession"]) if record else (None, None)
+
+
 def opening(path, db, kind, *, create=False):
-    """Validate an application's live database before migration, or return the id to mark a new database."""
+    """Validate an application's live database before migration, or return the identity to mark a new one.
+
+    The pair is ``(tenant id, profession)`` from the office record; the marker's industry must match
+    the record's profession exactly, and an enabled-module list never enters the comparison."""
     import mcs_util
     root = _root_for(path)
     current = Path(mcs_util.HOME)
-    ident = tenant_id(current)
+    ident, industry = _identity(current)
     if root is not None and current != root:
-        assigned = tenant_id(root)
+        assigned, assigned_industry = _identity(root)
         if assigned is not None:
-            if ident is not None and assigned != ident:
+            if ident is not None and (assigned != ident or assigned_industry != industry):
                 raise TenantError(_WRONG_DATA)
-            ident = assigned
+            ident, industry = assigned, assigned_industry
     if ident is None and root is None:
         return None
     if ident is not None and create and not db.execute("PRAGMA main.page_count").fetchone()[0]:
-        return ident
+        return ident, industry
     try:
-        assigned = tenant_database.read(db, kind)
+        assigned = tenant_database.marker(db, kind)
     except ValueError:
         raise TenantDatabaseError(_WRONG_DATA) from None
-    if assigned != ident:
+    if assigned is None and ident is None:
+        return None
+    if (assigned is None or ident is None
+            or assigned["tenant_id"] != ident or assigned["industry"] != industry):
         raise TenantDatabaseError(_WRONG_DATA)
     return None
