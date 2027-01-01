@@ -4,6 +4,7 @@
 保険の未登録）を早く数で示すことが、この面の役目。
 """
 import datetime
+import sqlite3
 
 import homecare_availability
 import homecare_locations as locations
@@ -11,6 +12,7 @@ import homecare_records as records
 import homecare_statistics
 import homecare_tasks
 import homecare_visits as visits
+import homecare_visit_limits as visit_limits
 
 
 def _table_exists(db, name):
@@ -72,14 +74,83 @@ def _visit_stats(db, registry, today):
     }
 
 
-def _weekly_guides(registry):
-    """モジュールの宣言から、週の始まりの曜日ごとに週次計上の対象種類を集める。"""
-    guides = {}
+def _weekly_guide_declarations(registry, today):
+    """有効なモジュールが宣言した、職員ごとの週の確認。適用日つき規則と対象種類の宣言を結び付ける。"""
+    guides = []
     for module in getattr(registry, "modules", ()):
-        kinds = {kind for group, members in module.visit_counting.items() if "weekly" in group for kind in members}
-        if kinds:
-            guides.setdefault(module.week_first_day, set()).update(kinds)
-    return guides
+        families = {}
+        for rule in getattr(module, "visit_limit_rules", ()):
+            # 保険の別や回数の例外で分かれる患者の規則は、職員の負荷の確認に足さない。
+            if rule.unit == "staff" and not rule.coverage and not rule.exception:
+                families.setdefault((rule.group, rule.count_unit), []).append(rule)
+        for (group, count_unit), rules in sorted(families.items()):
+            guides.append({"module": module, "group": group, "count_unit": count_unit, "rules": rules,
+                           "week": _week(today, module.week_first_day)})
+    return sorted(guides, key=lambda guide: (guide["week"][0], guide["module"].name))
+
+
+def _weekly_guide_rows(db, week, kinds):
+    """One occupation's lead-assigned visits in its own week and counting kinds; companions stay in the general load only."""
+    marks = ",".join("?" for _ in kinds)
+    return [dict(row) for row in db.execute(
+        f"SELECT visit_id,staff_id,kind,visit_date,round_id,status FROM {visits.CARE_VISITS} "
+        f"WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') AND staff_id IS NOT NULL "
+        f"AND kind IN ({marks}) ORDER BY visit_date,visit_id", (*week, *kinds))]
+
+
+def _evaluate_weekly_guide(db, declaration):
+    """Evaluate one staff-week rule family without mixing it into another occupation's tally."""
+    module, group, count_unit = declaration["module"], declaration["group"], declaration["count_unit"]
+    rules, week = declaration["rules"], declaration["week"]
+    kinds = tuple(module.visit_counting.get(group, ()))
+    guide = {"owner": module.name, "owner_label": module.label, "rule_group": group, "unit": count_unit,
+             "kinds": list(kinds), "period": list(week), "status": "ok", "over": [], "criteria": [],
+             "limit": None, "source": "", "over_ids": set(), "counts": {}}
+    if not kinds:
+        guide["status"] = "unavailable"
+        return guide
+    rows = _weekly_guide_rows(db, week, kinds)
+    by_staff = {}
+    over_ids = set()
+    seen = {}
+    for row in rows:
+        staff_rows = by_staff.setdefault(row["staff_id"], [])
+        staff_rows.append(row)
+        try:
+            rule = visit_limits.applicable(rules, "staff", row["visit_date"], group=group, count_unit=count_unit)
+        except ValueError:
+            continue
+        seen[(rule.name, rule.since or "", rule.value)] = rule
+        if visit_limits.count_for_rule(rule, staff_rows, merge_rounds=False) > rule.value:
+            over_ids.add(row["staff_id"])
+    try:
+        current = visit_limits.applicable(rules, "staff", week[1], group=group, count_unit=count_unit)
+    except ValueError:
+        current = None
+    if current is None and not seen:
+        guide["status"] = "out_of_scope"
+    applicable_rules = list(seen.values()) or ([current] if current else [])
+    counting_rule = current or (applicable_rules[-1] if applicable_rules else rules[-1])
+    counts = {staff_id: visit_limits.count_for_rule(counting_rule, counted, merge_rounds=False)
+              for staff_id, counted in by_staff.items()}
+    values = sorted({rule.value for rule in applicable_rules})
+    guide.update(limit=current.value if current else values[0] if len(values) == 1 else None,
+                 source=current.source if current else "",
+                 criteria=[rule.evidence() for rule in applicable_rules],
+                 over_ids=over_ids, counts=counts)
+    return guide
+
+
+def _weekly_guide(db, declaration):
+    """Read one guide; a read failure is explicit instead of a false zero."""
+    try:
+        return _evaluate_weekly_guide(db, declaration)
+    except sqlite3.Error:
+        module, group, count_unit = declaration["module"], declaration["group"], declaration["count_unit"]
+        return {"owner": module.name, "owner_label": module.label, "rule_group": group, "unit": count_unit,
+                "kinds": list(module.visit_counting.get(group, ())), "period": list(declaration["week"]),
+                "status": "unavailable", "over": [], "criteria": [], "limit": None, "source": "",
+                "over_ids": set(), "counts": {}}
 
 
 def _staff_counts(db, week, kinds=(), *, joined=False):
@@ -93,36 +164,35 @@ def _staff_counts(db, week, kinds=(), *, joined=False):
 
 
 def _staff_load(db, registry, today):
-    """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
+    """職員ごとの今週の件数と稼働の目安。職種固有の週の確認は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
-    稼働の件数は1日の目安と同じく同行を含み、週40回の確認は担当した訪問だけを数える。
-    稼働の目安は月曜〜日曜、週40回の確認はモジュールが宣言した週で数える（#1342）。
+    一般の勤務負荷は1日の目安と同じく同行を含み、職種固有の確認は主担当の訪問だけを、
+    そのモジュールの週・対象種類・適用日つき規則で数える（#1342・#1343・#1994）。
     """
     counts = _staff_counts(db, _week(today), joined=True)
-    guides = [(_week(today, first_day), kinds) for first_day, kinds in sorted(_weekly_guides(registry).items())]
-    guides = guides or [(_week(today), set())]
-    guide_counts = [_staff_counts(db, week, kinds) for week, kinds in guides]
+    guides = [_weekly_guide(db, declaration) for declaration in _weekly_guide_declarations(registry, today)]
     out = []
-    over_weekly = []
+    staff_rows = list(db.execute(
+        "SELECT s.staff_id,s.name,"
+        "CASE WHEN a.staff_id IS NULL THEN :weekdays ELSE a.weekdays END AS weekdays,"
+        "CASE WHEN a.staff_id IS NULL THEN :daily_target ELSE a.daily_target END AS daily_target "
+        "FROM staff s LEFT JOIN staff_availability a USING(staff_id) WHERE s.active=1 ORDER BY s.name",
+        homecare_availability.DEFAULTS))
     # 既定値は設定行がない職員に限り、保存済みの値が壊れていても補わない。
-    for staff in db.execute(
-            "SELECT s.staff_id,s.name,"
-            "CASE WHEN a.staff_id IS NULL THEN :weekdays ELSE a.weekdays END AS weekdays,"
-            "CASE WHEN a.staff_id IS NULL THEN :daily_target ELSE a.daily_target END AS daily_target "
-            "FROM staff s LEFT JOIN staff_availability a USING(staff_id) WHERE s.active=1 ORDER BY s.name",
-            homecare_availability.DEFAULTS):
+    for staff in staff_rows:
         weekdays = len([d for d in staff["weekdays"].split(",") if d != ""])
         target_day = staff["daily_target"]
         out.append({"staff_id": staff["staff_id"], "name": staff["name"], "week_count": counts.get(staff["staff_id"], 0),
                     "week_target": weekdays * target_day})
-        for counted in guide_counts:
-            if counted.get(staff["staff_id"], 0) > 40:
-                over_weekly.append({"staff_id": staff["staff_id"], "name": staff["name"],
-                                    "week_count": counted[staff["staff_id"]]})
-    return {"items": out, "weekly_guide_kinds": sorted(kind for _, kinds in guides for kind in kinds),
-            "weekly_guide_periods": [list(week) for week, _ in guides], "over_weekly_guide": over_weekly,
-            "note": "週40回は目安の確認で、請求や算定の判断ではありません"}
+        for guide in guides:
+            if staff["staff_id"] in guide["over_ids"]:
+                guide["over"].append({"staff_id": staff["staff_id"], "name": staff["name"],
+                                      "week_count": guide["counts"].get(staff["staff_id"], 0)})
+    for guide in guides:
+        del guide["over_ids"], guide["counts"]
+    return {"items": out, "weekly_guides": guides,
+            "note": "職種固有の週の確認は目安で、請求や算定の判断ではありません"}
 
 
 def _module_parts(db, registry, day):

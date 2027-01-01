@@ -37,7 +37,7 @@ async function checkOfficeSystem() {
       visits: {today: {done: 2, planned: 3, cancelled: 1, timeless: 1, unassigned: 1, total: 6},
                week: {done: 5, planned: 4, cancelled: 2, total: 11},
                month: {done: 9, planned: 6, cancelled: 3, total: 18, by_kind: {"pharmacy.home_visit": 8}, emergency_done: 1, cancel_share: 0.25}},
-      staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 6, week_target: 40}], over_weekly_guide: [], note: "週40回は目安"},
+      staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 6, week_target: 40}], weekly_guides: [], note: "職種固有の週の確認は目安"},
       patients: {active: 41, hospitalized: 1, no_location: 0, no_coverage: null, no_next: 2, no_team: 3, stale: []},
       records: {month_done: 9, memo_written: 8, memo_missing: 1},
       outputs: {schedules_issued_month: 2, handovers_month: 1, issued_without_handover: 0},

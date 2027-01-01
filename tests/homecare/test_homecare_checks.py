@@ -10,6 +10,7 @@ import homecare_store
 import homecare_testkit
 import homecare_visits
 import homecare_series
+import homecare_stats
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -197,6 +198,19 @@ def test_staff_weekly_limit_counts_sunday_to_saturday(db, world):
     _visit(db, actor, pid, "2027-01-03", "10:00")
     (found,), _ = _weekly(db)
     assert found["target_key"] == f"week:{actor}:2027-01-03" and found["detail"]["count"] == 41
+
+
+def test_staff_weekly_limit_and_statistics_share_the_declared_counting_group(db, world):
+    actor, pid = world
+    for _ in range(40):
+        _visit(db, actor, pid, "2027-01-04", "10:00")
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.online",
+                                          "visit_date": "2027-01-05", "start_time": "10:00", "status": "planned"},
+                           actor=actor)
+    (found,), _ = _weekly(db)
+    assert found["detail"]["count"] == 41
+    guide, = homecare_stats._staff_load(db, REGISTRY, datetime.date(2027, 1, 5))["weekly_guides"]
+    assert guide["over"][0]["week_count"] == 41
 
 
 def test_a_weekly_review_of_sunday_visits_alone_is_kept_from_the_monday_before(db, world):

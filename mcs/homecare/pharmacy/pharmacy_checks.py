@@ -74,10 +74,13 @@ def run(db, registry, start, end):
     for members in (pharmacy_module.MODULE.visit_counting or {}).values():
         counting_kinds.update(members)
 
-    # 職員ごとの週の回数（週40回の目安）
+    # 職員ごとの週の回数（週40回の目安）。対象種類は職員規則が指す集まりだけで、患者の間隔の集まりと混ぜない。
+    staff_counting_kinds = set()
+    for group in {rule.group for rule in limits.RULES if rule.unit == "staff" and not rule.coverage and not rule.exception}:
+        staff_counting_kinds.update(pharmacy_module.MODULE.visit_counting.get(group, ()))
     by_staff_week = {}
     for row in visits:
-        if row["kind"] in counting_kinds and row.get("staff_id") is not None:
+        if row["kind"] in staff_counting_kinds and row.get("staff_id") is not None:
             day = datetime.date.fromisoformat(row["visit_date"])
             week = records.week_start(day, pharmacy_module.MODULE.week_first_day)
             by_staff_week.setdefault((row["staff_id"], week), []).append(row)

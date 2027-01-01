@@ -568,6 +568,8 @@ class Module:
             slot = (rule.group, rule.unit, rule.coverage, rule.exception, rule.count_unit, rule.since)
             if slot in seen_rules:
                 raise ValueError(f"{self.name} declares a duplicate dated visit limit rule: {rule.name}")
+            if rule.unit == "staff" and rule.group not in self.visit_counting:
+                raise ValueError(f"{self.name} declares a staff weekly limit without its counting group: {rule.group}")
             seen_rules.add(slot)
         if not isinstance(self.visit_cause_targets, (tuple, list)):
             raise ValueError(f"{self.name} requires a sequence of visit cause targets")
