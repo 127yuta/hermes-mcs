@@ -1,4 +1,4 @@
-"""The durable drain's slot waits for a running collection (stubbed children and clock)."""
+"""Collection and durable drain slots wait for each other (stubbed children and clock)."""
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +37,7 @@ def world(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runtime.subprocess, "Popen", spawn)
     monkeypatch.setattr(runtime, "BACKGROUND", {})
+    monkeypatch.setattr(runtime, "COMMANDS", {})     # no periodic cmd_int pass
     monkeypatch.setattr(runtime, "log", lambda event, **f: events.append((event, f)))
     monkeypatch.setattr(runtime.time, "localtime", lambda stamp:
                         SimpleNamespace(tm_hour=12, tm_min=int(stamp // 60) % 60))
@@ -136,3 +137,113 @@ def test_deferred_slot_waits_out_an_update(world):
     marker.unlink()
     host.tick(SLOT + 31)
     assert world.started == ["mcs_check", "mcs_deep"]
+
+
+def _late_drain(world):
+    """Minute 10's collection ran 400 s, so the drain is still running at minute 20."""
+    host = world.host()
+    host.tick(SLOT)
+    host.children["mcs_check"]["process"].code = 0
+    host.tick(SLOT + 400)
+    assert world.started == ["mcs_check", "mcs_deep"]
+    return host
+
+
+def test_the_hold_covers_the_drains_lock_wait_and_run_cap():
+    """The host cannot import run_check; the bound restated there must match it."""
+    import run_check
+    import run_stage_budget
+    assert runtime.DRAIN_HOLD_S == run_check.LOCK_WAIT_S + run_stage_budget.RUN_DEADLINE_S
+
+
+@pytest.mark.parametrize("code", [0, 1, 3])
+def test_collection_slot_waits_for_a_late_drain_and_runs_once(world, code):
+    host = _late_drain(world)
+    for now in (SLOT + 600, SLOT + 601, SLOT + 700):
+        host.tick(now)
+    assert world.started == ["mcs_check", "mcs_deep"]
+    assert _saved(world)["fired"]["mcs_check"] == SLOT      # minute 20 is not recorded as run
+    assert {"job": "mcs_check", "slot": SLOT + 600, "reason": "mcs_deep"} in [
+        f for e, f in world.events if e == "slot_deferred"]
+    host.children["mcs_deep"]["process"].code = code
+    host.tick(SLOT + 701)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+    host.children["mcs_check"]["process"].code = 0
+    for now in (SLOT + 760, SLOT + 1100):
+        host.tick(now)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+
+
+def test_collection_starts_on_time_when_the_drain_has_ended(world):
+    host = _late_drain(world)
+    host.children["mcs_deep"]["process"].code = 0
+    host.tick(SLOT + 599)
+    host.tick(SLOT + 600)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+
+
+def test_a_wedged_drain_holds_the_collection_only_for_its_own_limits(world):
+    host = _late_drain(world)
+    host.tick(SLOT + 400 + runtime.DRAIN_HOLD_S - 1)
+    assert world.started == ["mcs_check", "mcs_deep"]
+    host.tick(SLOT + 400 + runtime.DRAIN_HOLD_S)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+
+
+@pytest.mark.parametrize("minutes", [range(0, 60, 10), range(0, 60, 15)])
+def test_collection_goes_first_when_both_are_pending(world, minutes):
+    host = world.host()
+    host.schedules = [DEEP, ("mcs_check", [{"Minute": m} for m in minutes])]
+    host.fired = {"mcs_check": 0, "mcs_deep": 0}
+    host.tick(47 * 60)                # the host was down over slots of both
+    assert world.started == ["mcs_check"]
+    host.children["mcs_check"]["process"].code = 0
+    host.tick(47 * 60 + 30)
+    assert world.started == ["mcs_check", "mcs_deep"]
+
+
+@pytest.mark.parametrize("adopted", [False, True])
+def test_first_start_keeps_the_collection_slot_held_by_a_surviving_drain(world, adopted):
+    host = world.host()
+    host.started_at = SLOT + 590
+    if adopted:
+        host.children["mcs_deep"] = {"process": Child(), "kind": "core", "pending": None,
+                                     "adopted": True, "stopping_at": None}
+    else:
+        host.orphan_candidates["mcs_deep"] = 4003
+    host.tick(SLOT + 600)
+    host.tick(SLOT + 700)             # past the slot's own minute
+    assert world.started == []
+    # no start time is known for it: bounded from this host's start
+    host.tick(SLOT + 590 + runtime.DRAIN_HOLD_S)
+    assert world.started == ["mcs_check"]
+
+
+def test_restart_that_stops_the_drain_runs_the_collection_then_the_drain(world):
+    host = _late_drain(world)
+    host.tick(SLOT + 600)
+    host.restarting = True
+    host.tick(SLOT + 610)
+    host.tick(SLOT + 610 + runtime.DRAIN_CAP_S)     # the drain is stopped, its slot restored
+    assert host.tick(SLOT + 611 + runtime.DRAIN_CAP_S) is True
+    later = world.host()
+    later.recover_inflight()
+    later.tick(SLOT + 1260)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+    later.children["mcs_check"]["process"].code = 0
+    later.tick(SLOT + 1300)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check", "mcs_deep"]
+
+
+def test_held_collection_slot_waits_out_an_update(world):
+    host = _late_drain(world)
+    host.tick(SLOT + 600)
+    marker = world.data / runtime.UPDATE_MARKER_NAME
+    marker.write_text("synthetic")
+    host.children["mcs_deep"]["process"].code = 0
+    host.tick(SLOT + 620)
+    assert world.started == ["mcs_check", "mcs_deep"]
+    marker.unlink()
+    host.tick(SLOT + 640)
+    host.tick(SLOT + 650)
+    assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
