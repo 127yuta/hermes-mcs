@@ -1019,10 +1019,20 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         return prior_source_failure
     # An estimate reads no key and counts a due question as work. Carry only scheduling
     # evidence to the worker; every actual send still checks its live scope and budget.
-    snapshot["_source_reasks"] = frozenset(
-        key for key, scan in zip(required_keys, scans) if not estimate and _needs_source_reask(scan))
+    reasks = set()
+    reask_due = False
+    if not estimate:
+        for key, scan in zip(required_keys, scans):
+            if _needs_source_reask(scan):
+                reasks.add(key)
+                reask_due = True
+            elif scan.get("_quality_held") and scan.get("quality_reask_at") is not None:
+                # The hold can expire before selection. Do not displace another
+                # source until a pass has actually checked the judge's availability.
+                reasks.add(key)
+    snapshot["_source_reasks"] = frozenset(reasks)
     recheck = {"summary": False, "source": False}
-    if not estimate and (quality_required and (summary_skipped or source_skipped) or snapshot["_source_reasks"]):
+    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
         try:
             from types import SimpleNamespace
             import semantic_jev

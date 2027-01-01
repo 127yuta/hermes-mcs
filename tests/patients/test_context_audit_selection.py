@@ -91,6 +91,24 @@ class AuditSelection(unittest.TestCase):
         self.assertTrue(due)
         self.assertEqual(self.choose(snapshot), (self.first, False))
 
+    def test_newly_due_reask_waits_for_a_plan_with_judge_availability(self):
+        # The first source is still held when lane C starts for the second one.
+        self.scans[self.first].update(quality_state="unknown", quality_reask_at=110, _quality_held=True,
+                                      _source_meta={"provider": self.route["provider"]})
+        self.circuit.return_value = True
+        self.used.return_value = 0
+        with patch.object(state.time, "time", return_value=100) as wall:
+            self.key.reset_mock()
+            snapshot, due = self.plan()
+            self.assertTrue(due)
+            self.key.assert_not_called()
+            wall.return_value = 111
+            self.scans[self.first]["_quality_held"] = False
+            self.assertEqual(self.choose(snapshot), (self.second, False))
+            self.assertEqual(self.choose(self.plan()[0]), (self.second, False))
+            self.circuit.return_value = False
+            self.assertEqual(self.choose(self.plan()[0]), (self.first, False))
+
     def test_scope_window_and_fresh_holds_are_respected(self):
         self.used.return_value = 0
         self.scans[self.first].update(_audit_skipped=True)
