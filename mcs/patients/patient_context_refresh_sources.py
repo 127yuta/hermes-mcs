@@ -735,7 +735,7 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
     return patient_context_refresh_state._digest(["unknown/2", key]) if unknown else key
 
 
-def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_id):
+def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_id, *, db=None, pid=None):
     """Bind an overview check's unsettled ``verdict`` to the inputs that could change it.
 
     They are the overview row checked (``overview``: its content and meta), the facts the
@@ -745,10 +745,16 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
     spent repair reservations, credentials kept outside the settings, cloud usage records and
     retention deletions are not in it. A change of only those is taken up when the wait ends: at
     most ``SUMMARY_QUALITY_WAIT_MAX_S`` later for a hold or an unknown, on the next workday for a
-    failure."""
-    return patient_context_refresh_state._digest([
+    failure. For a missing PASS the earlier overview already identifies an audit:
+    include changes to the evidence that can now settle that audit without a send."""
+    parts = [
         "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_for_config(cfg), workday_id,
-        snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict])
+        snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict]
+    meta = overview[1]
+    if db is not None and valid_hash(meta.get("quality_audit_key")) and meta.get("quality_audit_status") != "SKIPPED":
+        parts.append(patient_context_quality_receipts._summary_restore_evidence(
+            db, pid, meta["quality_audit_key"], verdict))
+    return patient_context_refresh_state._digest(parts)
 
 
 def _reask_due(scan):

@@ -1040,6 +1040,7 @@ class _QualityStep:
         # Why the judge is not asked; a skipped page rebinds it, and every later check reads it.
         self.skip_reason = None
         self.assessment = None
+        self.restore_schedule_key = None
         self.summary = None
         self.display_projection = None
         self.initial = None
@@ -1150,7 +1151,9 @@ class _QualityStep:
             if not settling or (self.cloud_key and not saved_provider_key_matches(
                     self.cloud_key_name, extract_llm.HOME, self.cloud_key)):
                 return self.refused("cloud_key_changed")
-        if patient_context_refresh_state._quality_assessment(live_semantic) != self.assessment:
+        if self.restore_schedule_key is not None:
+            live_semantic = patient_context_quality_receipts._summary_restore_policy(live, self.restore_schedule_key)
+        if live_semantic is None or patient_context_refresh_state._quality_assessment(live_semantic) != self.assessment:
             return self.refused("assessment_changed")
         return True
 
@@ -1712,14 +1715,25 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     st = _QualityStep(ledger, pid, cfg, workday_id, doc, deadline, admit, cloud_mode=cloud_mode, base_doc=base_doc,
                       base_meta=base_meta, quality_route=quality_route, source=source, source_candidate_ref=source_candidate_ref,
                       local_repair=local_repair, local_admit=local_admit, source_rescan_key=source_rescan_key)
-    for stage in (_quality_scope, _quality_skip, _quality_capture):
+    for stage in (_quality_scope, _quality_skip):
         stopped = stage(st)
         if stopped is not None:
             return stopped
 
-    if restore_pass is not None and (source is not None or st.identity["audit_key"] != restore_pass):
+    if restore_pass is not None:
+        # Dispatch controls above still use the live configuration. Only the
+        # evidence check may follow a different, still valid automatic judge.
+        st.restore_schedule_key = (base_meta or {}).get("quality_schedule_key")
+        st.scfg = patient_context_quality_receipts._summary_restore_policy(cfg, st.restore_schedule_key)
+        if source is not None or st.scfg is None:
+            _note("assessment_changed")
+            return "deferred", None
+    stopped = _quality_capture(st)
+    if stopped is not None:
+        return stopped
+    if restore_pass is not None and st.identity["audit_key"] != restore_pass:
         _note("identity_changed")
-        return "deferred", None
+        return "held", st.identity
     # Before any source question is judged unknown, earlier unresolved source
     # reservations get their one-time disposition (its own commit, outside every fence).
     if source is not None and not _supersede_unresolved_source_requests(ledger, deadline):
@@ -1737,9 +1751,22 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             # This step has no generation reservation. Never fall through to a
             # skip, a new question or a repair, even if evidence has disappeared.
             selected = {row["fact_ids"][0] for row in st.summary}
-            patient_context_quality_receipts._quality_mark_pass(
-                ledger, pid, st.identity, st.claim, selected, st.current, st.scfg["match_threshold"],
-                deadline=deadline, restore=st.initial)
+            try:
+                patient_context_quality_receipts._quality_mark_pass(
+                    ledger, pid, st.identity, st.claim, selected, st.current, st.scfg["match_threshold"],
+                    deadline=deadline, restore=st.initial)
+            except ValueError as exc:
+                if exc.args == ("patient_summary_quality_failure_unverified",):
+                    _note("failure_recorded")
+                    return "failed", st.identity
+                if exc.args == ("patient_summary_quality_unresolved_request",):
+                    _note("request_problem")
+                    return "unknown", st.identity
+                if exc.args in (("patient_summary_quality_incomplete",), ("patient_summary_quality_answers_invalid",),
+                                ("patient_summary_quality_answers_ambiguous",)):
+                    _note("save_receipt_invalid")
+                    return "held", st.identity
+                raise
             return "passed", {**st.identity, "_keys": patient_context_refresh_state.quality_credential_tag(cfg)}
         for stage in (_quality_settled, _quality_bind_client, _quality_pages):
             stopped = stage(st)

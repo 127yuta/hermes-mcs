@@ -203,7 +203,7 @@ def _work_overview(u):
                 # selection compares the key on its live route, not on a resumed overview's sender.
                 u.summary_quality_key = patient_context_refresh_sources._summary_quality_state_key(
                     cfg, {**snapshot, "source_sig": u.selected_source_sig}, summary_scans, (old, old_meta),
-                    quality_status, u.workday_id)
+                    quality_status, u.workday_id, db=ledger.db, pid=pid)
             raise patient_context_refresh_state.Deferred("summary_quality_" + quality_status)
         u.quality_keys = quality_result.pop("_keys")
         u.quality_skipped = quality_status == "skipped"

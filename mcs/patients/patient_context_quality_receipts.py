@@ -106,6 +106,33 @@ def _summary_quality_required(db, pid, snapshot, input_key=None):
             else _summary_quality_failure_recorded(db, pid))
 
 
+def _summary_restore_policy(cfg, schedule_key):
+    """Match the overview to a still accepted judge, independent of today's automatic choice."""
+    policies, errors = patient_context_refresh_state._receipt_policies(cfg)
+    if not errors:
+        for policy in policies:
+            assessment = patient_context_refresh_state._quality_assessment(policy)
+            if patient_context_refresh_state._quality_schedule_key(cfg, assessment) == schedule_key:
+                return policy
+    return None
+
+
+def _summary_restore_evidence(db, pid, audit_key, verdict):
+    """Only a blocked restoration needs a wake-up signal from its stored evidence."""
+    if verdict == "failed":
+        # A failure can be resolved by a later PASS under another assessment
+        # or scope. The next claim still proves which input it belongs to.
+        rows = db.execute("SELECT artifact_id,kind,hex(meta) FROM artifacts WHERE project_id=? "
+                          "AND kind IN (?,?) ORDER BY +artifact_id",
+                          (pid, patient_context_refresh_state.QUALITY_FAIL, patient_context_refresh_state.QUALITY_PASS))
+    else:
+        rows = db.execute("SELECT artifact_id,hex(meta),hex(content) FROM artifacts WHERE project_id=? "
+            "AND kind IN (?, 'semantic_usage') AND CASE WHEN json_valid(meta) THEN "
+            "json_extract(meta,'$.audit_key')=? OR json_extract(meta,'$.quality_request.audit_key')=? END "
+            "ORDER BY +artifact_id", (pid, patient_context_refresh_state.QUALITY, audit_key, audit_key))
+    return patient_context_refresh_state._digest_iter(tuple(row) for row in rows)
+
+
 def _profiled_summary_repair_exists(db, pid, input_key):
     for (raw,) in db.execute("SELECT meta FROM artifacts WHERE kind='cloud_usage_reserve' AND project_id=?", (pid,)):
         try:
@@ -768,7 +795,7 @@ def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, thre
     def read(reader):
         if restore is not None and _quality_skip_blocked(
                 reader.db, pid, identity, alternate_input_keys=restore.get("alternate_input_keys")):
-            raise ValueError("patient_summary_quality_incomplete")
+            raise ValueError("patient_summary_quality_failure_unverified")
         if semantic_runtime.patient_summary_request_problem(reader.db, pid, identity, identity["fact_ids"], purpose=purpose):
             raise ValueError("patient_summary_quality_unresolved_request")
         if not _quality_answers_pass(reader.db, pid, identity, selected_ids):

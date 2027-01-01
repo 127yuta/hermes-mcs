@@ -33,12 +33,14 @@ SCAN = '{"new":[{"u":[0],"category":"living","subject":"unspecified","details":[
 class PendingPublication(unittest.TestCase):
     """One patient with a published overview and a newer private one, paid to ``original``, awaiting Jev."""
 
-    def setUp(self):
+    def setUp(self, *, automatic_judge=False):
         self.fixture = fixture = settlement.CloudSwitchSettlement()
         self.enterContext(fixture.callers("patient_context"))
         fixture.seed_summary()
         fixture.on_post = lambda: None
         fixture.cfg["semantic"] = {"mode": "assist", "project_ids": [1], "daily_request_budget": 3000, "judge": "jev"}
+        if automatic_judge:
+            del fixture.cfg["semantic"]["mode"], fixture.cfg["semantic"]["judge"]
         self.ledger, self.db, self.now = fixture.ledger, fixture.ledger.db, time.time()
         self.jev, self.refuse_next = 0, False
         client, post = semantic_jev.JevClient, fixture.post
@@ -188,12 +190,20 @@ class PendingPublication(unittest.TestCase):
         meta = json.loads(self.db.execute("SELECT meta FROM artifacts WHERE project_id=1 AND kind=? "
             "AND json_extract(meta,'$.audit_key')=?", (state.QUALITY_PASS, key)).fetchone()[0])
         self.remove_pass()
-        self.ledger.artifact_add(state.QUALITY_FAIL, "{}", project_id=1, meta={**meta, "failure_key": "a" * 64})
+        failure = self.ledger.artifact_add(state.QUALITY_FAIL, "{}", project_id=1,
+                                           meta={**meta, "failure_key": "a" * 64})
         before = self.accounting()
         result = self.step()
         self.assertEqual(result.get("lane"), "A")
         self.assertFalse(receipts._quality_pass_present(self.db, 1, {"audit_key": key}))
         self.assertFalse(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+        self.assertEqual([self.step().get("lane") for _ in range(4)], [None] * 4)
+        self.assertEqual(self.coverage()["quality"]["summary"], "failed")
+        with self.db:
+            self.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (failure,))
+        self.assertEqual(self.step()["done"], 1)
+        self.assertTrue(self.coverage()["complete"])
         self.assertEqual(self.accounting(), before)
 
     def test_missing_pass_never_reasks_or_overrides_lost_claim(self):
@@ -203,6 +213,7 @@ class PendingPublication(unittest.TestCase):
         with patch.object(receipts, "_quality_owns", return_value=False):
             result = self.step()
         self.assertEqual(result.get("lane"), "A")
+        self.assertTrue(result["reason"].startswith("summary_quality_unavailable"))
         self.assertFalse(self.coverage()["complete"])
         self.assertEqual(self.accounting(), before)
         original = semantic_runtime.patient_summary_request_problem
@@ -219,9 +230,9 @@ class PendingPublication(unittest.TestCase):
         self.assertFalse(self.coverage()["complete"])
         self.assertEqual(self.accounting(), before)
         with self.db:
-            removed = self.db.execute("DELETE FROM artifacts WHERE artifact_id=(SELECT artifact_id FROM artifacts "
-                "WHERE kind=? AND project_id=1 AND json_extract(meta,'$.audit_key')=? LIMIT 1)", (state.QUALITY, key))
-            self.assertEqual(removed.rowcount, 1)
+            answer, = self.db.execute("DELETE FROM artifacts WHERE artifact_id=(SELECT artifact_id FROM artifacts "
+                "WHERE kind=? AND project_id=1 AND json_extract(meta,'$.audit_key')=? LIMIT 1) RETURNING content,meta",
+                (state.QUALITY, key)).fetchall()
         before = self.accounting()
         self.now += 3600
         result = self.step()
@@ -230,6 +241,13 @@ class PendingPublication(unittest.TestCase):
         self.assertFalse(self.coverage()["complete"])
         self.assertFalse(receipts._quality_pass_present(self.db, 1, {"audit_key": key}))
         self.assertEqual(self.accounting(), before)
+        self.assertEqual([self.step().get("lane") for _ in range(4)], ["A", None, "A", None])
+        self.assertEqual(self.accounting(), before)
+        self.ledger.artifact_add(state.QUALITY, answer[0], project_id=1, meta=json.loads(answer[1]))
+        restored = self.accounting()
+        self.assertEqual(self.step()["done"], 1)
+        self.assertTrue(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), restored)
 
     def test_every_sender_change_publishes_the_waiting_overview_once(self):
         for case in ("priority", "stopped", "takeover"):
@@ -266,6 +284,36 @@ class PendingPublication(unittest.TestCase):
         self.assertEqual(attempts, [0, 61, 183, 427, 915])
         self.assertEqual(self.coverage()["quality"]["summary"], "held")
         self.assertEqual([row[0] for row in state._overview_rows(self.db, 1)], [self.private, self.shown])
+
+
+class AutomaticJudge(unittest.TestCase):
+    def test_missing_pass_uses_the_published_judge_after_key_removal(self):
+        case = PendingPublication()
+        self.addCleanup(case.doCleanups)
+        case.setUp(automatic_judge=True)
+        case.assert_published_once()
+        key = case.remove_pass()
+        before = case.accounting()
+        with patch.object(semantic_jev, "api_key", return_value=None):
+            cfg = case.fixture.cfg
+            changed = {**cfg, "semantic": {**cfg["semantic"], "judge": "local"}}
+            mark = receipts._quality_mark_pass
+
+            def change_before_write(*args, **kwargs):
+                with patch.object(extract_llm, "load_config", return_value=changed):
+                    return mark(*args, **kwargs)
+
+            with patch.object(receipts, "_quality_mark_pass", side_effect=change_before_write) as attempted:
+                self.assertEqual(case.step()["done"], 0)
+                attempted.assert_called_once()
+            self.assertFalse(receipts._quality_pass_present(case.db, 1, {"audit_key": key}))
+            result = case.step()
+            self.assertEqual((result.get("lane"), result["done"]), ("A", 1), result)
+            self.assertTrue(case.coverage()["complete"])
+            self.assertEqual(case.step()["done"], 0)
+            self.assertEqual(state._shown(case.db, 1)[1]["quality_audit_key"], key)
+            self.assertEqual(case.accounting(), before)
+            self.assertIsNone(readiness.context_view_input(case.db, 1, cfg=changed))
 
 
 if __name__ == "__main__":

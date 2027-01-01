@@ -263,6 +263,12 @@ def _recheck_guards(u):
     if u.quality_identity is not None:
         live_cfg = u.live_cfg = extract_llm.load_config()
         live_policy, problems = semantic_policy.runtime_config(live_cfg)
+        if (u.generation_plan or {}).get("restore_pass") is not None:
+            live_policy = patient_context_quality_receipts._summary_restore_policy(
+                live_cfg, u.meta.get("quality_schedule_key"))
+            if live_policy is None:
+                ledger.db.rollback()
+                return _quality_source_changed("save_policy_changed")
         try:
             repair_verified = patient_context_refresh_readiness._summary_repair_publication(
                 ledger.db, pid, cfg, result, u.meta, u.refreshed_quality,

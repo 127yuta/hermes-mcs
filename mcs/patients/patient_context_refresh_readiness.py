@@ -210,7 +210,7 @@ def _summary_quality_hold(db, pid, cfg, progress, whole, scans, *, read=None):
         return None
     now = patient_context_refresh_state.time.time()
     overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now), now, cfg):
+    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now, db=db, pid=pid), now, cfg):
         return None
     if len(checked["sources"]) < len(whole["sources"]):
         from types import SimpleNamespace
@@ -832,7 +832,7 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     return other_sources == keys and record.get('source_sig') == other['source_sig']
 
 
-def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
+def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now, *, db=None, pid=None):
     """Lane A's progress with the wait of an unsettled overview check applied while its input is unchanged.
 
     While the input is the one the verdict was given on (``quality_hold_key``), a failure is held
@@ -842,7 +842,8 @@ def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
     state, key = progress.get("quality_state"), progress.get("quality_hold_key")
     if (now is None or key is None or not patient_context_refresh_state.quality_unsettled(state)
             or key != patient_context_refresh_sources._summary_quality_state_key(
-                cfg, snapshot, scans, overview, state, patient_context_refresh_state.workday_window(now)[0])):
+                cfg, snapshot, scans, overview, state, patient_context_refresh_state.workday_window(now)[0],
+                db=db, pid=pid)):
         return progress
     if state == "failed":
         return {**progress, "_quality_held": True}
@@ -973,7 +974,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or block.get("fact_source", "legacy") != "legacy") else cfg)
     proof = proof_for(snapshot, estimate_cfg) if proof_for is not None else None
     stored = patient_context_refresh_sources._scans_from_read(db, pid, snapshot["sources"], snapshot["route"], estimate_cfg, proof)
-    summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
+    summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now, db=db, pid=pid)
     if observed_out is not None:
         observed_out["scans"] = stored
         observed_out["pending_parents"] = pending_parents
