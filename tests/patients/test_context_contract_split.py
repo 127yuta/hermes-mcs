@@ -92,8 +92,9 @@ REVIEWED = {
     # 服用する必要があります), and medication action references. Neither a delivery time
     # nor an adjective describing a later outcome is a medication action. None of the 26
     # overview categories take this path, including medication_management.
+    # patient_medication_reports only disambiguates the clinical rollup.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: 'b46f97e42c26195c692ee3c022f165fd112c0d65208696121ff792248bb3b28a'},
+    'summary': {1: 'e4a400a3266c7a329c89853b0cbf00a70092d0972b572362aa729685682075c0'},
 }
 
 
