@@ -2,7 +2,7 @@
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
 準備は test_pharmacy_residual_course_session と同じ。A は1日2錠、手持ち15錠(7日分と1錠)、回答21日、今回分は1/11から。
-手持ちを使う 1/4〜1/10 の案は、選んだ明細が選んだときのままで、7日分を使う場合に限る。それ以外は入力した量を
+手持ちを使う 1/4〜1/10 の案は、選んだ明細が選んだときのままで、7日分を使う場合に限る。割当内の別の数量は入力した量を
 そのまま記録し、今回分の開始日を使用開始日に流用せず、開始日と終了日の案を出さない。
 活用量、日付の案、処方、選択は別の subTest で確かめる。"""
 from unittest import TestCase
@@ -36,7 +36,7 @@ class ResidualCourseUse(TestCase):
     def use_body(self, item, amount):
         return {"item_key": item["item_key"], "expected_version": item["version"],
                 "prescription": self.saved["prescription_id"], "prescription_version": self.saved["version"],
-                "line_no": 1, **amount}
+                "line_no": 1, "used_at": DAY + "T11:00", **amount}
 
     def use_and_check(self, amount, used, days, dates):
         """薬剤師が試算して記録する。試算、応答、DB の行、一覧の読取りが同じ量と日付を持つ。"""
@@ -81,12 +81,20 @@ class ResidualCourseUse(TestCase):
 
     def test_another_amount_from_the_chosen_count_proposes_no_dates(self):
         for amount, used, days in (({"days": 6}, 12, 6), ({"used_quantity": 12}, 12, 6),
-                                   ({"used_quantity": 15}, 15, None)):
+                                   ({"used_quantity": 13.5}, 13.5, None)):
             with self.subTest(amount=amount):
                 self.setUp()
                 self.choose_residual_first()
                 self.use_and_check(amount, used, days, NO_DATES)
                 self.assert_choice_kept()
+
+    def test_the_last_tablet_is_not_part_of_the_selected_seven_days(self):
+        self.choose_residual_first()
+        for amount in ({"used_quantity": 15}, {"used_quantity": 14.5}, {"days": 8}):
+            for op in ("residual.preview", "residual.use"):
+                self.refused("薬剤師", op, self.use_body(self.stock, amount), "invalid_fields")
+        self.assert_choice_kept()
+        self.use_and_check({"days": 7}, 14, 7, FIRST_SEVEN)
 
     def test_a_recount_after_the_choice_proposes_no_dates(self):
         # 16錠は7日分を使えるが、薬剤師が選んだときの15錠の記録ではない。
@@ -103,7 +111,7 @@ class ResidualCourseUse(TestCase):
         chosen = self.stock
         self.stock = self.ok("事務", "residual.save", {"values": {
             "patient_id": self.pid, "drug_name": A, "code_system": "mhlw_medicine", "drug_code": "690000001",
-            "quantity": 15, "unit": "錠", "reuse": True}})["record"]
+            "quantity": 15, "unit": "錠", "reuse": True, "counted_at": DAY + "T10:30"}})["record"]
         self.assertNotEqual(self.stock["item_key"], chosen["item_key"])
         # 後から数えた明細があると、選んだ元の明細は使えない。
         self.refused("薬剤師", "residual.preview", self.use_body(chosen, {"days": 7}), "residual_recounted")

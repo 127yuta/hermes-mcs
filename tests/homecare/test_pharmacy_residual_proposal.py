@@ -31,6 +31,7 @@ class ResidualProposal(TestCase):
         self.fresh()
 
     def fresh(self):
+        self.minute = -2
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.db = kit.connect(folder / "synthetic.db")
         self.addCleanup(self.db.close)
@@ -44,6 +45,9 @@ class ResidualProposal(TestCase):
                                     expected_digest=prescriptions.draft(self.db, values)["digest"])
 
     def count(self, quantity=15, **fields):
+        self.minute += 2
+        if not fields.get("visit_id"):
+            fields.setdefault("counted_at", f"2027-01-04T08:{self.minute:02d}")
         values = {"patient_id": self.w.pid, "drug_name": NAME, "quantity": quantity, "unit": "錠", "reuse": True,
                   "code_system": "mhlw_medicine", "drug_code": CODE, **fields}
         return pharmacy_api.write(self.db, "residual.save", {"values": values}, actor=self.w.actor)["record"]
@@ -143,7 +147,7 @@ class ResidualProposal(TestCase):
         item = self.count(20)
         used = pharmacy_api.write(self.db, "residual.use", {
             "item_key": item["item_key"], "expected_version": item["version"], "prescription": rx["prescription_id"],
-            "prescription_version": rx["version"], "used_quantity": 4}, actor=self.w.actor,
+            "prescription_version": rx["version"], "used_quantity": 4, "used_at": "2027-01-04T08:01"}, actor=self.w.actor,
             registry=kit.REGISTRY)["record"]
         self.assert_review(self.propose(rx), "already_used")
         # 別の処方で使った後は、残りの16錠を数え直して日数にする。

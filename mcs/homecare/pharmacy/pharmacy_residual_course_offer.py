@@ -2,6 +2,8 @@
 
 認証、担当範囲、処方の版の照合は呼び出す側が済ませる。照会の回答と残薬の記録の自由文は読み解かず、返さない。
 """
+from decimal import Decimal
+
 from homecare_records import InvalidFields
 from homecare_store import Conflict
 from mcs_util import payload_hash, positive
@@ -10,6 +12,7 @@ from pharmacy_read_draft import drug_name_key
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_proposal as proposals
 import pharmacy_residual_regimen as regimen
+import pharmacy_residual_reservations as reservations
 import pharmacy_residuals as residuals
 
 _ANSWER_KEYS = ("inquiry_id", "expected_version", "days")
@@ -132,7 +135,7 @@ def _evidence(item):
         return None
     fields = ("item_key", "version", "code_system", "drug_code", "drug_name", "unit", "quantity", "taken_quantity",
               "taken_at", "reuse", "removed", "recounted_on")
-    return [[item[key] for key in fields],
+    return [[item[key] for key in fields], item.get("count_revision"),
             sorted([use["use_id"], use["version"], use["cancelled_at"]] for use in item["uses"])]
 
 
@@ -169,12 +172,14 @@ def offer(db, rx, request, *, actor):
     courses = adjustments.conversion_courses(db, rx)
     regimen.check_holds(db, rx["patient_id"], courses)
     item, missing = _select(rx, position, item_key, items)
+    availability = None
     if item is None:
         found = dict(dict.fromkeys(_NUMBERS), status="review", reason=missing,
                      unit=line.get("quantity_unit") or None, daily_quantity=line.get("daily_quantity"),
                      original_days=line.get("days"))
     else:
-        found = proposals.proposal(db, rx, item, position, courses=courses)
+        availability = reservations.availability(db, rx, item)
+        found = proposals.proposal(db, rx, item, position, courses=courses, availability=availability)
     adjusted = _reduced_by_answer(db, rx, position, items)
     if adjusted:
         found = dict(found, status="review", reason="days_adjusted", on_hand_days=None, remainder_quantity=None,
@@ -188,9 +193,17 @@ def offer(db, rx, request, *, actor):
                if proposals.daily_course(rx, position, spans["supply"])}
     if periods and (adjusted or not _can_shorten(db, rx, line, courses[position - 1], target)):
         periods = {}
-    # 残薬を先に使う案は、手持ちの日数がちょうど減らす日数に合うときだけ出す。
+    # 回答で指定された日数分だけを予約する。余った手持ちは別の処方でも使える。
+    if (inquiry and "residual_first" in periods and found["status"] == "proposed"
+            and target > found["requested_days"]):
+        assigned = line["days"] - target
+        remainder = availability[0] - Decimal(str(found["daily_quantity"])) * assigned
+        found.update(on_hand_days=assigned, requested_days=target, remainder_quantity=float(remainder))
     if found["status"] != "proposed" or target != found["requested_days"]:
         periods.pop("residual_first", None)
+        if (availability and availability[2] and found["status"] == "proposed" and inquiry
+                and target < found["requested_days"]):
+            found.update(status="review", reason="residual_reserved" if availability[1] else "residual_insufficient")
 
     result = {"patient_id": rx["patient_id"], "prescription_id": rx["prescription_id"], "version": rx["version"],
               "position": position, "drug_name": line["drug_name"],
@@ -199,5 +212,6 @@ def offer(db, rx, request, *, actor):
               "inquiry_id": inquiry and inquiry["inquiry_id"], "inquiry_version": inquiry and inquiry["version"],
               "days": days, "status": found["status"], "reason": found["reason"],
               **{key: found[key] for key in _NUMBERS}, "periods": periods}
-    result["revision"] = payload_hash(["residual_course", actor, result, line, _evidence(item), inquiry])
+    result["revision"] = payload_hash(["residual_course", actor, result, line, _evidence(item), inquiry,
+                                       availability and availability[2]])
     return result

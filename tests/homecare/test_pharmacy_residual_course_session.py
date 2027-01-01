@@ -93,7 +93,7 @@ class ResidualCourseSession(TestCase):
                           {"id": rx["prescription_id"], "expected_version": rx["version"]})["record"]
         self.stock = self.ok("事務", "residual.save", {"values": {
             "patient_id": self.pid, "drug_name": A, "code_system": "mhlw_medicine", "drug_code": "690000001",
-            "quantity": stock, "unit": "錠", "reuse": True}})["record"]
+            "quantity": stock, "unit": "錠", "reuse": True, "counted_at": DAY + "T08:00"}})["record"]
 
     def answer_21_days(self):
         row = self.ok("事務", "inquiry.save", {"values": {

@@ -893,6 +893,9 @@ def _build_effective(original, evals, queried_id, orig_meta, cache, competing=()
         # The dispensing basis describes the reflected prescription alone.
         # Only the residual course can also use the source start.
         course_period = dict(lines[-1])
+        if sole_match and sole_match["regimen_changed"] is not None:
+            # 用量が変更された組も同じ照会の使用先として追う。旧用量での換算には使わない。
+            course_period["paired_inquiry_id"] = sole_match["inquiry"]["inquiry_id"]
         if update and not raw.get("started_on"):
             start, end = _effective_period({**raw, "started_on": regimen.effective_start(before, after)})
             course_period = {**course_period, "started_on": start, "ended_on": end}
@@ -1008,6 +1011,8 @@ def _course_choices(db, rx, rows, lines, courses, evals):
             else:
                 reflected = _reflected_positions(db, rx, inquiry, history, saved)
         decisions(rx, inquiry, history, courses, reduced, selected, split=split, reflected=reflected, closed_at=closed_at)
+    for number, (version, _) in selected.items():
+        courses[number - 1].effective["choice_source_version"] = version
 
 
 def _evaluated_prescription(db, patient, pid, rows):
@@ -1022,7 +1027,29 @@ def _evaluated_prescription(db, patient, pid, rows):
     competing = _competing_evals(db, patient, rx, rows, evals, cache)
     effective, courses, sent_days = _build_effective(original, evals, pid, orig_meta, cache, competing)
     _course_choices(db, rx, rows, orig_rows, courses, evals)
+    _residual_links(db, rx, rows, orig_rows, courses, evals)
     return rx, original, evals, effective, courses, sent_days
+
+
+def _residual_links(db, rx, rows, lines, courses, evals):
+    """使用の照合には、確定した行の対応と、対応が失効した照会の確認範囲を区別して渡す。"""
+    pid = rx["prescription_id"]
+    for row, evaluation in zip(rows, evals, strict=True):
+        source, target = row["prescription_id"], row["reflected_prescription_id"]
+        if (row["category"] != "residual" or row["status"] not in ("partial", "reflected")
+                or not source or not target or source == target or row["target_wrong_patient"]
+                or row["reflected_wrong_patient"] or not row["target_current_version"] or not row["current_version"]):
+            continue
+        other = target if source == pid else source
+        review = (review_ordinals(db, row, rx, lines) if evaluation["resolution"] != "applied" else set())
+        for number, course in enumerate(courses, 1):
+            effective = course.effective
+            # 別の薬の不一致だけで反映が保留になっても、一意に照合できた組は残す。
+            paired = effective.get("paired_inquiry_id") == row["inquiry_id"]
+            if not paired and number not in review:
+                continue
+            ordinal = effective["effective_ordinal" if other == target else "source_ordinal"] if paired else None
+            effective.setdefault("residual_links", []).append((other, ordinal, row["inquiry_id"]))
 
 
 def _only_confirmed_since(db, rx, entries):
@@ -1061,13 +1088,22 @@ def continuation_review(db, rx, current, reconciliation):
     confirmed = _only_confirmed_since(db, rx, entries)
     if reconciliation:
         effective = reconciliation["basis"]["effective_after_inquiry"]
-        decisions = (line.get("course_decision") for line in reconciliation["lines"])
+        decisions = ((line.get("course_decision"), line.get("allocation")) for line in reconciliation["lines"])
     elif confirmed or any(_answered_before_edit(rx, row) for row in rows):
-        _, _, _, effective, courses, _ = _evaluated_prescription(db, rx["patient_id"], pid, rows)
-        decisions = (course.course_decision for course in courses)
+        import pharmacy_residual_allocation as allocation
+        import pharmacy_residual_reservations as reservations
+
+        previous, _, _, effective, courses, _ = _evaluated_prescription(db, rx["patient_id"], pid, rows)
+        items = {}
+        if any(reservations.required(course) is not None for course in courses):
+            items = {r["item_key"]: r for r in allocation.related_items(db, rx["patient_id"], pid)}
+        decisions = ((course.course_decision, reservations.assessment(
+            db, previous, n, course, items.get((course.course_decision or {}).get("item_key"))))
+            for n, course in enumerate(courses, 1))
     else:
         return entries, set(), {}
-    pending = {n: choice for n, choice in enumerate(decisions, 1) if choice and choice["status"] == "review"}
+    pending = {n: choice for n, (choice, stock) in enumerate(decisions, 1)
+               if choice and (choice["status"] == "review" or stock and stock["status"] == "review")}
     return entries, confirmed.intersection(effective["applied_inquiry_ids"]), pending
 
 
