@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "残薬調整から医師に渡した報告書の確定版を確認",
+  "summary": "残薬調整の入力を残したまま、対象の訪問で医師に渡した報告書を提供記録ごとに開けます。旧版、取り消した提供、日付が合わない記録は有効な提供として数えません。訂正版の提供日が訪問より前なら、提供先の再確認を一覧に残します。",
+  "upgrade": "追加操作は不要です。過去の提供記録は変更しません。",
+  "details": ["訂正前後の文書と宛先を区別し、取り消された提供を有効な提供に数えません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_report_delivery.py", "mcs/homecare/pharmacy/pharmacy_change_worklist.py", "mcs/homecare/pharmacy/pharmacy_residual_followup.py", "mcs/views/local_chat/pharmacy_reports.js"]
+}

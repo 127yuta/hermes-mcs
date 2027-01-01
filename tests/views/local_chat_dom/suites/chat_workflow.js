@@ -480,7 +480,7 @@ async function checkChatChangeKinds() {
     const [kind, values] = calls.at(-1);
     assert.equal(kind, "panel", "a period reads the panel route");
     assert.equal(values.section, "changes");
-    assert.ok(Number.isSafeInteger(values.since) && Math.abs(values.since - (Math.floor(Date.now() / 1000) - 86400)) < 120, "since is the period's start");
+    assert.ok(Number.isSafeInteger(values.since) && Math.abs(values.since - (Math.floor(sandbox.Date.now() / 1000) - 86400)) < 120, "since is the period's start");
     assert.equal(values.scope, undefined, "the room route takes no scope argument");
     assert.match(content(visit()), /起点: .*（直近24時間）/, "the start names the chosen period");
     assert.doesNotMatch(content(visit()), /前回の訪問: 合成の見出し/, "the route's visit heading is not shown for a period");

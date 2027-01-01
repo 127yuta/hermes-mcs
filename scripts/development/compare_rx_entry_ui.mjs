@@ -405,8 +405,7 @@ async function runAfterCase(caseId, device, order) {
         h.type(form, "14", form.grid.bulkDays);
         keys += 2;
         pressPointer();
-        button(form, "日数を反映").click();
-        await settle();
+        await h.applyBatch(button(form, "日数を反映"));
         pressPointer();
         await form.onsubmit({preventDefault() {}});
       } else {
@@ -548,6 +547,8 @@ async function runAfterCase(caseId, device, order) {
 }
 
 async function measureSixtyDrugResponsiveness() {
+  const {reviewAction, ResizeObserver} = sandbox;
+  const {showModal, close} = Element.prototype;
   const h = rxWorkspaceHarness();
   try {
     const lines = makeSyntheticLines(60, 2, 7);
@@ -573,17 +574,30 @@ async function measureSixtyDrugResponsiveness() {
     const collected = form.grid.collect();
     const collectMs = Math.round((performance.now() - tCollect0) * 100) / 100;
 
-    let reviewJumpButtons = 0;
-    const origReview = sandbox.reviewAction;
-    sandbox.reviewAction = async opts => {
-      const jumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
-      reviewJumpButtons = jumps ? jumps.querySelectorAll("button").length : 0;
-      return null;
+    // A tall synthetic viewport isolates the limit on simultaneous actions
+    // from font metrics. Count every visible page, including its field links.
+    let reviewJumpButtons = 0, reviewPages = 0;
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    Element.prototype.showModal = function() {
+      this.open = true;
+      this.querySelector(".review-details").clientHeight = 1000;
     };
-    try {
-      await form.onsubmit({preventDefault() {}});
-      await settle();
-    } finally {sandbox.reviewAction = origReview;}
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    sandbox.reviewAction = opts => {
+      const answer = reviewAction(opts), dialog = document.body.querySelector("dialog");
+      const next = button(dialog.querySelector(".review-pages"), "次へ"), shown = h.run("rxShown");
+      for (;;) {
+        const count = dialog.querySelectorAll(".rx-review-jump").filter(b => shown(b)).length;
+        reviewJumpButtons = Math.max(reviewJumpButtons, count);
+        reviewPages++;
+        if (next.disabled || next.parentNode.hidden) break;
+        next.click();
+      }
+      dialog.close();
+      return answer;
+    };
+    await form.onsubmit({preventDefault() {}});
+    await settle();
     form.remove();
     return {
       rows: collected.lines.length,
@@ -594,8 +608,13 @@ async function measureSixtyDrugResponsiveness() {
       search_ms: searchMs,
       collect_ms: collectMs,
       review_jump_buttons: reviewJumpButtons,
+      review_pages: reviewPages,
     };
-  } finally {h.restore();}
+  } finally {
+    Object.assign(Element.prototype, {showModal, close});
+    sandbox.ResizeObserver = ResizeObserver;
+    h.restore();
+  }
 }
 
 async function main() {

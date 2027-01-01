@@ -89,8 +89,8 @@ def test_classifier_covers_every_code_the_block_functions_return():
             "provider_budget_missing", "window_history_unverified", "http_5xx"} <= codes
     assert {"env_file_missing", "env_file_unreadable", "key_missing", "key_whitespace_or_control"} <= codes
     for code in codes:
-        assert code in admission.PRE_SEND_VERDICTS, code
-        assert code in admission.REFUSAL_CODES, code
+        assert code in admission.pre_send_verdicts(), code
+        assert code in admission.refusal_codes(), code
         for progress in (True, False):
             assert admission.classify_refusal("pre_send", code, progress=progress) in VERDICTS
     # the refined codes a caller reports, and the history refusals, are declared too
@@ -98,15 +98,15 @@ def test_classifier_covers_every_code_the_block_functions_return():
                  "route_closed", "provider_not_approved", "cloud_capacity", "deadline",
                  "owner_transaction_active", "checkpoint_unverified", "profile_invalid",
                  "cloud_worker_unavailable", "local_pinned", "transfer_review_unreadable"):
-        assert code in admission.PRE_SEND_VERDICTS and code in admission.REFUSAL_CODES, code
+        assert code in admission.pre_send_verdicts() and code in admission.refusal_codes(), code
     history = set(cloud_request_guard.HISTORY_REFUSALS) | set(cloud_inference._HISTORY_ERROR_REASONS)
     assert "cloud_result_superseded" in history
     for code in history:
-        assert code in admission.HISTORY_CODES and code in admission.REFUSAL_CODES, code
+        assert code in admission.HISTORY_CODES and code in admission.refusal_codes(), code
         assert admission.classify_refusal("history", code, progress=True) == "local"
         assert admission.classify_refusal("history", code, progress=False) == "local"
-    assert "unknown" in admission.REFUSAL_CODES
-    assert all(type(code) is str and code for code in admission.REFUSAL_CODES)
+    assert "unknown" in admission.refusal_codes()
+    assert all(type(code) is str and code for code in admission.refusal_codes())
 
 
 @pytest.mark.parametrize("stop,lasts", [
@@ -140,7 +140,8 @@ TABLE = {
                   "window_history_pruned", "window_history_unverified", "transfer_review_unreadable",
                   "env_file_not_regular", "env_file_owner", "env_file_mode_not_0600", "env_file_too_large",
                   "env_file_not_utf8", "key_export_prefix", "key_duplicate",
-                  "key_quote_invalid", "key_empty", "key_whitespace_or_control"),
+                  "key_quote_invalid", "key_empty", "key_whitespace_or_control",
+                  "provider_disabled", "provider_switch_invalid"),
 }
 
 
@@ -153,12 +154,12 @@ def test_pre_send_table_is_the_owner_table():
             declared[code] = (progress, fresh)
             assert admission.classify_refusal("pre_send", code, progress=True) == progress, code
             assert admission.classify_refusal("pre_send", code, progress=False) == fresh, code
-    assert declared == dict(admission.PRE_SEND_VERDICTS)
+    assert declared == dict(admission.pre_send_verdicts())
 
 
 def test_fresh_units_defer_only_on_transient_codes():
     assert admission.FRESH_DEFER == frozenset(TABLE["defer/defer"])
-    for code in admission.PRE_SEND_VERDICTS:
+    for code in admission.pre_send_verdicts():
         fresh = admission.classify_refusal("pre_send", code, progress=False)
         assert (fresh == "defer") == (code in admission.FRESH_DEFER), code
 
@@ -177,7 +178,7 @@ def test_after_send_rate_limit_defers_only_with_progress_from_before_the_attempt
 
 
 def test_after_send_table_is_closed():
-    assert admission.AFTER_SEND_LOCAL | admission.AFTER_SEND_PROGRESS_DEFER <= admission.REFUSAL_CODES
+    assert admission.AFTER_SEND_LOCAL | admission.AFTER_SEND_PROGRESS_DEFER <= admission.refusal_codes()
     for code in ("auth_error", "daily_cap", "paused", "repeat_success", "cloud_capacity"):
         assert admission.classify_refusal("after_send", code, progress=True) == "hold"
 

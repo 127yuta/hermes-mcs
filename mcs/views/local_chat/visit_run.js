@@ -114,7 +114,7 @@ function visitRunSteps(steps, stages, body, foot) {
   body.prepend(strip);
   const lock = pending => {
     [...strip.children].forEach((tab, i) => {
-      tab.setAttribute("aria-disabled", String(i !== index && (pending || Math.abs(i - index) > 1)));
+      tab.setAttribute("aria-disabled", String(i !== index && (pending || !actions[i - index])));
     });
     for (const button of foot.querySelectorAll("button")) button.disabled = pending;
   };
@@ -372,8 +372,12 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
 
     const canMove = () => active() && !completing && !needsReadBack && !completed &&
       !flow?.saving() && !body.querySelector('form[aria-busy="true"]');
+    let onsitePanel = null;
     const show = (index, pane) => {
       if (!canMove()) return;
+      // An interrupted visit has nothing to arrive at or finish until it sets out again.
+      const interrupted = Boolean(flow?.interrupted?.());
+      if (interrupted) index = 0;
       const {section, heading, slot} = stages[index];
       if (slot === "onsite" && pane) section.dataset.visitPane = pane;
       if (slot !== "followup") completion?.leave?.();
@@ -404,9 +408,10 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         const side = onsite ? el("div", null, "visit-run-side") : section;
         const main = onsite ? el("div", null, "visit-run-main") : section;
         // Missing arrival or receipt details lead to their own field, even on the first visit to this stage.
-        const part = flow?.stage(slot, target => go(target, "events"));
+        const part = flow?.stage(slot, target => go(target, "events"), move => proceed(move));
         if (part) side.append(part);
         if (onsite && hc.meta.visit_purposes) {
+          onsitePanel = null;
           const previous = visitRunCarryovers(row, active);
           let hasChecks = false;
           for (const mod of owners) {
@@ -414,6 +419,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
               {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
             if (checks) {
               hasChecks = true;
+              onsitePanel = onsitePanel || checks;
               side.append(checks);
             }
           }
@@ -492,14 +498,45 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
         show(index+1);
       });
-      const skip = index === 0 && flow?.depart() ? () => advance(false) : null;
+      const skip = index === 0 && !interrupted && flow?.depart() ? () => advance(false) : null;
       if (skip) foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: skip}));
       const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
       const forward = () => advance(true);
-      if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
-        type: "button", onclick: forward}));
+      if (index < stages.length-1) {
+        // #1979 その場でしか確かめられない未解決の用件があれば、終了の手前に1行だけ知らせる。終了は止めない。
+        if (slot === "onsite" && stages[index+1]?.slot === "followup" && onsitePanel?.onsitePending) {
+          const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true,
+            onclick: () => {
+              // 狭い画面では用件のある表示へ先に切り替えないと、隠れた欄には移動できない。
+              const key = section.selectPane && visitRunPane(onsitePanel, kindRun);
+              if (key && section.dataset.visitPane !== key) section.selectPane(key);
+              onsitePanel.focusPending?.();
+            }});
+          const updateReminder = () => {
+            if (!reminder.isConnected) {
+              if (onsitePanel.notifyPending === updateReminder) onsitePanel.notifyPending = null;
+              return;
+            }
+            const pending = onsitePanel.onsitePending();
+            if (!pending?.length) {
+              reminder.hidden = true;
+              reminder.textContent = "";
+              return;
+            }
+            reminder.hidden = false;
+            reminder.textContent = pending.length === 1 ?
+              `現地で確かめる：${pending[0].title || pending[0].text || "用件"}　1件` :
+              `現地でしか確かめられない用件　${pending.length}件`;
+          };
+          onsitePanel.notifyPending = updateReminder;
+          foot.append(reminder);
+          updateReminder();
+        }
+        foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
+          type: "button", onclick: forward}));
+      }
       resetPosition();
-      navigation.show(index, backStep, skip || forward, !!skip).focus({preventScroll: true});
+      navigation.show(index, backStep, interrupted ? null : skip || forward, !!skip).focus({preventScroll: true});
     };
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
@@ -603,15 +640,18 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });
   bindEditorDraft(form, ["visitComplete", row.patient_id, row.visit_id, row.version]);
-  // The recorded arrival is offered as the actual start. It never replaces a time someone entered, and it can be changed.
+  // A resumed visit has a new arrival. Replace only our suggestion, never a staff entry or a restored draft.
+  const start = input("actual_start_time");
+  let offered = "";
+  start.addEventListener("input", () => {offered = null; fromArrival.textContent = "";});
   area.arrived = () => {
-    const start = input("actual_start_time"), time = flow?.times?.().actual_start_time;
-    if (!time || start.value || start.validity?.badInput || form.dataset.unsaved === "true" || actions.controls.disabled) return;
-    start.value = time;
-    fromArrival.textContent = "実際の開始は、到着の記録から入れました。違うときは直してください。";
-    reset();
+    const time = flow?.times?.().actual_start_time || "";
+    if (time === offered || start.value !== offered || start.validity?.badInput || actions.controls.disabled ||
+        !offered && form.dataset.unsaved === "true") return;
+    start.value = offered = time;
+    fromArrival.textContent = time ? "実際の開始は、到着の記録から入れました。違うときは直してください。" : "";
+    reset.captureSubmitted()(start);
   };
-  input("actual_start_time").addEventListener("input", () => {fromArrival.textContent = "";});
   // Leaving the final step cancels an unanswered review, even if the operator returns before the read finishes.
   let step = 0;
   area.leave = () => {step++;};
@@ -636,6 +676,11 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     if (issues.show(problems)) return;
     const blocked = () => {
       if (started !== step) return "工程を移動したため、実施の記録を中止しました。もう一度内容を確認してください。";
+      // A reopened run has new controls while the previous ones may still be sending the last piece.
+      const recording = audioRecordingState(row.visit_id);
+      if (recording === "starting") return "録音の準備が終わるまでお待ちください。";
+      if (recording === "stopping") return "Macに録音を保存できたか確認しています。確認が終わったら、もう一度「実施として記録」を押してください。";
+      if (recording) return "画面の下の帯で録音を止めてから、実施として記録してください。";
       if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form))
         return "ほかの入力を先に保存してください。";
       const now = read();
@@ -643,7 +688,11 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
         return "実施内容が変わりました。もう一度内容を確認してください。";
     };
     const reason = blocked();
-    if (reason) {actions.message.textContent = reason; return;}
+    if (reason) {
+      actions.message.textContent = reason;
+      actions.message.scrollIntoView({block: "nearest"});
+      return;
+    }
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
     const version = row.version;

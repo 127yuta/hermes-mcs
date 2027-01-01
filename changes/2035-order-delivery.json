@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "薬剤師が調剤指図から交付資料と手持ちの使用を確認",
+  "summary": "調剤指図を開くと、薬ごとに手帳の交付日数と服用期間、手持ちの使用記録を確認できます。手帳が後から届いた場合や関連付けを解除した場合は、次に開いたときの情報に更新します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["明細が欠けた資料と未取得の資料を区別します。指図を開いても、残薬の使用や調剤の工程は更新しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_order_delivery.py", "mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py"]
+}

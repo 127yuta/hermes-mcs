@@ -600,8 +600,8 @@ def require_params_in_scope(db, allowed, mapping):
     The central guard the read dispatches apply by the route's declared subject: an out-of-scope
     ``patient``/``patient_id`` answers ``project_not_allowed`` before the handler's own validation runs,
     however the rest of the request is shaped. Ids that are absent or malformed are skipped — the
-    endpoint's own validation answers those. Endpoints that name their patient indirectly (a prescription
-    or visit id) resolve and check in their handler with ``require_row_patient_scope``."""
+    endpoint's own validation answers those. The dispatcher checks declared indirect references
+    separately. Handlers resolve any remaining references with ``require_row_patient_scope``."""
     if allowed is None or not isinstance(mapping, dict):
         return
     for key in ("patient", "patient_id"):
@@ -656,6 +656,14 @@ def require_write_scope(db, allowed, body, row_refs=()):
         if isinstance(ids, list):
             for value in ids:
                 require_patient_scope(db, _lenient_id(value), allowed)
+    require_references_in_scope(db, allowed, body, row_refs)
+
+
+def require_references_in_scope(db, allowed, body, row_refs):
+    """Resolve declared indirect references with the same missing-row policy on GET and POST."""
+    if allowed is None or not row_refs or not isinstance(body, dict):
+        return
+    values = body.get("values")
     for key, table, column, nested in row_refs:
         source = values if nested else body
         if isinstance(source, dict):

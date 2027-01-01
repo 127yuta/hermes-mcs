@@ -425,7 +425,7 @@ async function taskDueDays() {
   return null;
 }
 
-function taskEditor(draft, patient, changed) {
+function taskEditor(draft, patient, changed, {visitOrigin = false} = {}) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
   const assignee = el("select", null, "", {name: "assignee", "data-no-draft": "true"}, new Option("未割当", ""),
     collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
@@ -435,11 +435,23 @@ function taskEditor(draft, patient, changed) {
   const date = el("input", null, "", {name: "due_date", type: "date"});
   const dueHint = el("p", "", "hc-quiet", {role: "status", hidden: true});
   const time = el("input", null, "", {name: "due_time", type: "time"});
+  date.addEventListener("input", () => {date.dataset.userEdited = "1";});
+  time.addEventListener("input", () => {time.dataset.userEdited = "1";});
   const steps = el("textarea", null, "", {name: "checklist", rows: 2, maxLength: 1500, placeholder: "1行に1項目"});
   const detail = el("textarea", null, "", {name: "detail", rows: 2, maxLength: 2000, placeholder: "背景・申し送りメモ"});
-  const menu = composerMenu(TASK_TEMPLATES, tpl => {
+  // #2043 訪問起点の作成に限り「返答を確認」を1項目だけ加える。期限は事業所の翌暦日で日付だけを示し、
+  // 既定で入った訪問開始時刻は引き継がず空にする（当日の訪問時刻のままでは期限を過ぎているため）。
+  // 翌営業日ではなく暦日で、休日の自動繰越はしない。
+  const templates = visitOrigin ?
+    [...TASK_TEMPLATES, {label: `返答を確認（期限は翌日 ${shiftDay(siteToday(), 1)}）`, title: "返答を確認",
+      checklist: "", dueTomorrow: true, clearTime: true}] :
+    TASK_TEMPLATES;
+  const menu = composerMenu(templates, tpl => {
     if (!title.value.trim()) title.value = tpl.title;
     steps.value = (steps.value.trim() ? steps.value.trimEnd() + "\n" : "") + tpl.checklist;
+    // 人が変更した値は上書きしない。既定で入った訪問日・訪問開始時刻だけを入れ替える。
+    if (tpl.dueTomorrow && !date.dataset.userEdited) date.value = shiftDay(siteToday(), 1);
+    if (tpl.clearTime && !time.dataset.userEdited) time.value = "";
     changed(); title.focus();
   });
   const fields = el("div", null, "compose-fields compose-task",
@@ -536,7 +548,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (dropped) remember();
     else changed();
   }, {suggested: Boolean(initial.patientId), onVerified: bindComposer});
-  const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
+  const editor = (task ? taskEditor : messageEditor)(draft, patient, changed, {visitOrigin: Boolean(preset?.visitId)});
   let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   // A restored message never picks its audience. Select the same patient and recipients first.

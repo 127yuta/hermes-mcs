@@ -142,6 +142,9 @@ class OperatorTest(unittest.TestCase):
             return cli.Reply(0, {"name": "machisoi-manual", "subdomain": self.domain})
         if action == "status":
             return cli.Reply(0, {"versions": [{"percentage": 100, "version_id": self.active}]})
+        if action == "history":
+            return cli.Reply(0, [{"versions": [{"percentage": 100, "version_id": version}]}
+                                 for version in (self.active, BEFORE)])
         if action == "version":
             if self.failure == "not-visible" and values[0] == AFTER:
                 return cli.Reply(1, error=100146)
@@ -336,12 +339,16 @@ class OperatorTest(unittest.TestCase):
     def test_uncertain_switch_is_reconciled_only_by_reads_and_every_public_file_must_match(self):
         self.assertEqual(self.step("prepare"), 0)
         self.failure = "switch"
-        self.assertEqual(self.step("publish"), 1)
+        self.assertEqual(self.step("publish"), 0)
+        self.assertEqual(json.loads((self.receipts / "v1.5.3-confirmed.json").read_bytes())["version"], AFTER)
+        intent = self.receipts / "v1.5.3-switch.json"
+        original = intent.read_bytes()
         self.failure = "body"
         self.assertEqual(self.step("check"), 1)
         self.assertEqual(self.step("publish"), 1)
         self.failure = None
         self.assertEqual(self.step("check"), 0)
+        self.assertEqual(intent.read_bytes(), original)
         self.assertEqual(self.writes, ["upload", "switch"])
 
 

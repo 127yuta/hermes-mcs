@@ -1,0 +1,239 @@
+"""調剤引継ぎの解決と詳細へ実 DB の読取りを結ぶ。再登録・再発行・書込みはしない。"""
+from __future__ import annotations
+
+import homecare_links
+from homecare_records import calendar_date, record_id
+from mcs_util import positive
+
+import pharmacy_dispensing as dispensing
+import pharmacy_dispensing_diff_view as diff_view
+import pharmacy_dispensing_handoff as handoff
+import pharmacy_dispensing_order_review as order_review
+import pharmacy_order_packet_links as packet_links
+
+_PAGE_SIZE = 50
+_INQUIRY_REFERENCE_STATUSES = frozenset({"sent", "reflected", "partial", "rejected", "withdrawn"})
+
+
+def _required_id(params, key):
+    return record_id(params.get(key))
+
+
+def _optional_id(params, key):
+    return None if params.get(key) in (None, "") else record_id(params.get(key))
+
+
+def _same_id(value, expected):
+    return positive(value) and type(expected) is int and value == expected
+
+
+def _check_actor(params, viewer):
+    if params.get("actor") in (None, ""):
+        return
+    if record_id(params.get("actor")) != viewer.get("staff_id"):
+        raise ValueError("bad_request")
+
+
+def _prescription_header(db, patient, prescription):
+    row = db.execute(
+        "SELECT patient_id,prescription_id,version,instruction_version,voided_at "
+        "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription,)).fetchone()
+    if row is None or row["patient_id"] != patient:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def _receipt_page(db, patient, ctx):
+    clause, values = homecare_links.scope_clause(db, ctx.allowed, "r.patient_id")
+    rows = db.execute(
+        "SELECT r.receipt_id,r.patient_id,r.prescription_id,r.cancelled_at FROM pharmacy_rx_receipts r "
+        "WHERE r.patient_id=?" + clause + " ORDER BY r.received_at DESC,r.receipt_id DESC LIMIT ?",
+        (patient, *values, _PAGE_SIZE + 1)).fetchall()
+    return {"items": [dict(row) for row in rows[:_PAGE_SIZE]], "more": len(rows) > _PAGE_SIZE}
+
+
+def _date_part(value):
+    return value[:10] if isinstance(value, str) and calendar_date(value[:10]) else None
+
+
+def _base_reference(order, row, kind, target_key, dated_on, *, current_version, current_instruction_version):
+    """版が現行と確かめられた参照にだけ、現行の追加指示版を付ける。旧版の指示版は推測しない。"""
+    patient, prescription = order["patient_id"], order["prescription_id"]
+    version = row.get("prescription_version")
+    ref = {"kind": kind, "patient_id": patient, "prescription_id": prescription,
+           "prescription_version": version, "target_key": target_key, "dated_on": dated_on}
+    if version == current_version:
+        ref["instruction_version"] = current_instruction_version
+    return ref
+
+
+def _same_prescription(row, order):
+    return diff_view._in_scope(row, order) \
+        and _same_id(row.get("prescription_id"), order["prescription_id"])
+
+
+def _target_key(target):
+    """#1819 の target と line_no の対応が取れるキーだけを返す。形の合わない手掛かりは表示しない。"""
+    key, line_no = target.get("target_key"), target.get("line_no")
+    if not isinstance(key, str) or not key:
+        return None
+    if positive(line_no):
+        return key if key == f"line:{line_no}" else None
+    number = key.removeprefix("change:")
+    if line_no is None and number != key and number.isascii() and number.isdecimal() and not number.startswith("0"):
+        return key
+    return None
+
+
+def _current_target(target, order, current_version):
+    return isinstance(target, dict) and _same_prescription(target, order) \
+        and _same_id(target.get("prescription_version"), current_version)
+
+
+def _residual_reference(order, use, *, current_version, current_instruction_version):
+    """残薬の使用行は保存済みの患者・処方・版だけを使う。行へ結べなかった use に行番号を補わない。"""
+    if (not isinstance(use, dict) or not _same_prescription(use, order) or not positive(use.get("use_id"))
+            or not positive(use.get("prescription_version")) or use.get("cancelled_at") is not None
+            or use.get("removed") != 0):
+        return None
+    line_no = use.get("line_no") if use["prescription_version"] == current_version and not use.get("unavailable") else None
+    ref = _base_reference(
+        order, use, "on_hand", f"line:{line_no}" if positive(line_no) else None, None,
+        current_version=current_version, current_instruction_version=current_instruction_version)
+    ref["use_id"] = use["use_id"]
+    if use.get("source_prescription_id") and use["source_prescription_id"] != order["prescription_id"]:
+        ref.update(source_prescription_id=use["source_prescription_id"],
+                   source_prescription_version=use["source_prescription_version"], target_key=None)
+    return ref
+
+
+def _inquiry_reference(order, inquiry, *, current_version, current_instruction_version):
+    """伝達済みの照会だけを、送信版または反映版と実際の送信日・回答日で結ぶ。自由記載の対象薬は使わない。"""
+    if not isinstance(inquiry, dict) or not isinstance(inquiry.get("status"), str) \
+            or inquiry["status"] not in _INQUIRY_REFERENCE_STATUSES \
+            or not positive(inquiry.get("inquiry_id")) or not diff_view._in_scope(inquiry, order):
+        return None
+    prescription = order["prescription_id"]
+    source = inquiry.get("prescription_id")
+    reflected_id = inquiry.get("reflected_prescription_id")
+    if (source is not None and not positive(source)) or (reflected_id is not None and not positive(reflected_id)):
+        return None
+    source_match, reflected_match = source == prescription, reflected_id == prescription
+    if not (source_match or reflected_match):
+        return None
+    sent_at, answered_at = inquiry.get("sent_at"), inquiry.get("answered_at")
+    sent_day = _date_part(sent_at)
+    if sent_day is None:
+        return None
+    if answered_at is not None:
+        answered_day = _date_part(answered_at)
+        if answered_day is None or answered_at < sent_at:
+            return None
+        dated_on = answered_day
+    else:
+        dated_on = sent_day
+    sent_version = inquiry.get("sent_prescription_version")
+    reflected_version = inquiry.get("reflected_version")
+    if reflected_match and positive(reflected_version):
+        version = reflected_version
+    elif source_match and positive(sent_version):
+        version = sent_version
+    else:
+        return None
+    row = {"prescription_version": version}
+    ref = _base_reference(order, row, "inquiry", None, dated_on,
+                          current_version=current_version, current_instruction_version=current_instruction_version)
+    ref["inquiry_id"] = inquiry["inquiry_id"]
+    if positive(source) and source != prescription:
+        if not positive(sent_version):
+            return None
+        ref["source_prescription_id"] = source
+        ref["source_prescription_version"] = sent_version
+    return ref
+
+
+def _references(order, evidence, *, current_version, current_instruction_version, changes=None, packet_proofs=None):
+    """#1881 の references へ、根拠行の患者・処方・版を移す。前回非交付は元処方を指し、今回の行番号を使わない。"""
+    refs = []
+    current = {"current_version": current_version, "current_instruction_version": current_instruction_version}
+    for item in evidence.get("followups") or ():
+        if not _same_prescription(item, order) or not _same_id(item.get("prescription_version"), current_version):
+            continue
+        ref = _base_reference(order, item, "not_dispensed", None, item["source_info"]["issued_on"], **current)
+        ref.update({k: item[k] for k in ("source_prescription_id", "source_prescription_version", "source_position", "revision")})
+        refs.append(ref)
+    for use in evidence.get("residual_uses") or ():
+        if ref := _residual_reference(order, use, **current):
+            refs.append(ref)
+    for target in evidence.get("targets") or ():
+        if not _current_target(target, order, current_version) or (key := _target_key(target)) is None:
+            continue
+        if calendar_date(dated_on := target.get("change_first")):
+            refs.append(_base_reference(order, target, "change_first", key, dated_on, **current))
+        if target.get("period_unknown") is True and target.get("line_no") is not None:
+            refs.append(_base_reference(order, target, "period_unknown", key, None, **current))
+        for packet in packet_links.references(target.get("old_pack_scope"), key, order, current_version, changes, packet_proofs):
+            refs.append(dict(_base_reference(order, target, "same_pack", key, packet["day"], **current), packet=packet))
+    for inquiry in evidence.get("inquiries") or ():
+        if ref := _inquiry_reference(order, inquiry, **current):
+            refs.append(ref)
+    return refs
+
+
+def resolve(db, params, ctx):
+    """prescriptions?part=dispensing-handoff の読取り。版が現在と違う要求では候補を確定しない。"""
+    if params.get("part") != "dispensing-handoff":
+        raise ValueError("bad_request")
+    patient = _required_id(params, "patient")
+    prescription = _required_id(params, "id")
+    expected_version = _required_id(params, "version")
+    order_id = _optional_id(params, "order")
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    viewer = order_review.viewer(db, ctx)
+    _check_actor(params, viewer)
+    header = _prescription_header(db, patient, prescription)
+    if header["version"] != expected_version:
+        raise ValueError("version_conflict")
+    board = dispensing.board(db, {"patient": patient, "prescription": prescription}, ctx)
+    resolved = handoff.resolve_instruction(
+        board, patient_id=patient, prescription_id=prescription, viewer=viewer, order_id=order_id,
+        prescription=header, receipts=_receipt_page(db, patient, ctx))
+    return {"handoff": resolved}
+
+
+def detail(db, params, ctx):
+    """dispensing.order?part=handoff の読取り。既存詳細を保ち、職種別の結果だけを handoff に添える。"""
+    if params.get("part") != "handoff":
+        raise ValueError("bad_request")
+    patient = _required_id(params, "patient")
+    prescription = _required_id(params, "prescription")
+    prescription_version = _required_id(params, "prescription_version")
+    requested_order_version = _required_id(params, "version")
+    viewer = order_review.viewer(db, ctx)
+    _check_actor(params, viewer)
+    base = dispensing.detail(db, params, ctx)
+    order, rx = base["record"], base["prescription"]
+    if order["patient_id"] != patient or order["prescription_id"] != prescription:
+        raise ValueError("not_found")
+    if order["version"] != requested_order_version or rx["version"] != prescription_version:
+        raise ValueError("version_conflict")
+    header = _prescription_header(db, patient, prescription)
+    if header["version"] != prescription_version or header["version"] != rx["version"]:
+        raise ValueError("version_conflict")
+
+    evidence = registered = None
+    if order_review._pharmacist_candidate(viewer):
+        evidence, registered, packet_proofs = order_review._assemble_evidence_with_proofs(db, order, rx, ctx=ctx)
+        # 下書きから直接取り下げた照会も、未送信なら差分に残さない。
+        evidence = {**evidence, "inquiries": [row for row in evidence.get("inquiries") or ()
+                                             if _date_part(row.get("sent_at")) and row.get("status") != "draft"]}
+        changes = rx.get("medication_changes")
+        evidence["references"] = _references(
+            order, evidence, changes=changes, packet_proofs=packet_proofs,
+            current_version=header["version"], current_instruction_version=header["instruction_version"])
+    kwargs = {"requested_order_id": order["order_id"], "requested_patient_id": patient,
+              "requested_prescription_id": prescription, "requested_prescription_version": prescription_version,
+              "registered_prescription": registered}
+    resolved = handoff.instruction_detail(
+        order, rx, viewer=viewer, evidence=evidence, instruction_version=header["instruction_version"], **kwargs)
+    return {**base, "handoff": resolved}

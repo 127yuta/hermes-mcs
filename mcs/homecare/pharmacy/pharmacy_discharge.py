@@ -372,9 +372,16 @@ def _count_at_handoff(db, patient, windows, result):
             item["unknown"] += active is None
 
 
-def _rows(db, patient_id, *, history=None):
+def _rows(db, patient_id, *, history=None, for_transitions=False):
     where, args = (_CURRENT, (patient_id,)) if history is None else (
         "coalesce(e.original_id,e.entry_id)=?", (patient_id, history))
+    # The pinned meeting fields must stay hidden after a correction. Only the
+    # transition revision also needs the latest version, even for a stale link.
+    fields = join = ""
+    if for_transitions:
+        fields = ", latest.version AS current_meeting_version"
+        join = """LEFT JOIN patient_meetings latest ON latest.meeting_id=json_extract(h.details,'$.meeting_id')
+                  AND latest.patient_id=e.patient_id"""
     rows = db.execute(f"""
         SELECT e.*,coalesce(e.original_id,e.entry_id) AS root_id,{_STALE} AS stale,
                e.inquiry_id IS NOT NULL AND i.inquiry_id IS NULL AS inquiry_mismatch,
@@ -382,8 +389,8 @@ def _rows(db, patient_id, *, history=None):
                coalesce(json_extract(e.details,'$.inquiry_target'),
                         CASE WHEN i.version=e.inquiry_version THEN i.to_whom END) AS inquiry_target,
                i.version AS current_inquiry_version,s.active AS owner_active,
-               m.meeting_date,m.discharge_planned_on,m.discharge_rx_note,m.medication_handover
-        {_JOINS} WHERE e.patient_id=? AND {where} ORDER BY e.entry_id DESC""", args)
+               m.meeting_date,m.discharge_planned_on,m.discharge_rx_note,m.medication_handover{fields}
+        {_JOINS} {join} WHERE e.patient_id=? AND {where} ORDER BY e.entry_id DESC""", args)
     return [dict(dict(row), details=json.loads(row["details"])) for row in rows]
 
 
@@ -403,6 +410,45 @@ def _verify_posts(db, patient, reader, rows):
     for row in rows:
         if row["transition_id"] in lost:
             row["stale"] = True
+
+
+def _verify_observations(db, patient, rows, *, home=None):
+    """Resolve the local observation editions before selecting transitions for post verification."""
+    linked = [r for r in rows if r["details"].get("observation_id")]
+    if linked:
+        if home is None:
+            home = observations.history(db, patient, include_old=True)
+        by_id = {o["observation_id"]: o for o in home}
+        for row in linked:
+            observation = by_id.get(row["details"]["observation_id"])
+            if observation and observation["version"] == row["details"]["observation_version"]:
+                row["observation"] = observation
+            if not observation or not observation["current"] or observation["stale"]:
+                row["stale"] = True
+
+
+def readmission_dates(db, patient):
+    """処方行に結び付かない再入院も照合する。退院予定の取消しでは再入院の記録は消えない。"""
+    return db.execute(f"""
+        SELECT coalesce(e.original_id,e.entry_id) AS transition_id, e.version,
+               json_extract(e.details,'$.readmitted_on') AS readmitted_on
+          FROM pharmacy_discharge_entries e
+         WHERE e.patient_id=? AND e.transition_id IS NULL AND {_CURRENT}
+           AND json_extract(e.details,'$.readmitted_on') > ''
+         ORDER BY e.entry_id""", (patient,))
+
+
+def verified_transitions(db, patient, reader, *, home, include):
+    """Select whole transitions locally before requesting any of their posts."""
+    children = defaultdict(list)
+    rows = _rows(db, patient, for_transitions=True)
+    _verify_observations(db, patient, rows, home=home)
+    for row in rows:
+        children[row["transition_id"]].append(row)
+    groups = [(header, children[header["root_id"]]) for header in children[None]
+              if include(header, children[header["root_id"]])]
+    _verify_posts(db, patient, reader, [r for header, lines in groups for r in (header, *lines)])
+    return groups
 
 
 def read(db, params, ctx):
@@ -442,18 +488,10 @@ def read(db, params, ctx):
     history = record_id(params["history"]) if "history" in params else None
     with nullcontext() if db.in_transaction or history else read_snapshot(db):
         rows = _rows(db, patient, history=history)
+        _verify_posts(db, patient, ctx.care_events, rows)
+        _verify_observations(db, patient, rows)
         if not history:
             handoffs = _handoff_counts(db, patient, rows)
-    _verify_posts(db, patient, ctx.care_events, rows)
-    linked = [r for r in rows if r["details"].get("observation_id")]
-    if linked:
-        by_id = {o["observation_id"]: o for o in observations.history(db, patient, include_old=True)}
-        for row in linked:
-            observation = by_id.get(row["details"]["observation_id"])
-            if observation and observation["version"] == row["details"]["observation_version"]:
-                row["observation"] = observation
-            if not observation or not observation["current"] or observation["stale"]:
-                row["stale"] = True
     if history:
         return {"patient_id": patient, "history": rows}
     pending = [r for r in rows if r["transition_id"] and (r["state"] not in ("confirmed", "excluded") or r["stale"])]

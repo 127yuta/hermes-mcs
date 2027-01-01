@@ -2,7 +2,7 @@
 from contextlib import ExitStack, closing
 import re
 import sqlite3
-from urllib.parse import parse_qs, unquote
+from urllib.parse import parse_qs
 
 import care_search
 import care_search_records
@@ -12,7 +12,7 @@ import local_chat_homecare as hc
 import local_chat_view
 from mcs_view import View
 
-HEADER = "X-MCS-Search"
+HEADER = hc.SEARCH_HEADER
 SNAPSHOT = frozenset({"chat", "attachment_ocr", "rooms", "summaries", "registered", "followups", "requests",
                       "attachments", "drugs", "signals", "handoffs", *care_search_records.SOURCES})
 
@@ -39,12 +39,7 @@ def _request(query, headers, user, *, resident):
         if not user or not user.get("staff_id") or (actor is not None and actor != user["staff_id"]):
             raise ValueError("actor_required")
         actor = user["staff_id"]
-    # A UTF-8 code point takes up to twelve ASCII bytes in encodeURIComponent. Neither the
-    # URL nor an access record should ever contain these search terms.
-    if (len(headers) != 1 or len(headers[0]) > 12 * care_search.QUERY_LIMIT or not headers[0].isascii()
-            or re.search(r"%(?![0-9A-Fa-f]{2})", headers[0])):
-        raise ValueError("bad_query")
-    text = unquote(headers[0], errors="strict")
+    text = hc.search_text(headers)
     return care_search.Results(text, group=group, limit=int(limit), newest=order == "latest"), scope, actor, evidence
 
 

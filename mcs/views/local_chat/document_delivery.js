@@ -27,7 +27,9 @@ const documentPrinted = (version, printed) => documentVersionOf(version, printed
 function documentFacts(record, number = record.confirmed_version) {
   const recipient = record.header?.recipient;
   return [["患者", record.header?.patient?.name || `患者ID ${record.patient_id}`], ["文書", documentPaperTitle(record)],
-    ...(recipient ? [["宛先", documentRecipientText(recipient)]] : []), ["版", `確定 第${number}版`]];
+    ...(recipient ? [["宛先", documentRecipientText(recipient)]] : []),
+    ...(/^\d{4}-\d{2}-\d{2}$/.test(record.values?.visit_date || "") ? [["対象の訪問日", longDay(record.values.visit_date)]] : []),
+    ["版", `確定 第${number}版`]];
 }
 const outputBody = version => ({id: version.document_id, confirmed_version: version.confirmed_version,
   expected_version: version.version, expected_digest: version.digest});
@@ -100,23 +102,80 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
   return action.box;
 }
 
+// Patient summaries carry the revision numbers. Visit rows also carry the confirmed digest.
+const documentBundleEdition = (row, version) => row.document_id === version.document_id &&
+  row.patient_id === version.patient_id && row.status === "confirmed" && row.version === version.version &&
+  row.confirmed_version === version.confirmed_version && (row.digest == null || row.digest === version.digest);
+
+// Only the print controls wait for the preview to close. A new edition or a lost permission
+// retires the original action immediately, even if its output receipt is still in flight.
+function updateDocumentBundle(choice, rows, draw) {
+  const {pending} = choice;
+  if (pending?.current() && (!rows || pending.versions.every(version => rows.some(row => documentBundleEdition(row, version))))) {
+    pending.redraw = draw;
+    return;
+  }
+  choice.pending = null;
+  draw();
+}
+
 // Several confirmed documents of one patient on one paper run: one output record each, all or none.
 // `closed` runs once the paper is closed and the focus is back on the button, so a stage beside it can follow.
-function documentBundlePrint(rows, {load, read = api, closed = null, onReadError}) {
-  const fetchVersion = documentDeliveryReader(read, onReadError);
+function documentBundlePrint(rows, {load, read = api, closed = null, onReadError, choice, lockSelection,
+    label = `確定した${rows.length}件をまとめて印刷`}) {
   const action = recordActions("文書のまとめての出力", load);
-  const print = el("button", `確定した${rows.length}件をまとめて印刷`, "button", {type: "button"});
+  const print = el("button", label, "button", {type: "button"});
+  // Three reads at a time, as the chat columns do. A failed read does not stop the others, which may still be refused;
+  // a read not yet started is dropped once this button is gone or another patient or range is shown.
+  const waiting = [];
+  let active = 0, wanted = () => true;
+  const next = () => {
+    while (active < 3 && waiting.length) {
+      const {args, resolve, reject} = waiting.shift();
+      if (!print.isConnected || !wanted()) {reject(new Error("document_read_dropped")); continue;}
+      active++;
+      Promise.resolve(read(...args)).then(resolve, reject).finally(() => {active--; next();});
+    }
+  };
+  const queued = (...args) => new Promise((resolve, reject) => {waiting.push({args, resolve, reject}); next();});
+  const fetchVersion = documentDeliveryReader(queued, onReadError);
   print.onclick = () => action.submit(async () => {
+    const allowed = patientWriteGuard(rows[0].patient_id), {view} = hc, level = hc.meta?.write_level;
+    wanted = () => allowed() && hc.view === view && canWriteNonclinical() && hc.meta?.write_level === level;
     const candidates = await Promise.all(rows.map(row => fetchVersion("hc/document-version", {id: row.document_id})
       .then(answer => answer?.record)));
     if (candidates.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
-        version.status !== "confirmed" || version.confirmed_version !== rows[index].confirmed_version ||
-        version.version !== rows[index].version)) return {notice: DOCUMENT_CHANGED, stale: true};
-    return documentReview.bundle(candidates, read, print, (versions, checks) => {
+        version.status !== "confirmed" || !documentBundleEdition(rows[index], version))) {
+      return {notice: DOCUMENT_CHANGED, stale: true};
+    }
+    return documentReview.bundle(candidates, queued, print, (versions, checks) => {
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
       const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
+      // The preview checks the original trigger again at print time. Keep the action mounted until close.
+      const pending = {versions, current: () => print.isConnected && wanted()};
+      const finish = error => {
+        if (!choice || choice.pending !== pending) return;
+        // Preserve the refusal or read-back action until the operator responds to it.
+        if (error && action.controls.disabled && pending.current()) return;
+        choice.pending = null;
+        lockSelection?.(false);
+        if (!error && pending.current()) pending.redraw?.();
+      };
       return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
+        blocked: () => wanted() ? "" : WRITE_GUARD_MOVED,
+        // Changing the selection replaces this action. Keep it mounted from confirmation through the reply.
+        hold: () => {
+          if (choice) choice.pending = pending;
+          lockSelection?.(true);
+          return error => {if (error || !pending.current()) finish(error);};
+        },
         onDenied: error => onReadError?.(error, false),
+        onReadBack: () => {
+          if (!pending.current() || choice?.pending && choice.pending !== pending) return;
+          // Only the operator's own read-back can replace an unresolved output with a new action.
+          if (choice) choice.pending = null;
+          return load();
+        },
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
             `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
@@ -126,7 +185,10 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
+          if (!pending.current() || (choice && choice.pending !== pending)) return;
           const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks, onReadError);
+          if (choice && sheet?.addEventListener) sheet.addEventListener("close", () => finish(), {once: true});
+          else finish();
           if (closed) sheet?.addEventListener?.("close", closed);
         }};
     }, onReadError);
@@ -135,11 +197,88 @@ function documentBundlePrint(rows, {load, read = api, closed = null, onReadError
   return action.box;
 }
 
+// One paper run holds up to 30 documents (the route's limit). With more, the operator names the ones to print: none is
+// picked beforehand and none is read until its print button is pressed. `choice` ({open, picked: {document_id: edition}})
+// belongs to the list, so it outlives a new read of it; a document that changed since is no longer picked.
+function documentPrintChoice(rows, choice, {describe, load, onReadError}) {
+  const limit = 30, {picked} = choice;
+  if (rows.length <= limit && !picked.size) {
+    choice.open = false;
+    return documentBundlePrint(rows, {load, onReadError, choice});
+  }
+  const edition = row => `${row.confirmed_version}.${row.version}`;
+  let lost = picked.size;
+  for (const [id, chosen] of picked) {
+    if (!rows.some(row => row.document_id === id && edition(row) === chosen)) picked.delete(id);
+  }
+  lost -= picked.size;
+  const count = el("p", "", "hc-quiet", {role: "status", tabIndex: -1, "data-print-count": "1"}), print = el("div");
+  const update = () => {
+    const selected = rows.filter(row => picked.has(row.document_id)), n = selected.length;
+    count.textContent = (lost ? `内容が変わった${lost}件を選択から外しました。` : "") +
+      (n > limit ? `${n}件を選択中。${limit}件以下にしてください。` : `${n}件を選択中（1回に1〜${limit}件）`);
+    print.replaceChildren(...(n && n <= limit ?
+      [documentBundlePrint(selected, {load, onReadError, choice, lockSelection, label: `選んだ${n}件を印刷`})] : []));
+  };
+  const list = el("fieldset", null, "report-group", el("legend", "印刷する文書"));
+  const checks = rows.map(row => {
+    const check = el("input", null, "", {type: "checkbox", checked: picked.has(row.document_id),
+      "data-print-document": String(row.document_id)});
+    check.onchange = () => {
+      if (check.disabled) {check.checked = picked.has(row.document_id); return;}
+      if (check.checked) picked.set(row.document_id, edition(row));
+      else picked.delete(row.document_id);
+      lost = 0;
+      update();
+    };
+    const [title, facts] = describe(row);
+    list.append(el("div", null, "report-select",
+      el("label", null, "hc-check", check, el("span", title, "", el("small", facts, "hc-quiet")))));
+    return check;
+  });
+  list.append(count, print);
+  const toggle = el("button", null, "button", {type: "button"});
+  const lockSelection = locked => {
+    toggle.disabled = locked;
+    for (const check of checks) check.disabled = locked;
+  };
+  const show = open => {
+    choice.open = open;
+    list.hidden = !open;
+    toggle.textContent = open ? "選択をやめる" : "対象を選ぶ";
+    toggle.setAttribute("aria-expanded", String(open));
+    update();
+  };
+  const clear = () => {
+    lockSelection(false);
+    picked.clear();
+    lost = 0;
+    for (const check of checks) check.checked = false;
+    show(false);
+  };
+  toggle.onclick = () => {
+    if (toggle.disabled) return;
+    if (list.hidden) return show(true);
+    clear();
+    if (rows.length <= limit) return load();
+  };
+  show(choice.open);
+  const box = el("div", null, "actor-restricted", el("p",
+    `確定した文書は${rows.length}件です。まとめて印刷できるのは1回に${limit}件までです。`, "hc-quiet"), toggle, list);
+  // The page can stay when the operator changes. A choice made before anyone was named belongs to the first one named.
+  let actor = hc.actor;
+  box.refreshActor = box.refreshActorRead = () => {
+    if (actor && actor !== hc.actor) clear();
+    actor = hc.actor;
+  };
+  return box;
+}
+
 // The provisions of one document: each with its method, day and version; a wrong one is reversed, never edited.
 // Method names and the note limit come with the list, so the screen keeps no table of its own. The form records
 // against the latest confirmed version (api/hc/document-version): its heading, not the draft being corrected, names
 // the recipient that was handed the paper. The form is made once and keeps its input while the list reads again.
-function documentProvisions(record, {read = api, kept = null, onChanged, onReadError} = {}) {
+function documentProvisions(record, {read = api, kept = null, onChanged, onReadError, onProvisionsLoaded = null} = {}) {
   const request = documentDeliveryReader(read, onReadError);
   const writable = canWriteNonclinical();
   const list = el("div", null, "document-provision-items", {tabIndex: -1});
@@ -180,6 +319,7 @@ function documentProvisions(record, {read = api, kept = null, onChanged, onReadE
       return refresh({focus: true});
     }, record.patient_id, onReadError));
     list.replaceChildren(rows.length ? el("ul", null, "document-provision-list", rows) : el("p", "提供の記録はまだありません。", "hc-quiet"));
+    onProvisionsLoaded?.(data.provisions);
     if (!writable) return;
     if (!version) {
       list.append(readProblem("提供する確定版を照合できませんでした。", null, () => refresh()));
@@ -202,9 +342,13 @@ function documentProvisionRow(row, data, owner, refresh, patientId, onReadError)
   // The recipient is the one in the heading of the version handed over, as it was confirmed.
   const recipient = row.recipient ? `宛先　${documentRecipientText(row.recipient)}` :
     row.recipient === null ? "宛先　確かめられません" : "";
-  const label = [longDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient].filter(Boolean).join(" ・ ");
+  const targetDay = row.provision_target_date ? `対象の訪問日　${longDay(row.provision_target_date)}` :
+    row.provided_date_state === "unknown" ? "対象の訪問日　確認できません" : "";
+  const label = [recordedDay(row.provided_on), method, `確定 第${row.confirmed_version}版`, recipient, targetDay]
+    .filter(Boolean).join(" ・ ");
   const item = el("li", null, "document-provision", {"data-provision-id": String(row.provision_id)},
     el("div", null, "", el("strong", label), ...(row.note ? [el("p", row.note, "hc-quiet")] : [])));
+  if (["before_visit", "unknown"].includes(row.provided_date_state)) item.append(chip("日付の確認が必要", "warn"));
   if (row.reverses != null) item.append(chip("打ち消しの記録", "muted"));
   else if (row.reversed) item.append(chip("打ち消し済み", "muted"));
   else {
@@ -220,7 +364,7 @@ function documentProvisionRow(row, data, owner, refresh, patientId, onReadError)
       }
       return task.submit({op: "document.provision-reverse", body: {id: row.provision_id},
         onDenied: error => onReadError?.(error, false),
-        review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", longDay(row.provided_on)], ["方法", method],
+        review: {title: "この提供の記録を打ち消しますか", fields: [["渡した日", recordedDay(row.provided_on)], ["方法", method],
           ["版", `確定 第${row.confirmed_version}版`], ["記録番号", String(row.provision_id)]],
         description: "元の記録を残して、打ち消しの記録を足します。", accept: "記録を打ち消す"},
         saved: "提供の記録を打ち消しました。"}, {guard: patientWriteGuard(patientId)});
@@ -308,7 +452,13 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged, o
           fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
           ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
         description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
-        failure: documentDeliveryProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
+        failure: error => {
+          const text = documentDeliveryProblem(error);
+          if (["provision_before_visit", "provision_date_unknown"].includes(error.code) &&
+              error.fields?.includes("provided_on")) issues.show([{input: date, text: provisionDateErrorText(error) || text}]);
+          return text;
+        },
+        clearDraft: cleared, saved: "提供したことを記録しました。",
         staleAction: "確定版の表示を更新する",
         staleNotice: "今回は記録を追加していません。「確定版の表示を更新する」を押してください。入力は残ります。"};
     }, {guard: patientWriteGuard(record.patient_id)});
@@ -377,13 +527,13 @@ function documentEarlierVersion(record, item, read) {
 
 // What a confirmed document offers below the editor: printing its latest confirmed version, the provisions, and the
 // earlier versions to read once there is more than one.
-function documentDelivery(record, {kept, onChanged, onReadError} = {}) {
+function documentDelivery(record, {kept, onChanged, onReadError, onProvisionsLoaded = null} = {}) {
   const writable = canWriteNonclinical();
   const label = writable ? "出力と提供" : "確定版と提供の記録";
   const read = documentDeliveryReader(api, onReadError);
   const current = writable ? documentPrint(record, {closed: onChanged, onReadError}) :
     record.confirmed && documentEarlierVersion(record, record.confirmed, read);
   return el("section", null, "document-delivery", {"aria-label": label}, el("h4", label),
-    current, documentProvisions(record, {kept, onChanged, onReadError}),
+    current, documentProvisions(record, {kept, onChanged, onReadError, onProvisionsLoaded}),
     ...(record.confirmed_version > 1 ? [documentEarlierVersions(record, {read})] : []));
 }

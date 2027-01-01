@@ -22,6 +22,7 @@ import homecare_store
 import homecare_inference as inference
 import homecare_inference_contract as contract
 import homecare_inference_worker as worker
+import homecare_summary_score as summary_score
 import local_llm
 import llm_slot_schedule
 from mcs_util import HOME, canonical, load_config_checked, payload_hash, positive, strict_json
@@ -87,6 +88,35 @@ def load(code):
     corpus = strict_json((contract.CRITERIA.parent / filename).read_bytes())
     level = strict_json(contract.CRITERIA.read_bytes()).get(code)
     return purpose, cases_for(code, purpose, corpus, digest), digest, level
+
+
+def splits_cases(code):
+    spec = contract._CONTRACTS.get(code)
+    return spec is not None and spec.split_cases
+
+
+def split_parts(code):
+    """用途と、固定した資料から作り直した分割の列、そのハッシュを返す。"""
+    if code == "pharmacy.visit_conversation":
+        return conversation_parts()
+    purpose, rows, _, _ = load(code)
+    parts = [dict(id=row["id"], material=part) for row in rows for part in purpose.split(row["material"])]
+    return purpose, parts, payload_hash(parts)
+
+
+def run_parts(purpose, parts, ask, *, gaps=False):
+    """分割を順に ``ask`` へ渡し、例ごとに統合する。
+
+    1つでも失敗したら評価を止める。``gaps`` のときだけ、形式の崩れた応答を失敗した分割として残す。"""
+    results = {}
+    for index, part in enumerate(parts):
+        state, value = ask(index, part)
+        if gaps and state == "invalid":
+            value = purpose.part_failed(part["material"], state)
+        else:
+            require(state == "done")
+        results.setdefault(part["id"], []).append(value)
+    return {key: purpose.merge(values) for key, values in results.items()}
 
 
 def score(row, state, value):
@@ -196,7 +226,8 @@ def window(now):
 
 def _case(code, index, identity, confirm, reason_hash, measure=False, room=None, document=False):
     require(confirm is True and type(reason_hash) is str and len(reason_hash) == 64)
-    require(code in CORPORA or measure is True or code == "pharmacy.visit_conversation")
+    split = code == "pharmacy.visit_conversation" or splits_cases(code)
+    require(code in CORPORA or measure is True or split)
     if room is not None:
         require(not measure and not document and code in CORPORA)
         return _cloud_case(code, index, identity, room)
@@ -206,9 +237,9 @@ def _case(code, index, identity, confirm, reason_hash, measure=False, room=None,
     if document:
         import homecare_document_bench
         purpose, rows, digest = homecare_document_bench.parts(code)
-    elif code == "pharmacy.visit_conversation":
+    elif split:
         require(not measure)
-        purpose, rows, digest = conversation_parts()
+        purpose, rows, digest = split_parts(code)
     else:
         purpose, rows, digest, _ = load(code)
     endpoint = target()
@@ -290,11 +321,27 @@ def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, voices=
         endpoint = None if mock else _endpoint(purpose, room)
         scores = []
         start = time.monotonic()
-        for index, row in enumerate(rows):
-            state, value = ("done", row["expect"]) if mock else invoke(
-                code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason, room=room)
-            require(state in ("done", "invalid"))
-            scores.append(score(row, state, value))
+        if splits_cases(code):
+            require(room is None)
+            _, parts, parts_digest = split_parts(code)
+            cases = {row["id"]: row for row in rows}
+
+            def ask(index, part):
+                if mock:
+                    data = part["material"]
+                    return "done", purpose.accept(data, summary_score.answer(
+                        cases[part["id"]], strict_json(purpose.prompt_text(data))["turns"]))
+                return invoke(code, index, purpose, part, parts_digest, endpoint, confirm=confirm, reason=reason)
+
+            values = run_parts(purpose, parts, ask, gaps=True)
+            scores = [summary_score.score(row, values[row["id"]]) for row in rows]
+            extra = dict(retention=summary_score.retention(scores))
+        else:
+            for index, row in enumerate(rows):
+                state, value = ("done", row["expect"]) if mock else invoke(
+                    code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason, room=room)
+                require(state in ("done", "invalid"))
+                scores.append(score(row, state, value))
         metrics = summarize(rows, scores)
     report = dict(purpose=code, destination="local" if room is None else "cloud", approval="mock" if mock else "manual",
                   model=payload_hash(None if mock else endpoint[1]), contract=purpose.digest(),
@@ -370,13 +417,10 @@ def conversation_parts():
 def run_summary(*, endpoint, confirm, reason):
     human(confirm, reason)
     code = "pharmacy.visit_conversation"
-    purpose, parts, digest = conversation_parts()
-    results = {}
-    for index, row in enumerate(parts):
-        state, value = invoke(code, index, purpose, row, digest, endpoint, confirm=confirm, reason=reason)
-        require(state == "done")
-        results.setdefault(row["id"], []).append(value)
-    return score_visits(code, {key: purpose.merge(values)["fields"] for key, values in results.items()})
+    purpose, parts, digest = split_parts(code)
+    values = run_parts(purpose, parts, lambda index, part: invoke(
+        code, index, purpose, part, digest, endpoint, confirm=confirm, reason=reason))
+    return score_visits(code, {key: value["fields"] for key, value in values.items()})
 
 
 def visit_metrics(code, rows, results):
@@ -479,7 +523,11 @@ def main():
             return
         _, rows, _, _ = load(code)
         require(type(values) is dict and values.keys() == {r["id"] for r in rows})
-        result = summarize(rows, [score(r, "done", values[r["id"]]) for r in rows])
+        if splits_cases(code):
+            scores = [summary_score.score(r, values[r["id"]]) for r in rows]
+            result = dict(summarize(rows, scores), retention=summary_score.retention(scores))
+        else:
+            result = summarize(rows, [score(r, "done", values[r["id"]]) for r in rows])
     else:
         result = pending(code, args.cloud_project)
     print(json.dumps({"digest": payload_hash(result), "result": result}, sort_keys=True))

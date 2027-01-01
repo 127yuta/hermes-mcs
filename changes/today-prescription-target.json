@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "「今日」で選んだ処方を履歴から直接開けます",
+  "summary": "服用開始日が未入力の処方や服用期間の確定を待つ処方を「今日」から開くと、患者と処方IDが一致する記録を表示します。対象を確認できないときは別の処方を開かず、一覧にその旨を表示します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「今日」の訪問から処方を登録し、訪問記録を経由して同じ処方を開いても、「今日に戻る」で元の訪問に戻れます。",
+    "閲覧のみのときは、訪問予定の準備ボタンと調剤ボードの確認待ちの案内にも「処方履歴」と表示します。登録権限や薬剤師の確認手順は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_visit_tasks.js", "mcs/views/local_chat/pharmacy_flow.js", "mcs/views/local_chat/pharmacy_dispensing.js"]
+}

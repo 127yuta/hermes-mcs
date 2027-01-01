@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "包装の手直しを取り消した後も、前回Doの調剤方法に戻せるように修正",
+  "summary": "粉砕を含む「いつもの調剤方法」を入れて組名を手直しした後、「直前の包装変更を戻す」に続けて「前回の調剤方法に戻す」を選ぶと、前回の一包化の組が復元されます。手直しを残して反映分だけを外すこともできます。",
+  "upgrade": "追加設定は不要です。",
+  "details": [
+    "前回の服用期間から開始日を自動計算しても、直前の包装・加工の変更を取り消せます。開始日を手入力したり明示的に消したりした場合は、変更前の取消操作を無効にします。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_prep_batch.js", "mcs/views/local_chat/pharmacy_rx_batches.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

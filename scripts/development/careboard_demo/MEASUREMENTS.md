@@ -119,8 +119,8 @@ GitHub Actionsは、2026年12月24日22時09分〜23時30分に確認した `car
 
 従来の `careboard-baseline-実行ID-試行番号` に代わり、[careboard-check](../../../.github/workflows/careboard-check.yml) は `careboard-check-実行ID-試行番号` に計測用のJSONを14日間残します。`plan.json` で検査の範囲と理由、対象のコミットを確認してください。`head-` は統合候補または検査対象のブランチ、`stable-` は正式版です。
 
-- `run.json` に成否、所要時間、入力と変換済み地図の再利用状況を記録します。`build.json` で各工程、`chrome.json` で操作とHTTP計測の時間を確認できます。
-- `map_cache` が `hit` なら変換済み地図を検証して使用し、`miss` または `invalid` なら再生成します。`synthetic` は小さな合成地図です。`map_input` が `download` のときだけ、九州版を取得したサイズと時間を集計します。途中で失敗してサイズが不明な実行を0バイトと数えません。
+- `run.json` に成否、所要時間、入力と変換済み地図の再利用状況を記録します。`build.json` で各工程、`chrome.json` で操作とHTTP計測の時間を確認できます。地図を使う検査では、固定入力の版・サイズ・SHA-256、変換済み地図のキャッシュキー、展開した一時作業場所、入力キャッシュの場所、実行機から配布元へ到達できたかを `map_input_definition`・`map_cache_key`・`map_workspace`・`map_input_cache`・`map_network` に記録します。
+- `map_cache` が `hit` なら変換済み地図を検証して使用し、`miss` または `invalid` なら再生成します。`synthetic` は小さな合成地図です。`map_input` が `hit` なら検証済みの固定入力を再利用し、`download` のときだけ九州版を取得したサイズと時間を集計します。途中で失敗してサイズが不明な実行を0バイトと数えません。`source_unavailable`・`input_missing`・`input_invalid` は入力の取得または検証の失敗、`map_convert` 以降の `failed_phase` は生成処理の失敗として分けます。
 - CIが取得する九州版と、利用者のブラウザーが取得する北九州市の地図は分けて集計します。キャッシュの再利用で短くなるのはビルド時間です。
 
 Macの作業環境で、`978de6f09` の同じ本体と生成処理を使い、地図を再生成した場合と再利用した場合を各1回計測しました。Python 3.14.11、zlib 1.2.12、2026年12月23日の九州版を使い、変換前の入力と依存ファイルは取得済みでした。

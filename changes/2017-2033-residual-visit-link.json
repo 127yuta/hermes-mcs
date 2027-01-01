@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "残薬の実測と後の訪問での回答を見分けやすく改善",
+  "summary": "訪問前の一覧で、「残薬なし」などの回答があった訪問を日付と番号で選べます。残薬を実測した訪問の記録も別に開けます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訪問全体の回答は薬ごとの実測値に置き換えず、該当する訪問の記録へ案内します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_previsit.js", "tests/homecare/test_pharmacy_residual_evidence.py", "tests/views/local_chat_dom/suites/previsit_sheet.js"]
+}

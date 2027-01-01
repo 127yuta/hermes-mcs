@@ -8,7 +8,7 @@ from homecare_records import (InvalidFields, calendar_date, record_id, require_s
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
-from pharmacy_change_impact import archived_prescriptions, prescription_for
+from pharmacy_change_impact import archived_course, archived_prescriptions, prescription_for
 import pharmacy_outcomes
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -58,10 +58,8 @@ def _line(rx, position):
 def _prior_editions(db, rx, version=None):
     editions = {}
     for number, record in archived_prescriptions(db, rx, version).items():
-        if record.get("voided_at") is not None or not calendar_date(record.get("issued_on")):
-            continue
-        lines = [dict(line, position=index) for index, line in enumerate(record["lines"], 1)]
-        editions[number] = dict(record, lines=lines, institution=record.get("institution") or "")
+        if course := archived_course(record):
+            editions[number] = course
     return editions
 
 
@@ -218,6 +216,25 @@ def write(db, body, op, ctx):
 def _available(item, source):
     return (source and source["state"] != "unavailable" and source["version"] == item["target_version"]
             and (not item["source_quote"] or item["source_quote"] in source["fields"].get(item["source_field"], "")))
+
+
+def medication_evidence(db, patient, ids):
+    """照会・訪問の現在の版まで確認する。引用、見立て、発言者は処方入力に転記しない。"""
+    if not ids:
+        return {}
+    rows = db.execute("""
+        SELECT r.* FROM pharmacy_change_reasons r
+        JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
+        LEFT JOIN pharmacy_prescriptions b ON b.patient_id=r.patient_id AND b.prescription_id=r.previous_id
+        WHERE r.patient_id=? AND r.reason_id IN (SELECT value FROM json_each(?))
+          AND p.voided_at IS NULL AND r.cancelled_at IS NULL
+          AND (r.previous_id IS NULL OR (b.prescription_id IS NOT NULL AND b.voided_at IS NULL))""",
+                      (patient, json.dumps(sorted(ids)))).fetchall()
+    sources = _sources(db, patient, {row["prescription_id"] for row in rows if row["cause_id"]})
+    fields = ("version", "prescription_id", "prescription_version", "position", "previous_id",
+              "previous_version", "previous_position", "change_kind", "confirmation", "reason_kind")
+    return {row["reason_id"]: {key: row[key] for key in fields} for row in rows
+            if not row["cause_id"] or _available(row, sources.get(row["cause_id"]))}
 
 
 def for_intervention(db, patient, inquiry_id, targets):

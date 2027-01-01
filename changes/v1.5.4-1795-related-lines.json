@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "照会した薬と追加した薬を分けて残薬と交付案を照合",
+  "summary": "照会した薬のコード体系を訂正したとき、新しく追加した別の薬まで「要確認」になる問題を修正しました。残薬の明細と照合できない薬は、手持ち日数を使う試算を保留し、交付案も未確認とします。",
+  "upgrade": "設定変更は不要です。照会した薬の処方日数と残薬の明細を確認してください。",
+  "details": [
+    "保存済みの処方や残薬の使用記録は残ります。照会の回答や交付実績を自動で登録することはありません。"
+  ],
+  "refs": [
+    "#1795",
+    "#1782",
+    "#1879",
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_schedule_proposal.py",
+    "mcs/homecare/pharmacy/pharmacy_source_comparison_loader.py",
+    "tests/homecare/test_pharmacy_schedule_proposal.py",
+    "tests/homecare/test_pharmacy_source_comparison_loader.py"
+  ]
+}

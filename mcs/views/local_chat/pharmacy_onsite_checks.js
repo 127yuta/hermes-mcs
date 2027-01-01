@@ -14,6 +14,16 @@ function onsiteSubject(row, title = row.title) {
 const ONSITE_ACTIONS = {plan: "確認方法を保存", checked: "この範囲を確認", missed: "聞けなかった",
   other: "別の方法で確認", reopen: "未確認に戻す", complete: "全体の確認を記録"};
 
+// #1979 描画と終了前のお知らせが同じ分類を使うように、用件の種別の判定をここに置く。
+function onsiteGroup(row) {
+  const remote = row.methods.includes("remote") && !row.methods.some(key => key === "physical" || key === "present");
+  return onsiteCanComplete(row) ? "申し送り全体の確認待ち" :
+    row.action === "checked" ? (row.previous_day ? "前の訪問で確認済み" : "今回確認済み") :
+    row.answered ? "電話で回答済み" :
+    row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
+    remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
+}
+
 function onsiteCanComplete(row) {
   return row.source === "carryover" && row.multiple && row.order === "earlier" && row.action === "checked" &&
     row.can_complete === true && Number.isSafeInteger(row.check_id) && row.check_id > 0;
@@ -336,7 +346,15 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       if (title?.matches("h4")) title.hidden = fallback.hidden;
     }
   };
+  let fallbackObserver, watch;
+  const stopWatching = () => {
+    watch?.disconnect();
+    fallbackObserver?.disconnect();
+    fallbackObserver = null;
+  };
   const reconcile = data => {
+    panel.onsiteItems = data?.items ?? null;
+    panel.notifyPending?.();
     shown.clear();
     if (data && !data.missing.includes("carryover")) {
       // A failed refresh may reveal an unconfirmed original, never one retired by a complete read.
@@ -365,6 +383,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     if (active && error?.code === "cursor_scope_or_generation_changed") invalidateState();
     if (!active || pharmacyReferenceDenied(error) || ["version_conflict", "not_found"].includes(error?.code)) {
       retired = true;
+      stopWatching();
       clear();
       if (fallback) {
         const title = fallback.previousElementSibling;
@@ -454,6 +473,11 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   const load = async focus => {
     if (retired || retireIfLost()) return;
+    if (fallback && !fallbackObserver && typeof MutationObserver === "function") {
+      fallbackObserver = new MutationObserver(dedupe);
+      fallbackObserver.observe(fallback, {childList: true, subtree: true});
+      watch = watchPanelRemoval(panel, stopWatching, current.signal);
+    }
     const request = reads.begin();
     try {
       const data = await read(request);
@@ -485,12 +509,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []], ["前の訪問で確認済み", []]]);
       let target;
       for (const row of data.items) {
-        const remote = row.methods.includes("remote") && !row.methods.some(key => key === "physical" || key === "present");
-        const group = onsiteCanComplete(row) ? "申し送り全体の確認待ち" :
-          row.action === "checked" ? (row.previous_day ? "前の訪問で確認済み" : "今回確認済み") :
-          row.answered ? "電話で回答済み" :
-          row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
-          remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
+        const group = onsiteGroup(row);
         const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost, readOriginal, onSaved,
           items: data.items, stateSnapshot, writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
@@ -521,14 +540,23 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     }
   };
   panel.resumeChecks = () => load();
+  // #1979 その場でしか確かめられない未解決の用件だけを返す。未取得・読込途中は空でなく判別不能として null を返す。
+  panel.onsitePending = () => {
+    if (!panel.onsiteItems) return null;
+    return panel.onsiteItems.filter(row => onsiteGroup(row) === "現地で確認");
+  };
+  // #1979 終了前のお知らせから、最初の未解決の現地用件へ移動する。
+  panel.focusPending = () => {
+    const row = panel.onsitePending()?.[0];
+    const line = row && displayed.get(row.key);
+    const target = line?.querySelector("summary") || line;
+    if (!target) return false;
+    target.scrollIntoView?.({block: "nearest", inline: "nearest"});
+    target.focus?.();
+    return true;
+  };
   panel.append(el("p", "訪問の用件を読み込んでいます…", "hc-quiet", {role: "status"}));
-  Promise.resolve().then(() => {
-    if (fallback && typeof MutationObserver === "function" && panel.isConnected) {
-      const observer = new MutationObserver(dedupe);
-      observer.observe(fallback, {childList: true, subtree: true});
-    }
-    return load();
-  });
+  Promise.resolve().then(() => load());
   return panel;
 }
 

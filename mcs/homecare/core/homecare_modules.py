@@ -9,7 +9,11 @@ import re
 import homecare_contact_texts as contact_texts
 import homecare_document_checks as document_checks
 import homecare_document_contract as document_contract
+from homecare_http import HttpRoutes
 import homecare_inference_contract as inference_contract
+import homecare_meeting_summary as meeting_summary
+import homecare_module_hooks
+import homecare_registry
 from homecare_report_contract import Report
 from homecare_schema_contract import Table
 from homecare_settings import CORE_SCHEMA
@@ -259,10 +263,12 @@ class RecordRetention:
 class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
-    ``api`` is the module's own routes under api/hc/<name>/: an object with
+    ``homecare_module_hooks.ModuleHooks`` lists the optional API calls checked at registry construction.
+    ``api.ROUTES`` declares the module's routes under api/hc/<name>/ as a ``ModuleRoutes`` table.
+    Without that table the core calls the module's original dispatchers inside the same scope checks:
     ``read(db, route, params, *, registry, mcs_patients, allowed, actor_context, care_events)``,
-    ``write(db, op, body, *, actor, registry, staff_id, allowed, care_events)`` and, when it has a part of the visit sheet,
-    ``sheet(db, patient_id)``.
+    ``write(db, op, body, *, actor, registry, staff_id, allowed, care_events)`` (plus ``actor_context`` if accepted).
+    A module with a part of the visit sheet provides ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
     ``REPORTS`` on it (a code of ``outputs`` -> homecare_report_contract.Report) are the lists the module adds to the
     core's output (#1177). ``MEETING_FORMS`` (a code of ``meeting_kinds`` -> MeetingForm) are the items its kinds of
@@ -320,6 +326,7 @@ class Module:
     # Typed document kinds the module declares (#1101): a tuple of homecare_document_contract.Schema, every
     # kind namespaced ``<module>.``. The registry loads them into one contract that resolves kinds and versions.
     documents: tuple = ()
+    inferences: dict = field(default_factory=dict)
     api: object = None
     statistics: object = None
     # These errands need an explicitly arranged destination. Do not assume the patient's usual address.
@@ -370,18 +377,20 @@ class Module:
     audit_field_labels: dict[str, str] = field(default_factory=dict)
     # Dated visit-limit / spacing guideline rules contributed to the shared rule-table engine (#1343).
     visit_limit_rules: tuple[visit_limits_engine.Rule, ...] = ()
+    http: HttpRoutes = field(default_factory=HttpRoutes)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
             raise ValueError(f"bad module name: {self.name}")
+        self.http.validate(self.api)
+        self.check_audit_names()
         declared = (self.qualifications, self.roles, self.visit_kinds, self.visit_purposes, self.outlook_kinds, self.done_requires,
                     self.notices, self.schedule_checks, self.importers, self.suggesters,
                     self.drafters, self.outputs, self.event_kinds, self.meeting_kinds, self.system_actors,
                     self.settings, self.transitions, self.code_labels, self.visit_counting, self.visit_limits,
                     self.record_retention,
                     self.workflows, self.external_visit_kinds, self.received_kinds, self.delivered_kinds,
-                    self.contact_purposes, self.communication_subjects, self.audit_kinds, self.inference_contracts,
-                    {code: noun for code, noun in self.audit_nouns.items() if code != self.name})
+                    self.contact_purposes, self.communication_subjects, self.inference_contracts)
         for codes in declared:
             for code in codes:
                 if not code.startswith(self.name + "."):
@@ -506,6 +515,12 @@ class Module:
                 raise ValueError(f"{self.name} declares a duplicate dated visit limit rule: {rule.name}")
             seen_rules.add(slot)
 
+    def check_audit_names(self):
+        """Only a noun for the entire occupation may omit the dot and record name."""
+        kinds = self.audit_kinds.keys() | (self.audit_nouns.keys() - {self.name})
+        if any(not isinstance(kind, str) or not kind.startswith(self.name + ".") for kind in kinds):
+            raise ValueError(f"{self.name} declares an audit kind outside its namespace")
+
     def employed_qualifications(self):
         """The qualifications this module's staff may hold: its own, then the shared ones it declares."""
         return {**self.qualifications, **{code: SHARED_QUALIFICATIONS[code] for code in self.shared_qualifications}}
@@ -524,12 +539,21 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               unavailable_events=("core.leave", "core.meeting", "core.training", *CONFERENCES),
               system_actors={"core.import": SystemActor("取込", ("import.",)),
                              "core.suggestions": SystemActor("候補の作成", ("suggestion.",)),
-                             "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state",)),
+                             "core.transcription": SystemActor("訪問会話の文字起こし", ("transcription.state", "audio.diarization.save")),
                              "core.audio_retention": SystemActor("録音の保存期限",
-                                                                 ("audio.delete", "audio.purged", "settings.update"))},
+                                                                 ("audio.delete", "audio.purged", "audio.diarization.", "settings.update"))},
               tables=CORE_TABLES, transitions=homecare_states.CORE, settings=CORE_SCHEMA,
+              inferences={meeting_summary.CODE: meeting_summary.PURPOSE},
+              inference_contracts={meeting_summary.CODE: inference_contract.InferenceContract(
+                  corpus=("homecare_meeting_summary_cases.json",
+                          "6ba461c478bf59a2addab183796b45ad8611694091dce0275f6dd65b37f78754"),
+                  split_cases=True, extra_fields=frozenset({"retention"}),
+                  validate_report=inference_contract.retention_reported,
+                  check_level=inference_contract.retention_met)},
               code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
               contact_purposes=contact_texts.CORE_PURPOSES)
+
+inference_contract.register_contracts(CORE.inference_contracts)
 
 
 def _is_drafter(drafter):
@@ -566,6 +590,16 @@ class Registry:
             raise ValueError("two modules own tasks for core.other")
         known = {module.name: module for module in (*bundled, *self.modules)}
         self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
+        for module in self.bundled:
+            if module is CORE:
+                continue
+            # Mutable declarations may have changed since Module construction. A disabled module's
+            # labels also reach history, so the namespace check applies to every bundled module.
+            module.check_audit_names()
+            routes = homecare_registry.module_routes(module.api)
+            if any(entry.get("subject") == "self" for entry in (routes.reads or {}).values()):
+                raise ValueError(f"{module.name} declares a core-only read subject: self")
+            homecare_module_hooks.validate(module)
         errors = [code for module in self.bundled for code in module.errors]
         if len(set(errors)) != len(errors):
             raise ValueError("an error code is declared by two modules")
@@ -693,15 +727,27 @@ class Registry:
         self.document_drafters = {kind: drafter for module in self.modules
                                   for kind, drafter in self._drafters_of(module).items()}
         self.document_reviews = {}
+        self.document_provision_checks = {}
         for module in self.bundled:
+            declared = {schema.kind for schema in module.documents}
             reviews = getattr(module.api, "DOCUMENT_REVIEWS", {})
             if not isinstance(reviews, dict):
                 raise ValueError(f"{module.name} requires a dict of document reviews")
             for kind, provider in reviews.items():
-                if kind not in {schema.kind for schema in module.documents} or not callable(provider):
+                if kind not in declared or not callable(provider):
                     raise ValueError(f"{module.name} requires a review function for its own document kind")
                 if module in self.modules:
                     self.document_reviews[kind] = provider
+            checks = getattr(module.api, "DOCUMENT_PROVISION_CHECKS", {})
+            if not isinstance(checks, dict):
+                raise ValueError(f"{module.name} requires a dict of document provision checks")
+            for kind, check in checks.items():
+                if (kind not in declared or not callable(getattr(check, "validate_document", None))
+                        or not callable(getattr(check, "document_target_date", None))
+                        or not callable(getattr(check, "state", None))):
+                    raise ValueError(f"{module.name} requires a provision check for its own document kind")
+                if module in self.modules:
+                    self.document_provision_checks[kind] = check
         # The reports the core prints and saves for a module (#1177). A report is offered only while its module is
         # enabled; its name and columns stay known, because the output history outlives that.
         self.reports, self.known_reports = {}, {}

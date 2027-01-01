@@ -7,6 +7,7 @@ const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
+  if (row.recorded_provided_on) return `提供日の確認が必要（${row.recorded_provided_on}）`;
   return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
 }
 function visitReportSetName(row) {
@@ -71,6 +72,8 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
   let busy = false, deferred = false, uncertain = null, drawn = "", ready = [];
   const available = () => valid() && !busy && !tools.hidden && !uncertain;
   const canConfirmHere = current => valid() && current() && rxProfession() && canConfirmClinical();
+  const printing = {};
+  let print = null;
   // A provision can replace the button before or after a scope review interrupts confirmation.
   // Match only the papers to be confirmed, including a changed heading at the same revision.
   let confirmButton = null, retry = null;
@@ -196,10 +199,39 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
       const version = row.confirmed_version > 0 ?
         `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
       const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
-      return el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
+      const item = el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
         el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),
         ...(row.report_copied_on ? [el("p", "この版を薬歴へ写した記録 " + row.report_copied_on, "hc-quiet")] : []),
         ...reasons.map(text => el("p", text, "hc-caution")));
+      // #1981 確定を止めている文書は、その理由の行から直接開いて直し、閉じれば同じ訪問の宛先一覧へ戻る。
+      if (reasons.length && row.status !== "confirmed") {
+        const opener = el("button", "開いて直す", "text-button", {type: "button",
+          "aria-label": `${visitReportSetName(row)}を開いて直す`, "aria-expanded": "false"});
+        const holder = el("div", null, "visit-report-paper");
+        holder.dataset.editingDocument = String(row.document_id);
+        opener.onclick = () => {
+          if (!valid() || !opener.isConnected) return;
+          if (!holder.firstChild) {
+            holder.append(documentEditor(row.document_id, {patientId, visitId,
+              kind: "pharmacy.visit_report",
+              // 宛先は表示名ではなく区分とIDの組で照合する（このファイルの検査と同じ形）。
+              recipient: {relation: row.recipient_kind, organization_id: row.organization_id, contact_id: row.contact_id},
+              onChanged: () => {drawn = ""; refresh();}}));
+            opener.textContent = "閉じて一覧へ戻る";
+            opener.setAttribute("aria-expanded", "true");
+            holder.querySelector("input, textarea, select, button")?.focus?.();
+            return;
+          }
+          leaveEditors(holder, () => {
+            holder.replaceChildren();
+            opener.textContent = "開いて直す";
+            opener.setAttribute("aria-expanded", "false");
+            opener.focus();
+          });
+        };
+        item.append(opener, holder);
+      }
+      return item;
     }));
     // The tools are drawn again only when a document moved: the focus and a provision being typed stay otherwise.
     const open = current.filter(row => row.status !== "confirmed");
@@ -208,33 +240,46 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
     const confirmed = current.filter(row => row.status === "confirmed" && row.confirmed_version > 0 && row.digest);
     provisions.update(confirmed);
     const state = JSON.stringify([hc.actor, hc.meta.write_level, hc.readOnly, current.map(row => [row.document_id, row.status, row.version, row.confirmed_version,
-      row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
+      row.digest, row.provided_on, row.recorded_provided_on, row.provided_date_state, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
     confirmButton?.removeAttribute("aria-describedby");
     confirmButton = null;
-    tools.replaceChildren();
+    // Refresh confirmation and provision independently of the button that owns the print preview.
+    for (const child of [...tools.children]) if (child !== print && child !== provisions) child.remove();
+    updateDocumentBundle(printing, confirmed, () => {
+      const focused = print?.contains(document.activeElement);
+      print?.remove();
+      print = null;
+      if (!confirmed.length || !canWriteNonclinical()) {
+        provisions.remove();
+        return;
+      }
+      const scope = careScopeGuard();
+      const action = documentBundlePrint(confirmed, {choice: printing, load: () => {drawn = ""; return refresh();},
+        closed: () => box.follow(), onReadError: (error, reading) => action.isConnected && scope() && onReadError(error, reading)});
+      print = action;
+      if (provisions.parentNode !== tools) tools.append(provisions);
+      provisions.before(print);
+      if (focused) print.querySelector("button")?.focus({preventScroll: true});
+    });
     if (!current.length) return;
     if (!canWriteNonclinical()) {
       tools.append(el("p", "この起動方法では閲覧だけができます。", "hc-quiet"));
       return;
     }
     if (open.length) {
-      if (!rxProfession()) tools.append(el("p", "確定は薬剤師が行います。", "hc-quiet"));
-      else if (!canConfirmClinical()) tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
+      const actions = [];
+      if (!rxProfession()) actions.push(el("p", "確定は薬剤師が行います。", "hc-quiet"));
+      else if (!canConfirmClinical()) actions.push(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
       else if (ready.length) {
         const confirm = el("button", `確定前に確認（${ready.length}通）`, "button button-primary", {type: "button"});
         confirmButton = confirm;
         confirm.onclick = () => confirmAll(ready, confirm).catch(fail);
-        tools.append(confirm);
+        actions.push(confirm);
       }
-      if (ready.length < open.length) tools.append(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
-    }
-    if (confirmed.length) {
-      const scope = careScopeGuard();
-      const print = documentBundlePrint(confirmed, {load: () => {drawn = ""; return refresh();}, closed: () => box.follow(),
-        onReadError: (error, reading) => print.isConnected && scope() && onReadError(error, reading)});
-      tools.append(print, provisions);
+      if (ready.length < open.length) actions.push(el("p", "止まっている文書は、1件ずつ開いて直してください。", "hc-quiet"));
+      tools.prepend(...actions);
     }
   }
 
@@ -331,7 +376,8 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
 // An unknown result stops the run until the operator checks which writes succeeded.
 const visitReportRunName = target => target.name || (target.header?.recipient ? documentRecipientText(target.header.recipient) : "") ||
   `文書 ${target.document_id}`;
-async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached, onReadError}) {
+async function visitReportRun(targets, request, {message, here, action, progress, done, unknown, recorded, skip, detached, onReadError,
+    fieldProblem}) {
   const lines = el("ul", null, "visit-report-run");
   let completed = 0;
   message.replaceChildren(el("p", `${progress}…`), lines);
@@ -382,6 +428,7 @@ async function visitReportRun(targets, request, {message, here, action, progress
         message.focus();
         return null;
       }
+      fieldProblem?.(target, error);
       lines.append(el("li", `${name}：できませんでした（${documentProblem(error)}）`, "hc-caution"));
     } finally {
       trackEditor(message, false);
@@ -440,7 +487,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
         kept.row = row;
         kept.legend.textContent = visitReportSetName(row);
         kept.notice.textContent = notice(row);
-        kept.notice.hidden = !row.provided_on;
+        kept.notice.hidden = !row.provided_on && !row.recorded_provided_on;
         return kept;
       }
       const pick = el("input", null, "", {type: "checkbox", name: "provide", checked: !row.provided_on});
@@ -450,7 +497,7 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const id = `visit-report-provide-${index}-${++recordControlId}`;
       pick.id = id;
       const legend = el("legend", visitReportSetName(row));
-      const info = el("p", notice(row), "hc-quiet", {hidden: !row.provided_on});
+      const info = el("p", notice(row), "hc-quiet", {hidden: !row.provided_on && !row.recorded_provided_on});
       const set = el("fieldset", null, "hc-group", legend,
         el("label", null, "hc-field hc-check", {htmlFor: id}, pick, el("span", `確定 第${row.confirmed_version}版の提供を記録する`)),
         info,
@@ -467,7 +514,9 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       ...entries.map(entry => entry.set), el("button", "記録内容を確認", "button button-primary", {type: "submit"}));
   }
   function notice(row) {
-    return row.provided_on ? `提供の記録があります（${row.provided_on}）。同じ日・方法の記録は重ねません。` : "";
+    if (row.provided_on) return `提供の記録があります（${row.provided_on}）。同じ日・方法の記録は重ねません。`;
+    if (row.recorded_provided_on) return `提供の記録があります（${row.recorded_provided_on}）が、日付の確認が必要です。`;
+    return "";
   }
   form.onsubmit = event => {event.preventDefault(); return submit().catch(fail);};
   async function submit() {
@@ -491,7 +540,8 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
     try {
       const choice = await reviewAction({title: `${chosen.length}通の提供を記録しますか`, owner: root,
         fields: chosen.map(entry => [visitReportSetName(entry.row),
-          `${methods[entry.method.value]} ・ ${longDay(entry.date.value)} ・ 確定 第${entry.row.confirmed_version}版`]),
+          `${methods[entry.method.value]} ・ ${longDay(entry.date.value)} ・ 確定 第${entry.row.confirmed_version}版` +
+          ` ・ 対象の訪問日 ${entry.row.provision_target_date ? longDay(entry.row.provision_target_date) : "確認できません"}`]),
         description: "宛先ごとに順に記録します。記録は上書きできません。誤って記録したときは、文書の提供の記録から打ち消せます。",
         accept: "提供を記録"});
       if (!here()) {if (root.isConnected) message.textContent = WRITE_GUARD_MOVED; return;}
@@ -508,7 +558,11 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
       const outcome = await visitReportRun(targets, target => ["document.provided",
         {id: target.document_id, confirmed_version: target.confirmed_version, expected_version: target.version, values: target.values},
         data => data?.record?.document_id === target.document_id && data.record.confirmed_version === target.confirmed_version],
-      {message, here, unknown, recorded, onReadError, action: "提供記録", progress: "提供を記録しています", done: "記録しました"});
+      {message, here, unknown, recorded, onReadError, action: "提供記録", progress: "提供を記録しています", done: "記録しました",
+        fieldProblem: (target, error) => {
+          const text = provisionDateErrorText(error);
+          if (text && error.fields?.includes("provided_on")) problems.show([{input: target.entry.date, text}]);
+        }});
       if (!outcome) return;
       changed();
       await refresh();

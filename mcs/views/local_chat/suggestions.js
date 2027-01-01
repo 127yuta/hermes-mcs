@@ -238,9 +238,9 @@ async function showSuggestions(report = null) {
   page.append(tools, count, receipt, list, tail);
   hcMain(officePage("suggestions", page));
   const rows = new Map();
-  let before = null, busy = false, days = 0;
+  let before = null, busy = false, days = 0, appliedSearch = "";
   const filter = () => {
-    const key = directoryKey(search.value);
+    const key = directoryKey(appliedSearch);
     let visible = 0;
     for (const [row, item] of rows) {
       const group = item.kind_label ? item.kind : "other";
@@ -249,17 +249,30 @@ async function showSuggestions(report = null) {
       if (!row.hidden) visible++;
     }
     const period = days ? `直近${days}日間の候補` : "候補";
-    count.textContent = rows.size || before ? `${period}　${visible} / ${rows.size}件を表示${before ? "（続きあり）" : ""}` :
+    const text = rows.size || before ? `${period}　${visible} / ${rows.size}件を表示${before ? "（続きあり）" : ""}` :
       `${period}に確認待ちはありません。`;
-    if (!visible && rows.size) count.textContent += "　読み込み済みの候補に一致するものがありません。";
+    count.textContent = !visible && rows.size ? text + "　読み込み済みの候補に一致するものがありません。" : text;
   };
-  search.oninput = category.onchange = filter;
+  category.onchange = filter;
+  bindDebouncedSearch(search, () => appliedSearch, next => {
+    appliedSearch = next;
+    filter();
+  }, {delay: 0});
   const decided = (row, item, data, message) => {
     if (!current()) return;
     const warning = (data.result?.warnings || []).map(visitWarning).filter(Boolean).join("。");
     const name = item.patient_name ? `${item.patient_name}（患者ID ${item.patient_id}）` : `候補 ${item.suggestion_id}`;
     receipt.textContent = `${name}　${message}${warning}`;
-    rows.delete(row); row.remove(); filter(); receipt.focus();
+    // Disabling the submitter can leave focus on body. Keep a reader who moved elsewhere in place.
+    const resume = row.contains(document.activeElement) || document.activeElement === document.body;
+    const visible = [...rows.keys()].filter(candidate => !candidate.hidden);
+    const index = visible.indexOf(row);
+    rows.delete(row); row.remove(); filter();
+    if (resume && index >= 0) {
+      const target = visible[index + 1] || visible[index - 1] || receipt;
+      target.tabIndex = -1;
+      target.focus();
+    }
   };
   const load = async () => {
     if (busy || !current()) return;

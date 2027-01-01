@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "チャットの患者情報を開けない理由を対象の列に表示する",
+  "summary": "施設の共有部屋で「患者情報」を押すと、患者一覧から入居者を選ぶ案内がその列に表示されます。対応付けがない場合や取得できない場合も、その場で確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "列を開くだけでは患者情報を取得せず、共有部屋から患者を自動で選ぶこともありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/chat.js",
+    "tests/views/local_chat_dom/suites/chat_units.js"
+  ]
+}

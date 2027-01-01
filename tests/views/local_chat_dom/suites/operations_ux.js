@@ -1,11 +1,11 @@
 "use strict";
 // Review keyboard, drafts, memos, badges, reports, admin screens, rounds and notification operations.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
+const {Element, document, listeners, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
-const {direct} = require("../registry");
+const {direct, whenPharmacy} = require("../registry");
 
 // Daily screens: patients are named by name (an ID only tells two same-named patients apart), unfinished reads say so,
 // notices needing action are not buried, the list's place survives a return, and one name per recorded state.
@@ -89,6 +89,56 @@ async function checkDailyWorkUx() {
     document.activeElement = null;
     await run("showToday()"); await tick();
     assert.equal(document.activeElement, null);
+    // The same post can also be a work item. Return to the exact carry-over button, even after sorting.
+    const carryButton = () => byId("panel-view").querySelectorAll("button").find(node => /^合成 花子　.+の投稿$/.test(node.textContent));
+    const original = carry.items;
+    carry.close_date = "2026-11-01";
+    await run("showToday()");
+    carryButton().onclick();
+    assert.deepEqual(opened.at(-1), [1, 100]);
+    document.activeElement = null;
+    carry.items = [{...original[0], project_id: 5, patient_name: "合成 対照"}, ...original];
+    let continueQueue;
+    waiting = new Promise(resolve => {continueQueue = resolve;});
+    const slowQueue = run("showToday()");
+    await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the previous closing before the work queue arrives");
+    waiting = null;
+    continueQueue();
+    await slowQueue; await tick();
+    assert.equal(document.activeElement, carryButton(), "return to the source in the previous closing, not another room or the queue");
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "the carry-over return is consumed once");
+    for (const changed of [{items: original.slice(1)}, {close_date: "2026-11-02"}, {items: [{...original[0], patient_id: 7}]}]) {
+      carryButton().onclick();
+      document.activeElement = null;
+      const previous = carry;
+      carry = {...previous, ...changed};
+      await run("showToday()"); await tick();
+      assert.equal(document.activeElement, null, "a different closing, missing post or changed patient link cannot substitute");
+      carry = previous;
+      await run("showToday()");
+    }
+    carryButton().onclick();
+    run('hc.actor = 2; checkPatientStateScope(); hc.actor = 1');
+    document.activeElement = null;
+    await run("showToday()");
+    assert.equal(document.activeElement, null, "a staff handover retires the old return even if the original operator resumes");
+    carryButton().onclick();
+    const beforePause = carry;
+    let finishCarry;
+    carry = new Promise(resolve => {finishCarry = resolve;});
+    const drawing = run("showToday()");
+    await tick();
+    const otherTarget = byId("panel-view").querySelector(".work-item-head");
+    otherTarget.focus();
+    carry = beforePause;
+    finishCarry(carry);
+    await drawing; await tick();
+    assert.equal(document.activeElement, otherTarget, "a late carry-over read must not move the reader");
+    document.activeElement = null;
+    carry = {items: original};
     // Opened from the statistics' unread notices: the notices, once drawn, take the focus like 「お知らせへ」.
     let finishItems;
     waiting = new Promise(resolve => {finishItems = resolve;});
@@ -206,14 +256,14 @@ async function checkDailyWorkUx() {
     assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
     run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
     // Reconnection checks the whole document, while navigation checks the active page.
-    const mounted = document.body.contains(page);
-    if (!mounted) document.body.append(page);
-    // Two reasons for the same post must not become a second submission while a receipt is outstanding.
-    run("todayPlace().pages = 3");
-    failSecondPage = true;
-    await run("showToday()");
+    const mounted = document.body.contains(page), wasConnected = page.isConnected;
     const command = sandbox.runOpsCommand;
     try {
+      if (!mounted) document.body.append(page);
+      // Two reasons for the same post must not become a second submission while a receipt is outstanding.
+      run("todayPlace().pages = 3");
+      failSecondPage = true;
+      await run("showToday()");
       let calls = 0;
       sandbox.runOpsCommand = async () => {
         calls++;
@@ -307,7 +357,11 @@ async function checkDailyWorkUx() {
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
     } finally {
-      if (!mounted) page.remove();
+      if (!mounted) {
+        page.remove();
+        // The mock shell keeps panel-view connected even when it lives outside body.
+        page.isConnected = wasConnected;
+      }
       sandbox.runOpsCommand = command;
     }
     const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
@@ -544,6 +598,53 @@ async function checkDailyWorkUx() {
     assert.equal(after.children[0].open, true, "an opened history survives the automatic re-read");
     assert.ok(!after.children[1].open);
   } finally {sandbox.__realNow = realNow; run("Date.now = __realNow; delete globalThis.__realNow; delete globalThis.__readAt");}
+}
+
+// Two older rows share a heading. Only the matching edition may recover its lazy child panels.
+function checkSheetPrescriptionPanels() {
+  const h = rxWorkspaceHarness(), entry = h.run("rxSheetEntry");
+  const sheet = (...records) => h.run("el")("div", null, "hc-sheet", ...records.map(rx => entry(rx, false)));
+  const first = rxPreviousRecord(), other = {...first, prescription_id: 8};
+  try {
+    const before = sheet(first, other), row = before.firstElementChild;
+    row.open = true;
+    row.ontoggle();
+    const comparison = row.querySelector(".rx-med-details");
+    comparison.open = true;
+    comparison.querySelector("summary").textContent = "合成の別見出し";
+    const state = h.run("sheetDetailsState")(before);
+    const redraw = (...records) => {
+      const after = sheet(...records);
+      h.run("restoreSheetDetails")(after, state);
+      return after.querySelectorAll(".rx-record");
+    };
+    const [closed, opened] = redraw(other, first);
+    assert.equal(closed.open, false);
+    assert.equal(opened.open, true);
+    assert.equal(opened.querySelector(".rx-med-details").open, true);
+    assert.ok(!opened.querySelector(".rx-dose-table").open);
+    for (const records of [[other], [first, first], [{...first, version: first.version + 1}], [{...first, patient_id: 2}]]) {
+      assert.ok(redraw(...records).every(node => !node.open && !node.querySelector(".rx-med-details")));
+    }
+  } finally {h.restore();}
+}
+
+function checkProblemDescriptions() {
+  const form = new Element("form"), input = new Element("input"), problems = sandbox.formProblems(form);
+  form.append(input, problems.summary);
+  input.setAttribute("aria-describedby", "first second");
+  problems.show([{input, text: "入力を確認"}, {input, text: "形式を確認"}], {focus: false});
+  const message = problems.messageFor(input);
+  assert.equal(content(message), "入力を確認 形式を確認");
+  assert.equal(input.getAttribute("aria-describedby"), "first second " + message.id);
+  // Another control replaced one hint while this field was marked.
+  input.setAttribute("aria-describedby", [message.id, "second", message.id, message.id + "-hint", "later"].join("\t"));
+  problems.clear();
+  assert.equal(input.getAttribute("aria-describedby"), "second " + message.id + "-hint later");
+  problems.show([{input, text: "入力を確認"}], {focus: false});
+  input.removeAttribute("aria-describedby");
+  problems.unmark(input);
+  assert.equal(input.getAttribute("aria-describedby"), null);
 }
 
 async function checkNoticeReason() {
@@ -993,7 +1094,47 @@ async function checkEditorDraftComposition() {
   await draftCompositionInTabs(false, true);
 }
 
+// #1980 復元・置換を選ぶ前に、下書きで実際に変わる欄だけを今の入力と比べて示す。
+async function checkDraftDiffPreview() {
+  await draftCompositionInTabs(false, false, async ({field, form, emit}) => {
+    await settle();
+    // 下書きは「以前の合成記録」で、今の入力は空欄。変わるのはこの1欄だけ。
+    const diff = form.querySelector(".editor-draft-diff");
+    assert.ok(diff, "the restore choice shows which fields the draft would change");
+    assert.match(content(diff), /変わる欄を比べる（1欄）/);
+    assert.match(content(diff), /下書き：以前の合成記録/);
+    assert.match(content(diff), /今の入力：（空欄）/);
+    assert.ok(!diff.open, "the comparison stays folded until asked");
+  });
+}
+
 async function checkDraftRecovery() {
+  for (const end of ["pointerup", "pointercancel", "actor"]) {
+    await draftCompositionInTabs(false, false, async ({form, field, calls, hc}) => {
+      const active = new Set(listeners.pointerup);
+      field.dispatchEvent(Object.assign(new sandbox.Event("pointerdown", {bubbles: true}), {pointerId: 7, button: 0}));
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.equal(form.querySelector(".editor-draft"), null);
+      const release = (type, pointerId) => {
+        for (const listener of [...listeners[type]]) listener({type, pointerId});
+      };
+      release("pointerup", 9);
+      await runTimers();
+      assert.equal(form.querySelector(".editor-draft"), null);
+      if (end === "actor") {
+        hc.actor++;
+        form.refreshDraftActor();
+      } else {
+        release(end, 7);
+        if (end === "pointerup") assert.equal(form.querySelector(".editor-draft"), null);
+      }
+      await runTimers();
+      assert.equal(Boolean(form.querySelector(".editor-draft")), end !== "actor");
+      assert.deepEqual(new Set(listeners.pointerup), active);
+      assert.equal(calls.length, 1);
+    });
+  }
   await draftCompositionInTabs(false, false, async ({field, form, emit, calls}) => {
     field.value = "先に入力した合成記録";
     emit("input");
@@ -1058,7 +1199,26 @@ async function checkDraftRecovery() {
       assert.equal(calls[2].value, JSON.stringify([...date, [1, detail.value]]), choice);
     }, true);
   }
-  for (const change of ["input", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
+  await draftCompositionInTabs(false, false, async ({form, field, calls}) => {
+    await settle();
+    let editing = true;
+    form.draftRestoreBlock = () => editing ? "指示を入力中" : "";
+    form.draftRestoredNote = "一時保存した項目だけを復元しました。";
+    form.refreshDraftAvailability();
+    const restore = button(form, "下書きを復元"), discard = button(form, "前の下書きを破棄");
+    assert.ok(restore.hidden && restore.disabled && discard.hidden && discard.disabled);
+    assert.match(content(form), /指示を入力中/);
+    await restore.onclick();
+    discard.onclick();
+    assert.equal(calls.length, 1);
+    editing = false;
+    form.refreshDraftAvailability();
+    await restore.onclick();
+    assert.equal(field.value, "以前の合成記録");
+    assert.match(content(form), /一時保存した項目だけを復元/);
+    assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
+  });
+  for (const change of ["input", "editor", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
     await draftCompositionInTabs(false, false, async ({hc, field, form, emit, calls}) => {
       await settle();
       let finish;
@@ -1075,6 +1235,7 @@ async function checkDraftRecovery() {
       discard.click();
       if (change === "parked") document.createElement("div").append(form);
       else if (change === "input") {field.value = "確認中の入力"; emit("input");}
+      else if (change === "editor") form.draftRestoreBlock = () => "指示を入力中";
       else if (!["version", "offline"].includes(change)) hc[change] = (hc[change] || 0) + 1;
       finish(); await checking;
       assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
@@ -1084,6 +1245,7 @@ async function checkDraftRecovery() {
         assert.equal(button(form, "下書きを復元").disabled, false);
       }
       if (change === "input") assert.match(content(form), /今の入力は未保存/);
+      if (change === "editor") assert.match(content(form), /指示を入力中/);
       if (change === "offline") assert.match(content(form), /取得できません/);
       if (change === "version") assert.match(content(form), /状態を確認できません/);
     });
@@ -1218,7 +1380,11 @@ async function checkPrescriptionDraftGuard() {
       if (scenario === "renamed") h.model.patientIdentity = {...h.patient, name: "合成 変更後"};
       finish({patient});
       await read;
-      assert.match(content(form), /患者の情報が変わったため写していません/);
+      // A patient switched during the read is reported on the form that asked (9b775b2edc).
+      assert.match(content(form), /患者の情報が変わったため写していません/, scenario);
+      if (scenario === "switch") assert.equal(h.model.patient, 2);
+      assert.doesNotMatch(content(form), /前回の処方を読み込んでいます/);
+      assert.equal(form.querySelector(".rx-do").disabled, false);
       assert.equal(form.querySelector('[name="drug_name"]').value, "入力中の薬");
       assert.equal(form.querySelector('[name="institution"]').value, "");
       assert.equal(h.created().length, 0);
@@ -1384,6 +1550,8 @@ async function checkElementAttributes() {
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
     assert.match(sandbox.reportState({...report, provided_on: "2026-11-15"}), /記録済み/);
+    assert.match(sandbox.reportState({...report, provided_on: "2026-11-15", provided_date_state: "before_visit"}),
+      /提供日の確認が必要/);
     try {
       const doc = {...report, fields: [["宛先", "合成"]], source_version: 2, watermark: ""};
       sandbox.api = async (path, query) => {
@@ -1478,7 +1646,7 @@ async function checkElementAttributes() {
       assert.equal(attempts.at(-1)[1].expected_digest, reviewed.digest);
       assert.match(reviews.at(-1).fields.find(([key]) => key === "現在の訪問")[1], /中止.*第5版/);
       sandbox.hcPost = originalPost;
-      const confirmed = {...draft, status: "confirmed"};
+      const confirmed = {...draft, status: "confirmed", provision_target_date: "2026-11-14"};
       const loaded = reportDoc(confirmed, reportName);
       sandbox.api = async () => ({document: loaded});
       run("hc").meta.write_level = "read_only";
@@ -1527,6 +1695,17 @@ async function checkElementAttributes() {
       sandbox.reviewAction = async review => {reviews.push(review); return false;};
       await provision.onsubmit({preventDefault() {}});
       assert.match(reviews.at(-1).fields[0][1], /合成乙.*患者ID 1/);
+      assert.ok(reviews.at(-1).fields.some(([label, value]) => label === "対象の訪問日" && /2026年11月14日/.test(value)));
+      const note = provision.querySelector('[name="provided_note"]');
+      note.value = "  合成の拒否後に残すメモ  ";
+      sandbox.reviewAction = async review => {reviews.push(review); return true;};
+      sandbox.hcPost = async () => {throw Object.assign(new Error("合成の日付拒否"), {code: "provision_before_visit",
+        fields: ["provided_on"], provisionTargetDate: "2026-11-14"});};
+      await provision.onsubmit({preventDefault() {}});
+      assert.match(content(provision), /訪問日は11\/14です。提供日を確認してください。/);
+      assert.equal(day["aria-invalid"], "true");
+      assert.equal(provision.querySelector('[name="provided_method"]').value, "hand");
+      assert.equal(note.value, "  合成の拒否後に残すメモ  ");
       const provided = {...report, provided_on: "2026-11-15", provided_method: "hand"};
       const detail = sandbox.reportDetails(provided, reportData, reportDoc(provided, reportName), () => {});
       assert.match(content(detail), /報告を開いた時点/);
@@ -2164,6 +2343,9 @@ async function checkAdminUx() {
   assert.equal(document.activeElement.textContent, "通知");
   // Office figures open the list behind them; an unread figure stays plain text.
   const opened = [], saved = {setScreen: sandbox.setScreen, openPatient: sandbox.openPatient, openTaskView: sandbox.openTaskView};
+  const officeState = run("hc");
+  const previousSection = {mode: officeState.mode, officeSection: officeState.officeSection, officeWide: officeState.officeWide};
+  Object.assign(officeState, {mode: "office", officeSection: "stats", officeWide: true});
   sandbox.setScreen = (key, options) => opened.push([key, options || null]);
   sandbox.openPatient = id => opened.push(["patient", id]);
   sandbox.openTaskView = view => opened.push(["tasks", view]);
@@ -2236,7 +2418,7 @@ async function checkAdminUx() {
         assert.doesNotMatch(missing, /職員はいません|NaN/);
       }
     } finally {model.meta = original;}
-  } finally {Object.assign(sandbox, saved);}
+  } finally {Object.assign(sandbox, saved); Object.assign(officeState, previousSection);}
   // A configuration error leads the system page; the cloud mode is said in words.
   const [head, sections] = run("systemDetails")({operation: {status: "ok", recorded_at: 100, observed_at: 160},
     config_summary: {available: true, validation_errors: 2, validation_warnings: 5, cloud_llm_budget: {mode: "dry_run", monthly_cost_limit_usd: 150}}});
@@ -2569,6 +2751,18 @@ async function checkTodayApprovalAndReceipt() {
 }
 
 async function checkRoundFailures() {
+  const home = vm.runInContext("hc", sandbox);
+  const {enabled, csrf, resident, user, navLoaded} = home;
+  const {api, fetch, opsPost, queue} = sandbox;
+  try {
+    await exerciseRoundFailures();
+  } finally {
+    Object.assign(home, {enabled, csrf, resident, user, navLoaded});
+    Object.assign(sandbox, {api, fetch, opsPost, queue});
+  }
+}
+
+async function exerciseRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
   const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
@@ -2643,20 +2837,129 @@ async function checkRoundFailures() {
   }
 }
 
+async function checkSuggestionDecisionFocus() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc");
+  const {actor, enabled, scope, meta, notice} = home;
+  const previous = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const name = "合成 同名", reads = [], writes = [];
+  const candidate = (id, patient, patientName = name, kind = "manual") => ({
+    suggestion_id: id, patient_id: patient, patient_name: patientName, status: "pending", version: 2, patient_version: 3, kind,
+    payload: {op: "visit.create", body: {values: {patient_id: patient, visit_date: "2026-12-30"}}}
+  });
+  try {
+    Object.assign(home, {enabled: true, actor: 1, scope: "all", meta: {transitions: {
+      "core.suggestion": {pending: ["adopted", "rejected"]}}}, notice: null});
+    sandbox.api = async (path, {before}) => {
+      reads.push([path, before]);
+      return {items: before == null ? [candidate(84, 101)] : [candidate(83, 102), candidate(82, 103, "合成 別名"),
+        candidate(81, 101, name, "other-kind"), candidate(80, 101), candidate(79, 102)],
+        next_before: before == null ? 84 : null, kinds: {manual: "訪問の追加"}, reject_reasons: {duplicate: "重複している"}};
+    };
+    sandbox.reviewAction = async review => {
+      if (!review.collect) return true;
+      review.controls[0].querySelector("select").value = "duplicate";
+      return review.collect();
+    };
+    let finish;
+    sandbox.hcPost = async (op, body) => {
+      writes.push([op, body.id, body.reason]);
+      if (op === "suggestion.reject") {
+        document.body.focus();  // Disabling the fieldset can drop focus before the response arrives.
+        return {};
+      }
+      if (body.id === 80) await new Promise(resolve => {finish = resolve;});
+      return {result: {warnings: [{code: "over_daily_target", target: 3, count: 4}]}};
+    };
+    await run("showSuggestions()");
+    const page = home.page.querySelector(".suggestion-page"), tools = page.querySelector(".suggestion-tools");
+    const search = tools.querySelector("input"), category = tools.querySelector("select"), receipt = page.querySelector(".decision-receipt");
+    const status = page.children.find(node => node.className === "hc-quiet");
+    let statusText = status.textContent, statusWrites = 0;
+    Object.defineProperty(status, "textContent", {configurable: true, get: () => statusText, set: value => {statusWrites++; statusText = value;}});
+    search.listeners.compositionstart();
+    for (const value of ["ご", "ごう", "ごうせい"]) {
+      search.value = value;
+      search.listeners.input({isComposing: true});
+    }
+    assert.equal(statusWrites, 0, "composing input never rewrites the result count");
+    search.value = name;
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 1, "the duplicate final input redraws once");
+    search.listeners.compositionstart();
+    search.value = "合成 別";
+    search.listeners.input({isComposing: true});
+    search.value = name;
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(statusWrites, 1, "a cancelled conversion keeps the committed condition");
+    search.listeners.compositionstart();
+    search.value = "一致しない";
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 2, "a confirmed empty result rewrites the count once");
+    assert.match(statusText, /0 \/ 1件を表示（続きあり）　読み込み済みの候補に一致するものがありません。/);
+    search.value = name;
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 3, "restoring the confirmed value rewrites the count once");
+    Object.defineProperty(status, "textContent", {configurable: true, writable: true, value: statusText});
+    category.value = "manual"; category.onchange();
+    await button(page, "次の候補を読み込む").onclick();
+    const [first, target, otherName, otherKind, next, last] = page.querySelectorAll(".suggestion-row");
+    const decide = async (row, label) => {
+      const action = button(row, label);
+      action.focus(); action.click(); await tick();
+    };
+    await decide(target, "不採用の理由を選ぶ");
+    assert.ok(!target.isConnected && otherName.hidden && otherKind.hidden);
+    assert.equal(search.value, name); assert.equal(category.value, "manual");
+    assert.equal(receipt.getAttribute("role"), "status");
+    assert.match(receipt.textContent, /患者ID 102.*不採用を記録しました/);
+    assert.equal(document.activeElement, next);
+    assert.equal(next.tabIndex, -1);
+    await decide(last, "変更内容を確認");
+    assert.match(receipt.textContent, /採用して記録に反映しました。.*目安3件.*予定が4件/);
+    assert.equal(document.activeElement, next, "the last visible row returns to its predecessor");
+    await decide(next, "変更内容を確認");
+    search.focus(); finish(); await tick();
+    assert.ok(!next.isConnected);
+    assert.equal(document.activeElement, search, "a late confirmation leaves the new focus alone");
+    await decide(first, "変更内容を確認");
+    assert.equal(document.activeElement, receipt, "only filtered-out candidates remain");
+    assert.match(content(page), /0 \/ 2件を表示/);
+    assert.deepEqual(reads, [["hc/suggestions", null], ["hc/suggestions", 84]]);
+    assert.deepEqual(writes, [["suggestion.reject", 83, "duplicate"], ["suggestion.accept", 79, undefined],
+      ["suggestion.accept", 80, undefined], ["suggestion.accept", 84, undefined]]);
+  } finally {
+    Object.assign(sandbox, previous);
+    Object.assign(home, {actor, enabled, scope, meta, notice});
+  }
+}
+
 async function checkNotificationOperationsScreen() {
   const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled} = home;
   const tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
   const prevFetch = sandbox.fetch, prevOpsPost = sandbox.opsPost;
   const prevPrompt = sandbox.prompt, prevConfirm = sandbox.confirm, prevAlert = sandbox.alert;
   const prevReviewAction = sandbox.reviewAction;
   const prevSetTimeout = sandbox.setTimeout;
+  const prevApplyScope = sandbox.applyScope, prevOpenLinkedPatient = sandbox.openLinkedPatient, prevSetScreen = sandbox.setScreen;
+  const prevOpenLinkedMessage = sandbox.openLinkedMessage, prevApi = sandbox.api;
+  const room = run("state"), {project, openPatient, panel, observationReader, lastProject} = room;
+  const {navLoaded, navCounts, editorDrafts} = home;
   try {
-    run('hc.resident = true; hc.csrf = "op-csrf"; hc.user = {staff_id: 3, admin: true}');
+    run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 3; hc.user = {staff_id: 3, admin: true}; hc.scope = "all"; hc.scopeResolved = null');
     const definition = run('hcScreens.definition("operations")');
     assert.equal(definition.label, "運用");
     assert.equal(definition.listKind, "none");
     assert.equal(Boolean(run('hcScreens.items.operations.available()')), true);
-    run('hc.user = null');
+    run('hc.readOnly = true');
+    assert.equal(Boolean(run('hcScreens.items.operations.available()')), false, "read-only stays excluded from operations");
+    run('hc.readOnly = false; hc.user = null');
     assert.equal(Boolean(run('hcScreens.items.operations.available()')), false);
     assert.equal(run('hcScreens.definition("operations")'), null);
     run('hc.user = {staff_id: 3, admin: true}');
@@ -2675,11 +2978,26 @@ async function checkNotificationOperationsScreen() {
     assert.equal(button(unavailable, "確認して取り下げる"), null);
     assert.match(content(unavailable), /取り下げ不可/);
 
-    // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds.
+    // operationsGet uses workspaceFetch (sends X-MCS-CSRF in resident mode) and showOperations renders holds for admins.
     const fetched = [];
+    let failRequests = false, returnMissing = false, waitRequests = null;
     run("hc.staffAdmin = true");
     sandbox.fetch = async (route, options = {}) => {
       fetched.push({route, headers: options.headers || {}});
+      if (route.startsWith("api/ops/requests-all")) {
+        if (waitRequests) await waitRequests;
+        if (failRequests) return reply({error: "result_unavailable"}, false, 503);
+        const qs = new URLSearchParams(route.split("?")[1] || "");
+        const items = returnMissing ? [] : [
+          {request_id: 501, project_id: 101, patient_name: "合成 範囲内", source_message_id: 901,
+            title: "合成の依頼1", assignee: "合成 担当A", due_date: "2026-12-31", status: "open",
+            updated_at: 1793491200, source_state: "ok"},
+          {request_id: 502, project_id: 202, patient_name: "合成 範囲外", source_message_id: 902,
+            title: "合成の依頼2", assignee: "合成 担当A", due_date: "2027-01-02", status: "open",
+            updated_at: 1793491260, source_state: "ok"},
+        ];
+        return reply({items, truncated: !qs.get("assignee") && !qs.get("mine")});
+      }
       return reply({items: [{event_id: 12, kind: "run_failed", created_at: 1793491200,
         updated_at: 1793491260, attempts: 2, retirable: true}], more: false});
     };
@@ -2687,13 +3005,335 @@ async function checkNotificationOperationsScreen() {
     assert.equal(fetched.length, 1);
     assert.equal(fetched[0].route, "api/ops/notification-holds");
     assert.equal(fetched[0].headers["X-MCS-CSRF"], "op-csrf", "operationsGet must pass X-MCS-CSRF via workspaceFetch");
+    const adminTabs = run("hc.page").querySelectorAll("button").filter(node => node.getAttribute("role") === "tab");
+    assert.equal(adminTabs.find(node => node.getAttribute("aria-selected") === "true").textContent, "システム通知の保留");
 
+    // Non-administrator lands directly on MCS依頼: 0 notification-holds reads, 1 requests-all read, 0 extra on tab reselect.
     fetched.length = 0;
-    run("hc.staffAdmin = false");
+    run('hc.staffAdmin = false; hc.user = {staff_id: 4, admin: false}; hc.actor = 4; hc.scope = "mine"; hc.scopeResolved = {patients: [1], projects: [101]}');
     await run("showOperations()");
-    assert.equal(fetched.length, 0, "a non-administrator does not read operational holds");
+    await tick();
+    assert.equal(fetched.filter(entry => entry.route.includes("notification-holds")).length, 0,
+      "a non-administrator does not read operational holds");
+    assert.equal(fetched.filter(entry => entry.route.startsWith("api/ops/requests-all")).length, 1,
+      "a non-administrator loads MCS requests once on open");
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&limit=100");
     assert.match(content(run("hc.page")), /システム通知の保留は管理者のみ確認できます/);
-    run("hc.staffAdmin = true");
+    const nonAdminTabs = run("hc.page").querySelectorAll("button").filter(node => node.getAttribute("role") === "tab");
+    assert.equal(nonAdminTabs.find(node => node.getAttribute("aria-selected") === "true").textContent, "MCS依頼");
+    nonAdminTabs.find(node => node.textContent === "システム通知の保留").onclick();
+    nonAdminTabs.find(node => node.textContent === "MCS依頼").onclick();
+    await tick();
+    assert.equal(fetched.length, 1, "reselecting the MCS依頼 tab must not fetch a second time");
+
+    // Failed initial requests read can be retried cleanly.
+    fetched.length = 0; failRequests = true;
+    await run("showOperations()");
+    await tick();
+    assert.match(content(run("hc.page")), /依頼の一覧を読み込めませんでした/);
+    failRequests = false;
+    await button(run("hc.page"), "もう一度読み込む").onclick();
+    await tick();
+    assert.equal(fetched.length, 2);
+    assert.match(content(run("hc.page")), /100件を超えたため一部だけ表示しています/);
+
+    // Toggling 自分宛てのみ ON -> OFF keeps typed assignee within the same staff/screen, never sends assignee while ON,
+    // and distinguishes unsubmitted filter edits from the currently displayed list.
+    const reqForm = run("hc.page").querySelector(".ops-requests-filter");
+    const mineBox = find(reqForm, node => node.tagName === "input" && node.type === "checkbox");
+    const assigneeInput = find(reqForm, node => node.tagName === "input" && node.type !== "checkbox");
+    const filterNote = run("hc.page").querySelector(".ops-filter-state");
+    assert.match(filterNote.textContent, /表示中の条件: 未完了/);
+    assigneeInput.value = "合成 担当A";
+    assigneeInput.oninput();
+    assert.match(filterNote.textContent, /条件を変更しています/);
+    mineBox.checked = true;
+    mineBox.onchange();
+    assert.equal(mineBox.checked, true);
+    assert.equal(assigneeInput.disabled, true);
+    assert.equal(assigneeInput.value, "");
+    fetched.length = 0;
+    await reqForm.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&mine=1&limit=100");
+    assert.match(filterNote.textContent, /表示中の条件:.*自分宛てのみ/);
+    mineBox.checked = false;
+    mineBox.onchange();
+    assert.equal(assigneeInput.disabled, false);
+    assert.equal(assigneeInput.value, "合成 担当A", "turning 自分宛てのみ off restores the typed assignee");
+    assert.match(filterNote.textContent, /条件を変更しています/);
+    fetched.length = 0;
+    await reqForm.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100");
+    assert.doesNotMatch(content(run("hc.page")), /100件を超えたため/);
+
+    // Out-of-scope row switches to 全体, mounts return banner even when openMcs clears hc.page to null,
+    // and returning restores the original scope, filter, and target request row.
+    const scopeEvents = [];
+    sandbox.api = async (route, params) => {
+      assert.equal(route, "hc/scope");
+      return {scope: params.scope, patients: [1], projects: [101]};
+    };
+    sandbox.applyScope = async (next, options) => {
+      const applied = await prevApplyScope(next, options);
+      if (applied) scopeEvents.push(next);
+      return applied;
+    };
+    // The in-room editor mounts a page without starting a new screen turn. Exercise both real leave paths.
+    const cancelReturn = async restore => {
+      const navigate = sandbox.setScreen, before = home.scope;
+      let reviews = 0;
+      home.editorDrafts = false;
+      sandbox.setScreen = prevSetScreen;
+      sandbox.reviewAction = async () => {reviews++; return false;};
+      run('requestFormPanel({mode: "edit", project: state.project, item: {title: "合成の依頼", status: "open"}})');
+      const form = home.page.querySelector(".request-form"), title = form.querySelector("textarea");
+      try {
+        title.value = "合成の編集中の依頼";
+        form.dispatchEvent(new sandbox.Event("input"));
+        assert.equal(run("hasEditors(hc.page)"), true);
+        await restore.onclick();
+        assert.equal(reviews, 1);
+        assert.equal(home.scope, before);
+        assert.equal(home.mode, "patients");
+        assert.equal(title.value, "合成の編集中の依頼");
+        assert.equal(run("hasEditors(hc.page)"), true);
+        assert.ok(restore.closest(".ops-scope-return")?.isConnected && !restore.disabled,
+          "cancelling the leave review keeps the return available");
+      } finally {
+        sandbox.trackEditor(form, false);
+        sandbox.setScreen = navigate;
+        sandbox.reviewAction = prevReviewAction;
+        home.editorDrafts = editorDrafts;
+      }
+    };
+    const opened = [];
+    let waitRoom = null;
+    sandbox.openLinkedPatient = async project => {
+      opened.push([project]);
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+      Object.assign(room, {project, openPatient: null});
+      if (waitRoom) await waitRoom;
+    };
+    sandbox.openLinkedMessage = async (project, message) => {
+      await sandbox.openLinkedPatient(project);
+      opened.at(-1).push(message);
+    };
+    sandbox.setScreen = (key, opts) => {
+      assert.equal(key, "operations");
+      home.mode = key;
+      return run("showOperations")(opts);
+    };
+    const outRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    await button(outRow, "全体に切り替えて開く").onclick();
+    await tick();
+    assert.deepEqual(scopeEvents, ["all"]);
+    assert.equal(run("hc.page"), null);
+    const viewContent = document.getElementById("view-content");
+    const returnBanner = viewContent.querySelector(".ops-scope-return");
+    assert.ok(returnBanner, "return banner mounts on #view-content when MCS view has hc.page === null");
+    assert.match(content(returnBanner), /範囲を「全体」に切り替えて開きました/);
+
+    await cancelReturn(button(returnBanner, "範囲を元に戻す"));
+    // On the states panel the real scope installation retires the observation reader and clears state.project.
+    run('hc.page = null; state.panel = "states"; state.observationReader = patientReadGuard(state.project)');
+    // Returning restores original scope, MCS依頼 tab, assignee filter, and highlights/focuses request 502.
+    fetched.length = 0;
+    await button(returnBanner, "範囲を元に戻す").onclick();
+    await tick();
+    assert.equal(room.project, null, "the old scope removed the out-of-scope room");
+    assert.deepEqual(scopeEvents, ["all", "mine"]);
+    assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100");
+    assert.equal(document.activeElement?.dataset?.requestId, "502");
+    assert.ok(document.activeElement.classList.contains("register-search-hit"));
+    assert.match(content(document.activeElement), /元の依頼/);
+
+    // Both in-scope entries keep the applied conditions and row, without touching scope.
+    const form = home.page.querySelector(".ops-requests-filter");
+    const status = form.querySelector("select");
+    status.value = "open";
+    status.onchange();
+    form.onsubmit({preventDefault() {}});
+    await tick();
+    const filteredRoute = "api/ops/requests-all?status=open&assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93A&limit=100";
+    assert.equal(fetched.at(-1).route, filteredRoute);
+    for (const [label, target] of [["合成 範囲内", [101]], ["起点の投稿を開く", [101, 901]]]) {
+      const inRow = home.page.querySelectorAll(".request-row").find(node => node.dataset.requestId === "501");
+      const typed = find(home.page.querySelector(".ops-requests-filter"), node => node.tagName === "input" && node.type !== "checkbox");
+      typed.value = "合成 未適用";
+      typed.oninput();
+      await button(inRow, label).onclick();
+      assert.deepEqual(opened.at(-1), target);
+      const back = document.getElementById("heading-actions").querySelector(".ops-scope-return");
+      assert.ok(back);
+      assert.doesNotMatch(content(back), /全体に切り替え|範囲を元に戻す/);
+      fetched.length = 0;
+      const restore = button(back, "MCS依頼の一覧に戻る");
+      if (target.length === 1) await cancelReturn(restore);
+      await restore.onclick();
+      await tick();
+      assert.deepEqual(fetched.map(entry => entry.route), [filteredRoute]);
+      assert.equal(home.page.querySelector(".ops-requests-filter").querySelector("select").value, "open");
+      assert.equal(document.activeElement.dataset.requestId, "501");
+      assert.match(content(document.activeElement), /元の依頼/);
+      assert.deepEqual(scopeEvents, ["all", "mine"]);
+    }
+
+    // A late room read belongs only to the initiating view, operator and room.
+    const initiatingUser = home.user;
+    for (const change of ["room", "turn", "staff", "today"]) {
+      let release;
+      waitRoom = new Promise(resolve => {release = resolve;});
+      const out = home.page.querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+      const opening = button(out, "全体に切り替えて開く").onclick();
+      await tick();
+      assert.equal(room.project, 202);
+      if (change === "room") room.project = 101;
+      if (change === "turn") run("hcScreen()");
+      if (change === "staff") Object.assign(home, {actor: 9, user: {staff_id: 9}});
+      if (change === "today") home.mode = "today";
+      release();
+      await opening;
+      assert.equal(viewContent.querySelector(".ops-scope-return"), null, change);
+      waitRoom = null;
+      Object.assign(home, {mode: "operations", actor: 4, user: initiatingUser});
+      await sandbox.applyScope("mine");
+      await run("showOperations()");
+      await tick();
+    }
+
+    // If the target request is no longer in the list on return, show a status note instead of focusing an unrelated row.
+    returnMissing = true;
+    await run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    assert.match(content(document.activeElement), /元の依頼は現在の条件の取得済み範囲に見つかりませんでした/);
+    returnMissing = false;
+
+    // Starting to edit filters while the return list is still loading must not lose focus when load() finishes.
+    let releaseReturnLoad;
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingReturn = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    const liveForm = run("hc.page").querySelector(".ops-requests-filter");
+    const liveAssignee = find(liveForm, node => node.tagName === "input" && node.type !== "checkbox");
+    liveAssignee.focus();
+    liveAssignee.value = "合成 担当B";
+    liveAssignee.oninput();
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingReturn;
+    await tick();
+    assert.equal(document.activeElement, liveAssignee,
+      "completing opsReturn load must not steal focus after the operator started editing the filter");
+    assert.equal(liveAssignee.value, "合成 担当B");
+    assert.match(run("hc.page").querySelector(".ops-filter-state").textContent, /条件を変更しています/);
+    const markedRow = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    assert.ok(markedRow?.classList.contains("register-search-hit"), "the returned row stays visually marked even when focus is not stolen");
+
+    // Scrolling or interacting while loading also prevents stealing focus back to the returned row.
+    waitRequests = new Promise(resolve => {releaseReturnLoad = resolve;});
+    document.activeElement = document.body;
+    const loadingScroll = run("showOperations")({
+      opsReturn: {tab: "requests", scope: "mine", user: home.user, actor: home.actor,
+        readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    for (const handler of [...(listeners.wheel || [])]) handler({type: "wheel", target: document.body});
+    releaseReturnLoad();
+    waitRequests = null;
+    await loadingScroll;
+    await tick();
+    assert.equal(document.activeElement, document.body,
+      "scrolling during opsReturn load must not pull focus back to the returned request row");
+
+    // Staff switch invalidates any mounted return banner and ignores stale opsReturn from another operator.
+    const previousUser = home.user;
+    await run("showOperations")();
+    await tick();
+    const outRow2 = run("hc.page").querySelectorAll(".request-row").find(node => node.dataset.requestId === "502");
+    await button(outRow2, "全体に切り替えて開く").onclick();
+    await tick();
+    const staleBanner = viewContent.querySelector(".ops-scope-return");
+    assert.ok(staleBanner);
+    run('hc.user = {staff_id: 9, admin: false}; hc.actor = 9');
+    scopeEvents.length = 0;
+    await button(staleBanner, "範囲を元に戻す").onclick();
+    await tick();
+    assert.deepEqual(scopeEvents, [], "a different operator must not trigger the previous operator's scope return");
+    assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+    fetched.length = 0;
+    await run("showOperations")({
+      opsReturn: {tab: "requests", scope: "all", user: previousUser, actor: 4,
+        readOnly: false, enabled: true, filter: {status: "closed", mine: false, assignee: "合成 担当A"},
+        requestId: 502, projectId: 202},
+    });
+    await tick();
+    assert.equal(fetched[0].route, "api/ops/requests-all?status=active&limit=100",
+      "stale opsReturn from another staff member must not carry over filter conditions");
+
+    run('hc.staffAdmin = true; hc.user = {staff_id: 3, admin: true}; hc.actor = 3');
+
+    // The scope read belongs to the patient screen, even when the MCS view has no hc.page.
+    const beforeReturn = {api: sandbox.api, applyScope: sandbox.applyScope, setScreen: sandbox.setScreen};
+    const beforeView = {scope: home.scope, scopeResolved: home.scopeResolved, mode: home.mode, page: home.page, actor: home.actor};
+    try {
+      let resolveScope, returned = 0;
+      Object.assign(home, {scope: "all", scopeResolved: null, mode: "patients", page: null});
+      sandbox.applyScope = prevApplyScope;
+      sandbox.setScreen = () => {returned++;};
+      sandbox.api = route => {
+        assert.equal(route, "hc/scope");
+        return new Promise(resolve => {resolveScope = resolve;});
+      };
+      room.project = 202;
+      run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", projectId: 202, user: home.user, actor: home.actor,
+        readOnly: home.readOnly, enabled: home.enabled});
+      const restoring = button(viewContent, "範囲を元に戻す").onclick();
+      await tick();
+      home.mode = "today";
+      resolveScope({scope: "mine", patients: [1], projects: [101]});
+      await restoring;
+      assert.equal(home.scope, "all");
+      assert.equal(home.scopeResolved, null);
+      assert.equal(returned, 0);
+      assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+
+      // A successful scope switch still cannot navigate for a newer screen or another operator.
+      for (const change of ["turn", "operator"]) {
+        Object.assign(home, {mode: "patients", scope: "all", scopeResolved: null});
+        room.project = 202;
+        sandbox.applyScope = async (next, {current}) => {
+          assert.ok(current());
+          home.scope = next;
+          room.project = null;
+          if (change === "turn") run("hcScreen()");
+          else home.actor++;
+          return true;
+        };
+        run("opsOfferScopeReturn")({scope: "mine", scopeName: "自分", projectId: 202, user: home.user, actor: home.actor,
+          readOnly: home.readOnly, enabled: home.enabled});
+        await button(viewContent, "範囲を元に戻す").onclick();
+        assert.equal(home.scope, "mine");
+        assert.equal(returned, 0, change);
+        assert.equal(viewContent.querySelector(".ops-scope-return"), null);
+      }
+    } finally {
+      run("opsClearScopeReturn")();
+      Object.assign(sandbox, beforeReturn);
+      Object.assign(home, beforeView);
+    }
 
     // retireOperationHold uses reviewAction (never prompt/alert/confirm), reuses a single status node, and guards setTimeout redraw.
     sandbox.prompt = () => {throw new Error("prompt must not be used");};
@@ -2739,6 +3379,7 @@ async function checkNotificationOperationsScreen() {
     for (const fn of scheduled) fn();
     assert.equal(redraws, 0, "guarded setTimeout must not redraw after leaving the screen");
   } finally {
+    run("opsClearScopeReturn()");
     sandbox.fetch = prevFetch;
     sandbox.opsPost = prevOpsPost;
     sandbox.prompt = prevPrompt;
@@ -2746,6 +3387,322 @@ async function checkNotificationOperationsScreen() {
     sandbox.alert = prevAlert;
     sandbox.reviewAction = prevReviewAction;
     sandbox.setTimeout = prevSetTimeout;
+    sandbox.applyScope = prevApplyScope;
+    sandbox.openLinkedPatient = prevOpenLinkedPatient;
+    sandbox.openLinkedMessage = prevOpenLinkedMessage;
+    sandbox.setScreen = prevSetScreen;
+    sandbox.api = prevApi;
+    Object.assign(room, {project, openPatient, panel, observationReader, lastProject});
+    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled,
+      navLoaded, navCounts, editorDrafts});
+  }
+}
+
+// Cross-patient MCS requests page through cursor pages without duplicating rows or losing the return target.
+async function checkOperationsRequestPagination() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled, page} = home;
+  const room = run("state"), {project, openPatient, panel, observationReader, lastProject} = room;
+  const prevFetch = sandbox.fetch, prevSetScreen = sandbox.setScreen, prevOpenLinkedPatient = sandbox.openLinkedPatient;
+  const tick = async () => {for (let i = 0; i < 50; i++) await Promise.resolve();};
+  const makeItems = count => Array.from({length: count}, (_, index) => {
+    const id = index + 1;
+    return {request_id: id, project_id: id === 101 ? 210 : 100 + (id % 5), patient_name: id === 101 ? "合成 対象101" : "合成 同名",
+      source_message_id: 900 + id, title: `合成の依頼${id}`, assignee: "合成 担当", due_date: id > 100 ? null : "2027-01-05",
+      status: id % 5 ? "open" : "in_progress", updated_at: 1793491200 + id, source_state: "ok"};
+  });
+  let waitHolds = null;
+  let count = 0, items = [], failFirst = false, failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
+    completeTarget = false, returnedState = "done", waitForTarget = null;
+  const rebuild = () => {
+    items = makeItems(count);
+    if (omitTarget) items = items.map(row => row.request_id === 101 ? {...row, project_id: 999, patient_name: "合成 別患者"} : row);
+    if (completeTarget) items = items.filter(row => row.request_id !== 101);
+  };
+  const fetched = [], opened = [];
+  try {
+    run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 4; hc.user = {staff_id: 4, admin: false}; hc.staffAdmin = false; hc.scope = "all"; hc.scopeResolved = null');
+    sandbox.fetch = async route => {
+      fetched.push(route);
+      if (route === "api/ops/notification-holds" && waitHolds) await waitHolds;
+      if (route === "api/requests?project=210&request_id=101") {
+        if (waitForTarget) await waitForTarget;
+        if (returnedState === "failure") throw new Error("synthetic offline");
+        return reply({items: [{request_id: 101, project_id: returnedState === "other" ? 999 : 210,
+          status: returnedState === "other" ? "done" : returnedState}]});
+      }
+      if (!route.startsWith("api/ops/requests-all")) return reply({items: [], more: false});
+      const qs = new URLSearchParams(route.split("?")[1] || "");
+      const cursor = qs.get("cursor");
+      if (!cursor && failFirst) throw new Error("synthetic offline");
+      if (cursor === "c2" && waitC2) await waitC2;
+      if (cursor === "c2" && staleC2Once) {
+        staleC2Once = false;
+        return reply({error: "cursor_scope_or_generation_changed"}, false, 400);
+      }
+      if (cursor === "c2" && failC2) return reply({error: "result_unavailable"}, false, 503);
+      const pageNumber = cursor ? Number(cursor.slice(1)) : 1;
+      const start = (pageNumber - 1) * 100, pageItems = items.slice(start, start + 100);
+      const end = start + pageItems.length, more = end < items.length;
+      return reply({items: pageItems, truncated: legacy && !cursor ? true : more,
+        next_cursor: legacy ? null : more ? `c${pageNumber + 1}` : null});
+    };
+    sandbox.openLinkedPatient = async projectId => {
+      opened.push(projectId);
+      run('hcScreen(); hc.mode = "patients"; hc.patientView = "mcs"; hc.page = null');
+      Object.assign(room, {project: projectId, openPatient: null});
+    };
+    sandbox.setScreen = (key, options) => {
+      assert.equal(key, "operations");
+      home.mode = key;
+      return run("showOperations")(options);
+    };
+    const open = async options => {await run("showOperations")(options); await tick();};
+    const rows = () => run("hc.page").querySelectorAll(".request-row");
+    const cursors = () => fetched.map(route => new URLSearchParams(route.split("?")[1] || "").get("cursor"));
+
+    // Exactly 100 rows need no continuation operation or read; 101 rows reach row 101 with one operation.
+    count = 100; rebuild(); await open();
+    assert.equal(rows().length, 100);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.deepEqual(cursors(), [null]);
+    count = 101; rebuild(); fetched.length = 0; await open();
+    assert.equal(rows().length, 100);
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 101);
+    assert.equal(document.activeElement.dataset.requestId, "101");
+    assert.match(document.activeElement.getAttribute("aria-label"), /合成の依頼101.*合成 対象101.*MCS ID 210.*依頼番号 101/);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.deepEqual(cursors(), [null, "c2"]);
+
+    // A failed segment keeps the first page, retries only that cursor, ignores a double click,
+    // and does not apply or steal focus for an unsubmitted assignee edit (including IME composition input).
+    count = 201; rebuild(); await open();
+    let form = run("hc.page").querySelector(".ops-requests-filter");
+    let typed = find(form, node => node.tagName === "input" && node.type !== "checkbox");
+    fetched.length = 0;
+    typed.listeners.compositionstart();
+    typed.value = "合成 担当";
+    typed.oninput({isComposing: true});
+    form.onsubmit({preventDefault() {}});
+    assert.equal(fetched.length, 0, "confirming an IME candidate does not submit the filter");
+    typed.listeners.compositionend();
+    form.onsubmit({preventDefault() {}});
+    form.onsubmit({preventDefault() {}});
+    await tick();
+    assert.equal(fetched.length, 1, "repeated submits share the in-flight filter read");
+    assert.ok(fetched.at(-1).includes("assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93"));
+    assert.equal(rows().length, 100);
+    fetched.length = 0;
+    failC2 = true;
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 100, "a failed continuation keeps the rows already read");
+    assert.match(content(run("hc.page")), /続きの依頼を読み込めませんでした/);
+    failC2 = false;
+    fetched.length = 0;
+    let release;
+    waitC2 = new Promise(resolve => {release = resolve;});
+    const retry = button(run("hc.page"), "もう一度読み込む");
+    const retrying = retry.onclick();
+    await Promise.resolve();
+    retry.onclick();
+    assert.equal(fetched.length, 1, "a double click does not duplicate the continuation read");
+    typed.focus();
+    typed.value = "合成 未適用";
+    typed.oninput({isComposing: true});
+    release();
+    waitC2 = null;
+    await retrying;
+    await tick();
+    assert.equal(rows().length, 200);
+    assert.deepEqual(cursors(), ["c2"], "retry rereads only the failed cursor");
+    assert.equal(document.activeElement, typed, "an unsubmitted filter edit keeps focus");
+    assert.match(run("hc.page").querySelector(".ops-filter-state").textContent, /条件を変更しています/);
+    await button(run("hc.page"), "続きを表示").onclick();
+    await tick();
+    assert.equal(rows().length, 201);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+
+    // Returning from the patient restores the applied filter and all three loaded pages, then focuses the exact row.
+    const targetRow = rows().find(row => row.dataset.requestId === "101" && row.dataset.projectId === "210");
+    await button(targetRow, "合成 対象101").onclick();
+    await tick();
+    assert.deepEqual(opened, [210]);
+    const back = document.getElementById("heading-actions").querySelector(".ops-scope-return");
+    assert.ok(back);
+    fetched.length = 0;
+    staleC2Once = true;
+    await button(back, "MCS依頼の一覧に戻る").onclick();
+    await tick();
+    assert.deepEqual(cursors(), [null, "c2", null, "c2", "c3"],
+      "a changed read basis restarts once from the applied first page, then restores the three expanded pages");
+    assert.equal(rows().length, 201);
+    form = run("hc.page").querySelector(".ops-requests-filter");
+    typed = find(form, node => node.tagName === "input" && node.type !== "checkbox");
+    assert.equal(typed.value, "合成 担当");
+    assert.equal(document.activeElement.dataset.requestId, "101");
+    assert.equal(document.activeElement.dataset.projectId, "210");
+    assert.match(content(document.activeElement), /元の依頼/);
+
+    // 同名の患者を開いても最後の依頼を再検索せずに同じ担当・状態で復帰する。
+    const last = rows().at(-1);
+    assert.equal(last.dataset.requestId, "201");
+    await button(last, "合成 同名").onclick();
+    await tick();
+    fetched.length = 0;
+    await button(document.getElementById("heading-actions"), "MCS依頼の一覧に戻る").onclick();
+    await tick();
+    assert.deepEqual(cursors(), [null, "c2", "c3"]);
+    assert.equal(document.activeElement.dataset.requestId, "201");
+    assert.equal(document.activeElement.dataset.projectId, "101");
+    assert.ok(fetched.every(route => {
+      const query = new URLSearchParams(route.split("?")[1]);
+      return query.get("status") === "active" && query.get("assignee") === "合成 担当";
+    }));
+
+    const restore = {tab: "requests", scope: "all", user: home.user, actor: home.actor,
+      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
+      requestId: 150, projectId: 100, status: "in_progress", pagesLoaded: 3, requestIndex: 149};
+    // An administrator waits for holds before the requests card mounts. Respect actions during that wait.
+    home.staffAdmin = true;
+    home.user = {...restore.user, admin: true};
+    for (const action of ["focus", "wheel", "idle"]) {
+      fetched.length = 0;
+      document.activeElement = document.body;
+      waitHolds = new Promise(resolve => {release = resolve;});
+      const returning = open({opsReturn: {...restore, user: home.user}});
+      await tick();
+      assert.deepEqual(fetched, ["api/ops/notification-holds"]);
+      if (action === "focus") document.getElementById("refresh").focus();
+      if (action === "wheel") {
+        for (const listener of [...(listeners.wheel || [])]) listener({type: "wheel", target: document.body});
+      }
+      const active = document.activeElement;
+      release();
+      waitHolds = null;
+      await returning;
+      assert.deepEqual(cursors().slice(1), [null, "c2", "c3"]);
+      assert.match(content(rows()[149]), /元の依頼/);
+      assert.ok(document.activeElement === (action === "idle" ? rows()[149] : active),
+        `admin return must respect ${action} during the holds read`);
+    }
+    home.user = restore.user;
+    home.staffAdmin = false;
+
+    // Retrying an interrupted return resumes at the failed segment and focuses the original row,
+    // even if it was in the middle of the page rather than the first item appended.
+    for (const first of [false, true]) {
+      fetched.length = 0;
+      failFirst = first;
+      failC2 = !first;
+      await open({opsReturn: restore});
+      assert.equal(rows().length, first ? 0 : 100);
+      const again = button(home.page, "もう一度読み込む");
+      assert.equal(document.activeElement, again, "the retry action must be reachable when restoration stops");
+      const edit = home.page.querySelector(".ops-requests-filter");
+      const draft = find(edit, node => node.tagName === "input" && node.type !== "checkbox");
+      draft.value = "合成 未適用";
+      draft.oninput();
+      failFirst = failC2 = false;
+      await again.onclick();
+      await tick();
+      assert.deepEqual(cursors(), first ? [null, null, "c2", "c3"] : [null, "c2", "c2", "c3"]);
+      assert.ok(fetched.every(route => new URLSearchParams(route.split("?")[1]).get("assignee") === "合成 担当"));
+      assert.equal(draft.value, "合成 未適用");
+      assert.equal(rows().length, 201);
+      assert.equal(document.activeElement, rows()[149]);
+      assert.match(content(document.activeElement), /元の依頼/);
+      assert.match(document.activeElement.getAttribute("aria-label"), /元の依頼.*合成の依頼150.*MCS ID 100.*依頼番号 150/);
+    }
+
+    // A reader can move without changing the filter. A late continuation cannot steal focus,
+    // append to a new filter, or expose the previous operator's rows after a handover.
+    for (const action of ["focus", "wheel", "submit", "handover"]) {
+      await open();
+      waitC2 = new Promise(resolve => {release = resolve;});
+      const next = button(home.page, "続きを表示");
+      next.focus();
+      const reading = next.onclick();
+      const filters = home.page.querySelector(".ops-requests-filter");
+      const select = filters.querySelector("select");
+      const operator = home.actor;
+      if (action === "focus") select.focus();
+      if (action === "wheel") {
+        document.activeElement = document.body;
+        for (const listener of [...listeners.wheel]) listener({type: "wheel", target: document.body});
+      }
+      if (action === "submit") {
+        select.value = "open";
+        select.onchange();
+        filters.onsubmit({preventDefault() {}});
+        await tick();
+      }
+      if (action === "handover") home.actor++;
+      release();
+      waitC2 = null;
+      await reading;
+      home.actor = operator;
+      assert.equal(rows().length, ["focus", "wheel"].includes(action) ? 200 : 100);
+      if (action === "focus") assert.equal(document.activeElement, select);
+      if (action === "wheel") assert.equal(document.activeElement, document.body);
+    }
+
+    // If the exact patient/request pair disappeared, the explanation stays at its original position;
+    // the same request number on another patient is not focused instead.
+    omitTarget = true; rebuild(); fetched.length = 0;
+    await open({opsReturn: {tab: "requests", scope: "all", user: home.user, actor: home.actor,
+      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
+      requestId: 101, projectId: 210, pagesLoaded: 3, requestIndex: 100}});
+    assert.deepEqual(cursors(), [null, "c2", "c3"]);
+    assert.match(content(document.activeElement), /元の依頼は現在の条件の取得済み範囲に見つかりませんでした/);
+    assert.equal(document.activeElement.nextElementSibling?.dataset?.projectId, "999");
+    assert.equal(document.activeElement.dataset?.requestId, undefined);
+
+    // A target completed while away is explained at its old position rather than treated as the same workable request.
+    omitTarget = false; completeTarget = true; rebuild();
+    const missing = {...restore, user: home.user, actor: home.actor, requestId: 101, projectId: 210,
+      status: "open", requestIndex: 100};
+    for (const [value, message] of [["done", /元の依頼は「完了」/], ["cancelled", /元の依頼は「取り消し」/],
+      ["open", /「受け入れ待ち」.*範囲にはありません/], ["other", /取得済み範囲に見つかりません/],
+      ["failure", /状態を確認できません/]]) {
+      returnedState = value;
+      fetched.length = 0;
+      await open({opsReturn: missing});
+      assert.equal(fetched.at(-1), "api/requests?project=210&request_id=101");
+      assert.deepEqual(cursors(), [null, "c2", null]);
+      assert.match(content(document.activeElement), message);
+      assert.equal(document.activeElement.nextElementSibling.dataset.requestId, "102");
+      assert.equal(document.activeElement.getAttribute("role"), "status");
+    }
+    returnedState = "done";
+    waitForTarget = new Promise(resolve => {release = resolve;});
+    await open({opsReturn: missing});
+    home.actor++;
+    release();
+    await tick();
+    assert.doesNotMatch(content(home.page), /元の依頼は「完了」/);
+    home.actor--;
+    waitForTarget = null;
+    completeTarget = false;
+
+    // Empty results and the old truncated API do not offer a continuation that would re-add the same first page.
+    count = 0; rebuild(); await open();
+    assert.match(content(run("hc.page")), /この条件の依頼はありません/);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    count = 101; legacy = true; rebuild(); await open();
+    assert.equal(rows().length, 100);
+    assert.equal(button(run("hc.page"), "続きを表示"), null);
+    assert.match(content(run("hc.page")), /100件を超えたため一部だけ表示しています/);
+    legacy = false;
+  } finally {
+    run("opsClearScopeReturn()");
+    sandbox.fetch = prevFetch;
+    sandbox.setScreen = prevSetScreen;
+    sandbox.openLinkedPatient = prevOpenLinkedPatient;
+    Object.assign(room, {project, openPatient, panel, observationReader, lastProject});
+    Object.assign(home, {resident, csrf, user, staffAdmin, readOnly, actor, scope, scopeResolved, mode, patientView, enabled, page});
   }
 }
 
@@ -2925,6 +3882,7 @@ async function checkSystemNewsNotices() {
 }
 
 module.exports = [
+  direct(checkProblemDescriptions),
   direct(checkNoticeReason),
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
@@ -2932,6 +3890,7 @@ module.exports = [
   direct(checkEditorDiscardRecovery),
   direct(checkEditorDraftComposition),
   direct(checkDraftRecovery),
+  direct(checkDraftDiffPreview),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),
   direct(checkMemoEditor),
@@ -2941,6 +3900,9 @@ module.exports = [
   direct(checkRoundFailures),
   direct(checkTodayApprovalAndReceipt),
   direct(checkDailyWorkUx),
+  whenPharmacy(direct(checkSheetPrescriptionPanels)),
+  direct(checkSuggestionDecisionFocus),
   direct(checkNotificationOperationsScreen),
+  direct(checkOperationsRequestPagination),
   direct(checkSystemNewsNotices),
 ];

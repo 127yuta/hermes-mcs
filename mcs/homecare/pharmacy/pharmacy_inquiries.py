@@ -5,9 +5,10 @@ import time
 import homecare_states
 import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
-from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
+from homecare_records import (InvalidFields, calendar_date, get, page, page_offset, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
+from mcs_values import payload_hash
 from pharmacy_receipts import active_prescription, active_visit, local_minute, patient_reference
 from pharmacy_staff import require_pharmacist
 
@@ -192,7 +193,18 @@ _DECISION_COLUMNS = (
     "AND json_extract(a.after_json,'$.reflected_version') IS i.reflected_version END) END AS resolved_at, ")
 
 
-def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_unanswered=False):
+_INQUIRY_SOURCE = (
+    "FROM pharmacy_inquiries i "
+    "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
+    "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id ")
+
+
+# 撤回しても同じ照会は再利用しない。処方別の候補と保存時の検査で全履歴を照合する。
+_REVIEWED = (", EXISTS (SELECT 1 FROM pharmacy_zero_dispense_reviews z "
+             "WHERE z.inquiry_id=i.inquiry_id) AS zero_dispense_reviewed ")
+
+
+def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_unanswered=False, reviewed=False):
     """Inquiries as the list shows them: with the sender, the visit day, both prescriptions' state and whether the
     dispensing content changed since the answer was reflected."""
     # Count across all pages of this list. An answered proposal still awaits a separate decision.
@@ -203,13 +215,20 @@ def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_u
         "t.version AS target_current_version,t.voided_at AS target_voided_at,"
         "t.void_kind IS 'wrong_patient' AS target_wrong_patient,r.void_kind IS 'wrong_patient' AS reflected_wrong_patient,"
         "r.voided_at AS reflected_voided_at,r.version AS current_version "
-        "FROM pharmacy_inquiries i "
-        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
-        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id "
+        f"{_REVIEWED if reviewed else ''}{_INQUIRY_SOURCE}"
         "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
         f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
     dispensing.attach_content_changes(db, rows, "reflected_prescription_id", "reflected_version")
     return rows
+
+
+def for_review(db, patient, ids):
+    """選択した照会とその処方版だけを、一覧のページや伝達日に依存せず一括で照合する。"""
+    if not ids:
+        return {}
+    rows = _entries(db, "i.patient_id=? AND i.inquiry_id IN (SELECT value FROM json_each(?))",
+                    (patient, json.dumps(sorted(ids))), "i.inquiry_id", len(ids), reviewed=True)
+    return {row["inquiry_id"]: row for row in rows}
 
 
 def _sent_prescription(db, item):
@@ -233,7 +252,8 @@ def _sent_prescription(db, item):
     rx = json.loads(rows[0][0])
     if rx.get("voided_at") or not rx.get("issued_on") or not all(isinstance(line, dict) for line in rx["lines"]):
         return None
-    return prescriptions.public_record(rx)
+    record = prescriptions.public_record(rx)
+    return record if rx.get("unreadable_targets") else prescriptions.with_verified_clear(db, record)
 
 
 def listing(db, patient, params, prescription=None):
@@ -247,16 +267,30 @@ def listing(db, patient, params, prescription=None):
         args += (prescription, prescription)
 
     def fetch(limit, offset):
-        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset, decision=True,
+        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset, decision=True, reviewed=prescription is not None,
                         count_unanswered=not offset and "id" not in params)
 
     result = page(fetch, params, size=50)
+    # Read only this list's versions in the page snapshot. Voiding or correcting either
+    # prescription changes what the inquiry shows without editing the inquiry itself.
+    if result["more"] or page_offset(params):
+        versions = db.execute(
+            f"SELECT i.inquiry_id,i.version,t.version,r.version {_REVIEWED if prescription is not None else ''}{_INQUIRY_SOURCE}"
+            f"WHERE {where} ORDER BY i.inquiry_id DESC", args)
+        result["history_revision"] = payload_hash([tuple(row) for row in versions])
+    else:
+        result["history_revision"] = payload_hash([
+            (item["inquiry_id"], item["version"], item["target_current_version"], item["current_version"])
+            + ((item["zero_dispense_reviewed"],) if prescription is not None else ())
+            for item in result["items"]])
     if params.get("part") == "sent-prescription":
         if "id" not in params:
             raise InvalidFields(["id"])
         for item in result["items"]:
             item["sent_prescription"] = _sent_prescription(db, item)
     for item in result["items"]:
+        if prescription is not None:
+            item["zero_dispense_reviewed"] = bool(item["zero_dispense_reviewed"])
         if "unanswered_count" in item:
             result["unanswered_count"] = item.pop("unanswered_count")
     dispensing.attach_removals(db, patient, result["items"], "inquiry_id")

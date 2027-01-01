@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "スタンプの検証と設定の競合判定、解析結果の版管理を共通化",
+  "summary": "スタンプの表示と操作、設定を同時に編集したときの判定、保存済みの解析結果を再利用する条件は変わりません。",
+  "upgrade": "追加の操作や意味解析の再承認は不要です。",
+  "details": [
+    "スタンプの検証と、設定の編集が競合したときの例外を共通処理に移しました。",
+    "解析結果の読込みと書込みで同じ投影バージョンを使い、従来の参照先も維持します。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/stamp_contract.py", "mcs/core/mcs_util.py", "mcs/core/projection_version.py"]
+}

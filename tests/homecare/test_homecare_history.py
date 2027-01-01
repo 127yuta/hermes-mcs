@@ -170,6 +170,48 @@ def test_batch_changes_carry_the_batch_kind(db, world):
     assert not any(item["field"] == "備考" for item in second["items"][0]["fields"])
 
 
+def test_day_visit_and_batch_histories_join_only_through_the_visit(db, world):
+    """The day read goes by the visit's own day and carries no operation number; the visit's history leads to its batch."""
+    import homecare_visit_batches as batches
+    actor, pid = world
+    other = homecare_testkit.staff(db, actor, "合成 後任", ("pharmacy.pharmacist",))["staff_id"]
+    moved, kept = (_visit(db, actor, pid)["visit_id"] for _ in range(2))
+    batch_id = batches.apply(db, REGISTRY, "core.reassign", [
+        {"op": "update", "visit_id": vid, "expected_version": 1, "values": {"staff_id": other}} for vid in (moved, kept)],
+        actor=actor)["batch"]["batch_id"]
+    homecare_visits.update(db, REGISTRY, moved, {"visit_date": "2026-06-05", "note": "合成の備考本文"},
+                           expected_version=2, actor=other)
+    batches.revert(db, REGISTRY, batch_id, actor=other)  # 後から動かした訪問は戻らない
+    recorded = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+
+    def read(route, **params):
+        return homecare_api.read(db, route, {key: str(value) for key, value in params.items()}, registry=REGISTRY)
+
+    before, after = (read("history/day", date=day)["items"] for day in ("2026-06-01", "2026-06-05"))
+    assert {row["entity_id"] for row in before} == {kept} and {row["entity_id"] for row in after} == {moved}
+    assert [row["version"] for row in after] == [3, 2, 1], "予定日を移した訪問は、移す前の変更も新しい日にそろう"
+    assert not any("batches" in row for row in before + after)
+
+    numbers = {vid: {row["version"]: [(b["batch_id"], b["kind"]) for b in row.get("batches", ())]
+                     for row in read("history/visit", id=vid)["items"]} for vid in (moved, kept)}
+    undo = db.execute("SELECT batch_id FROM visit_batches WHERE kind='core.revert'").fetchone()[0]
+    assert numbers[moved] == {3: [], 2: [(batch_id, "core.reassign")], 1: []}
+    assert numbers[kept] == {3: [(undo, "core.revert")], 2: [(batch_id, "core.reassign")], 1: []}
+    original, reverted = read("history/batch", id=batch_id), read("history/batch", id=undo)
+    assert [entry["kind"] for entry in original["entries"]] == ["visit_batch.revert", "visit_batch.apply"]
+    assert original["visits"] == [moved, kept] and "items" not in original and "more" not in original
+    assert reverted["entries"] == [] and reverted["visits"] == [kept], "戻した記録は元の操作の側にある"
+
+    # A page of a visit or a day has no boundary: a change saved meanwhile moves its rows. The patient's list keeps its own.
+    pages = {"visit": {"id": moved}, "day": {"date": "2026-06-05"}, "patient": {"patient": pid}}
+    assert {name for name, params in pages.items() if "through" in read("history/" + name, **params)} == {"patient"}
+    replies = [read("history/" + name, **params) for name, params in pages.items()] + [original, reverted]
+    assert "合成の備考本文" not in json.dumps(replies, ensure_ascii=False)
+    assert {"field": "備考", "changed": True} in after[0]["fields"]
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == recorded, "読むだけでは記録が増えない"
+    assert db.execute("SELECT status FROM visits WHERE visit_id=?", (kept,)).fetchone()[0] == "planned"
+
+
 def test_restricted_admin_sees_devices_but_not_office_audit_reasons_or_output_details(db, world):
     actor, patient = world
     params = {"actor": str(actor)}

@@ -256,7 +256,7 @@ function reviewTimeline(ctx, data, target) {
   const entries = [], review = data.review;
   for (const {name} of hc.meta?.modules || []) {
     const render = hc.modules[name]?.reviewEvents;
-    if (render) entries.push(...render(data.workspace_modules?.[name], target));
+    if (render) entries.push(...render(data.workspace_modules?.[name], target, ctx));
   }
   for (const value of review.measurements?.items || []) {
     entries.push({day: value.day, node: () => reviewMeasurementEntry(ctx, value)});

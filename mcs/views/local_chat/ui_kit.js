@@ -244,9 +244,16 @@ function reviewDate(label, day, {min = "", max = ""} = {}) {
 // before it can cover the reason being typed. Keep the patient's identity when it fits.
 function fitReview(details, header, content) {
   const subject = header.querySelector(".review-subject"), notes = [...content.querySelectorAll("textarea")];
+  const pager = details.querySelector(".review-pages");
+  let available;
   function reveal(target) {
-    if (target && content.contains(target) && target.closest("dialog") === details.closest("dialog"))
-      target.scrollIntoView({block: "nearest", inline: "nearest"});
+    // The tabpanel can take focus between pressing a label and releasing it.
+    // Scrolling the panel itself then moves the label out from under the pointer.
+    if (!target || target === content || !content.contains(target) || target.closest("dialog") !== details.closest("dialog")) return;
+    // A centered checkbox can be visible while the last line of its label is still below the actions.
+    const label = target.closest(".rx-confirm-periods");
+    const field = label && label.offsetHeight <= available ? label : target;
+    field.scrollIntoView({block: "nearest", inline: "nearest"});
   }
   // Native date controls can focus an internal segment while leaving the bottom of the field clipped.
   details.addEventListener("focusin", event => {
@@ -256,15 +263,21 @@ function fitReview(details, header, content) {
     const height = details.clientHeight;
     const patient = subject && subject.offsetHeight <= height - 96 ? subject.offsetHeight : 0;
     const required = Math.max(96, ...notes.map(note => note.offsetHeight + 14));
-    const keep = header.offsetHeight <= height - required ? header.offsetHeight : patient;
+    // Keep the existing page controls with the patient while reading an oversized item.
+    // On short screens let the title, then the pager, scroll away before covering a field.
+    const pages = pager && pager.offsetHeight + patient + required <= height ? pager.offsetHeight : 0;
+    const keep = header.offsetHeight <= height - required - pages ? header.offsetHeight : patient;
+    if (pager) pager.style.top = pages ? `${keep}px` : "auto";
+    available = height - keep - pages - 4;
     for (const note of notes) note.style.maxHeight = `${Math.max(44, height - patient - 14)}px`;
     header.style.top = `${keep - header.offsetHeight}px`;
-    details.style.scrollPaddingBlockStart = `${keep + 4}px`;
+    details.style.scrollPaddingBlockStart = `${keep + pages + 4}px`;
     details.tabIndex = details.scrollHeight > details.clientHeight ? 0 : -1;
     reveal(document.activeElement);
   };
   const observer = new ResizeObserver(fit);
   for (const node of [details, header, content]) observer.observe(node);
+  if (pager) observer.observe(pager);
   fit();
   return observer;
 }
@@ -334,17 +347,37 @@ function reviewOwner() {
   const page = typeof hc === "undefined" ? null : hc.page, focus = document.activeElement;
   return focus && focus !== document.body && !page?.contains(focus) ? null : page;
 }
+// A panel may leave before its screen, or remain mounted until the next screen paints.
+function watchPanelRemoval(panel, onEnd, signal) {
+  let observer;
+  function disconnect() {
+    observer?.disconnect();
+    signal?.removeEventListener?.("abort", end);
+  }
+  function end() {
+    disconnect();
+    onEnd();
+  }
+  if (signal?.aborted) end();
+  else {
+    signal?.addEventListener?.("abort", end, {once: true});
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {if (!panel.isConnected) end();});
+      observer.observe(document.body, {childList: true, subtree: true});
+    }
+  }
+  return {disconnect};
+}
 // Once that content is gone, accepting could change nothing: close the review and say so.
 function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、保存を中止しました。") {
   if (!owner?.isConnected || typeof MutationObserver === "undefined") return null;
-  const observer = new MutationObserver(() => {
-    if (owner.isConnected || !dialog.open) return;
+  return watchPanelRemoval(owner, () => {
+    if (!dialog.open) return;
     dialog.close();
     if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
   });
-  observer.observe(document.body, {childList: true, subtree: true});
-  return observer;
 }
+const RX_REVIEW_PAGE_ACTIONS = 10;
 // Keep the original table, fields and controls. A page break can fall inside a prescription,
 // but never between a drug and its dose, an item and its value, or a warning and its text.
 function prescriptionReviewItems(content) {
@@ -375,7 +408,8 @@ function prescriptionReviewItems(content) {
           };
         }
       }
-      items.push({row, title, number: table || differences ? index + 1 : null, lead, table});
+      const corrections = row.querySelectorAll(".rx-review-jump").length;
+      items.push({row, title, number: table || differences ? index + 1 : null, lead, table, corrections});
     }
     blocks.push({node, heading, start, end: items.length});
     heading = null;
@@ -424,11 +458,13 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   const position = el("span", null, "sr-only", {role: "status"});
   content.id = "review-content-" + seq;
   details.insertBefore(nav, content);
-  let pages = [], current = 0, strip;
-  function select(index) {
+  // Keep the item across intermediate layouts, even when everything fits on one page.
+  let pages = [], current = 0, anchor = 0, strip;
+  function select(index, item = pages[index]?.first) {
     const page = pages[index];
     if (!page) return;
     current = index;
+    anchor = item;
     display(page.first, page.end);
     for (const [i, tab] of [...strip.children].entries()) {
       tab.setAttribute("aria-selected", String(i === current));
@@ -447,8 +483,18 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
   back.onclick = () => select(current - 1);
   next.onclick = () => select(current + 1);
   for (const [i, {row}] of items.entries()) {
-    if (row.querySelector("input, textarea, select")) row.revealField = () => select(pages.findIndex(p => p.end > i));
+    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i), i);
   }
+  // Bound the number of visible correction actions even on a tall display.
+  // Keep a drug and its instructions together when the page changes.
+  const pageLimit = first => {
+    let count = 0;
+    for (let i = first; i < items.length; i++) {
+      count += items[i].corrections;
+      if (count > RX_REVIEW_PAGE_ACTIONS && i > first) return i;
+    }
+    return items.length;
+  };
   const fits = () => details.scrollHeight <= details.clientHeight;
   const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
   let measured;
@@ -456,9 +502,10 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     if (!dialog.open || !details.clientHeight) return;
     // The observer also fires for the size we just measured when opening the dialog.
     if (measured === geometry()) return;
-    const active = document.activeElement, onTab = strip?.contains(active);
+    const active = document.activeElement, onPager = nav.contains(active);
     const field = items.findIndex(item => item.row.contains(active));
-    const anchor = field >= 0 ? field : pages[current]?.first || 0;
+    if (field >= 0) anchor = field;
+    const previous = pages[current], scroll = details.scrollTop;
     pages = [];
     display(0, items.length);
     nav.hidden = true;
@@ -466,9 +513,9 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     content.removeAttribute("role");
     content.removeAttribute("tabindex");
     content.removeAttribute("aria-labelledby");
-    if (fits() || items.length < 2) {
+    if ((fits() && pageLimit(0) === items.length) || items.length < 2) {
       measured = geometry();
-      if (onTab || active === back || active === next) details.focus({preventScroll: true});
+      if (onPager || active === content) details.focus({preventScroll: true});
       return;
     }
     dialog.classList.add("review-paged");
@@ -481,7 +528,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     // Measure the real rows with the current font, wrapping and viewport. Keep a single
     // over-height item scrollable rather than clipping a long warning or direction.
     for (let first = 0; first < items.length;) {
-      let end = first + 1, limit = items.length;
+      let end = first + 1, limit = pageLimit(first);
       if (heights[first]) {
         let used = heights[first];
         for (let i = end; i < limit && heights[i]; i++) {
@@ -521,19 +568,38 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     }
     content.setAttribute("role", "tabpanel");
     content.tabIndex = 0;
-    select(current);
+    select(current, anchor);
     measured = geometry();
-    if (onTab) strip.children[current].focus({preventScroll: true});
-    else if (field >= 0) active.focus({preventScroll: true});
+    // A single tall item may have been scrolled while Next still has focus.
+    if (previous?.first === pages[current].first) details.scrollTop = scroll;
+    if (onPager) {
+      const keep = (active === back || active === next) && !active.disabled;
+      const target = keep ? active : strip.children[current];
+      // Space must not activate a page control hidden behind the sticky header.
+      const box = target.getBoundingClientRect();
+      const visible = box.top >= header.getBoundingClientRect().bottom && box.bottom <= details.getBoundingClientRect().bottom;
+      (visible ? target : details).focus({preventScroll: true});
+    } else if (field >= 0 || active === content) active.focus({preventScroll: true});
   }
-  const observer = new ResizeObserver(fit);
+  // Removing the pager can shrink the observed details. Wait until delivery is
+  // complete and measure the latest layout once, before the next paint.
+  let pending = false;
+  const observer = new ResizeObserver(() => {
+    if (pending || measured === geometry()) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      fit();
+    });
+  });
   for (const node of [details, header, summary]) observer.observe(node);
   fit();
   return observer;
 }
 
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
-  owner = reviewOwner(), prescriptionPages = false, decision = null}) {
+function reviewAction({title, fields, description = "", estimate = "", accept, acceptSize = null, reason = null, controls = [], collect = null,
+  owner = reviewOwner(), prescriptionPages = false, decision = null, signal = null}) {
+  if (signal?.aborted) return Promise.resolve(null);
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -558,7 +624,8 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   details.append(evidence);
   if (decision) evidence.append(...decision.evidence);
   if (estimate) evidence.append(estimate);
-  if (fields.length) evidence.append(kv(fields));
+  if (fields.length) evidence.append(kv(prescriptionPages ? fields.map(([label, value, render]) =>
+    [label, typeof render === "function" ? render() : value]) : fields));
   if (description) evidence.append(el("p", description));
   evidence.append(problems.summary, ...controls);
   form.append(details);
@@ -575,6 +642,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   details.tabIndex = -1;
   details.autofocus = true;
   const actions = el("div", null, "review-actions", cancel, send);
+  if (acceptSize) actions.append(el("span", null, "button review-accept-size", {"aria-hidden": "true", "data-label": acceptSize}));
   if (decision) {
     cancel.textContent = decision.cancel;
     decision.bind(send);
@@ -592,7 +660,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     form.onsubmit = event => {
       event.preventDefault();
-      if (send.disabled) return;
+      if (send.disabled || signal?.aborted) return;
       if (input) input.oninput();
       // One problem per radio group: every radio of an unanswered group reports itself.
       const refused = [...form.querySelectorAll("input, textarea, select")]
@@ -611,13 +679,22 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     const viewport = fitReviewViewport(dialog);
     const pages = prescriptionPages && fitPrescriptionReview(dialog, details, header, evidence, problems.summary, seq);
     const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
+    const returning = prescriptionPages && evidence.querySelector('[data-review-return="true"]');
+    if (returning) {
+      revealEditorField(returning);
+      returning.focus({preventScroll: true});
+      returning.scrollIntoView({block: "nearest"});
+    }
+    const dismiss = () => {if (dialog.open) dialog.close();};
+    signal?.addEventListener("abort", dismiss, {once: true});
     dialog.onclose = () => {
+      signal?.removeEventListener("abort", dismiss);
       watch?.disconnect();
       viewport?.abort();
       if (pages) pages.disconnect();
       observer.disconnect();
       dialog.remove();
-      resolve(choice);
+      resolve(signal?.aborted ? null : choice);
     };
   });
 }

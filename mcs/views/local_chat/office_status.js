@@ -1,7 +1,13 @@
 "use strict";
+// The round, the closing review and the saved record share these labels.
+const recordedLabels = {confirmed: "確認済み", assigned: "担当あり", deferred: "まとめへ移動済み", external_done: "MCSの外で対応済み"};
 // Actual daily snapshots are immutable. Unknown totals and incomplete room counts are distinct from zero.
 function observedCount(value, unit = "件") {
   return Number.isSafeInteger(value) && value >= 0 ? `${value}${unit}` : acquisitionLabel("not_fetched");
+}
+function closingFields(counts = {}) {
+  return [...Object.entries(recordedLabels).map(([action, name]) => [name, counts[action]]), ["未確認", counts.unconfirmed]]
+    .map(([name, value]) => [name, observedCount(value)]);
 }
 function uncountedRooms(row) {
   return observedCount(row.uncounted_count ?? (Array.isArray(row.uncounted) ? row.uncounted.length : null), "室");
@@ -15,13 +21,15 @@ function closingNumbers(row) {
   return kv([["記録日時", postTime(row.at)], ...closingFields(row.counts || {}), ["未集計の部屋", uncountedRooms(row)]]);
 }
 
-function previousClosings(row) {
+function previousClosings(row, period) {
   const panel = el("div", null, "closing-versions"), tail = el("div");
+  const current = () => period.current() && panel.isConnected;
   const load = async before => {
+    if (!current()) return;
     tail.replaceChildren(el("p", "以前の版を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const {items, next_before} = await api("ops/closing.history", {date: row.close_date, before});
-      if (!panel.isConnected) return;
+      const {items, next_before} = await api("ops/closing.history", {date: row.close_date, before}, {signal: period.signal});
+      if (!current()) return;
       if (!Array.isArray(items) || !items.length || items.some(r => r.close_date !== row.close_date || !(r.version < before))) throw new Error();
       const entries = items.map(closingEntry);
       tail.before(...entries);
@@ -29,7 +37,7 @@ function previousClosings(row) {
       tail.replaceChildren();
       if (next_before) tail.append(button("さらに前の版を表示", next_before));
     } catch (error) {
-      if (panel.isConnected) tail.replaceChildren(readProblem("以前の版を読み込めませんでした。", error, () => load(before)));
+      if (current()) tail.replaceChildren(readProblem("以前の版を読み込めませんでした。", error, () => load(before)));
     }
   };
   const button = (text, before) => el("button", text, "text-button", {type: "button", onclick: () => load(before)});
@@ -38,14 +46,14 @@ function previousClosings(row) {
   return panel;
 }
 
-function closingDayRow(day, row) {
+function closingDayRow(day, row, period) {
   const label = el("b", dayLabel(day));
   if (!row) return el("div", null, "closing-day closing-blank", label, el("span", "記録なし", "hc-quiet"));
   const n = row.counts?.unconfirmed;
   const heading = el("summary", null, "", label, el("span", `第${row.version}版`, "hc-quiet"),
     chip(`未確認 ${observedCount(n)}`, n === 0 ? "muted" : "warn"), el("span", `未集計 ${uncountedRooms(row)}`, "hc-quiet"));
   const details = el("details", null, "closing-day", heading, closingNumbers(row));
-  if (row.revisions > 1) details.append(previousClosings(row));
+  if (row.revisions > 1) details.append(previousClosings(row, period));
   return details;
 }
 
@@ -90,7 +98,7 @@ async function showClosingHistory() {
         for (let date = end; date >= data.start && total < 14; date = shiftDay(date, -1)) {
           total++;
           const row = byDay.get(date);
-          if (row || !recordedOnly) list.append(closingDayRow(date, row));
+          if (row || !recordedOnly) list.append(closingDayRow(date, row, read));
         }
         count.textContent = byDay.size ? `${total}日中 ${byDay.size}日に記録` : "この期間の記録なし";
       };
@@ -152,7 +160,7 @@ function configSummaryCard(summary, notes) {
   const cloudHelp = canCheckCloud
     ? el("button", "LLM稼働状況で送信先と上限を確認", "text-button", {type: "button"})
     : el("p", "送信先と適用中の上限は管理者に確認してください。", "hc-quiet");
-  if (canCheckCloud) cloudHelp.onclick = () => setScreen("office", {section: "local-ai"});
+  if (canCheckCloud) cloudHelp.onclick = () => setScreen("office", {section: "local-ai", panel: "cloud"});
   if (!summary || summary.available !== true) {
     const fallbackRows = [];
     if (Number.isInteger(summary?.collection_interval_min)) fallbackRows.push(["収集間隔", `${summary.collection_interval_min}分ごと`]);
@@ -254,6 +262,16 @@ function systemDetails(data) {
     return observedCount(entry.pending) + age;
   };
   const interruptions = operation.last_interrupt?.count_24h;
+  const interruptReasons = {watchdog_exit: "制限時間超過で打ち切り", update_preempted: "更新処理による中断",
+    run_lock_lost: "実行排他の喪失による中断", host_restart: "端末の再起動", unknown: "原因を特定できません"};
+  const interruptionStatus = () => {
+    if (interruptions == null) return "未確認";
+    const count = `記録時点の24時間で${observedCount(interruptions)}`;
+    const detected = operation.last_interrupt?.detected_at;
+    if (!Number.isFinite(detected)) return count + (interruptions ? "（直近の時点と原因は未確認）" : "");
+    const reason = interruptReasons[operation.last_interrupt?.reason] || "原因を確認できません";
+    return `${count}（直近 ${postTime(detected)}・${reason}）`;
+  };
   const external = {disabled: "無効", ok: "記録上は正常", degraded: "要確認", failed: "失敗"};
   const local = {missing: "記録なし", unreadable: "読み取り不可", unverified: "検証記録が一致せず", verified: "検証記録と一致"};
   const sections = el("div", null, "system-sections",
@@ -261,8 +279,7 @@ function systemDetails(data) {
       ["未読収集の確認", Number.isFinite(operation.unread_observed_at) ? postTime(operation.unread_observed_at) : "未確認"],
       ["抽出済みの投稿", covered]])]),
     card("処理の待ち件数", [kv([["通知の待ち", queue("notify")], ["要約・意味チェックの待ち", queue("semantic_jobs")],
-      ["抽出品質チェックの待ち", queue("extract_qc_jobs")], ["前回未完了の検出",
-        interruptions == null ? "未確認" : `記録時点の24時間で${observedCount(interruptions)}`]])]),
+      ["抽出品質チェックの待ち", queue("extract_qc_jobs")], ["前回未完了の検出", interruptionStatus()]])]),
     card("バックアップと添付ファイル", [kv([
       ["収集台帳の日次の写し", local[operation.backup?.local?.state] || "未確認"],
       ["外部バックアップ", external[operation.backup?.offsite_state] || "未確認"], ...fileRows(files)]),
@@ -284,7 +301,7 @@ async function showOfficeSystem() {
   shell.heading("システムの状態", "お知らせ・データの取得・処理待ち・バックアップを確認する");
   officeLoading("system");
   try {
-    const data = await api("ops/system.status");
+    const data = await api("ops/system.status", undefined, {signal: current.signal});
     if (current()) {
       const models = el("div"), news = el("section", null, "card system-news", {id: "system-news", tabindex: "-1"});
       hcMain(officePage("system", news, ...systemDetails(data), models));
@@ -376,9 +393,9 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   const body = el("div", null, "ai-progress-content", {"aria-live": "polite"}, el("p", loading, "hc-quiet"));
   const box = card(title, [body], {wide: true, tone, actions: [update]});
   const selected = () => current() && !closingSession && actor === hc.actor && user === hc.user && localAIAllowed();
+  const reads = panelReads(current.signal);
   let open = false;
   const replace = render => {
-    if (!selected()) return;
     open = body.querySelector("details")?.open ?? open;
     // Rendering can detach and reinsert a provider's existing controls.
     const active = document.activeElement, held = body.contains(active);
@@ -389,15 +406,18 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   };
   const load = async () => {
     if (!selected()) return;
+    const read = reads.begin(selected);
     body.setAttribute("aria-busy", "true");
     try {
-      const data = await api(path, {}, {signal: current.signal});
-      replace(() => contents(data, open));
+      const data = await api(path, {}, {signal: read.signal || current.signal});
+      if (read.current()) replace(() => contents(data, open));
     } catch {
-      replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+      if (read.current()) replace(() => [...(onFailure?.() || []), readProblem(failed)]);
     } finally {
-      body.removeAttribute("aria-busy");
-      update.disabled = false;
+      if (read.current()) {
+        body.removeAttribute("aria-busy");
+        update.disabled = false;
+      }
     }
   };
   bindReadButton(update, load, selected);
@@ -654,24 +674,133 @@ async function loadModelPanel(panel, current) {
   }
 }
 
-function llmStatusPanel(current) {
+function llmStatusPanel(current, onLoaded) {
   return buildLlmStatusPanel(current, {
-    el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel,
+    el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel, onLoaded,
     LLM_CLOUD_STATES, LLM_PROVIDERS, llmKeyControls, llmPolicySummary,
   });
 }
 
-async function showLocalAI() {
-  if (!localAIAllowed()) return showOffice({section: "settings"});
+async function showLocalAI(options = {}) {
+  const panel = typeof options?.panel === "string" && options.panel ? options.panel : null;
+  if (!localAIAllowed()) return showOffice({section: "settings", deniedSection: "local-ai", panel});
   const current = hcScreen();
   closeDetail();
   markPatient(null);
   shell.heading("LLM稼働状況", "ローカルAI・クラウドLLMと患者の処理状況");
-  const models = el("div"), progress = modelProgressPanel(current), activity = llmStatusPanel(current);
-  hcMain(officePage("local-ai", activity.box, progress.box, models));
-  await Promise.all([activity.load(), progress.load(), showModelPanels(models, current)]);
+  const missingNotice = el("div", null, "local-ai-landing-notice", {hidden: true});
+  const models = el("div"), progress = modelProgressPanel(current);
+  const activity = llmStatusPanel(current, () => {
+    if (panel === "cloud") {
+      missingNotice.replaceChildren();
+      missingNotice.hidden = true;
+    }
+  });
+  const canOperateAudio = () => !hc.readOnly && (hc.resident ? hc.staffAdmin === true : staffCanManage());
+  const audioOps = typeof buildAudioOpsPanel === "function" ? buildAudioOpsPanel({
+    csrf: () => hc.csrf,
+    canOperate: canOperateAudio,
+    onOpenSettings: () => current() && setScreen("office", {section: "settings", focusSetting: "core.audio.recording_enabled"}),
+    isVisible: () => current(),
+    signal: current.signal,
+  }) : null;
+  const knownPanels = {
+    "audio-ops": "訪問録音の稼働状況・比較・切替",
+    models: "ローカルAI・モデルの比較と切替",
+    cloud: "クラウドLLMの送信先と上限",
+  };
+  const showMissing = reason => {
+    const focus = !cancelled;
+    stopLanding();
+    const back = el("button", "事業所の設定に戻る", "text-button", {
+      type: "button",
+      onclick: () => setScreen("office", {section: "settings"}),
+    });
+    const note = el("p", reason, "hc-caution", {role: "status", tabIndex: -1}, " ", back);
+    missingNotice.replaceChildren(note);
+    missingNotice.hidden = false;
+    if (!focus) return;
+    note.focus({preventScroll: true});
+    note.scrollIntoView({block: "start", inline: "nearest"});
+  };
+  hcMain(officePage("local-ai", missingNotice, activity.box, progress.box, models, ...(audioOps ? [audioOps.node] : [])));
+
+  let cancelled = false, applying = false, landed = null, ro = null;
+  const cancelEvents = ["pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"];
+  const onUser = () => stopLanding();
+  const onFocusIn = event => {
+    if (!applying && event.target && event.target !== document.body && event.target !== landed) stopLanding();
+  };
+  function stopLanding() {
+    if (cancelled) return;
+    cancelled = true;
+    ro?.disconnect();
+    ro = null;
+    for (const ev of cancelEvents) document.removeEventListener(ev, onUser, true);
+    document.removeEventListener("focusin", onFocusIn, true);
+  }
+  const resolveTarget = () => {
+    if (panel === "audio-ops") return audioOps?.node?.querySelector("h3") || null;
+    if (panel === "models") return models.querySelector(".card")?.querySelector("h3") || models.querySelector("h3") || null;
+    if (panel === "cloud") return activity.box.querySelector(".llm-provider-details")?.querySelector("summary") || null;
+    return null;
+  };
+  const land = (isFinal = false) => {
+    if (!panel || !current() || cancelled && (!isFinal || !missingNotice.hidden)) return;
+    if (!Object.hasOwn(knownPanels, panel) || (panel === "audio-ops" && !audioOps)) {
+      const label = knownPanels[panel] || "指定された項目";
+      showMissing(`${label}を表示できません。現在の構成や利用条件を事業所の設定で確認してください。`);
+      return;
+    }
+    const target = resolveTarget();
+    if (target && target.isConnected) {
+      if (cancelled) return;
+      if (panel === "cloud") {
+        const det = target.closest?.("details");
+        if (det && !det.open) det.open = true;
+      }
+      if (!target.matches?.("summary, button, input, select, textarea, a")) target.tabIndex = -1;
+      landed = target;
+      applying = true;
+      try {target.focus({preventScroll: true});}
+      finally {applying = false;}
+      target.scrollIntoView({block: "start", inline: "nearest"});
+      if (!ro && typeof ResizeObserver === "function") {
+        const host = hc.page?.querySelector(".office-content");
+        if (host) {
+          ro = new ResizeObserver(() => {
+            if (cancelled || !current() || !landed?.isConnected) return stopLanding();
+            if (document.activeElement === landed) landed.scrollIntoView({block: "start", inline: "nearest"});
+          });
+          ro.observe(host);
+        }
+      }
+    } else if (isFinal) {
+      showMissing(`${knownPanels[panel]}を表示できませんでした。状態を確認するか、事業所の設定に戻って確認してください。`);
+    }
+  };
+
+  if (panel) {
+    if (!Object.hasOwn(knownPanels, panel) || (panel === "audio-ops" && !audioOps)) {
+      land(true);
+    } else {
+      for (const ev of cancelEvents) document.addEventListener(ev, onUser, {capture: true, passive: true});
+      document.addEventListener("focusin", onFocusIn, {capture: true, passive: true});
+      current.signal?.addEventListener("abort", stopLanding, {once: true});
+      if (panel === "audio-ops") land(false);
+    }
+  }
+
+  const follow = promise => promise.finally(() => {if (panel) land(false);});
+  await Promise.all([
+    follow(activity.load()),
+    follow(progress.load()),
+    follow(showModelPanels(models, current)),
+    ...(audioOps ? [follow(audioOps.load())] : []),
+  ]);
+  if (panel) land(true);
 }
 
 officeScreens.register("closing", {label: "締めの履歴", order: 70, show: () => showClosingHistory()});
-officeScreens.register("local-ai", {label: "LLM稼働状況", order: 90, show: () => showLocalAI(), available: () => localAIAllowed(), fallback: "settings"});
+officeScreens.register("local-ai", {label: "LLM稼働状況", order: 90, show: options => showLocalAI(options), available: () => localAIAllowed(), fallback: "settings"});
 officeScreens.register("system", {label: "システムの状態", order: 100, show: () => showOfficeSystem()});

@@ -187,7 +187,7 @@ def test_bounded_child(monkeypatch):
     incoming, writer = os.pipe()
     reader, outgoing = os.pipe()
     child = SimpleNamespace(stdin=os.fdopen(writer, "wb", buffering=0), stdout=os.fdopen(reader, "rb", buffering=0),
-                            pid=123, returncode=None, poll=lambda: None, wait=lambda timeout: None)
+                            stderr=None, pid=123, returncode=None, poll=lambda: None, wait=lambda timeout: None)
     killed = []
     monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **kw: child)
     monkeypatch.setattr(engine.os, "killpg", lambda pid, sig: killed.append(pid))
@@ -197,6 +197,7 @@ def test_bounded_child(monkeypatch):
         with pytest.raises(ValueError):
             engine.transcribe(b"12", ["stub"], time.monotonic() + 5, lambda: True, launch_guard=nullcontext)
         assert killed == [123]
+        assert child.stdin.closed and child.stdout.closed
     finally:
         os.close(incoming)
         os.close(outgoing)
@@ -206,8 +207,9 @@ def test_bounded_child(monkeypatch):
 def test_deadline_and_cancel(monkeypatch, cancel):
     incoming, writer = os.pipe()
     reader, outgoing = os.pipe()
+    waits = []
     child = SimpleNamespace(stdin=os.fdopen(writer, "wb", buffering=0), stdout=os.fdopen(reader, "rb", buffering=0),
-                            pid=123, returncode=None, wait=lambda timeout: None)
+                            stderr=None, pid=123, returncode=None, wait=lambda timeout: waits.append(timeout))
     killed = []
     monkeypatch.setattr(engine.subprocess, "Popen", lambda *a, **kw: child)
     monkeypatch.setattr(engine.os, "killpg", lambda pid, sig: killed.append(pid))
@@ -221,6 +223,7 @@ def test_deadline_and_cancel(monkeypatch, cancel):
         os.close(incoming)
         os.close(outgoing)
     assert killed == [123]
+    assert waits == [3] and child.stdin.closed and child.stdout.closed
 
 
 def test_installed_report_requires_receipt_and_matching_model(tmp_path, monkeypatch):

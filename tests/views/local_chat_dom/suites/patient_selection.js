@@ -2,7 +2,7 @@
 // MCS data, the patient list and search, opening a patient, and the screen registry with its hash.
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const {Element, document, sandbox, realApi, content, find, findAll, button, pharmacyLoaded} = require("../runtime");
-const {direct} = require("../registry");
+const {direct, collected} = require("../registry");
 
 async function checkMcsData() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -1562,12 +1562,12 @@ async function checkScreenRegistryAndHash() {
   assert.equal(document.activeElement, byId("refresh"), "a delayed screen never takes back focus");
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 10, "navigation also works without a staff session");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 11, "navigation also works without a staff session");
   assert.equal(run('officeChoices().find(([key]) => key === "professionals")[1]'), "他職種一覧");
   run("hc.officeWide = false");
   await run('setScreen("office", {section: "staff"})');
   assert.equal(params().get("section"), "staff");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "restricted launches omit statistics");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 10, "restricted launches omit statistics");
   assert.equal(run('officeChoices().some(([key]) => key === "stats")'), false);
   run("hc").officeWide = initialWide;
   assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
@@ -1667,9 +1667,44 @@ async function checkScreenRegistryAndHash() {
   sandbox.api = realApi;
 }
 
+// 09: two patients with the same name remain two explicit choices. Opening one is navigation only;
+// it never confirms, links or writes the other patient.
+async function checkSameNameDirectoryChoices() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc"), before = {...home};
+  const saved = Object.fromEntries(["openPatient", "ledgerPatientScreen", "hcPost", "workspaceFetch"].map(key => [key, sandbox[key]]));
+  const openings = [];
+  let writes = 0;
+  try {
+    Object.assign(home, {patient: null, infoProject: null, mode: "patients", meta: {outlook_kinds: {}}, scope: "all", scopeResolved: null});
+    sandbox.ledgerPatientScreen = () => false;
+    sandbox.openPatient = async id => {openings.push(id);};
+    sandbox.hcPost = async () => {writes++;};
+    sandbox.workspaceFetch = async () => {writes++;};
+    const row = run("patientChoice");
+    const first = row({patient_id: 101, name: "合成 花子", kana: "ゴウセイ ハナコ", status: "active"}, false);
+    const second = row({patient_id: 102, name: "合成 花子", kana: "ゴウセイ ハナコ", status: "active"}, false);
+    assert.notEqual(first, second);
+    assert.equal(first.dataset.patient, "101");
+    assert.equal(second.dataset.patient, "102");
+    assert.match(content(first), /合成 花子[\s\S]*患者ID 101/);
+    assert.match(content(second), /合成 花子[\s\S]*患者ID 102/);
+    assert.doesNotMatch(content(first), /患者ID 102/);
+    assert.doesNotMatch(content(second), /患者ID 101/);
+    await first.onclick();
+    await second.onclick();
+    assert.deepEqual(openings, [101, 102]);
+    assert.equal(writes, 0);
+  } finally {
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+  }
+}
+
 module.exports = [
   direct(checkMcsData),
   direct(checkOpenMcsPatientSelection),
   direct(checkPatientSearchSelection),
   direct(checkScreenRegistryAndHash),
+  collected("1965-09 same-name directory choices keep patient IDs and write nothing", checkSameNameDirectoryChoices),
 ];

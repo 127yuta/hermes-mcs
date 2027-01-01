@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "事業所設定の再読込後も報告書の作成に戻れます",
+  "summary": "訪問の報告書から事業所設定を開き、読込に失敗して「もう一度読み込む」を押したときも、事業所名の欄に移動し、元の報告書作成に戻れます。",
+  "upgrade": "追加の操作はありません。",
+  "details": [
+    "操作者や表示範囲が変わったときは、これまでどおり一覧からの選び直しが必要です。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/office_screens.js",
+    "mcs/views/local_chat/settings.js"
+  ]
+}

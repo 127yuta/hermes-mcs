@@ -9,12 +9,15 @@ run_check の保全処理）が次に消す。期限は録音から30日、記�
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 import re
 import sqlite3
 import time
 
 import homecare_audio as audio
+import homecare_audio_diarization_store as diarization
+import homecare_transcript_curation as curation
 from homecare_store import audit, system_audit, transaction
 
 SYSTEM = "core.audio_retention"
@@ -43,28 +46,72 @@ def legacy_rollback_blocker(data_dir):
     return None
 
 
-def discard_tx(db, *, reason, patient_id=None, visit_id=None, actor=None, registry=None, now=None):
-    """Mark the patient's or the visit's segments deleted inside the caller's transaction; the ids to purge.
+def _has_meeting_column(db):
+    return any(col["name"] == "meeting_id" for col in db.execute("PRAGMA table_info(visit_audio)"))
+
+
+def _row_context(row):
+    if row["visit_id"] is not None:
+        return {"visit_id": row["visit_id"]}
+    if "meeting_id" in row.keys() and row["meeting_id"] is not None:
+        return {"meeting_id": row["meeting_id"]}
+    return {"visit_id": None}
+
+
+def discard_tx(
+    db, *, reason, patient_id=None, visit_id=None, meeting_id=None, actor=None, registry=None, now=None,
+    allow_inactive_actor=False,
+):
+    """Mark the patient's, visit's, or meeting's segments deleted inside the caller's transaction; the ids to purge.
 
     A person's action (``actor``) is audited as theirs; the keeping period is audited as the retention job."""
     if not db.in_transaction:
         raise RuntimeError("audio deletion outside transaction")
     now = time.time() if now is None else now
+    has_meeting = _has_meeting_column(db)
     if reason == "expired":
         where, args = "delete_after<=?", (now,)
     elif visit_id is not None:
         where, args = "visit_id=?", (visit_id,)
+    elif meeting_id is not None:
+        if not has_meeting:
+            return []
+        where, args = "meeting_id=?", (meeting_id,)
     else:
         where, args = "patient_id=?", (patient_id,)
-    rows = db.execute(f"SELECT audio_id,visit_id FROM visit_audio WHERE state<>'deleted' AND {where}", args).fetchall()
+    cols = "audio_id,visit_id,meeting_id" if has_meeting else "audio_id,visit_id"
+    rows = db.execute(f"SELECT {cols} FROM visit_audio WHERE state<>'deleted' AND {where}", args).fetchall()
     for row in rows:
         db.execute("UPDATE visit_audio SET state='deleted',deleted_at=?,deleted_reason=?,version=version+1,updated_at=? "
                    "WHERE audio_id=?", (now, reason, now, row["audio_id"]))
-        after = {"visit_id": row["visit_id"], "reason": reason}
+        after = {**_row_context(row), "reason": reason}
         if actor is None:
             system_audit(db, registry or _core_registry(), SYSTEM, "audio.delete", row["audio_id"], None, after)
         else:
             audit(db, actor, "audio.delete", row["audio_id"], None, after)
+    if meeting_id is not None and visit_id is None and patient_id is None:
+        for row in rows:
+            diarization.discard_diarization_tx(
+                db, reason=reason, audio_id=row["audio_id"],
+                actor=actor, registry=registry, now=now,
+                allow_inactive_actor=allow_inactive_actor,
+            )
+            curation.purge_expired_roles_tx(
+                db, reason=reason, audio_id=row["audio_id"],
+                actor=actor, registry=registry, now=now,
+                allow_inactive_actor=allow_inactive_actor,
+            )
+    else:
+        diarization.discard_diarization_tx(
+            db, reason=reason, patient_id=patient_id, visit_id=visit_id,
+            actor=actor, registry=registry, now=now,
+            allow_inactive_actor=allow_inactive_actor,
+        )
+        curation.purge_expired_roles_tx(
+            db, reason=reason, patient_id=patient_id, visit_id=visit_id,
+            actor=actor, registry=registry, now=now,
+            allow_inactive_actor=allow_inactive_actor,
+        )
     return [row["audio_id"] for row in rows]
 
 
@@ -99,7 +146,7 @@ def _unlink(dir_fd, key):
 def _purged(db, registry, row, now):
     db.execute("UPDATE visit_audio SET purged_at=? WHERE audio_id=? AND purged_at IS NULL", (now, row["audio_id"]))
     system_audit(db, registry, SYSTEM, "audio.purged", row["audio_id"], None,
-                 {"visit_id": row["visit_id"], "reason": row["deleted_reason"], "deleted_at": row["deleted_at"]})
+                 {**_row_context(row), "reason": row["deleted_reason"], "deleted_at": row["deleted_at"]})
 
 
 def _trim(db, row):
@@ -128,14 +175,31 @@ def purge(db, *, registry=None, now=None):
     counts = {"expired": 0, "removed": 0, "failed": 0, "orphans": 0, "restored": False}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_audio'").fetchone() is None:
         return counts
-    with transaction(db):
+    # 通信が途切れた録音のある回だけ、文字起こしのモデルを台帳の書込み前に照合する。
+    # 照合中に更新された録音は close_idle が同じ基準時刻で再確認する。
+    idle = db.execute("SELECT 1 FROM visit_audio WHERE state='recording' AND updated_at<? LIMIT 1",
+                      (now - audio.IDLE_SECONDS,)).fetchone() is not None
+    preparation = nullcontext()
+    if idle:
+        import homecare_audio_pipeline
+        preparation = homecare_audio_pipeline.prepare_intake(db)
+    with preparation, transaction(db):
         # A person turned recording on after a hold: the count is written back first (tried again here when the
         # settings' own try failed); otherwise a ledger that went back is held.
         audio.release(db)
         counts["restored"] = audio.check_tx(db, registry)
+        if counts["restored"]:
+            diarization.reevaluate_after_restore_tx(db, registry=registry, now=now)
         counts["expired"] = len(discard_tx(db, reason="expired", registry=registry, now=now))
-        audio.close_idle(db, None, now)
-        pending = db.execute("SELECT audio_id,visit_id,storage_key,deleted_at,deleted_reason FROM visit_audio "
+        diarization.discard_diarization_tx(db, reason="expired", registry=registry, now=now)
+        diarization.purge_diarization_spans_tx(db, registry=registry, now=now)
+        curation.purge_expired_roles_tx(db, reason="expired", registry=registry, now=now)
+        if idle:
+            audio.close_idle(db, None, now)
+        pending_cols = ("audio_id,visit_id,meeting_id,storage_key,deleted_at,deleted_reason"
+                        if _has_meeting_column(db)
+                        else "audio_id,visit_id,storage_key,deleted_at,deleted_reason")
+        pending = db.execute(f"SELECT {pending_cols} FROM visit_audio "
                              "WHERE deleted_at IS NOT NULL AND purged_at IS NULL").fetchall()
         try:
             dir_fd = audio.open_root(db)
@@ -190,15 +254,32 @@ def after_rollback(db, newer, *, staged=False):
 
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not {"audio_consents", "visit_audio_refusals", "visit_audio"} <= tables & newer_tables:
-        return False
-    registry = _core_registry()
     with transaction(db):
+        # 会議は録音機能の導入前から存在する。旧版でも会議ごとの拒否を失わないか先に確認する。
+        meeting_refused = consent.carry_meeting_refusals(db, newer)
+        if not {"audio_consents", "visit_audio_refusals", "visit_audio"} <= tables & newer_tables:
+            return False
+        registry = _core_registry()
         patients, refused = consent.carry_withdrawals(db, newer)
         for patient_id, actor in patients:
-            discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor)
+            discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True)
         for visit_id, actor in refused:
-            discard_tx(db, reason="refused", visit_id=visit_id, actor=actor)
+            discard_tx(db, reason="refused", visit_id=visit_id, actor=actor, allow_inactive_actor=True)
+        for meeting_id, actor in meeting_refused:
+            discard_tx(db, reason="refused", meeting_id=meeting_id, actor=actor, allow_inactive_actor=True)
+        diar_patients = diarization.carry_withdrawals(db, newer)
+        for patient_id, actor in diar_patients:
+            diarization.discard_diarization_tx(
+                db, reason="diarization_revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True,
+            )
+            curation.purge_expired_roles_tx(
+                db, reason="diarization_revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True,
+            )
+        diarization.disable_tx(
+            db, registry,
+            reason="更新を戻して台帳が前の状態になったため。話者分離の同意の記録を確かめてから有効にしてください",
+        )
+        diarization.reevaluate_after_restore_tx(db, registry=registry, restored_state=True)
         stop = audio.disable_tx if staged else audio.hold
         stop(db, registry, reason="更新を戻して台帳が前の状態になったため。同意の記録を確かめてから有効にしてください")
     return True

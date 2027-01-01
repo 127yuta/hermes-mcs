@@ -216,10 +216,11 @@ def test_history_marks_remain_evidence_of_one_recipient_and_never_create_a_prepa
     with homecare_store.transaction(db):
         record = db.execute("INSERT INTO pharmacy_visit_records(visit_id,patient_id,status,created_at,updated_at) "
                             "VALUES(?,?,'confirmed',1,1)", (vid, patient)).lastrowid
-        db.executemany("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,created_by,"
-                       "status,provided_method,provided_on,created_at,updated_at) VALUES(?,?,?,'{}',?,?,?,?,1,1)",
-                       [(record, patient, "physician", actor, "confirmed", "hand", DAY),
-                        (record, patient, "caremanager", actor, "draft", None, "")])
+        insert = ("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,created_by,"
+                  "status,provided_method,provided_on,created_at,updated_at) VALUES(?,?,?,'{}',?,?,?,?,1,1)")
+        report = db.execute(insert, (record, patient, "physician", actor, "confirmed", "hand", DAY)).lastrowid
+        homecare_store.audit(db, actor, "report.confirm", report, {"status": "draft"}, {"status": "confirmed"})
+        db.execute(insert, (record, patient, "caremanager", actor, "draft", None, ""))
     marks = homecare_api.read(db, "pharmacy/visit-marks", {"patient": patient, "visits": str(vid)}, registry=kit.REGISTRY)
     assert marks["items"][str(vid)] == {"record": "confirmed", "report": "confirmed", "provided": "recorded"}
     assert "preparation" not in _day(db)[0]

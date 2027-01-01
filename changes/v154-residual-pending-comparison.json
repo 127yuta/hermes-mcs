@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "手持ちの照合が終わらなかったときに処方の比較結果を取り消す",
+  "summary": "別の薬の入力中に残薬の照合が失敗した場合も、入力を元に戻して古い比較結果を採用することを防ぎます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "最新の照合だけが比較結果を更新し、照合中に入力が変わった場合は再確認を案内します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js"
+  ]
+}

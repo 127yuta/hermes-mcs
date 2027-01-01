@@ -5,6 +5,7 @@ import sqlite3
 
 import homecare_carryovers as carryovers
 import homecare_contacts as contacts
+import homecare_document_delivery as delivery
 from homecare_document_context import ContextError
 import homecare_links as links
 import homecare_records as records
@@ -13,6 +14,7 @@ from homecare_visits import CARE_VISITS
 import pharmacy_change_documents
 import pharmacy_change_impact
 import pharmacy_outcomes
+import pharmacy_report_delivery as report_delivery
 from pharmacy_staff import require_pharmacist
 import pharmacy_visit_report
 
@@ -30,26 +32,11 @@ def _visits(db, patients, day, requested):
         + " ORDER BY start_time,visit_id", (day, *args))}
 
 
-def _handover(db, visits, by_patient):
-    if not visits:
-        return
-    for row in db.execute(
-            f"SELECT {carryovers._SOURCE},c.carryover_id,COALESCE(m.mark_version,0) AS latest "
-            "FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id AND v.patient_id=c.patient_id "
-            "LEFT JOIN visit_carryover_results m ON m.mark_id=(SELECT MAX(mark_id) FROM visit_carryover_marks "
-            "WHERE carryover_id=c.carryover_id) WHERE c.patient_id IN (SELECT value FROM json_each(?)) "
-            "AND v.status!='cancelled' AND NOT EXISTS (SELECT 1 FROM visit_carryover_results a "
-            "WHERE a.carryover_id=c.carryover_id AND a.action!='carried')",
-            (json.dumps(list(by_patient)),)):
-        for key in by_patient[row["patient_id"]]:
-            visit = visits[key]
-            if carryovers._order(row, visit)[0] == "exclude":
-                continue
-            yield _item(row, "handover", row["carryover_id"], f'{row["from_visit_version"]}.{row["latest"]}',
-                        "申し送りを確認", visit["staff_id"], visit_id=key, visit_date=visit["visit_date"],
-                        from_visit_id=row["from_visit_id"], start=visit["start_time"] or "")
-            # The same note can be reviewed at either visit. Count it once, at the first eligible visit.
-            break
+def _handover(db, by_patient):
+    for row, visit in carryovers.pending_for_visits(db, by_patient):
+        yield _item(row, "handover", row["carryover_id"], f'{row["from_visit_version"]}.{row["latest"]}',
+                    "申し送りを確認", visit["staff_id"], visit_id=visit["visit_id"], visit_date=visit["visit_date"],
+                    from_visit_id=row["from_visit_id"], start=visit["start_time"] or "")
 
 
 def _item(row, kind, key, version, label, staff=None, due=None, *, time="", **extra):
@@ -74,20 +61,28 @@ def _calls(db, patients, registry, day, by_patient):
 def _documents(db, patients, gaps):
     # A correction may have fixed all source references but only an old edition reached this recipient.
     clause, args = links.patients_clause(patients, "d.patient_id")
-    previous = db.execute("""
-        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version,d.visit_id
+    previous = db.execute(f"""
+        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version,d.visit_id,NULL AS provided_on,
+               {delivery.PROVISION_EVENTS.format(document='d.document_id', edition='d.confirmed_version')}
         FROM documents d WHERE d.kind=? AND d.status='confirmed' AND d.confirmed_version>1""" + clause + """
         AND EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
            AND p.confirmed_version<d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
            (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))
-        AND NOT EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
-           AND p.confirmed_version=d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
-           (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))""", (pharmacy_visit_report.KIND, *args))
-    reasons = {row["document_id"]: (row, "訂正後の提供先を再確認") for row in previous}
+        """, (pharmacy_visit_report.KIND, *args)).fetchall()
+    current = report_delivery.current_provisions(db, {r["document_id"]: r["patient_id"] for r in previous})
+    reasons = {}
+    for row in previous:
+        key = row["document_id"]
+        if key not in current:
+            gaps.add("document")
+        if not any(event["provided_date_state"] == report_delivery.VALID
+                   for event in current.get(key, {}).get("events", ())):
+            reasons[key] = (row, "訂正後の提供先を再確認")
     for row in pharmacy_change_documents.stale_documents(db, patients, gaps=gaps):
-        reasons[row["document_id"]] = (row, "提供先の再確認" if row["provided_on"] else "文書の処方を再確認")
+        reasons[row["document_id"]] = (row, "提供先の再確認" if row["recorded_provided_on"] else "文書の処方を再確認")
     for key, (row, reason) in reasons.items():
-        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"])
+        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"],
+                    provided_on=row["provided_on"], provision_events=row["provision_events"])
 
 
 def _decorate(db, page):
@@ -132,10 +127,10 @@ def _assessments(db, patients):
                         prescription_id=row["prescription_id"], position=row["position"])
 
 
-def _all(db, patients, registry, day, visits, by_patient, gaps):
+def _all(db, patients, registry, day, by_patient, gaps):
     sections = {
         "contact": _calls(db, patients, registry, day, by_patient),
-        "handover": _handover(db, visits, by_patient),
+        "handover": _handover(db, by_patient),
         "order": _orders(db, patients),
         "document": _documents(db, patients, gaps),
         "assessment": _assessments(db, patients),
@@ -168,12 +163,12 @@ def read(db, params, ctx):
                                    homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor, day=day))
     visits = _visits(db, patients, day, selected)
     by_patient = defaultdict(list)
-    for key, v in visits.items():
-        by_patient[v["patient_id"]].append(key)
+    for visit in visits.values():
+        by_patient[visit["patient_id"]].append(visit)
     if selected is not None:
         patients = set(by_patient)
     gaps = set()
-    rows = [item for item in _all(db, patients, ctx.registry, day, visits, by_patient, gaps)
+    rows = [item for item in _all(db, patients, ctx.registry, day, by_patient, gaps)
             if owner == "all" or item["staff_id"] == (actor if owner == "mine" else None)]
     rows.sort(key=lambda r: (not r["due"], r["due"], r["time"] or "24:00", r["patient_id"],
                              r["kind"], r["id"], r.get("visit_id") or 0))

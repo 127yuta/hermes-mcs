@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "剤を分ける確認でも連日と読めない用法は日数を出さず、訪問の取消後は登録を再確認",
+  "summary": "用法が「不定期」など連日と確かめられない薬は、剤を分ける確認で手持ちの日数や服用予定を換算しません。開始日を手入力した薬は、残薬を数えた訪問が登録確認の後に取り消された場合も、古い確認内容での登録を止めます。",
+  "upgrade": "移行操作は不要です。",
+  "details": ["剤分離の確認では、残薬の活用と同じ連日用法の照合を通します。", "開始日を手入力した行の照合値に、残薬記録の版に加えて保留理由を含めます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_residuals.py", "mcs/homecare/pharmacy/pharmacy_rp_split_review.py", "mcs/homecare/pharmacy/pharmacy_regular_continuation.py", "tests/homecare/test_pharmacy_rp_split_plan.py"]
+}

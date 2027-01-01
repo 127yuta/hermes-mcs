@@ -51,11 +51,12 @@ READS = {"communications": homecare_registry.read(read_patient, subject="patient
          "recipient-communications": homecare_registry.read(read_recipient, subject="office")}
 WRITES = {
     "communication.record": homecare_registry.write(write_record, level="nonclinical_write"),
-    "communication.reverse": homecare_registry.write(write_reverse, level="nonclinical_write"),
+    "communication.reverse": homecare_registry.write(write_reverse, level="nonclinical_write",
+        row_refs=(("id", "communications", "communication_id", False),)),
     "communication.confirm": homecare_registry.write(write_confirm, level="nonclinical_write"),
     "communication.confirm-reverse": homecare_registry.write(write_confirm_reverse, level="nonclinical_write"),
 }
-ROW_REFS = {"communication.reverse": (("id", "communications", "communication_id", False),)}
+ROW_REFS = homecare_registry.row_references(WRITES)
 # 確認は3つの表のどれかを指すので、homecare_communications が対象の行から範囲を確かめる。
 DIRECT = frozenset({"communication.record", "communication.confirm", "communication.confirm-reverse"})
 ERRORS = frozenset()

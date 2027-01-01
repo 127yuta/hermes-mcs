@@ -30,6 +30,7 @@
 |---|---|
 | コードの場所と検証方法を知る | [責務・依存・移植範囲](development/REPOSITORY_STRUCTURE.md) · [リポジトリ構成と開発リファレンス](development/DEVELOPMENT.md#構成) · [安全上の制約](../SECURITY.md) |
 | まちそいのUI/UXを設計・改善し、検証する | [DESIGN.md](../DESIGN.md) · [UX設計契約と自己改善手順](specs/ux-contract.md) · [デザイン体系選定](specs/design-system-basis.md) · [フロントエンド設計Skill](development/frontend-design/SKILL.md) |
+| 画面をまたぐ操作と改修の経緯を調べる | [共通の指針と版ごとの画面台帳](development/ui-ux/README.md) · [1.5.4の引き継ぎ](development/ui-ux/1.5.4-handoff.md) |
 | 画面・通知・操作案内を設計し、合成データで試す | [まちそいと外部通知の設計方針](specs/interaction-model.md) |
 | 患者情報の整理と表示を確認する | [患者背景の構造化契約](specs/patient-context.md) · [在宅薬局で扱う情報](specs/pharmacy-visit-information.md) · [介護・医療介入イベントの記録契約](specs/care-intervention-events.md) · [ローカル管理画面の語と状態](specs/local-chat-vocabulary.md) |
 | 事業所の外へ送信するときの宛先確認や承認の条件を調べる | [外へ送る操作の共通契約](specs/outbound-send-contract.md) |
@@ -57,6 +58,10 @@
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 訪問地図の資材の利用条件・通信先・試験表を確認する | [訪問地図の資材と通信先](specs/visit-map-materials.md) |
 | 薬局で処方に使う数量の決め方を確認する | [処方の入力と残薬の活用](specs/pharmacy-prescription-entry.md) |
+| 処方箋とお薬手帳の読取条件、処方・調剤の変換条件を確認する | [JAHIS の読取と JP Core 変換](specs/pharmacy-jp-core.md) |
+| 処方の合成例ごとに、期待値と実際の結果を比べる | [処方の72例で確かめたこと（1.5.4）](development/pharmacy-timeline-acceptance-1.5.4.md) |
+| 処方を直したときに外用混合の原料を確かめる条件を調べる | [処方の訂正で外用混合の原料を照合する](specs/pharmacy-topical-recheck.md) |
+| 薬と追加指示の対応や履歴の取得状態を確認する | [処方の表で薬と指示を照合する](specs/pharmacy-instruction-display.md) |
 | リリースやREADMEを更新する | [変更記録の書き方](../changes/README.md) · [リリースノート規則](development/RELEASE_NOTES.md) · [README運用](development/README_MAINTENANCE.md) · [体験版とマニュアルの公開](development/RELEASE_SITES.md) |
 | ローカルモデルの比較を実機で受け入れる | [Strata の比較の受入（検証表・手順・記入欄）](development/STRATA_ACCEPTANCE.md) · [比較の使い方](guides/INKLING_SWITCH.md) |
 | 受入記録を報告する | [受入記録の報告様式](development/ACCEPTANCE_REPORT.md) |

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "調剤指図で照会後の薬と残薬の使用時の版を正しく照合",
+  "summary": "照会後に薬の並びが変わっても、指図で薬ごとの交付資料を確認できます。期間確定で処方の版が進んだ場合は、残薬を使った時点の版を開きます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["薬の対応に重複や欠落があれば、別の薬の資料を表示せず取得できなかったことを示します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_order_delivery.py", "tests/homecare/test_pharmacy_order_delivery.py"]
+}

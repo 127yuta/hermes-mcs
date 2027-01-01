@@ -242,15 +242,15 @@ class LedgerSearch:
 
     def meetings(self):
         for row in self.patient_rows("patient_meetings", "x.meeting_id, x.kind, x.meeting_date, x.start_time, "
-                                     "x.place, x.discharge_rx_note, x.medication_handover, x.next_steps, "
+                                     "x.place, x.participants_note, x.discharge_rx_note, x.medication_handover, x.next_steps, "
                                      "x.note, x.conveyed_note, x.decided_note, x.meeting_reason,"
                                      "(SELECT group_concat(s.name, '　') FROM patient_meeting_staff a "
                                      "JOIN staff s USING(staff_id) WHERE a.meeting_id=x.meeting_id) AS attendees"):
             self.patient_item("meetings", row, _text(row["meeting_date"], row["start_time"],
                               self.registry.meeting_kinds.get(row["kind"], "会議")),
-                              row["place"], row["discharge_rx_note"], row["medication_handover"], row["next_steps"],
-                              row["note"], row["conveyed_note"], row["decided_note"], row["meeting_reason"],
-                              row["attendees"], at=row["meeting_date"],
+                              row["place"], row["participants_note"], row["discharge_rx_note"], row["medication_handover"],
+                              row["next_steps"], row["note"], row["conveyed_note"], row["decided_note"],
+                              row["meeting_reason"], row["attendees"], at=row["meeting_date"],
                               meeting_id=row["meeting_id"], date=row["meeting_date"])
 
     def _selected(self, alias):

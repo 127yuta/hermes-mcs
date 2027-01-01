@@ -626,11 +626,14 @@ def collect_system_alerts(server, *, now=None):
                 "summary": "ローカル LLM への接続または処理が停止しています。稼働状況を確認してください。",
             })
         if _has_jev_budget_or_402(health):
+            payment = "semantic_jev_payment_required" in reasons
             alerts.append({
                 "code": "jev_budget_or_402",
                 "severity": "important",
-                "title": "【システム】クラウド LLM の予算上限または課金エラー（402）",
-                "summary": "クラウド LLM（Jev）の予算上限または 402 エラーにより解析が制限されています。設定と残高を確認してください。",
+                "title": ("【システム】Jevの支払いエラー（402）。契約と残高を確認してください" if payment else
+                          "【システム】クラウド LLM の予算上限または課金エラー（402）"),
+                "summary": ("未処理分は後で解析します。処理済みの投稿で省略した外部確認は復旧後もそのままです。" if payment else
+                            "クラウド LLM（Jev）の予算上限または 402 エラーにより解析が制限されています。設定と残高を確認してください。"),
             })
 
     status_path = getattr(server, "status_path", None) or (data_dir / "local_chat_status.json" if data_dir else None)

@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "前回Doで患者の設定を読み込んでも調剤方法を保持",
+  "summary": "前回Doで一包化、別包、包外の理由や混合が残ります。患者の「いつもの調剤方法」を使うときは、処方日に合う版と変わる薬を確認してから今回の処方に反映できます。",
+  "upgrade": "設定の変更は不要です。前回のメモと期間を指定した追加指示は参考として表示します。今回のメモは必要に応じて入力し、追加指示は今回の内容を確認してください。",
+  "details": [
+    "患者の設定が空の場合や、設定が遅れて届いた場合も、入力中の処方は変わりません。患者の設定や登録済みの処方を変更する操作は従来どおりです。",
+    "今回の調剤方法を変更した場合や追加指示の対象を保てない場合は、一括反映を止めます。"
+  ],
+  "refs": [
+    "#1747",
+    "mcs/views/local_chat/pharmacy_defaults.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js"
+  ]
+}

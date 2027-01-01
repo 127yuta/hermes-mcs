@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "分割交付の対象期間と手持ちの活用量を照合",
+  "summary": "分割交付の範囲が分からないときや再照合が必要な資料があるときは、交付の内訳を未確認として扱います。照合の試算では、対象期間と明細を突き合わせてから交付量を合計できます。",
+  "upgrade": "追加操作は不要です。服用予定や残薬の活用履歴は変わりません。",
+  "details": ["調剤日から服用開始日を推定しません。対象期間の重複、抜け、資料の版違いがあれば合算せず、過不足の確定を保留します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_residual_dispensing.py", "tests/homecare/test_pharmacy_delivery_balance.py", "docs/specs/pharmacy-residual-dispensing.md"]
+}

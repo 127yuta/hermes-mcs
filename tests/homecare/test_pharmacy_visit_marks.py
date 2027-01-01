@@ -2,6 +2,7 @@
 import pytest
 
 import homecare_api
+import homecare_store
 import homecare_visits as visits
 from test_visit_purpose import world as world
 
@@ -32,6 +33,8 @@ def test_visit_marks_and_filter(world):
     db.execute("UPDATE pharmacy_reports SET status='confirmed' WHERE report_id=?", (report,))
     assert read()[0]["marks"] == {"record": "confirmed", "report": "confirmed", "provided": "none"}
     db.execute("UPDATE pharmacy_reports SET provided_method='hand',provided_on='2026-12-21' WHERE report_id=?", (report,))
+    assert read()[0]["marks"]["provided"] == "date_check"
+    homecare_store.audit(db, actor, "report.confirm", report, {"status": "draft"}, {"status": "confirmed"})
     assert not read()
     assert read("visit-marks", visits=str(visit))[str(visit)]["provided"] == "recorded"
     with pytest.raises(ValueError, match="bad_request"):

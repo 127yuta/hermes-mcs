@@ -14,8 +14,7 @@ import homecare_settings
 import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
-import pharmacy_directions as directions
-from pharmacy_hearing_evidence import HEARING, report_fields, shareable
+from pharmacy_hearing_evidence import HEARING, NO_LEFTOVER, report_fields, shareable
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_instruction_store as instruction_store
 import pharmacy_paper_lifecycle as paper
@@ -30,7 +29,6 @@ from homecare_document_pipeline import Drafter
 from homecare_store import Conflict
 
 KIND = "pharmacy.visit_report"
-NO_LEFTOVER = "残薬なし"
 INSURANCE_UNKNOWN = "未登録"
 TITLES = {"medical": "在宅患者訪問薬剤管理指導 報告書", "care": "居宅療養管理指導 報告書", None: "訪問の報告書"}
 # 処方の1行の上限。調剤の指示の1グループは、60行の処方の薬の名前をすべて挙げ得る。
@@ -306,36 +304,98 @@ def _same_day_regulars(db, rx, skip=()):
     return len([prescription_id for prescription_id in _same_day_ids(db, rx) if prescription_id not in skip])
 
 
+def _comparison_courses(db, prescription_ids):
+    """処方ごとの統合をたどった処方元と比べる相手の候補、それぞれの同じ日の定期の処方。
+
+    外せるのは選ばれた処方なので、比べる相手は選ばれていない最初の1件までを残す。
+    処方ごとに照会を繰り返さず、対象患者の処方の見出しと処方元の統合をそれぞれ1回で読み、`_previous`・
+    `_same_day_ids` と同じ選択規則（NULL の扱い・統合の1段目だけ・同じ並び）を読んだ値だけで計算する（#1911）。
+    読み終わりまで台帳に書き込まないので、読んだ範囲は同じスナップショットのまま。"""
+    picked, courses = set(prescription_ids), []
+    if not prescription_ids:
+        return courses
+    patients = [row[0] for row in db.execute(
+        "SELECT DISTINCT patient_id FROM pharmacy_prescriptions WHERE prescription_id IN "
+        f"({','.join('?' * len(prescription_ids))})", tuple(prescription_ids)).fetchall()]
+    rows = [dict(row) for patient_id in patients for row in db.execute(
+        "SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at "
+        "FROM pharmacy_prescriptions WHERE patient_id=? ORDER BY issued_on,prescription_id",
+        (patient_id,)).fetchall()]
+    by_id = {row["prescription_id"]: row for row in rows}
+    merges = {row["source_id"]: row["merged_into"]
+              for row in db.execute("SELECT source_id,merged_into FROM pharmacy_rx_sources").fetchall()}
+
+    def key_of(rx):
+        # sources.key_of と同じ、統合の1段目だけ。
+        source_id = rx["source_id"]
+        if source_id is None:
+            return None
+        return merges.get(source_id) or source_id
+
+    def coalesce_key(rx):
+        # _same_day_ids の COALESCE(merged_into, source_id) と同じ。統合表に無い処方元は自分自身。
+        source_id = rx["source_id"]
+        return merges.get(source_id) or source_id
+
+    def same_day(rx):
+        # `_same_day_ids` と同じ: 取り消していない定期で同じ日、処方元は COALESCE の一致。自分も数える。
+        key = key_of(rx)
+        if key is None or rx["prescription_kind"] != "regular":
+            return []
+        return sorted(row["prescription_id"] for row in rows
+                      if row["patient_id"] == rx["patient_id"] and row["voided_at"] is None
+                      and row["prescription_kind"] == "regular" and row["issued_on"] == rx["issued_on"]
+                      and coalesce_key(row) == key)
+
+    def partner(rx, skip):
+        # copying.partner_id と同じ: 臨時・処方元なしは無し。比べる相手は source_id が key そのものか、
+        # key に統合された処方元（`_previous` の照合と同じで、COALESCE の一致ではない）。
+        if rx["prescription_kind"] == "temporary" or not rx["source_id"]:
+            return None
+        key = key_of(rx)
+        if key is None:
+            return None
+        best = None
+        for row in rows:
+            if row["patient_id"] != rx["patient_id"] or row["voided_at"] is not None:
+                continue
+            kind, pid = row["prescription_kind"], row["prescription_id"]
+            if kind is None or kind == "temporary" or pid == rx["prescription_id"] or pid in skip:
+                continue
+            if row["issued_on"] is None or (row["issued_on"], pid) >= (rx["issued_on"], rx["prescription_id"]):
+                continue
+            if row["source_id"] != key and merges.get(row["source_id"]) != key:
+                continue
+            if best is None or (row["issued_on"], pid) > best[0]:
+                best = ((row["issued_on"], pid), pid)
+        return None if best is None else best[1]
+
+    for prescription_id in prescription_ids:
+        rx, partners = by_id[prescription_id], []
+        while len(partners) <= len(picked):
+            found = partner(rx, partners)
+            if found is None:
+                break
+            partners.append(found)
+            if found not in picked:
+                break
+        courses.append([prescription_id, key_of(rx), same_day(rx),
+                        [[found, same_day(by_id[found])] for found in partners]])
+    return courses
+
+
 def _selection(db, visit_id):
     """この訪問で選んだ処方と保険（選び方の結果）。(患者, 訪問日, 内容) か None。
 
-    内容は、選び方（state・前の訪問の日・処方の番号）、処方ごとの統合をたどった処方元と比べる相手の候補（外せるのは
-    この訪問で選ばれた処方なので、選ばれていない最初の1件までの並び）とそれぞれの同じ日の定期の処方、その日の保険。"""
+    内容は、選び方（state・前の訪問の日・処方の番号）、比較の周辺（courses）、その日の保険。"""
     row = db.execute("SELECT patient_id,visit_date FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
     if row is None:
         return None
     chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
     ids = chosen.pop("prescription_ids")
-    picked, courses = set(ids), []
-
-    def head(prescription_id):
-        return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
-                          "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
-
-    for prescription_id in ids:
-        rx, partners = head(prescription_id), []
-        while len(partners) <= len(picked):
-            partner = copying.partner_id(db, rx, skip=partners)
-            if partner is None:
-                break
-            partners.append(partner)
-            if partner not in picked:
-                break
-        courses.append([prescription_id, sources.key_of(db, rx), _same_day_ids(db, rx),
-                        [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
     coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
     return row["patient_id"], row["visit_date"], {
-        **chosen, "prescriptions": ids, "courses": courses,
+        **chosen, "prescriptions": ids, "courses": _comparison_courses(db, ids),
         "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
@@ -388,50 +448,50 @@ def _instruction_report_lines(previous, rx):
     return [f"複雑指示 {ref}：{entry['summary']}" for entry in report_summary["items"]]
 
 
+def _uncompared_prescription_changes(rx, reason):
+    """比較できない処方の見出し・理由・複雑指示の行。"""
+    return [f"処方日 {rx['issued_on']} の前回との違い", reason, *_instruction_report_lines(None, rx)]
+
+
 def _prescription_lines(db, reading, prescription_id, items, skip=()):
     """選んだ処方1件の (前回との違いの行, 一覧の行, 内容を載せたか)。違いを載せるときは、比べた前回の処方も根拠に
     固定する。skip は薬剤師が外した処方で、比べる相手にも同じ日の件数にも入れない。"""
-    issued_on = db.execute("SELECT issued_on FROM pharmacy_prescriptions WHERE prescription_id=?",
-                           (prescription_id,)).fetchone()["issued_on"]
-    try:
-        rx = prescriptions.prescription(db, prescription_id)
-    except directions.UnreadableDirection:
-        unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
+    rx = prescriptions.prescription(db, prescription_id, for_review=True)
+    issued_on = rx["issued_on"]
+    if problem := copying.comparison_problem(rx):
+        if problem == "unreadable_targets":
+            unreadable = [f"処方日 {issued_on} の処方は、指示の対象薬を特定できないため載せていません。原本を確認してください。"]
+        else:
+            unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
         return unreadable, unreadable, False
     listed = copying.document_lines(rx)
-    head = f"処方日 {issued_on} の前回との違い"
     if rx["prescription_kind"] == "":
         # 区分が未入力の処方は定期と決め込まない。一覧にも区分が未入力と分かる行を添える。
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, UNKNOWN_KIND, *inst_notes], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
+        return (_uncompared_prescription_changes(rx, UNKNOWN_KIND),
+                [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True)
     same_day = _same_day_regulars(db, rx, skip)
     if same_day > 1:
-        inst_notes = _instruction_report_lines(None, rx)
-        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。", *inst_notes],
-                listed, True)
-    try:
-        selection = copying.select_comparison(db, rx, skip=skip)
-        changes = copying.diff_lines(rx, selection)
-    except directions.UnreadableDirection:
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。", *inst_notes], listed, True
+        reason = f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"
+        return _uncompared_prescription_changes(rx, reason), listed, True
+    selection = copying.select_comparison(db, rx, skip=skip)
+    changes = copying.diff_lines(rx, selection)
+    if "prescription_changes" in items and (partner := copying.partner_reference(selection)):
+        reading.pin(PRESCRIPTION, partner["prescription_id"], items=("prescription_changes",))
     previous = selection["previous"]
     if previous is None:
         inst_notes = _instruction_report_lines(None, rx)
         if inst_notes:
             changes = [text for text in changes if text != NO_CHANGE] + inst_notes
         return changes, listed, True
-    if "prescription_changes" in items:
-        reading.pin(PRESCRIPTION, previous["prescription_id"], items=("prescription_changes",))
     before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
     if previous["prescription_kind"] != "regular":
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。", *inst_notes], listed, True
+        reason = f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。"
+        return _uncompared_prescription_changes(rx, reason), listed, True
     previous_same_day = _same_day_regulars(db, previous, skip)
     if previous_same_day > 1:
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
-                      "どれと比べるかを決められず、前回との違いは載せていません。", *inst_notes], listed, True
+        reason = (f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
+                  "どれと比べるかを決められず、前回との違いは載せていません。")
+        return _uncompared_prescription_changes(rx, reason), listed, True
     marks = _mark_changes(previous, rx)
     inst_notes = _instruction_report_lines(previous, rx)
     if marks or inst_notes:
@@ -589,31 +649,95 @@ DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISI
 
 
 def report_rows(db, *, search=False):
-    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。"""
+    """統計・検索・出力の確認で共有する、訪問記録にひも付く新旧の報告（1通1行）の副問合せ。
+
+    provided_on は有効な提供の証拠だけを示す。記録された日付そのものは recorded_provided_on に残し、
+    対象訪問より前の日付と、確定時の対象日を復元できないものは provided_date_state で区別する。"""
     # 統計や一覧のために報告の本文を取り出さない。
     old_text = ",snapshot_json,provided_note" if search else ""
+    old_inner_text = ",pharmacy_reports.snapshot_json,pharmacy_reports.provided_note" if search else ""
+
+    def sql_day(expr):
+        """SQLite で実在する年月日だけを元の文字列へ往復させる。date() は 2月30日を通すため使わない。"""
+        return f"strftime('%Y-%m-%d',strftime('%s',{expr}),'unixepoch')"
+
+    valid_raw_day = f"{sql_day('valid_provided_on')}=valid_provided_on"
+    invalid_raw_day = f"{sql_day('raw_provided_on')} IS NULL OR {sql_day('raw_provided_on')}<>raw_provided_on"
+    valid_evidence = ("COALESCE(valid_provided_on,'')<>'' AND " + valid_raw_day +
+                      " AND provision_target_date IS NOT NULL AND valid_provided_on>=provision_target_date")
+    target = """COALESCE(
+        (SELECT json_extract(u.after_json,'$.visit_date') FROM audit_events u
+         WHERE u.kind='visit.update' AND u.entity_id=report_record.visit_id AND u.event_id<report_confirm.event_id
+         ORDER BY u.event_id DESC LIMIT 1),
+        (SELECT json_extract(c.after_json,'$.visit_date') FROM audit_events c
+         WHERE c.kind='visit.create' AND c.entity_id=report_record.visit_id AND c.event_id<report_confirm.event_id
+         ORDER BY c.event_id DESC LIMIT 1))"""
     old = f"""
-        SELECT record_id,patient_id,report_id,NULL AS document_id,recipient_kind,recipient,
-               NULL AS organization_id,NULL AS contact_id,status,provided_on,created_at,
-               version,0 AS confirmed_version,NULL AS digest {old_text}
-        FROM pharmacy_reports"""
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               raw_provided_on,raw_provided_on AS valid_provided_on,created_at,version,confirmed_version,digest{old_text},
+               CASE WHEN provision_visit_matches=1 AND {sql_day('raw_target_date')}=raw_target_date THEN raw_target_date END
+                 AS provision_target_date
+        FROM (
+          SELECT pharmacy_reports.record_id,pharmacy_reports.patient_id,pharmacy_reports.report_id,
+                 NULL AS document_id,pharmacy_reports.recipient_kind,pharmacy_reports.recipient,
+                 NULL AS organization_id,NULL AS contact_id,pharmacy_reports.status,
+                 pharmacy_reports.provided_on AS raw_provided_on,pharmacy_reports.created_at,
+                 pharmacy_reports.version,0 AS confirmed_version,NULL AS digest{old_inner_text},
+                 {target} AS raw_target_date,
+                 EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=report_record.visit_id
+                        AND target_visit.patient_id=pharmacy_reports.patient_id) AS provision_visit_matches
+          FROM pharmacy_reports
+          LEFT JOIN pharmacy_visit_records report_record
+            ON report_record.record_id=pharmacy_reports.record_id AND report_record.patient_id=pharmacy_reports.patient_id
+          LEFT JOIN (SELECT entity_id AS report_id,MIN(event_id) AS event_id FROM audit_events
+                     WHERE kind='report.confirm' GROUP BY entity_id HAVING COUNT(*)=1) report_confirm
+            ON report_confirm.report_id=pharmacy_reports.report_id
+        )"""
     # 共通0059は下書きだけで、確定版と提供記録は0060で同時に加わる。
     # 移行済みの表が失われた場合は旧台帳とみなさず、読取りの失敗を伝える。
     tables = {row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
         "('documents','document_versions','document_provisions','schema_migrations')")}
     documents = tables - {"schema_migrations"}
+    search_columns = ",snapshot_json,provided_note" if search else ""
     if not documents or documents == {"documents"}:
         applied = "schema_migrations" in tables and db.execute(
             "SELECT 1 FROM schema_migrations WHERE module='core' AND number>=? LIMIT 1",
             (60 if documents else 59,)).fetchone()
         if not applied and not db.execute(
                 "SELECT 1 FROM pragma_table_info('documents') WHERE name='correction_reason'").fetchone():
-            return f"({old})"
+            union = old
+            return f"""(
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               CASE WHEN {valid_evidence} THEN valid_provided_on END AS provided_on,
+               created_at,version,confirmed_version,digest{search_columns},
+               raw_provided_on AS recorded_provided_on,provision_target_date,
+               CASE WHEN COALESCE(raw_provided_on,'')='' THEN 'unrecorded'
+                    WHEN {valid_evidence} THEN 'valid'
+                    WHEN {invalid_raw_day} OR provision_target_date IS NULL THEN 'unknown'
+                    WHEN raw_provided_on<provision_target_date THEN 'before_visit' ELSE 'valid' END AS provided_date_state
+        FROM ({union}))"""
     # 確定版の本文は、患者の範囲を絞った後に文書基盤で digest を確かめてから読む。
     new_text = ",d.draft_json,''" if search else ""
-    return f"""({old}
-        UNION ALL
+    new_target = """CASE WHEN json_valid(c.values_json)
+                     AND strftime('%Y-%m-%d',strftime('%s',json_extract(c.values_json,'$.visit_date')),'unixepoch')=
+                         json_extract(c.values_json,'$.visit_date')
+                     AND json_valid(c.binding_json)
+                     AND json_array_length(json_extract(c.binding_json,'$.evidence.visit_date'))=1
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][0]')='pharmacy.visit_day'
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][1]')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.visit_id')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.patient_id')=d.patient_id
+                     AND json_extract(c.binding_json,'$.session.kind')=d.kind
+                     AND json_extract(c.binding_json,'$.session.version')=c.schema_version
+                     AND json_extract(c.binding_json,'$.session.recipient.organization_id')=d.recipient_organization_id
+                     AND json_extract(c.binding_json,'$.session.recipient.contact_id') IS d.recipient_contact_id
+                     AND json_extract(c.binding_json,'$.session.recipient.relation')=d.recipient_relation
+                     AND EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=d.visit_id
+                                AND target_visit.patient_id=d.patient_id)
+                     THEN json_extract(c.values_json,'$.visit_date') END"""
+
+    new = f"""
         SELECT r.record_id,d.patient_id,NULL,d.document_id,d.recipient_relation,
                CASE WHEN d.status='confirmed' AND json_valid(c.header_json) THEN
                  trim(json_extract(c.header_json,'$.recipient.organization') || ' ' ||
@@ -623,10 +747,45 @@ def report_rows(db, *, search=False):
                (SELECT MIN(p.provided_on) FROM document_provisions p
                 WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
                 AND p.reverses IS NULL AND NOT EXISTS
-                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)),
-               d.created_at,d.version,d.confirmed_version,c.digest {new_text}
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)) AS raw_provided_on,
+               (SELECT MIN(p.provided_on) FROM document_provisions p
+                WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
+                AND p.reverses IS NULL AND NOT EXISTS
+                    (SELECT 1 FROM document_provisions a WHERE a.reverses=p.provision_id)
+                AND strftime('%Y-%m-%d',strftime('%s',p.provided_on),'unixepoch')=p.provided_on
+                AND p.provided_on>=({new_target})) AS valid_provided_on,
+               d.created_at,d.version,d.confirmed_version,c.digest{new_text},
+               CASE WHEN json_valid(c.values_json)
+                     AND strftime('%Y-%m-%d',strftime('%s',json_extract(c.values_json,'$.visit_date')),'unixepoch')=
+                         json_extract(c.values_json,'$.visit_date')
+                     AND json_valid(c.binding_json)
+                     AND json_array_length(json_extract(c.binding_json,'$.evidence.visit_date'))=1
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][0]')='pharmacy.visit_day'
+                     AND json_extract(c.binding_json,'$.evidence.visit_date[0][1]')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.visit_id')=d.visit_id
+                     AND json_extract(c.binding_json,'$.session.patient_id')=d.patient_id
+                     AND json_extract(c.binding_json,'$.session.kind')=d.kind
+                     AND json_extract(c.binding_json,'$.session.version')=c.schema_version
+                     AND json_extract(c.binding_json,'$.session.recipient.organization_id')=d.recipient_organization_id
+                     AND json_extract(c.binding_json,'$.session.recipient.contact_id') IS d.recipient_contact_id
+                     AND json_extract(c.binding_json,'$.session.recipient.relation')=d.recipient_relation
+                     AND EXISTS(SELECT 1 FROM visits target_visit WHERE target_visit.visit_id=d.visit_id
+                                AND target_visit.patient_id=d.patient_id)
+                     THEN json_extract(c.values_json,'$.visit_date') END AS provision_target_date
         FROM documents d JOIN pharmacy_visit_records r ON r.visit_id=d.visit_id AND r.patient_id=d.patient_id
         LEFT JOIN document_versions c ON c.document_id=d.document_id AND c.confirmed_version=d.confirmed_version
         LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id
         LEFT JOIN organization_contacts t ON t.contact_id=d.recipient_contact_id AND t.organization_id=o.organization_id
-        WHERE d.kind='{KIND}' AND d.status<>'discarded')"""
+        WHERE d.kind='{KIND}' AND d.status<>'discarded'"""
+    return f"""(
+        SELECT record_id,patient_id,report_id,document_id,recipient_kind,recipient,organization_id,contact_id,status,
+               CASE WHEN {valid_evidence} THEN valid_provided_on END AS provided_on,
+               created_at,version,confirmed_version,digest{search_columns},
+               raw_provided_on AS recorded_provided_on,provision_target_date,
+               CASE WHEN COALESCE(raw_provided_on,'')='' THEN 'unrecorded'
+                    WHEN {valid_evidence} THEN 'valid'
+                    WHEN {invalid_raw_day} OR provision_target_date IS NULL THEN 'unknown'
+                    WHEN raw_provided_on<provision_target_date THEN 'before_visit' ELSE 'valid' END AS provided_date_state
+        FROM ({old}
+        UNION ALL
+        {new}))"""

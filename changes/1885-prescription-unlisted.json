@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "今回記載のない薬の根拠を処方入力から確認",
+  "summary": "前回の残薬調整で交付がなく、今回の処方に記載がない薬は、元の処方と調整の記録を順に読んで入力欄に戻れます。今回の薬の数には含めません。次回の定期の見通しは、根拠が同じ間は開き直しても再取得しません。",
+  "upgrade": "追加の操作は不要です。比較や見通しを開いても、薬の追加、残薬の使用、処方の登録や確認は行いません。",
+  "details": [
+    "元の処方と版、行が同じ確認候補をまとめます。今回の別の薬と行番号が同じでも、元の処方の記録を開きます。",
+    "今回記載のない薬を照合できなかった場合と、照合して候補がなかった場合を区別します。調整の対象が分からない場合は照合保留と表示します。",
+    "照合保留の薬は前回分の薬名と比較できない理由を残し、振替で今回終了する薬も次回の見通しに表示します。",
+    "入力を中断している間に確認候補が変わったときは、同じ入力に戻って再照合した後に変更を知らせます。"
+  ],
+  "refs": ["#1774", "#1775", "#1776", "#1785", "#1790", "#1805", "#1880", "#1885", "#1886", "#1887", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_read_review.js", "mcs/views/local_chat/pharmacy_registration.js", "mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/suites/rx_marks.js"]
+}

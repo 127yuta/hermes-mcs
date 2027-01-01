@@ -327,17 +327,62 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason span { font-size: var(--fs-sm); font-weight: 600; }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: var(--space-10); flex-wrap: wrap; }
-.review-actions button { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+.review-actions button, .review-accept-size { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+/* Let the longer registration label size the same grid cell as the live button. */
+.review-actions:has(> .review-accept-size) {
+  display: grid; grid-template-columns: max-content minmax(0, max-content);
+}
+.review-actions:has(> .review-accept-size) > .button-primary,
+.review-accept-size { grid-area: 1 / 2; }
+.review-accept-size { visibility: hidden; }
+.review-accept-size::before { content: attr(data-label); }
+/* A decision adds a reason or a live comparison beside the buttons. Size both
+   columns by the full status line, independent of the current verb and progress. */
+.review-actions:has(> .review-actions) {
+  min-width: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  font-size: var(--fs-sm);
+}
+.review-actions > .review-actions { align-self: end; }
+.action-review:has(.review-pages) form { container: review-form / inline-size; }
+.action-review:has(.review-pages) .rx-field > span { white-space: normal; }
 .action-review.review-paged form { height: var(--review-space); }
+.review-paged .review-header { z-index: 2; }
+.action-review .rx-period-summary { white-space: pre-line; word-break: keep-all; }
 .review-paged .review-content { position: relative; }
 .review-pages {
-  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  position: sticky; z-index: 1; background: var(--bg); display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start; gap: var(--space-8); min-width: 0;
 }
 .review-pages .button { min-height: var(--size-44); }
 .review-pages .tabs { scroll-padding-inline: 0; scrollbar-width: none; }
 .review-pages .tab { scroll-margin: 0; }
 .review-compact-tabs .tab { flex-basis: 100%; }
+/* The pager stays mounted during measurement, even when its tabs are temporarily removed. */
+@media (max-width: 470px) {
+  .action-review:has(.review-pages) form { padding-inline: var(--space-8); }
+  .review-pages { gap: var(--space-4); }
+  .review-pages .button, .review-compact-tabs .tab { min-width: var(--size-44); padding: var(--space-4); }
+  .review-compact-tabs .tab { white-space: normal; }
+}
+@container review-form (width < 17rem) {
+  .review-actions [role="status"] { display: block; min-height: 2lh; }
+}
+@container review-form (max-width: 470px) or (width < 17rem) {
+  /* Share the available width, including when a removal warning wraps to three lines. */
+  .action-review form:has([name="confirm_periods"]) .review-actions:has(> .button-primary) {
+    display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  }
+  .action-review form:has([name="confirm_periods"]) .review-actions > .button {
+    min-width: var(--size-44); min-height: max(var(--size-44), calc(2lh + var(--space-6)));
+    padding: var(--space-2) var(--space-6);
+  }
+}
+@media (max-width: 470px) and (max-height: 680px) {
+  .action-review:has(.review-pages) { --review-space: calc(100dvh - var(--space-8)); }
+  .action-review:has(.review-pages) form { padding-block: var(--space-6); gap: var(--space-6); }
+  .action-review:has(.review-pages) .review-details { gap: var(--space-6); }
+}
 @container review (max-width: 18rem) {
   .action-review .kv { grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
   .action-review .kv > div { display: grid; gap: var(--space-2); }
@@ -600,10 +645,13 @@ body.board-reading:not(.retain-account, [data-mode="collab"]):has(#hc-scope-bar:
 .patient-commands[open] { display: flex; align-items: start; gap: var(--space-6); }
 .patient-commands[open] > summary { flex: none; }
 .patient-commands .board-tools-content { padding: 0; }
-.short-heading { position: relative; display: block; min-width: 0; min-height: var(--size-44); }
+:is(.short-heading, .clipped-caption) { position: relative; min-width: 0; min-height: var(--size-44); }
+.short-heading { display: block; }
+.clipped-caption .patient-id { padding-inline-end: var(--space-24); }
+.clipped-caption .heading-reveal { align-items: end; }
 .short-heading :is(h1, h2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; padding-right: var(--space-24); }
 .short-heading .patient-id { display: block; line-height: 1.25; }
-.short-heading:has(.heading-reveal:hover) { background: var(--accent-soft); }
+:is(.short-heading, .clipped-caption):has(.heading-reveal:hover) { background: var(--accent-soft); }
 .heading-reveal { position: absolute; inset: 0; width: 100%; display: flex; align-items: start; justify-content: end; padding: .18rem 0 0; border: 0; background: none; color: var(--accent-ink); }
 .heading-reveal:focus-visible { outline-offset: 1px; }
 .patient-id { color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 650; }

@@ -102,20 +102,77 @@ async function restoreAbsenceVisits(patient, row, batch) {
     saved: `訪問予定を${restore.length}件元に戻しました。${remaining}`,
   };
 }
-function absenceBatch(patient, row, batch, reload) {
+// A history is read when it is opened and released when it is closed. An answer for an earlier opening, another
+// operator or another range is dropped, and a detail drawn for an earlier range reads nothing more.
+function historyDetails(label, read, current, className = "hc-details") {
+  const summary = el("summary", label), body = el("div");
+  const details = el("details", null, className + " actor-restricted", summary, body);
+  summary.style.minHeight = "var(--control)";
+  const range = careRangeGuard();
+  let turn = 0;
+  const load = async () => {
+    const now = ++turn, scope = careScopeGuard();
+    if (!details.open) return body.replaceChildren();
+    const valid = () => turn === now && details.open && details.isConnected && current() && range() && scope();
+    const show = (...nodes) => {
+      if (turn !== now) return;
+      body.replaceChildren(...valid() ? nodes : [el("p", "表示の条件が変わりました。画面を更新してから開いてください。", "state-note", {role: "status"})]);
+    };
+    show(el("p", "記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    if (!valid()) return;
+    try {show(...await read(valid, load));}
+    catch (error) {show(readProblem("記録を読み込めませんでした。", error, load));}
+  };
+  details.ontoggle = load;
+  details.refreshActor = details.refreshActorRead = () => {
+    ++turn;
+    details.open = false;
+    body.replaceChildren();
+  };
+  return details;
+}
+// What one bulk operation did and whether it was undone. Reading it is apart from undoing it. The reply holds only the
+// visits of this range, so its numbers are never given as the operation's total. ``visit`` is where the reader came from.
+function batchHistory(label, batchId, current, visit = null) {
+  return historyDetails(label, async () => {
+    const {entries, visits, kind, kind_label: name} = await api("hc/history/batch", {id: batchId}) || {};
+    if (!Array.isArray(entries) || !Array.isArray(visits) || entries.some(entry => entry.entity_id !== batchId) ||
+        visit && visits.length && !visits.includes(visit)) throw new Error("操作番号か訪問番号が一致しません。画面を更新してください。");
+    if (!visits.length) return [el("p", "この操作の記録は、今の表示範囲では確認できません。", "hc-quiet")];
+    const value = (entry, field) => entry.fields?.find(item => item.field === field)?.after || [];
+    const undos = entries.filter(entry => entry.kind === "visit_batch.revert");
+    const restored = new Set(undos.flatMap(entry => value(entry, "reverted_items"))), count = visits.filter(id => restored.has(id)).length;
+    const facts = [["対象の訪問番号", `${visits.join("、")}（今の表示範囲で${visits.length}件）`]];
+    if (kind === "core.revert") {
+      return [kv(facts), el("p", "まとめ操作を元に戻した変更です。変更した人と時刻は、この変更の見出しで確認できます。元の操作は、この訪問の1つ前の変更から開けます。", "hc-quiet")];
+    }
+    const skips = {...BATCH_SKIPS, changed_after_batch: "まとめ操作の後に変更済み、または復元済みです"};
+    const rows = entries.map(entry => {
+      const undo = entry.kind === "visit_batch.revert";
+      const kept = undo ? value(entry, "skipped").map(item => `${item.visit_id}（${skips[item.skip_reason] || "理由を確認できません"}）`) : [];
+      return [undo ? "元に戻した" : entry.kind === "visit_batch.apply" ? "実行" : entry.kind_label,
+        el("div", null, "", ...[[postTime(entry.at), entry.actor].join(" ・ "), undo && "戻した訪問番号 " + (value(entry, "reverted_items").join("、") || "なし"),
+          kept.length && "戻さなかった訪問番号 " + kept.join("、")].filter(Boolean).map(text => el("div", text)))];
+    });
+    return [kv([["操作", name], ...facts, ["状態", !entries.length ? "実行の記録が見つかりません" : !count ? "元に戻した記録なし" :
+      count === visits.length ? `${count}件すべてを元に戻した` : `${visits.length}件のうち${count}件を元に戻した`], ...rows])];
+  }, current);
+}
+function absenceBatch(patient, row, batch, reload, current) {
   const when = postTime(batch.at);
   const label = `${when}　${batch.item_count}件取り消し`;
   const item = el("li", null, "absence-batch", el("span", label));
   if (batch.status === "reverted") item.append(chip("復元済み", "muted"));
-  else if (batch.status === "confirmed") {
+  else if (batch.status === "confirmed" && canWriteNonclinical()) {
     const actions = recordActions(`${label}の操作`, reload);
     actions.controls.append(el("button", "元に戻す", "text-button",
       {type: "button", onclick: () => actions.submit(() => restoreAbsenceVisits(patient, row, batch))}));
     item.append(actions.box);
   }
+  item.append(batchHistory(`この取り消しの記録（操作番号 ${batch.batch_id}）`, batch.batch_id, current));
   return item;
 }
-function absenceEntry(patient, row, batches, reload, refreshVisits) {
+function absenceEntry(patient, row, batches, reload, refreshVisits, current = () => true) {
   const kind = ABSENCE_KINDS[row.kind], title = el("h4", kind);
   const today = siteToday();
   if (row.started_on > today) title.append(chip("開始前"));
@@ -131,10 +188,11 @@ function absenceEntry(patient, row, batches, reload, refreshVisits) {
     {type: "button", onclick: () => actions.submit(endAbsence(patient, row))}));
   actions.controls.append(el("button", "期間内の予定を取り消す", "text-button",
     {type: "button", onclick: () => actions.submit(() => cancelAbsenceVisits(patient, row))}));
-  entry.append(actions.box, edit.area);
+  // Without permission to write, the period and its history are read only.
+  if (canWriteNonclinical()) entry.append(actions.box, edit.area);
   if (batches.length) {
     entry.append(el("h5", "訪問予定の取り消し履歴"),
-      el("ul", null, "absence-history", ...batches.map(batch => absenceBatch(patient, row, batch, changedVisits))));
+      el("ul", null, "absence-history", ...batches.map(batch => absenceBatch(patient, row, batch, changedVisits, current))));
     if (batches.length === 50) entry.append(el("p", "最新の50回分を表示しています。", "hc-quiet"));
   }
   return entry;
@@ -155,7 +213,7 @@ async function patientAbsences(box, patientId, reload, current, initial = null, 
     if (Array.isArray(history?.items) && history.items.every(item => item?.batch_id && item.absence_id)) {
       for (const batch of history.items) grouped.get(batch.absence_id)?.push(batch);
     } else rows.push(readProblem("訪問予定の取り消し履歴を読み込めませんでした。", null, reload));
-    for (const period of periods) rows.push(absenceEntry(data.patient, period, grouped.get(period.absence_id), reload, refreshVisits));
+    for (const period of periods) rows.push(absenceEntry(data.patient, period, grouped.get(period.absence_id), reload, refreshVisits, current));
   }
   if (!preserveEditors(box, reload, "不在期間")) box.replaceChildren(...rows);
 }

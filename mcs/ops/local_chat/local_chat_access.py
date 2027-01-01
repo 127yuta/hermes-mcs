@@ -20,7 +20,7 @@ CROSS_PATIENT = {
     "homecare.messages": ("channel", "mentions", "unacked", "unresolved", "bookmarked", "before"),
     "homecare.tasks": ("scope", "view", "status", "assignee", "priority", "due_bucket", "overview", "bookmarked",
                        "before"),
-    "homecare.handover": ("hours", "overview"), "homecare.pharmacy.cooperation.events.unlinked": ("offset",),
+    "homecare.handover": ("hours", "overview"),
     "requests_all": ("status", "assignee", "mine")}
 # Switches count only at the one value their read acts on; any other value leaves the list whole.
 _FLAGS = {**dict.fromkeys(("overview", "unread", "snoozed", "bookmarked", "dismissed", "mentions", "mine", "unacked",
@@ -34,20 +34,23 @@ _CODES = re.compile(r"[a-z0-9_:,.\-]{1,60}")
 _HOURS = re.compile(r"[1-9]|[1-9][0-9]|1[0-5][0-9]|16[0-8]")  # the handover read cuts anything longer to 168
 
 
-def fields(kind, query, project, patients) -> dict:
+def fields(kind, query, project, patients, *, range_fields=None) -> dict:
     """The record fields for one answered read.
 
     A search, or a list narrowed to one patient, still lists the patients: its range cannot be written
     down without the search term, or is that one patient."""
+    # Occupations supply the arguments applied by their own cross-patient read.
+    if range_fields is None:
+        range_fields = CROSS_PATIENT.get(kind)
     asked = {name: values[0] for name, values in parse_qs(query or "").items()}
-    if (kind not in CROSS_PATIENT or asked.get("q") or (kind == "search-all" and asked.get("group"))
+    if (range_fields is None or asked.get("q") or (kind == "search-all" and asked.get("group"))
             or asked.get("project") or asked.get("patient")
             or asked.get("scope", "").startswith("person:")):
         return {"project_id": project, "patients": patients}
     if kind == "homecare.tasks":
         asked.setdefault("view", "mine")  # what the list shows when no view is named
     ignored = {name for winner, losers in _OVERRIDES.items() if asked.get(winner) == "1" for name in losers}
-    used = [name for name in CROSS_PATIENT[kind] if name in asked and name not in ignored]
+    used = [name for name in range_fields if name in asked and name not in ignored]
     scope = asked["scope"] if "scope" in used else "all"
     parts = ["scope=" + (scope if _SCOPE.fullmatch(scope) else "other")]
     for name in used:

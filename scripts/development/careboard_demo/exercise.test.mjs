@@ -3,7 +3,7 @@ import {EventEmitter} from "node:events";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import {assetName, chatLabels, explain, observe, shows} from "./exercise.mjs";
+import {assetName, board, chatLabels, checkPreviousDoSaved, explain, observe, previousDoOrigin, shows} from "./exercise.mjs";
 import {fromFiles} from "./site.mjs";
 import {release} from "./site_fixture.test.mjs";
 
@@ -37,6 +37,110 @@ test("the compact chat button keeps its full accessible name and the heading fol
     assert.match("MCSチャット", chat.button);
     for (const other of ["チャット", "MCS", "MCSチャットで投稿を見る"]) assert.doesNotMatch(other, chat.button);
     assert.equal(chat.heading, "MCSチャット");
+  }
+});
+
+test("previous Do only recognizes the verified date and exact full-copy edition for this release", () => {
+  const today = "2026-12-30", source = {issued_on: "2026-12-15", version: 12};
+  const legacy = "前回 12/15(火) から作成", current = legacy + "（全行・第12版）";
+  assert.match(current, previousDoOrigin("HEAD", source, today, true));
+  assert.doesNotMatch(legacy, previousDoOrigin("HEAD", source, today, true));
+  for (const release of ["v1.5.2", "v1.5.3", "HEAD", "v1.5.4", "v1.6.0"]) {
+    const match = previousDoOrigin(release, source, today);
+    assert.equal(match.test(legacy), ["v1.5.2", "v1.5.3", "HEAD"].includes(release), release);
+    assert.equal(match.test(current), !["v1.5.2", "v1.5.3"].includes(release), release);
+    for (const invalid of [
+      "手入力", "登録済みの処方を訂正", "履歴指定　12/15(火)の処方から作成（第12版）",
+      "前回の定期　12/15(火)・第12版から1薬", "前回 12/15(火) から作成（定期のみ・第12版）",
+      "前回の処方を確認できないため写していません。", "前回 12/15(火) のエラーから作成",
+      "前回 12/16(水) から作成（全行・第12版）", "前回 12/15(水) から作成",
+      "前回 2026/12/15(火) から作成", "前回 12/15(火) から作成（全行・第1版）",
+      legacy + "（全行・第0版）", legacy + "（全行・第-12版）", legacy + "（全行・第012版）",
+      legacy + "（全行・第12.0版）", legacy + "（全行・第１２版）", legacy + "（全行・第版）",
+      legacy + " ", legacy + "\n", current + "（エラー）", current + "\n", "別の患者 " + current,
+    ]) assert.doesNotMatch(invalid, match, release + ": " + JSON.stringify(invalid));
+  }
+});
+
+test("a previous-year source names the year and the source date and edition must themselves be valid", () => {
+  const earlier = {issued_on: "2024-02-29", version: 1};
+  const match = previousDoOrigin("HEAD", earlier, "2026-12-30");
+  assert.match("前回 2024/2/29(木) から作成", match);
+  assert.match("前回 2024/2/29(木) から作成（全行・第1版）", match);
+  assert.doesNotMatch("前回 2/29(木) から作成", match);
+  for (const issued_on of ["2025-02-29", "2026-04-31", "2026-2-1", undefined]) {
+    assert.throws(() => previousDoOrigin("HEAD", {...earlier, issued_on}, "2026-12-30"), /invalid previous prescription date/);
+  }
+  for (const version of [0, -1, 1.5, "1", NaN, Infinity, undefined]) {
+    assert.throws(() => previousDoOrigin("HEAD", {...earlier, version}, "2026-12-30"), /invalid previous prescription version/);
+  }
+});
+
+test("saving the new prescription must preserve the original history and the actual previous Do source", () => {
+  const before = [3, 2, 1].map(prescription_id => ({
+    prescription_id, patient_id: 1, issued_on: "2026-12-15", version: prescription_id + 1,
+    copied_from: null, copy_origin: null, voided_at: null,
+  }));
+  const source = before[0];
+  const created = {...source, prescription_id: 4, version: 1, issued_on: "2026-12-30", copied_from: source.prescription_id,
+    copy_origin: {kind: "previous_do", source_version: source.version}};
+  assert.doesNotThrow(() => checkPreviousDoSaved(before, [created, ...before], "v1.5.4", true));
+  assert.doesNotThrow(() => checkPreviousDoSaved(before, [{...created, copy_origin: null}, ...before], "v1.5.2", false));
+  for (const bad of [
+    {...created, prescription_id: source.prescription_id},
+    {...created, prescription_id: undefined}, {...created, version: 2},
+    {...created, patient_id: 2}, {...created, copied_from: 2},
+    {...created, copy_origin: {kind: "history", source_version: source.version}},
+    {...created, copy_origin: {kind: "previous_do", source_version: source.version - 1}},
+    {...created, copy_origin: null},
+  ]) assert.throws(() => checkPreviousDoSaved(before, [bad, ...before], "HEAD", true));
+  assert.throws(() => checkPreviousDoSaved(before, [created, {...source, version: source.version + 1}, ...before.slice(1)],
+    "v1.5.4", true), /previous prescriptions were changed/);
+  assert.throws(() => checkPreviousDoSaved(before, [{...created, copy_origin: null}, ...before], "v1.5.3", false),
+    /incorrect previous prescription copy kind/);
+});
+
+test("addPrescription uses the source matcher and verifies the saved copy without changing the timeout", async () => {
+  const today = new Intl.DateTimeFormat("sv-SE", {timeZone: "Asia/Tokyo"}).format(new Date());
+  const before = [3, 2, 1].map(prescription_id => ({prescription_id, patient_id: 1,
+    issued_on: "2024-02-29", version: 2, copied_from: null, copy_origin: null, voided_at: null}));
+  const prior = before[0], copy = {...prior, prescription_id: 4, version: 1, issued_on: today,
+    copied_from: prior.prescription_id, copy_origin: {kind: "previous_do", source_version: prior.version}};
+  const label = "前回 " + (today.startsWith("2024") ? "" : "2024/") + "2/29(木) から作成（全行・第2版）";
+  const emulate = text => {
+    let saved = false, reads = 0, waited = false;
+    const stub = {
+      first() {return this;}, nth() {return this;}, getByRole() {return this;},
+      getByText: () => ({count: async () => 1}),
+      count: async () => 1, click: async () => {}, fill: async () => {}, waitFor: async () => {},
+      inputValue: async () => "見本錠", innerText: async () => "みほん在宅クリニック",
+    };
+    const page = {
+      getByRole: (_, {name}) => name === "処方を登録" ? {...stub, click: async () => {saved = true;}} : stub,
+      getByPlaceholder: () => stub, getByLabel: () => stub,
+      locator: selector => selector === ".rx-origin-note" ? {
+        filter: ({hasText}) => ({waitFor: async options => {
+          assert.deepEqual(options, {state: "attached"});
+          assert.match(text, hasText, "the wrong copy origin was accepted");
+          waited = true;
+        }, textContent: async () => text}),
+      } : selector.includes(".rx-history") ? {...stub, count: async () => saved ? 4 : 3} : stub,
+      // Playwright evaluates in the browser and serializes the return into this process.
+      evaluate: async fn => JSON.parse(JSON.stringify(await vm.runInNewContext("(" + fn.toString() + ")()", {fetch: async (...args) => {
+        assert.deepEqual(args, ["api/hc/pharmacy/prescriptions?patient=1"]);
+        reads++;
+        return {ok: true, json: async () => ({items: saved ? [copy, ...before] : before})};
+      }}))),
+    };
+    return {run: () => board(page, {tag: "HEAD"}).addPrescription(), outcome: () => [saved, reads, waited]};
+  };
+  const happy = emulate(label);
+  await happy.run();
+  assert.deepEqual(happy.outcome(), [true, 2, true]);
+  for (const invalid of [label.replace("第2版", "第3版"), label.replace("（全行・第2版）", ""), label + "（エラー）"]) {
+    const rejected = emulate(invalid);
+    await assert.rejects(rejected.run(), /wrong copy origin/);
+    assert.deepEqual(rejected.outcome(), [false, 1, false]);
   }
 });
 
@@ -87,11 +191,12 @@ test("refused answers and lost connections are noted, cancelled or blocked or th
   }
 });
 
-function demoPage(paths = []) {
+function demoPage(paths = [], layout = null) {
   const element = () => ({
     hidden: false, disabled: false, open: false, textContent: "", returnValue: "",
     dataset: {},
     classList: {toggle() {}},
+    contains() { return false; },
     setAttribute() {},
     addEventListener() {},
     focus() {},
@@ -107,6 +212,7 @@ function demoPage(paths = []) {
     .map(id => [id, element()]));
   const choices = Object.fromEntries(paths.map(path => [path,
     {...element(), dataset: {path}, querySelector: () => ({textContent: path})}]));
+  if (layout) ids["page-head"] = layout.heading;
   ids["demo-start"].querySelectorAll = () => Object.values(choices);
   const listeners = new Map(), sent = [], counts = {reloads: 0, terminated: 0}, clock = {now: 0, tick: null};
   let worker;
@@ -126,17 +232,123 @@ function demoPage(paths = []) {
     document: {
       currentScript: {src: "https://demo.invalid/hermes-mcs/assets/shell/demo.js", dataset: {worker: "worker.js", manifest: "manifest.json"}},
       getElementById: id => ids[id],
-      querySelector: selector => selector === ".demo-bar" ? element() : {href: ""},
+      querySelector: selector => selector === ".demo-bar" ? layout?.bar ?? element() : {href: ""},
       querySelectorAll: () => [],
       addEventListener() {},
     },
   };
+  if (layout) {
+    sandbox.document.body = layout.body;
+    sandbox.matchMedia = () => layout.compact;
+    sandbox.ResizeObserver = class {observe() {}};
+    sandbox.MutationObserver = class {
+      constructor(changed) {this.changed = changed;}
+      observe(target, options) {
+        if (target === layout.body && options.attributeFilter.includes("data-mode")) layout.change = this.changed;
+      }
+    };
+  }
   sandbox.globalThis = sandbox;
   const context = vm.createContext(sandbox);
   vm.runInContext(readFileSync(new URL("./demo.js", import.meta.url), "utf8"), context);
   const at = ms => { clock.now = ms; clock.tick?.(); };
   return {ids, choices, listeners, sent, counts, clock, at, worker, fetch: vm.runInContext("fetch", context)};
 }
+
+test("the demo bar leaves the dispensing row even when both screen titles have the same height", () => {
+  const parent = () => ({prepend(node) {node.parentElement = this; node.previousElementSibling = null;}});
+  const site = parent(), heading = {...parent(), offsetHeight: 44};
+  function after(node) {node.parentElement = this.parentElement; node.previousElementSibling = this;}
+  const app = {parentElement: site, after};
+  site.querySelector = selector => selector === ".app-bar" ? app : null;
+  const bar = {parentElement: site, contains: () => false, after,
+    getBoundingClientRect: () => ({bottom: 44})};
+  const layout = {body: {dataset: {mode: "patients"}}, heading, bar,
+    compact: {matches: true, addEventListener(_, fn) {this.change = fn;}}};
+  const {ids} = demoPage([], layout);
+  const check = target => {
+    assert.equal(bar.parentElement, target);
+    assert.equal(ids["demo-notice"].parentElement, target);
+    assert.equal(ids["demo-notice"].previousElementSibling, bar);
+  };
+  check(heading);
+  layout.body.dataset.mode = "pharmacy.dispensing";
+  layout.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, app);
+  layout.compact.matches = false;
+  layout.compact.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, null);
+  layout.compact.matches = true;
+  layout.compact.change();
+  check(site);
+  assert.equal(bar.previousElementSibling, app);
+  layout.body.dataset.mode = "patients";
+  layout.change();
+  check(heading);
+  layout.compact.matches = false;
+  layout.compact.change();
+  check(site);
+});
+
+// The notice appends the QR-specific reason last; compare the whole sentence, not just an old product name.
+function qrUnavailableReason(text) {
+  return text.split("　").at(-1);
+}
+
+function assertQrReaderUnavailable(text) {
+  assert.equal(qrUnavailableReason(text), "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。");
+}
+
+test("the QR reader notice requires both exact reader names and the supported-version condition", () => {
+  const prefix = "この版では次の操作を試せません。「qr」　";
+  assertQrReaderUnavailable(prefix + "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。");
+  for (const wrong of [
+    "処方箋とお薬手帳の両方を読み取れる版で試せます。",
+    "処方せんQRを読み取れる版で試せます。",
+    "電子お薬手帳QRを読み取れる版で試せます。",
+    "処方せんQRと電子お薬手帳の両方を読み取れる版で試せます。",
+    "QRの両方を読み取れる版で試せます。",
+    "処方せんQRと電子お薬手帳QRの両方を読み取れます。",
+    "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。補足",
+    "合成QR解析と文書ドラフトの見本に対応していません。",
+  ]) {
+    assert.throws(() => assertQrReaderUnavailable(prefix + wrong), {code: "ERR_ASSERTION"});
+  }
+});
+
+test("the QR practice is hidden unless its sample and version are supported, with a separate reason for unavailable readers", async () => {
+  const readerNote = "処方せんQRと電子お薬手帳QRの両方を読み取れる版で試せます。";
+  const sampleNote = "合成QR解析と文書ドラフトの見本に対応していません。";
+  for (const [example, expectedReason] of [
+    [{qr_practice_unavailable: "qr_reader_unavailable"}, readerNote],
+    [{}, sampleNote],
+    [{qr_practice_unavailable: "unknown"}, sampleNote],
+    [{qr_practice: {sample: "other", version: 1}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: 2}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: "1"}}, sampleNote],
+    [{qr_practice: {sample: "rx-qr-review", version: 1}}, null],
+  ]) {
+    const {ids, choices, sent, worker, fetch} = demoPage(["qr", "rx", "memo"]);
+    worker.onmessage({data: {type: "ready", actor: 1, example, mapBytes: 16000000}});
+    const chats = fetch("api/chats");
+    await new Promise(setImmediate);
+    worker.onmessage({data: {type: "response", id: sent.at(-1).id, result: {status: 200, body: "{}"}}});
+    assert.equal((await chats).status, 200);
+    const note = ids["demo-omitted"].textContent;
+    assert.equal(choices.qr.hidden, expectedReason !== null);
+    assert.equal(choices.qr.disabled, expectedReason !== null);
+    for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
+    if (expectedReason === null) {
+      assert(!note.includes(readerNote) && !note.includes(sampleNote));
+    } else {
+      assert(note.includes("「qr」"));
+      assert.equal(qrUnavailableReason(note), expectedReason);
+      assert(!note.includes(expectedReason === readerNote ? sampleNote : readerNote));
+    }
+  }
+});
 
 test("a board without replay data keeps free use and prescription history, and retries maps only on demand", async () => {
   const {ids, choices, listeners, sent, worker, fetch} = demoPage(["conversation", "admission", "qr", "rx", "memo"]);
@@ -150,7 +362,7 @@ test("a board without replay data keeps free use and prescription history, and r
     assert(choices[name].hidden && choices[name].disabled);
     assert(ids["demo-omitted"].textContent.includes(name));
   }
-  assert.match(ids["demo-omitted"].textContent, /処方箋とお薬手帳/);
+  assertQrReaderUnavailable(ids["demo-omitted"].textContent);
   for (const name of ["rx", "memo"]) assert(!choices[name].hidden && !choices[name].disabled);
   assert(!ids["demo-open"].hidden);
   ids["demo-open"].onclick();

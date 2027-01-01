@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "処方入力を離れる前に一時保存の対象外だけを見直せるようにする",
+  "summary": "処方入力を離れるとき、一時保存に含まれない追加指示、「今回だけ」、薬ごとの変更、調剤資料などがある場合だけ、既存の確認に件数と対象を表示します。戻る操作から1件ならその対象へ、複数なら選んだ項目の剤・時点へ移ります。一時保存される内容、期間確定、患者既定、監査の更新は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "通常どおり一時保存できる内容だけのときは、既存の確認と通信を増やしません。",
+    "QR未登録、原本確認、紐付ける調剤資料、「今回だけ」の解除と個別の指定を分けて示します。",
+    "登録中や登録結果が不明なときは、結果確認を優先し、対象外項目の再入力案内を出しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_prep.js",
+    "mcs/views/local_chat/pharmacy_change_reasons.js",
+    "mcs/views/local_chat/pharmacy_registration.js",
+    "mcs/views/local_chat/record_forms.js"
+  ]
+}

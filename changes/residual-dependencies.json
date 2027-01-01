@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "残薬の予約と使用で残量の計算を共通化",
+  "summary": "残薬の使用予定と登録で同じ残量の計算を使い、画面や台帳を開く際に各処理が互いを読み込む状態を解消しました。数量の計算方法と入力規則は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["時刻と入力項目の検査は、台帳を読み込まずに使える共通処理にまとめました。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_residual_counts.py", "mcs/homecare/core/homecare_fields.py"]
+}

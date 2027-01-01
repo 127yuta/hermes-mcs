@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "薬剤コードのない同名の候補を剤ごとに確認",
+  "summary": "薬剤コードがなく、同じ名前と単位の薬が別の剤にもある場合は、剤番号を分けて表示し、候補からの保存を保留します。入力範囲を外れた数量は、上下キーや増減ボタンで書き換えません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "日時だけを直した場合は、新たに数量を確認した記録を残しません。保存済みの数量を採用した場合は、その数量に合わせて端数の案内も更新します。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "tests/views/local_chat_dom/suites/visit_run.js"]
+}

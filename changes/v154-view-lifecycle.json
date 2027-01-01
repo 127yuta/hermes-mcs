@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "画面の切り替えや再読み込みで古い結果が表示される問題を修正",
+  "summary": "「締めの履歴」で以前の版を読み込んでいる間に別の画面へ移ると、元の画面にフォーカスが戻る問題を修正しました。「LLM稼働状況」で更新が重なっても、最後に始めた更新の結果だけを表示します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「システムの状態」は従来どおり追加の検索条件を付けずに取得し、画面を離れたときは読み込みを中止します。",
+    "訪問画面を閉じたときや閲覧権限を失ったときは、申し送りの重複表示を防ぐための監視を終了します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/office_status.js",
+    "mcs/views/local_chat/pharmacy_onsite_checks.js",
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/today.js",
+    "mcs/views/local_chat/ui_kit.js"
+  ]
+}

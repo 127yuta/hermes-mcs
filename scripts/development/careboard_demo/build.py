@@ -61,6 +61,9 @@ class Timings:
         self.map_input = "unused"
         self.map_cache = "disabled"
         self.map_error = None
+        self.map_input_definition = None
+        self.map_cache_key = self.map_workspace = self.map_input_cache = None
+        self.map_network = "not_applicable"
         self.tag = self.operations = None
         self.commit = self.generator_commit = self.failed_phase = self.pbf_bytes = None
         self.active = "other"
@@ -77,6 +80,9 @@ class Timings:
                 "compression": {"python": platform.python_version(), "zlib": zlib.ZLIB_RUNTIME_VERSION},
                 "status": "failed" if self.failed_phase else "success", "failed_phase": self.failed_phase,
                 "cache": self.cache, "map_input": self.map_input, "map_cache": self.map_cache, "map_error": self.map_error,
+                "map_input_definition": self.map_input_definition, "map_cache_key": self.map_cache_key,
+                "map_workspace": self.map_workspace, "map_input_cache": self.map_input_cache,
+                "map_network": self.map_network,
                 "pbf_bytes": self.pbf_bytes, "operations": self.operations, "seconds": {**self.seconds, "total": self.last - self.started}}
 
 
@@ -227,7 +233,8 @@ def map_key(tag):
     """Calculate the same key before restoring a cache, without importing the selected application."""
     with tempfile.TemporaryDirectory(prefix="careboard-key-") as temporary:
         root = Path(temporary)
-        release(root, tag, sources=map_cache.SOURCES)
+        # The split value reader is absent from older tags. Extract both variants with a single pathspec.
+        release(root, tag, sources=(*map_cache.SOURCES, "mcs/core/mcs_[uv]*.py"))
         return map_cache.key(root, *area(), map_input.pinned())
 
 
@@ -250,13 +257,21 @@ def map_assets(root, output, timing=None, *, small=False, maps=None, inputs=None
     else:
         with measure(timing, "source_editions"):
             pin = map_input.pinned()
+        if timing:
+            timing.map_input_definition = dict(pin)
+            timing.map_workspace = str(root)
+            timing.map_input_cache = str(inputs) if inputs is not None else None
         edition = pin["edition"]
         if maps is not None:
             identity = map_cache.key(root, center, radius, pin)
+            if timing:
+                timing.map_cache_key = identity
             restored = map_cache.restore(maps, identity, output, center, radius, pin)
             if timing:
                 timing.map_cache = "hit" if restored else "invalid" if (maps / identity).exists() else "miss"
             if restored:
+                if timing:
+                    timing.map_network = "not_needed"
                 return restored
 
         def load():

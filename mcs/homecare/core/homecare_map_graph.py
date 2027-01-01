@@ -356,6 +356,20 @@ def background(db, bounds, center=None, radius=None):
     return answer(lines, partial)
 
 
+def _edge_cache(db, splits):
+    # Capture the query inputs only. Caching a bound Graph method would keep
+    # the whole request and its prepared adjacency alive until cyclic GC.
+    @lru_cache(maxsize=150_000)
+    def edges(node):
+        rows = db.execute("SELECT b,way,seconds,metres FROM arcs WHERE a=?", (node,)).fetchall()
+        if node not in splits:
+            return rows
+        replacements = splits[node]
+        return [e for e in rows if e[:2] not in replacements] + list(replacements.values())
+
+    return edges
+
+
 class Graph:
     """Request-local graph compatible with the same Matrix used by the private JSON region."""
 
@@ -368,7 +382,6 @@ class Graph:
         self.digest = row["digest"]
         self.segments = row["arcs"]
         self.attribution = ATTRIBUTION
-        self.nodes = self
         self.turns = None
         self.targets = None
         self.splits = {}
@@ -376,7 +389,18 @@ class Graph:
         self._skip_contract = bool(self.segments and self.segments > _MAX_CONTRACT_ARCS)
         self._active_adj = None
         self._prepared_key = None
-        self.edges = lru_cache(maxsize=150_000)(self._edges)
+        self.edges = _edge_cache(db, self.splits)
+
+    @property
+    def nodes(self):
+        return self
+
+    def close(self):
+        """Drop request-only state; Files owns the database and the shared base survives."""
+        self.edges.cache_clear()
+        self.splits.clear()
+        self.targets = self.turns = None
+        self._base = self._active_adj = self._prepared_key = None
 
     def _ensure_base(self, deadline=float("inf")):
         global _BASE_CACHE
@@ -399,13 +423,6 @@ class Graph:
         self._base = base
         self.turns = base.turns
         return base
-
-    def _edges(self, node):
-        edges = self.db.execute("SELECT b,way,seconds,metres FROM arcs WHERE a=?", (node,)).fetchall()
-        if node not in self.splits:
-            return edges
-        replacements = self.splits[node]
-        return [e for e in edges if e[:2] not in replacements] + list(replacements.values())
 
     def _connect(self, targets):
         """Split only the directions present in the source, in order along a straight edge."""

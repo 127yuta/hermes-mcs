@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "剤の分離を戻した後に照会の警告が残る問題を修正",
+  "summary": "剤の分離を戻すと、その分離に対する照会の警告と保存できなかった案内が消えます。分離時と受付日時が異なるために戻せないときは、ボタンのそばに理由と確認先を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["分離を戻せる条件や保存の条件は変わりません。ほかの入力エラーは残ります。"],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_rp_table.js", "mcs/views/local_chat/pharmacy_rx_batches.js"]
+}

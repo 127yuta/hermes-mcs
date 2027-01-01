@@ -27,10 +27,12 @@ def _supporters(db, patient):
             for r in homecare_contacts.recipients(db, patient)]
 
 
-def _resolve_facts(db, patient, rows, *, choices=False):
+def _resolve_facts(db, patient, rows, *, choices=False, ctx=None, internal_check=False):
     # Only editors offer unrelated facts as new choices. Recheck the originals on every read.
     ids = None if choices else {row["fact_id"] for row in rows if row["fact_id"]}
-    available = pharmacy_hearings.available(db, patient, "profile", ids=ids) if choices or ids else []
+    available = pharmacy_hearings.available(
+        db, patient, "profile", ids=ids, ctx=ctx, internal_check=internal_check,
+    ) if choices or ids else []
     facts = {(f["fact_id"], f["version"]): {k: f[k] for k in ("fact_id", "version", "quote", "observed_on", "speaker")}
              for f in available}
     for row in rows:
@@ -96,7 +98,7 @@ def exceptions(db, patient):
     """適用日と実時刻を保持する。患者の閲覧範囲は呼出元で確認する。"""
     patient = records.record_id(patient)
     rows = _exceptions(db, patient)
-    _resolve_facts(db, patient, rows)
+    _resolve_facts(db, patient, rows, internal_check=True)
     return rows
 
 
@@ -155,7 +157,7 @@ def _exception(db, patient, body, ctx, op):
     if bad:
         raise records.InvalidFields(bad)
     rule = records.record_id(data["rule_id"])
-    view = schedule(db, patient, day, choices=True)
+    view = schedule(db, patient, day, choices=True, ctx=ctx)
     existing = [c for c in view["changes"] if c["current"] and c["day"] == day
                 and c["rule_id"] == rule and c["status"] != "cancelled"]
     if previous is not None:
@@ -187,14 +189,14 @@ def _revision(db, patient):
                       (patient, patient)).fetchone()[0]
 
 
-def schedule(db, patient, day, *, choices=False, history=True):
+def schedule(db, patient, day, *, choices=False, history=True, ctx=None):
     """Resolve the selected day, without reassigning a former supporter or expanding uncertain times."""
     if not records.calendar_date(day):
         raise records.InvalidFields(["day"])
     selected = None if choices and history else day
     changes = _exceptions(db, patient, day=selected)
     rules = _rules(db, patient, day=selected, changes=changes)
-    facts = _resolve_facts(db, patient, rules + changes, choices=choices)
+    facts = _resolve_facts(db, patient, rules + changes, choices=choices, ctx=ctx)
     calendar = _calendar(db, patient) if not selected or any(r["external_id"] for r in rules) else {}
     for row in rules:
         row["weekdays"] = json.loads(row["weekdays"])
@@ -222,7 +224,7 @@ def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     records.get(db, "patient", patient)
     return schedule(db, patient, params.get("day", homecare_visits.site_today()),
-                    choices=True, history=params.get("view") != "day")
+                    choices=True, history=params.get("view") != "day", ctx=ctx)
 
 
 def _fact(db, patient, values):

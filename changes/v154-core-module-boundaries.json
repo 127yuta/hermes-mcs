@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "職種ごとの読取りと書込みで患者の範囲を共通の手順で確認",
+  "summary": "薬局で閲覧・更新できる患者の範囲や、操作に必要な権限は変わりません。職種を追加した場合も、患者や記録の番号が閲覧範囲に含まれるかを処理の前に確認します。",
+  "upgrade": "追加の操作や設定変更は不要です。",
+  "details": [
+    "記録の番号から患者を特定するための情報を、各操作の宣言にまとめました。",
+    "職種の処理に渡す引数や監査記録の種類、閲覧範囲の指定に誤りがあれば、起動時に検出します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_module_hooks.py",
+    "mcs/homecare/core/homecare_registry.py",
+    "mcs/homecare/core/homecare_scope.py",
+    "mcs/homecare/pharmacy/pharmacy_api.py"
+  ]
+}

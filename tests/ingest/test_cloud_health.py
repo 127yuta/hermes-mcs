@@ -5,9 +5,12 @@ import time
 import pytest
 
 import cloud_policy
+import external_transfer
 import health_report
 import backlog_health
 import health_alert_text
+import mcs_util
+import provider_registry
 from anthropic_client import AnthropicError
 from common_testkit import ledger_fixture
 import cloud_circuit
@@ -26,8 +29,6 @@ CFG = {"cloud_llm": {"daily_cost_limit_usd": 2}}   # no mode: on with a key and 
     ("auto", ["openai", "anthropic"], {"anthropic": False, "openai": False}, "openai", "no_api_key"),
 ])
 def test_cloud_stop_uses_the_passed_provider_snapshot(db, monkeypatch, provider, order, keys, selected, reason):
-    import mcs_util
-
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1],
                          "provider": provider, "provider_order": order},
            "semantic": {"mode": "off"}}
@@ -104,6 +105,86 @@ def test_explicit_cloud_without_key_warns_and_explains_local_continuation(db, mo
     assert not db.artifacts("cloud_control") and not db.artifacts("cloud_circuit")
 
 
+@pytest.mark.parametrize("provider,other", [("anthropic", "openai"), ("openai", "anthropic")])
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+def test_provider_switch_is_an_intentional_stop_only_for_the_selected_provider(
+        db, monkeypatch, tmp_path, provider, other, mode):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(cloud_policy, "pricing_valid", lambda **kw: True)
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    other_key = provider_registry.PROVIDER_MODULES[other].KEY_ENV
+    switch = mcs_util.provider_switches()[key]
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-key\n{switch}=off\n{other_key}=synthetic-other\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": mode, "provider": provider, "project_ids": [1]}}
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == "off"
+    assert backlog_health.cloud_stop_reason(db.db, cfg) is None
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == []
+    auto = {"cloud_llm": {**cfg["cloud_llm"], "provider": "auto", "provider_order": [provider, other]}}
+    assert backlog_health.cloud_route_state(db.db, auto) is None
+    assert health_report.backlog_stalls(db.db, auto, time.time()) == []
+    env.write_text(f"{key}=synthetic-key\n{switch}=off\n{switch}=on\n")
+    assert backlog_health.cloud_route_state(db.db, cfg) == "config_invalid"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == ["cloud_llm_provider_switch_invalid"]
+    assert db.db.total_changes == before
+
+
+@pytest.mark.parametrize("first,second", [("openai", "anthropic"), ("anthropic", "openai")])
+@pytest.mark.parametrize("switch,state,reasons", [
+    ("off", "off", []),
+    ("invalid", "config_invalid", ["cloud_llm_provider_switch_invalid"]),
+])
+def test_auto_diagnoses_the_registered_candidate_without_enabling_it(
+        db, monkeypatch, tmp_path, first, second, switch, state, reasons):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    key = provider_registry.PROVIDER_MODULES[second].KEY_ENV
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-key\n{mcs_util.provider_switches()[key]}={switch}\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "auto", "provider_order": [first, second], "project_ids": [1]}}
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == state
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == reasons
+    assert cloud_policy.resolve_settings(cfg)[0]["provider"] == first
+    assert cloud_policy.provider_key(second) is None
+    assert db.db.total_changes == before
+
+
+def test_only_configured_and_approved_candidates_count_for_diagnosis(db, monkeypatch, tmp_path):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=synthetic-key\nMCS_OPENAI_ENABLED=off\n")
+    env.chmod(0o600)
+    block = {"mode": "on", "project_ids": [1]}
+    caps = {"daily_cost_limit_usd": 2, "monthly_cost_limit_usd": 20}
+    for selection in ({"provider": "anthropic"}, {"provider_order": ["anthropic"]},
+                      {"provider_budgets": {"anthropic": caps}}):
+        assert backlog_health.cloud_route_state(db.db, {"cloud_llm": {**block, **selection}}) == "no_api_key"
+    external_transfer.require(tmp_path)
+    external_transfer.acknowledge(by="管理者", reason="合成の確認", services=["anthropic"],
+                                  confirm_human=True, root=tmp_path)
+    assert backlog_health.cloud_route_state(db.db, {"cloud_llm": block}) == "no_api_key"
+    # When only the second provider is approved, the first provider's hold is irrelevant.
+    external_transfer.acknowledge(by="管理者", reason="合成の確認", services=["openai"],
+                                  confirm_human=True, root=tmp_path)
+    assert health_report.backlog_stalls(db.db, {"cloud_llm": block}, time.time()) == []
+
+
+@pytest.mark.parametrize("kind", ["no_api_key", "payment_required", "budget_exceeded", "auth_error"])
+def test_jev_switch_suppresses_only_the_unavailable_key_alarm(db, monkeypatch, tmp_path, kind):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text("TYPESAFE_API_KEY=synthetic-key\nMCS_JEV_ENABLED=off\n")
+    env.chmod(0o600)
+    cfg = {"semantic": {"mode": "assist", "judge": "jev", "project_ids": [1], "daily_request_budget": 10}}
+    db.artifact_add("semantic_assess", "{}", meta={"technical_status": "error", "error_kind": kind})
+    assert backlog_health.jev_block_reason(db.db) == kind
+    expected = [] if kind == "no_api_key" else ["semantic_jev_" + kind]
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == expected
+
+
 @pytest.mark.parametrize("block", [None, {}, {"project_ids": None}, {"mode": "off"},
     {"mode": "dry_run", "project_ids": None}, {"mode": "on", "project_ids": []},
     {"mode": "on", "project_ids": None, "routes": []},
@@ -163,6 +244,24 @@ def test_database_restore_stops_cloud_sends_once_until_a_human_resumes(db, monke
     assert backlog_health.cloud_stop_reason(db.db, CFG) is None
 
 
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_restore_pause_is_visible_with_only_jev_registered(db, monkeypatch, tmp_path, switch):
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    env = tmp_path / ".env"
+    env.write_text(f"TYPESAFE_API_KEY=synthetic-key\nMCS_JEV_ENABLED={switch}\n")
+    env.chmod(0o600)
+    cfg = {"semantic": {"judge": "jev"}}
+    with db.db:
+        assert cloud_policy.pause_for_restore(db.db, 1_790_000_000, cfg)
+    before = db.db.total_changes
+    assert backlog_health.cloud_route_state(db.db, cfg) == "restore_paused"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == ["cloud_llm_restore_paused"]
+    assert db.db.total_changes == before
+    cloud_policy.resume(db)
+    assert backlog_health.cloud_route_state(db.db, cfg) == "off"
+    assert health_report.backlog_stalls(db.db, cfg, time.time()) == []
+
+
 @pytest.mark.parametrize(("cfg", "key", "reserved", "paused"), [
     ({}, None, False, False),                              # never configured, never used
     ({}, "synthetic-key", False, True),                    # a key alone turns the cloud on
@@ -195,7 +294,6 @@ def test_restore_pause_refuses_an_unusable_restore_time(db, restored_at):
 ])
 def test_one_stopped_provider_is_degraded_not_stalled_while_another_can_send(
         db, monkeypatch, tmp_path, stopped, keys, state):
-    import mcs_util
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic" if name in keys else None)
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)

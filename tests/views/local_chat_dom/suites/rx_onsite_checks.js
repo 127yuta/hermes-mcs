@@ -78,6 +78,48 @@ async function reverseOrder() {
   });
 }
 
+async function releaseObservers() {
+  await withVisit(async ({patient, visit, data}) => {
+    const {getEventListeners} = require("node:events");
+    const original = sandbox.MutationObserver, active = new Map(), screen = new AbortController();
+    const current = Object.assign(() => !screen.signal.aborted, {signal: screen.signal});
+    sandbox.MutationObserver = class {
+      constructor(run) {this.run = run;}
+      observe(owner) {active.set(this, owner);}
+      disconnect() {active.delete(this);}
+    };
+    try {
+      for (const stop of ["detach", "detach", "denied", "abort"]) {
+        const fallback = sandbox.el("div");
+        const panel = sandbox.pharmacyOnsiteChecks(patient, visit, current, {fallback});
+        document.body.append(panel, fallback);
+        try {
+          sandbox.api = async () => data;
+          await settle();
+          assert.ok([...active.values()].includes(fallback));
+          if (stop === "denied") {
+            sandbox.api = async () => {throw Object.assign(new Error(), {code: "project_not_allowed"});};
+            await panel.resumeChecks();
+          } else {
+            let finish, signal;
+            sandbox.api = (_path, _params, options) => new Promise(resolve => {finish = resolve; signal = options.signal;});
+            const read = panel.resumeChecks();
+            if (stop === "detach") {
+              panel.remove();
+              for (const observer of [...active.keys()]) observer.run();
+            } else screen.abort();
+            assert.equal(signal.aborted, true);
+            assert.equal(active.size, 0, "cleanup does not wait for the transport to finish");
+            finish(data); await read;
+          }
+          assert.equal(active.size, 0, stop);
+          assert.equal(getEventListeners(screen.signal, "abort").length, 0, stop);
+        } finally {panel.remove(); fallback.remove();}
+      }
+    } finally {screen.abort(); sandbox.MutationObserver = original;}
+  });
+}
+
 async function partialReply() {
   await withVisit(async ({node, data}) => {
     const item = {...data.items[0], revision: "d", reply: {status: "sent", candidates: {state: "ok", count: 1}}, phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
@@ -131,6 +173,55 @@ async function resumeVisitStage() {
       assert.equal(answers.length, 2, "returning from follow-up rechecks the open questions");
       assert.doesNotMatch(content(host), /寝室の予備袋/);
       assert.match(content(document.activeElement), /訪問中/);
+    } finally {
+      try {await button(host, "閉じる")?.onclick();}
+      finally {host.remove(); parts.close();}
+    }
+  });
+}
+
+// #1979 訪問を終える手前に、現地でしか確かめられない未解決の用件だけを1行で知らせる。
+async function onsiteReminder() {
+  await withVisit(async ({hc, patient, visit, data}) => {
+    hc.modules = {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}};
+    hc.meta.modules = [{name: "pharmacy"}];
+    hc.meta.visit_purposes = {};
+    hc.meta.visit_kinds = {};
+    const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);
+    const host = sandbox.el("div", null, "", start), parts = visitParts();
+    document.body.append(host);
+    sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? data : {items: []};
+    try {
+      await start.onclick();
+      parts.keep(host.querySelector(".visit-voice"));
+      const tap = async label => {await button(host, label).onclick(); await settle();};
+      const previousConnectionMode = globalThis.connectByParent;
+      globalThis.connectByParent = true;
+      try {await tap("訪問中へ");}
+      finally {globalThis.connectByParent = previousConnectionMode;}
+      const reminder = host.querySelector(".visit-onsite-reminder");
+      assert.ok(reminder, "the reminder sits in front of the finish button");
+      assert.equal(reminder.hidden, false);
+      assert.match(reminder.textContent, /寝室の予備袋　1件/);
+      assert.doesNotMatch(reminder.textContent, /電話で聞く|同席できる日/, "phone-able and undecided items stay out");
+      reminder.click();
+      await settle();
+      const panel = host.querySelector(".onsite-checks");
+      assert.ok(panel.contains(document.activeElement), "the reminder moves focus to the pending item");
+      assert.match(content(document.activeElement), /寝室の予備袋/);
+      panel.refreshActorRead();
+      assert.equal(reminder.hidden, true);
+      assert.equal(reminder.textContent, "");
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reminder.hidden, false);
+      // 確認できるものが無くなれば行は消え、終了の操作はそのまま進む。
+      sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? {...data, items: [], missing: []} : {items: []};
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reminder.hidden, true);
+      assert.equal(reminder.textContent, "");
+      assert.ok(button(host, "訪問を終える"), "nothing blocks finishing the visit");
     } finally {
       try {await button(host, "閉じる")?.onclick();}
       finally {host.remove(); parts.close();}
@@ -473,9 +564,11 @@ async function previsitCount() {
 }
 
 module.exports = [
+  whenPharmacy(collected("onsite observers stop on removal, denial and navigation", releaseObservers)),
   whenPharmacy(collected("onsite state originals retain scope and retire all stale evidence on denial", scopedStateOriginal)),
   whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
   whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
+  whenPharmacy(collected("the finish step announces only what must be checked on site", onsiteReminder)),
   whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
   whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),
   whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),

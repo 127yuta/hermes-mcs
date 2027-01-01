@@ -161,6 +161,89 @@ def test_explicit_cloud_scope_without_key_is_a_fixed_warning(local, mode):
     assert provider["block_reason"] == "no_api_key" and provider["key_present"] is False
 
 
+@pytest.mark.parametrize("name", ["anthropic", "openai"])
+@pytest.mark.parametrize("switch, enabled, reason, label", [
+    ("off", False, "provider_disabled", "オフ"),
+    ("invalid", None, "provider_switch_invalid", "確認が必要"),
+])
+def test_saved_keys_are_distinct_from_send_switches(tmp_path, capsys, name, switch, enabled, reason, label):
+    import environment_diagnostics
+
+    env = tmp_path / ".env"
+    env.write_text("".join(f"{key}=synthetic-canary\n{setting}={switch}\n"
+                           for key, setting in cloud_cli.mcs_util.provider_switches().items()))
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": name, "project_ids": [1]},
+           "semantic": {"mode": "assist", "judge": "jev", "project_ids": [1], "daily_request_budget": 10}}
+    report = cloud_cli.diagnostics(cfg, root=tmp_path)
+    for provider in (report[name], report["jev"]):
+        assert provider["key_present"] is True and provider["provider_enabled"] is enabled
+        assert provider["block_reason"] == reason and provider["status"] != "configured"
+    assert cloud_policy.provider_key(name, tmp_path) is None and cloud_cli.jev.api_key(tmp_path) is None
+    setup_doctor._show_providers(report, cfg, tmp_path)
+    text = capsys.readouterr().out
+    assert text.count(f"キー=登録済み、送信設定={label}") == 2
+    assert "未登録" not in text and "mcs setup api-keys" not in text
+    _, _, mode, stops = cloud_policy.send_stops(cfg, tmp_path)
+    assert mode == "off" and "key:" + reason in stops
+    message = environment_diagnostics.cloud_stop_message("key:" + reason, name, tmp_path)
+    assert reason in message and "登録" not in message
+    warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
+    assert sum(reason in warning for warning in warnings) == 3
+    assert "synthetic-canary" not in text + message + json.dumps([warnings, report])
+
+
+@pytest.mark.parametrize("order", [("anthropic", "openai"), ("openai", "anthropic")])
+def test_second_key_off_in_settings_and_facility_diagnostics(tmp_path, monkeypatch, order):
+    import environment_diagnostics
+    import external_transfer
+    import provider_registry
+    import settings_cli
+
+    provider = order[1]
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    switch = cloud_cli.mcs_util.provider_switches()[key]
+    env = tmp_path / ".env"
+    env.write_text(f"{key}=synthetic-canary\n{switch}=off\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider_order": list(order), "project_ids": [1]}}
+    review = {"state": "acknowledged", "auto_enable": True, "acknowledged": {"services": [provider]}}
+    for state in ({"state": "not_required", "auto_enable": True}, review):
+        monkeypatch.setattr(external_transfer, "status", lambda root=None, state=state: state)
+        cloud = settings_cli._cloud_state(cfg, tmp_path)
+        assert cloud["provider"]["value"] == provider
+        assert cloud["decision"] == {"mode": "off", "stops": ["key:provider_disabled"]}
+        warnings = environment_diagnostics.cloud_setting_warnings(cfg, tmp_path)
+        assert len(warnings) == 1 and "provider_disabled" in warnings[0]
+        assert provider_registry.PROVIDER_MODULES[provider].DISPLAY_NAME in warnings[0]
+        assert cloud_policy.selected_key(tmp_path, cfg) is None
+        assert "synthetic-canary" not in json.dumps([warnings, cloud])
+
+
+def test_disabled_provider_does_not_gain_a_key_or_preempt_an_available_one(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("MCS_ANTHROPIC_ENABLED=off\nMCS_OPENAI_API_KEY=synthetic-canary\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "anthropic", "project_ids": [1]}}
+    disabled = cloud_cli.diagnostics(cfg, root=tmp_path)["anthropic"]
+    assert disabled["key_present"] is False and disabled["block_reason"] == "provider_disabled"
+    cfg["cloud_llm"]["provider"] = "auto"
+    selected = cloud_cli.diagnostics(cfg, root=tmp_path)["openai"]
+    assert selected["key_present"] is True and selected["provider_enabled"] is True
+
+
+@pytest.mark.parametrize("switch, reason", [("off", "provider_disabled"), ("invalid", "provider_switch_invalid")])
+def test_cloud_estimate_distinguishes_a_saved_key_from_dispatch(local, switch, reason):
+    root, _, _ = local
+    env = root / ".env"
+    env.write_text(f"MCS_OPENAI_API_KEY=synthetic-canary\nMCS_OPENAI_ENABLED={switch}\n")
+    env.chmod(0o600)
+    cfg = {"cloud_llm": {"mode": "on", "provider": "openai", "project_ids": [1]}}
+    report = cloud_cli.observe(cfg, root=root)
+    assert report["key_present"] is True and report["send_decision"] == reason
+    assert "synthetic-canary" not in json.dumps(report)
+
+
 @pytest.mark.parametrize("settings", [{}, {"mode": "off"}, {"mode": "dry_run", "project_ids": None},
     {"mode": "on", "project_ids": []}, {"mode": "on", "project_ids": [1], "exclude_project_ids": [1]},
     {"mode": "shadow", "project_ids": None, "routes": []}])

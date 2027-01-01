@@ -11,7 +11,7 @@ import pytest
 
 import homecare_absences as absences
 import homecare_api
-import homecare_catalog
+from module_testkit import all_modules, route_tables
 import homecare_carryovers
 import homecare_communications as communications
 import homecare_contacts as contacts
@@ -52,7 +52,7 @@ KEPT = RecordRetention("合成の記録", "nursing.keep_years", lambda db, _pati
     for row in db.execute("SELECT patient_id FROM patients")])
 STEPS = Workflow("合成の工程", {"open": "予定", "closed": "終わり"}, {"open": frozenset({"closed"}), "closed": frozenset()},
                  "open")
-REGISTRY = Registry([*homecare_catalog.registry(["pharmacy"]).modules[1:],
+REGISTRY = Registry([*all_modules().modules[1:],
                      Module("nursing", "合成職種", documents=(LETTER,), record_retention={"nursing.record": KEPT},
                             workflows={"nursing.steps": STEPS},
                             received_kinds={"nursing.copy": ReceivedKind("合成の写し")},
@@ -62,8 +62,8 @@ TODAY = time.strftime("%Y-%m-%d", time.localtime())
 MARK, MARK_ID = "範囲外目印", 987654321
 SHARED = {"day": TODAY, "date": TODAY, "from": TODAY, "to": TODAY, "start": TODAY, "end": TODAY, "week": TODAY, "month": TODAY[:7]}
 
-ROUTES = {name: spec["subject"] for name, spec in homecare_api.READS.items()}
-ROUTES.update({f"pharmacy/{name}": spec["subject"] for name, spec in pharmacy_api.READS.items()})
+ROUTES = {prefix + name: spec["subject"] for prefix, api in route_tables(REGISTRY)
+          for name, spec in getattr(api, "READS", {}).items()}
 PATIENT_ROUTES = {route for route, subject in ROUTES.items() if subject == "patient"}
 
 # A route that names its patient through a record: (the parameter, the kind of record in ``_seed``).
@@ -86,7 +86,13 @@ BY_RECORD = {
 NEEDS_SNAPSHOT = {"sheet-brief", "sheet-timeline", "sheet-post"}
 # The text and the sound of a visit's conversation are given only to a signed-in staff member; their scope has its own
 # tests (test_visit_transcript.py) and the probes of test_scope_guard_remaining.py.
-NEEDS_SIGN_IN = {"transcript", "transcript-segments", "audio-clip", "pharmacy/dispensing-sources"}
+NEEDS_SIGN_IN = {
+    "transcript", "transcript-segments", "audio-clip", "pharmacy/dispensing-sources",
+    "audio-stop-summary", "audio-recording",
+    "transcript-marks", "transcript-segment-speakers", "transcript-speakers", "transcript-segment-confirmed",
+    "pharmacy/transcript-usage-context", "pharmacy/transcript-claims", "pharmacy/transcript-leftover",
+    "pharmacy/transcript-night-prn", "pharmacy/transcript-followup", "pharmacy/transcript-candidates",
+}
 
 
 def _seed_transcript(db, actor, patient_id, visit, text):
@@ -205,7 +211,8 @@ def _seed(db, actor, patient_id, facility_id, text):
         outside_visit = external.create_tx(db, REGISTRY, {"patient_id": patient_id, "kind": "house_call", "start_date": TODAY,
                                                 "note": text}, actor=actor)["external_id"]
         count_exceptions.create_tx(db, patient_id, {"started_on": TODAY, "note": text}, actor=actor)
-        record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": text},
+        # Keep the scope marker in both sources without copying a recorded statement into the report.
+        record = records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient_id, "guidance": f"指導記録：{text}"},
                                            actor=actor)["record_id"]
         db.execute("UPDATE pharmacy_visit_records SET status='confirmed' WHERE record_id=?", (record,))
         report = records_reports.draft_report_tx(db, REGISTRY, record, "physician", recipient=text,
@@ -213,7 +220,7 @@ def _seed(db, actor, patient_id, facility_id, text):
         plan = care_plans.create_tx(db, {"patient_id": patient_id, "policy": text}, actor=actor)["plan_id"]
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
-    recording = _seed_transcript(db, actor, patient_id, visit, text)
+    recording = _seed_transcript(db, actor, patient_id, visit, f"録音した発言：{text}")
     ids = {"patient": patient_id, "problem": problem, "residual": residual, "visit": visit, "rx": rx, "absence": absence,
            "external": outside_visit, "record": record, "report": report, "plan": plan, "case": case, "letter": letter,
            "order": order, "audio": recording, "facility": facility_id}
@@ -247,7 +254,10 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ids["requests"] and route != "visit-carryovers":
         return ids["requests"][route]
-    if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
+    if route == "pharmacy/zero-dispense-followups":
+        return {"patient": str(ids["patient"]), "prescription": str(ids["rx"]), "version": str(ids["rx_version"])}
+    if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription",
+                 "pharmacy/zero-dispense-adjustments"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/problem":
         return {"patient": str(ids["patient"]), "id": str(ids["problem"])}

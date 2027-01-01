@@ -3,6 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, realApi, content, button, settle} = require("../runtime");
 const {residentSession} = require("../resident_support");
+const {visitParts} = require("./visit_parts");
 const {collected, whenPharmacy} = require("../registry");
 
 const DAY = "2026-06-16", KIND = "pharmacy.home_visit";
@@ -45,14 +46,22 @@ async function withBoard(check, attrs = {}) {
     sandbox.setScreen = async (key, options) => {h.moves.push([key, options]);};
     await check(h);
   } finally {
-    run("Date").now = realNow;
-    run("closingSession = false");
-    if (!("chartOrigin" in before)) delete home.chartOrigin;
-    if (!("assignmentRevision" in before)) delete home.assignmentRevision;
-    Object.assign(home, before);
-    Object.assign(sandbox, saved);
-    Object.assign(document, {title, documentElement});
-    document.activeElement = focused;
+    // #1982 「今日」の試験は自分の開いた画面を世代の終了とDOMの除去で片付けてから、時計と元の画面を復元する。
+    // 残った予定行が次の試験の時計の差で日またぎと判定され、訪問前の読取回数に混ざるのを防ぐ。成功・例外のどちらでも行う。
+    try {
+      run("hcTurn")();
+      for (const node of [...document.querySelectorAll(".hc-today")]) node.remove();
+      for (const node of [...document.querySelectorAll(".today-visit-line")]) node.remove();
+    } finally {
+      run("Date").now = realNow;
+      run("closingSession = false");
+      if (!("chartOrigin" in before)) delete home.chartOrigin;
+      if (!("assignmentRevision" in before)) delete home.assignmentRevision;
+      Object.assign(home, before);
+      Object.assign(sandbox, saved);
+      Object.assign(document, {title, documentElement});
+      document.activeElement = focused;
+    }
   }
 }
 // The ordered board as the server answers it: filters narrow the rows, the totals stay those of the whole board.
@@ -130,14 +139,66 @@ async function checkBoardParts() {
     const tasks = part(page, "やること");
     assert.deepEqual({...h.reads("hc/pharmacy/work-items").find(params => params.through)}, {through: DAY, order: "due", offset: 0});
     const [late, open, stopped] = tasks.querySelectorAll(".today-board-row");
+    assert.equal(late.querySelector(".today-item-open").querySelector(".chip-link").textContent, "訪問の用件・集金を開く");
     assert.match(content(late), /合成 患者1（患者ID 1）[\s\S]*合成の作業1[\s\S]*監査　期限[\s\S]*優先度 緊急[\s\S]*期限超過[\s\S]*未着手[\s\S]*詳細/);
-    assert.match(content(open), /期限 なし　担当 未定/);
+    assert.match(content(open), /期限 なし　業務担当 未定/);
     assert.match(content(stopped), /中断[\s\S]*中断の理由　合成の中断/);
     assert.equal(tasks.querySelectorAll(".card-actions").length, 0, "a line of work only opens its record");
     const finished = page.querySelector(".today-board-finished");
     assert.equal(finished.querySelector("summary").textContent, "完了 2件");
     assert.ok(!finished.open, "what is finished starts folded");
     assert.match(content(finished), /合成 患者4[\s\S]*合成の作業9[\s\S]*監査　完了/);
+  });
+}
+
+async function checkTodayVisitClock() {
+  await withBoard(async h => {
+    h.answers["hc/schedule"] = () => ({visits: [
+      visit(1, {start_time: "09:00", progress: null}),
+      visit(2, {start_time: "09:00", progress: progress("onsite"), patient_name: "合成 患者1"}),
+      visit(3, {start_time: "09:10", progress: progress("planned"), patient_id: 1, patient_name: "合成 患者1"}),
+    ]});
+    const page = await h.open(), summary = page.querySelector(".today-visit-line");
+    const rows = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row");
+    const detail = () => content(document.getElementById("detail-content"));
+    const clock = minute => h.run(`Date.now = () => Date.UTC(2026, 5, 16, 0, ${minute}); snapshotNote()`);
+    const reads = h.asked.length, first = button(rows[0], "詳細");
+    first.onclick();
+    try {
+      const focused = document.activeElement;
+      assert.doesNotMatch(content(rows[0]), /予定時刻経過/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      clock(1);
+      assert.match(content(summary), /記録未確認 1件/);
+      assert.match(content(rows[0]), /予定時刻経過/);
+      assert.doesNotMatch(content(rows[1]) + content(rows[2]), /予定時刻経過/);
+      assert.match(detail(), /予定時刻を過ぎています（進行の記録なし）/);
+      assert.equal(document.activeElement, focused);
+      assert.equal(h.run("state.detailOpener"), first);
+      h.run("closeDetailByReader()");
+      first.onclick();
+      assert.match(detail(), /予定時刻を過ぎています/);
+      button(rows[1], "詳細").onclick();
+      clock(11);
+      assert.match(content(summary), /記録未確認 2件/);
+      assert.match(content(rows[2]), /予定時刻経過/);
+      assert.match(detail(), /訪問中/);
+      assert.match(content(document.getElementById("detail-position")), /患者ID 2/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      button(rows[2], "詳細").onclick();
+      assert.match(detail(), /予定時刻を過ぎています/);
+      clock(10);
+      assert.doesNotMatch(content(rows[2]), /予定時刻経過/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      assert.equal(h.asked.length, reads);
+      h.home.actor = 2;
+      clock(11);
+      assert.match(content(summary), /表示範囲が変わりました/);
+      assert.equal(h.run("state.detailOpener"), null);
+      assert.doesNotMatch(detail(), /合成 患者|予定時刻/);
+    } finally {
+      h.run("closeDetail()");
+    }
   });
 }
 
@@ -319,6 +380,45 @@ async function checkTodayRowDetail() {
   });
 }
 
+function checkHeadingCaptionOverflow() {
+  const height = sandbox.innerHeight, style = sandbox.getComputedStyle, active = document.activeElement;
+  const frame = document.createElement("header"), group = document.createElement("div");
+  const name = document.createElement("h1"), id = document.createElement("span"), meta = document.createElement("span");
+  name.textContent = "合成患者・同じ読み方の甲";
+  id.textContent = "患者ID 101";
+  meta.textContent = "ごうせいかんじゃ・こう　1942-05-14生";
+  frame.append(group, meta);
+  group.append(name, id);
+  frame.offsetWidth = 430;
+  frame.scrollHeight = 90;
+  name.getBoundingClientRect = () => ({height: 52});
+  meta.clientWidth = 420;
+  meta.scrollWidth = 518;
+  try {
+    sandbox.innerHeight = 812;
+    sandbox.getComputedStyle = () => ({lineHeight: "26px"});
+    const fit = sandbox.recordHeading(name, id, meta), display = group.querySelector(".heading-reveal");
+    fit();
+    assert.equal(display.hidden, false, "the clipped reading and birth date are available");
+    assert.equal(group.classList.contains("short-heading"), false, "the complete name still fits in two lines");
+    display.focus();
+    sandbox.innerHeight = 310;
+    fit();
+    assert.equal(group.classList.contains("short-heading"), true, "a shallow window still folds a tall heading");
+    sandbox.innerHeight = 812;
+    fit();
+    assert.equal(document.activeElement, display, "the caption still needs the same button");
+    meta.scrollWidth = meta.clientWidth;
+    fit();
+    assert.equal(display.hidden, true);
+    assert.equal(document.activeElement, name);
+  } finally {
+    sandbox.innerHeight = height;
+    sandbox.getComputedStyle = style;
+    document.activeElement = active;
+  }
+}
+
 async function checkTodayFullHeading() {
   await withBoard(async h => {
     h.answers["hc/schedule"] = () => ({visits: [visit(1)]});
@@ -335,8 +435,10 @@ async function checkTodayFullHeading() {
     const changes = new Map(), originalObserver = sandbox.MutationObserver;
     sandbox.MutationObserver = class {
       constructor(update) {this.update = update;}
-      observe(target) {this.target = target; changes.set(target, this.update);}
-      disconnect() {changes.delete(this.target);}
+      observe(target) {changes.set(target, this.update);}
+      disconnect() {
+        for (const [target, update] of changes) if (update === this.update) changes.delete(target);
+      }
     };
     const heading = (title, identity) => {
       const source = {get textContent() {return content(document.getElementById(identity));}};
@@ -381,6 +483,15 @@ async function checkTodayFullHeading() {
       h.run("checkPatientStateScope()");
       assert.ok(!dialogs[3].isConnected && !dialogs[3].open, "a staff change also retires the copy outside the detail");
       assert.equal(dialogs[3].closed, 1);
+      assert.equal(changes.size, 0);
+      const title = {textContent: "合成の長い氏名"}, id = {textContent: "患者ID 12"};
+      const meta = {textContent: "ゴウセイ 2000-01-01"};
+      sandbox.showHeading(title, id, display, {meta});
+      assert.match(content(dialogs[4]), /合成の長い氏名[\s\S]*患者ID 12[\s\S]*ゴウセイ 2000-01-01/);
+      assert.ok([title, id, meta].every(node => changes.has(node)));
+      meta.textContent = "変更後の読み方";
+      changes.get(meta)();
+      assert.ok(!dialogs[4].isConnected && !dialogs[4].open, "do not leave an outdated patient identifier on screen");
       assert.equal(changes.size, 0);
     } finally {
       document.createElement = create;
@@ -502,6 +613,238 @@ async function checkTodayWorkDetail() {
   });
 }
 
+async function checkTodayPrescriptionReturn() {
+  const navigate = sandbox.setScreen;
+  for (const readOnly of [true, false]) await withBoard(async h => {
+    const parts = visitParts();
+    const {home, run} = h, nav = run("hcNav"), register = nav.registerView, state = run("state"), prior = {...state};
+    const patient = {patient_id: 2, name: "合成 患者2", status: "active", version: 8, profile: {support: []}};
+    h.answers["hc/schedule"] = () => ({visits: [visit(1), visit(2)]});
+    h.answers["hc/patient"] = () => ({patient});
+    h.answers["hc/visits"] = () => ({items: [visit(2)], more: false});
+    const selected = {patient_id: 2, prescription_id: 7, issued_on: DAY, version: 3, lines: []};
+    const confirmed = {...selected, prescription_id: 1, period_confirmed_at: 1};
+    let items = [confirmed], saved;
+    h.answers["hc/pharmacy/pending-periods"] = () => ({truncated: false, items: [{...selected, name: patient.name,
+      institution: "合成医院", missing_start: readOnly}]});
+    h.answers["hc/pharmacy/prescriptions"] = () => ({items, more: false});
+    const row = key => home.page.querySelectorAll(".today-board-row").find(node => node.dataset.boardRow === key)
+      .querySelector(".today-item-open");
+    const backTo = async key => {
+      const back = document.getElementById("patient-chips").querySelector(".notice-return");
+      assert.equal(back.textContent, "今日に戻る");
+      // The DOM stub retains focus on detached controls after the patient header is removed.
+      document.activeElement = document.body;
+      await back.onclick();
+      await settle();
+      assert.equal(document.activeElement, row(key));
+    };
+    const expectSelected = () => {
+      const hits = home.page.querySelectorAll(".rx-record").filter(item => item.open);
+      assert.deepEqual(hits.map(item => item.dataset.registerRecord), ["2:prescription_id:7"]);
+      assert.equal(document.activeElement, hits[0].querySelector("summary"));
+    };
+    const {rxEntry, reviewAction} = sandbox;
+    const label = readOnly ? "処方履歴" : "処方登録";
+    try {
+      sandbox.setScreen = navigate;
+      sandbox.hcPost = async route => {h.posts.push(route);};
+      // Use the real history and its post-registration callback, without submitting a prescription.
+      sandbox.rxEntry = (rx, reload, ...args) => {saved = reload; return rxEntry(rx, reload, ...args);};
+      nav.registerView = (id, data, current) => {
+        if (current.workTarget?.section === "records") return sandbox.pharmacyPatientFlow(id, current, "records");
+        const defaults = sandbox.rxDefaultsSection(id, current, sandbox.api, data.patient);
+        const card = sandbox.rxHistory(id, current, null, sandbox.api, defaults.historyChanged);
+        card.append(defaults);
+        card.dataset.registerSection = "prescriptions";
+        return card;
+      };
+      await navigate("today");
+      await settle();
+      const open = row("visit:2");
+      assert.equal(open.querySelector(".chip-link").textContent, "訪問を開く");
+      await open.onclick();
+      await settle();
+      parts.keep(home.page);
+      assert.equal(home.chartOrigin.row, "visit:2");
+      await button(home.page.querySelector(".pharmacy-flow"), label).onclick();
+      await settle();
+      assert.equal(home.patient, 2);
+      const step = home.page.querySelector("[aria-current]");
+      assert.deepEqual([step.getAttribute("aria-current"), step.textContent], ["step", label]);
+      assert.equal(h.reads("hc/patient").at(-1).register_focus, "work");
+      assert.equal(h.reads("hc/patient").at(-1).register_entry, "prescriptions");
+      if (!readOnly) {
+        items = [confirmed, selected];
+        await saved(selected, {registered: true});
+        await button(home.page.querySelector(".pharmacy-flow"), "訪問記録").onclick();
+        await settle();
+        parts.keep(home.page);
+        const reopen = button(home.page.querySelector(".pharmacy-flow"), label);
+        const draft = document.createElement("input");
+        home.page.append(draft);
+        draft.value = "合成の入力";
+        sandbox.trackEditor(draft, true, "訪問記録");
+        sandbox.reviewAction = () => false;
+        await reopen.onclick();
+        assert.ok(sandbox.hasEditors(home.page) && home.page.contains(draft));
+        assert.equal(home.chartOrigin.row, "visit:2");
+        sandbox.trackEditor(draft, false);
+        await reopen.onclick();
+        await settle();
+        expectSelected();
+      }
+      await backTo("visit:2");
+      for (const route of ["hc/pharmacy/prescriptions", "hc/patient"]) {
+        items = [confirmed, selected];
+        const answer = h.answers[route];
+        h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await row("rx:7").onclick();
+        await settle();
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        // A repeated failure still belongs to the same explicit request.
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        if (route === "hc/patient") {
+          assert.equal(document.activeElement, button(home.page.querySelector(".read-problem"), "もう一度読み込む"));
+          let reject;
+          h.answers[route] = () => new Promise((_, fail) => {reject = fail;});
+          const pending = button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          await settle();
+          const refresh = document.getElementById("refresh");
+          refresh.focus();
+          reject(new Error("合成の読込失敗"));
+          await pending;
+          await settle();
+          assert.equal(document.activeElement, refresh);
+        }
+        h.answers[route] = answer;
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        expectSelected();
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        await backTo("rx:7");
+      }
+      // Moving before the patient response must not discard a later history retry.
+      const refresh = document.getElementById("refresh");
+      const deferPatient = async open => {
+        const answer = h.answers["hc/patient"];
+        let release;
+        h.answers["hc/patient"] = () => new Promise(resolve => {release = resolve;});
+        const opening = open();
+        await settle();
+        refresh.focus();
+        h.answers["hc/patient"] = answer;
+        release(answer());
+        await opening;
+        await settle();
+        assert.equal(document.activeElement, refresh);
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+      };
+      for (const outcome of ["success", "retry", "stale", "changed-work"]) {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route], generation = state.generation;
+        if (outcome !== "success") h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await deferPatient(() => row("rx:7").onclick());
+        assert.doesNotMatch(content(home.page), /一覧で確認できません/);
+        if (outcome !== "success") {
+          const retry = () => {
+            assert.match(content(home.page), /いつもの調剤方法は未登録です/);
+            const buttons = home.page.querySelectorAll("button").filter(node => node.textContent === "もう一度読み込む");
+            assert.equal(buttons.length, 1, "the first history page owns the retry, including after another failure");
+            return buttons[0].onclick();
+          };
+          await retry();
+          await settle();
+          h.answers[route] = answer;
+          if (outcome === "stale") state.generation = "new-publication";
+          if (outcome === "changed-work") {
+            const turn = document.getElementById("heading-actions").firstElementChild.patientTurn;
+            turn.workTarget = {...turn.workTarget, prescription: 1};
+          }
+          await retry();
+          await settle();
+          if (outcome === "retry") {
+            expectSelected();
+            assert.equal(Boolean(button(home.page, "直近の処方から写して作る")), !readOnly);
+          } else assert.equal(home.page.querySelector(".register-search-hit"), null);
+          state.generation = generation;
+        }
+        await backTo("rx:7");
+      }
+      let shown = false;
+      await deferPatient(() => navigate("patients", {patient: 2, tab: "edit", section: "prescriptions",
+        onShown: () => {shown = true;}}));
+      assert.equal(shown, false, "moving away still cancels ordinary patient actions");
+      await navigate("today");
+      await settle();
+      for (const failOnRetry of [false, true]) {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
+        let reject;
+        const pending = () => new Promise((_, fail) => {reject = fail;});
+        h.answers[route] = failOnRetry ? () => {throw new Error("合成の読込失敗");} : pending;
+        await row("rx:7").onclick();
+        await settle();
+        if (failOnRetry) {
+          h.answers[route] = pending;
+          button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+          await settle();
+        }
+        const back = document.getElementById("patient-chips").querySelector(".notice-return");
+        back.focus();
+        reject(new Error("合成の読込失敗"));
+        await settle();
+        assert.equal(document.activeElement, back);
+        h.answers[route] = answer;
+        await button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        expectSelected();
+        await backTo("rx:7");
+      }
+      {
+        const route = "hc/pharmacy/prescriptions", answer = h.answers[route];
+        h.answers[route] = () => {throw new Error("合成の読込失敗");};
+        await row("rx:7").onclick();
+        await settle();
+        let release;
+        h.answers[route] = () => new Promise(resolve => {release = resolve;});
+        const retry = button(home.page.querySelector(".read-problem"), "もう一度読み込む").onclick();
+        await settle();
+        const back = document.getElementById("patient-chips").querySelector(".notice-return");
+        back.focus();
+        release(answer());
+        await retry;
+        await settle();
+        assert.equal(document.activeElement, back);
+        assert.equal(home.page.querySelector(".register-search-hit"), null);
+        h.answers[route] = answer;
+        await backTo("rx:7");
+      }
+      for (const available of [true, false]) {
+        items = available ? [confirmed, selected] : [confirmed];
+        await row("rx:7").onclick();
+        await settle();
+        assert.equal(home.chartOrigin.row, "rx:7");
+        if (available) expectSelected();
+        else {
+          assert.match(content(home.page), /処方ID 7.*一覧で確認できません/);
+          assert.equal(home.page.querySelector(".register-search-hit"), null);
+          assert.ok(!home.page.querySelector(".rx-record").open);
+          assert.doesNotMatch(content(home.page.querySelector(".pharmacy-flow")), /処方ID/);
+        }
+        await backTo("rx:7");
+      }
+      assert.deepEqual(h.posts, []);
+    } finally {
+      Object.assign(sandbox, {rxEntry, reviewAction});
+      nav.registerView = register;
+      Object.assign(state, prior);
+      parts.close();
+    }
+  }, {readOnly});
+}
+
 async function checkBoardFilterAndReturn() {
   await withBoard(async h => {
     const rows = Array.from({length: 8}, (_, index) => work(index + 1, {due_date: "2026-06-10", assignee_staff_id: null, assignee_name: null}));
@@ -585,6 +928,7 @@ async function checkBoardReturnWaitsForListsAbove() {
       Object.assign(h.answers, answers);
       h.home.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications}];
       await h.open();
+      if (route === rx) assert.equal(line(tasks(), "rx:7").querySelector(".chip-link").textContent, "処方を開く");
       line(list(), key).onclick();
       let release;
       const held = new Promise(resolve => {release = resolve;});
@@ -985,14 +1329,20 @@ async function checkTodayOperatorDraft() {
       home.actor = null;
       await sandbox.initHomecare();
       assert.equal(home.actor, null);
+      answers.followups = () => ({items: [], counts: {urgent: home.actor === 2 ? 2 : 1},
+        next_cursor: null, not_counted: [], computed: true});
       const page = await h.open(), card = page.querySelector(".hc-notices");
       const choose = id => {operator.value = String(id); return operator.onchange();};
+      const links = () => home.page.querySelector(".today-section-links");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       card.append(memo);
       memo.value = "合成の連絡";
       sandbox.trackEditor(memo, true, "連絡を記録");
       await choose(1);
       assert.equal(home.actor, 1);
       assert.equal(home.page, page, "the first selection keeps the unowned memo");
+      assert.equal(memo.value, "合成の連絡");
+      assert.match(content(links()), /MCS緊急\s*1件/);
       assert.ok(sandbox.hasEditors(page));
       await choose(2);
       assert.equal(home.actor, 1);
@@ -1004,6 +1354,28 @@ async function checkTodayOperatorDraft() {
       assert.equal(home.actor, 2);
       assert.notEqual(home.page, page);
       assert.equal(home.page.contains(memo), false);
+      assert.match(content(links()), /MCS緊急\s*2件/);
+      // No editor needs confirmation. The new operator still needs fresh links and a working jump.
+      await choose(1);
+      assert.equal(home.actor, 1);
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      links().querySelectorAll("button").find(b => content(b).includes("MCS緊急")).onclick();
+      assert.equal(document.activeElement.textContent, "MCSの確認項目");
+      const followups = answers.followups;
+      let complete;
+      answers.followups = () => new Promise(resolve => {complete = resolve;});
+      const pending = choose(2);
+      await settle();
+      assert.equal(typeof complete, "function");
+      const old = home.page;
+      answers.followups = followups;
+      await choose(1);
+      assert.notEqual(home.page, old);
+      complete({...followups(), counts: {urgent: 42}});
+      await pending;
+      assert.match(content(links()), /MCS緊急\s*1件/);
+      assert.doesNotMatch(content(links()), /42件/);
+      assert.equal(h.posts.length, 0);
     } finally {
       sandbox.trackEditor(memo, false);
       Object.assign(sandbox, saved);
@@ -1177,10 +1549,13 @@ module.exports = [
   collected("today board return to an open contact", checkOpenContactReturn),
   collected("today scope report follows the active screen", checkTodayScopeReport),
   collected("today shared row and detail reader", checkTodayRowDetail),
+  collected("today clock keeps visit rows and the open detail in sync", checkTodayVisitClock),
   collected("today full heading follows its detail reader", checkTodayFullHeading),
+  collected("a clipped patient caption does not shorten a legible name", checkHeadingCaptionOverflow),
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
   whenPharmacy(collected("today board parts", checkBoardParts)),
   whenPharmacy(collected("today work detail and filter", checkTodayWorkDetail)),
+  whenPharmacy(collected("today visit to prescription and back to the same row", checkTodayPrescriptionReturn)),
   whenPharmacy(collected("today board filter and return", checkBoardFilterAndReturn)),
   whenPharmacy(collected("today board return waits for the lists above", checkBoardReturnWaitsForListsAbove)),
   whenPharmacy(collected("today board failures stay apart", checkBoardFailuresStayApart)),
@@ -1214,3 +1589,264 @@ async function checkChangeWorkContactReference() {
   });
 }
 module.exports.push(whenPharmacy(collected("today points to the one existing callback", checkChangeWorkContactReference)));
+
+const reviewRoute = "hc/transcript-review-summary";
+const recording = id => ({visit_id: id, patient_id: id, visit_date: DAY, start_time: visit(id).start_time,
+  state: "ready_unreviewed", recording_count: 1, review_version: 0,
+  resume_target: {audio_id: id + 1, transcript_version: 2, last_segment_n: 14, last_mark_id: null}});
+
+async function checkRecordingReviewWaitsForSchedule() {
+  await withBoard(async h => {
+    let finish;
+    h.answers["hc/schedule"] = () => new Promise(resolve => {finish = resolve;});
+    h.answers[reviewRoute] = () => ({items: [recording(3), recording(4)]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    const line = page.querySelector(".today-visit-line");
+    panel.open = true;
+    panel.ontoggle();
+    assert.match(content(panel), /訪問予定を読み込んでいます/);
+    assert.doesNotMatch(content(panel), /ありません/);
+    assert.equal(h.reads(reviewRoute).length, 0);
+    finish({visits: [visit(3), visit(4, {status: "done"})]});
+    await settle();
+    assert.match(content(panel), /合成 患者3[\s\S]*合成 患者4/);
+    panel.ontoggle();  // The browser may deliver the open event after the rows arrived.
+    assert.deepEqual(h.reads(reviewRoute), [{visits: "3,4", staff: 1}]);
+    assert.equal(h.reads("hc/schedule").length, 1);
+
+    h.answers["hc/schedule"] = () => {throw new Error("合成の失敗");};
+    await line.reread();
+    assert.match(content(panel), /訪問予定を読み込めませんでした/);
+    assert.doesNotMatch(content(panel), /ありません|合成 患者|続きを確認する/);
+    h.answers["hc/schedule"] = () => ({visits: []});
+    await button(panel, "もう一度読み込む").onclick();
+    assert.match(content(panel), /確認対象の訪問はありません/);
+    assert.equal(h.reads(reviewRoute).length, 1, "neither a failed nor an empty schedule has recording ids");
+    h.answers["hc/schedule"] = () => ({visits: [visit(3), visit(4)]});
+    await button(panel, "訪問予定を更新する").onclick();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).map(q => q.visits), ["3,4", "3,4"]);
+
+    await button(panel, "全担当を表示").onclick();
+    panel.open = false;
+    panel.ontoggle();
+    await line.reread();
+    assert.equal(h.reads(reviewRoute).length, 3, "a closed disclosure does not fetch");
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "3,4", staff: 1, all_staff: "1"});
+    h.home.actor = 2;
+    await line.refreshActor();
+    await settle();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "3,4", staff: 2}, "the next operator starts with their own visits");
+  });
+}
+
+async function checkRecordingReviewExpiresWithSchedule() {
+  await withBoard(async h => {
+    sandbox.hcPost = async (op, body) => {h.posts.push([op, body.patient, body.visit, body.audio]);};
+    h.answers["hc/schedule"] = () => ({visits: [visit(3)]});
+    h.answers[reviewRoute] = () => ({items: [recording(3)]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    const line = page.querySelector(".today-visit-line");
+    assert.equal(h.reads(reviewRoute).length, 0);
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    const old = ["続きを確認する", "確認済み", "今回は使わない", "あとで確認", "更新", "全担当を表示"]
+      .map(label => button(panel, label));
+    const refresh = button(panel, "更新");
+    let late, pending, finish;
+    h.answers[reviewRoute] = (_, {signal}) => new Promise(resolve => {
+      pending = signal;
+      late = () => resolve({items: [recording(3)]});
+    });
+    refresh.focus();
+    refresh.onclick();
+    assert.doesNotMatch(content(panel), /合成 患者3|続きを確認する/);
+    await old[1].onclick();
+    assert.deepEqual(h.posts, [], "a summary refresh expires the previous actions immediately");
+    h.answers["hc/schedule"] = () => new Promise(resolve => {finish = resolve;});
+    const reading = line.reread();
+    assert.ok(pending.aborted);
+    assert.equal(document.activeElement, panel.querySelector("summary"));
+    assert.match(content(panel), /訪問予定を読み込んでいます/);
+    assert.match(content(part(page, "今日の訪問の一覧")), /合成 患者3/, "record refresh keeps the board in place");
+    h.answers[reviewRoute] = () => ({items: [recording(7)]});
+    finish({visits: [visit(7)]});
+    await reading;
+    await settle();
+    late();
+    await settle();
+    assert.match(content(panel), /合成 患者7/);
+    assert.doesNotMatch(content(panel), /合成 患者3/);
+    for (const control of old) await control.onclick();
+    assert.deepEqual([h.posts, h.moves], [[], []]);
+    assert.deepEqual(h.reads(reviewRoute).map(q => q.visits), ["3", "3", "7"]);
+    await button(panel, "更新").onclick();
+    assert.deepEqual(h.reads(reviewRoute).at(-1), {visits: "7", staff: 1});
+    await button(panel, "確認済み").onclick();
+    assert.deepEqual(h.posts, [["audio.review.save", 7, 7, 8]]);
+
+    h.answers[reviewRoute] = () => ({items: [{...recording(7), patient_id: 3}]});
+    await button(panel, "更新").onclick();
+    assert.match(content(panel), /訪問予定と録音の対象を確認できませんでした/);
+    assert.doesNotMatch(content(panel), /確認済み|続きを確認する/);
+    const retry = button(panel, "もう一度読み込む");
+    h.run("hcScreen()");
+    const count = h.reads(reviewRoute).length;
+    await retry.onclick();
+    assert.equal(h.reads(reviewRoute).length, count);
+  });
+}
+
+// 録音は済んだ訪問にも付く。続きの確認は、予定ではなくカルテの訪問と同じ発言を開く。
+async function checkRecordingReviewOpensItsStatement() {
+  await withBoard(async h => {
+    h.answers["hc/schedule"] = () => ({visits: [visit(4, {status: "done"})]});
+    h.answers[reviewRoute] = () => ({counts: {ready_unreviewed: 1}, items: [recording(4)]});
+    const page = await h.open(), panel = page.querySelector(".today-audio-resume");
+    panel.open = true;
+    panel.ontoggle();
+    await settle();
+    button(panel, "続きを確認する").onclick();
+    const [screen, options] = h.moves.at(-1);
+    assert.deepEqual([screen, options.patient, options.tab, options.chartOrigin.screen], ["patients", 4, "visits", "today"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(options.section)),
+      {visit: 4, date: DAY, audioResume: {audio_id: 5, version: 2, segment: 14}});
+  });
+}
+// V02 / P2: top summary links expose unsettled contacts and failures in one click without writes,
+// distinguish past unconfirmed visits from upcoming ones, and return to the opened visit row.
+async function checkTodaySectionLinksAndPastVisits() {
+  await withBoard(async h => {
+    const {home, run} = h;
+    // 10:30 JST on 2026-06-16 (UTC 01:30).
+    run("Date.now = () => Date.UTC(2026, 5, 16, 1, 30)");
+    let releaseContacts = null, failVisitContacts = false, visitContactItems = [
+      {visit_id: 6, patient_id: 6, patient_name: "合成 患者6", visit_date: DAY, start_time: "14:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "none", recorded: false, ask_before_done: true}},
+      {visit_id: 7, patient_id: 7, patient_name: "合成 患者7", visit_date: "2026-06-17", start_time: "10:00", kind: KIND,
+        staff_id: 1, staff_name: "合成 一", round_id: null, facility_name: "",
+        contact: {state: "in_progress", recorded: true, result_label: "折返し待ち", recipient_name: "長女", contacted_at: "2026-06-15T16:00:00+09:00"}},
+    ];
+    let followupItems = [
+      {thread_id: 301, contact_id: 401, patient_id: 6, patient: "合成 患者6", purpose_label: "訪問日時の調整",
+        recipient_name: "本人", result_label: "折返し待ち", contacted_at: "2026-06-15T15:00:00+09:00",
+        next_staff_id: 1, due_date: "2026-06-15", overdue: true, visit_id: 6, visit_date: DAY, others: 0},
+    ];
+    let noticeItems = [
+      {notice_id: "n-dup", patient_id: 6, patient: "合成 患者6", rule: "core.visit_contact", visit_id: 6, priority: "high", label: "訪問前の連絡が未確定", detail: "重複抑制"},
+      {notice_id: "n-high", patient_id: 3, patient: "合成 患者3", rule: "core.no_next_visit", priority: "high", label: "次の訪問が決まっていない", detail: "要対応"},
+    ];
+    let urgentCount = 1;
+    h.answers["hc/schedule"] = () => ({visits: [
+      visit(1, {start_time: "09:30", progress: null}),
+      visit(2, {start_time: "09:45", progress: progress("onsite")}),
+      visit(3, {start_time: "11:00", progress: null}),
+      visit(4, {start_time: "11:00", progress: null}),
+      visit(5, {patient_id: 1, patient_name: "合成 患者1", start_time: "13:00", progress: null}),
+      visit(6, {start_time: "14:00", progress: null}),
+      visit(7, {start_time: null, progress: null}),
+      visit(8, {start_time: "10:00", status: "cancelled"}),
+      visit(9, {start_time: "10:10", kind: "pharmacy.task.collection"}),
+    ]});
+    h.answers["hc/visit-contacts"] = () => {
+      if (failVisitContacts) throw new Error("合成: 連絡取得失敗");
+      if (releaseContacts === "hold") return new Promise(resolve => {releaseContacts = () => resolve({items: visitContactItems});});
+      return {items: visitContactItems};
+    };
+    h.answers["hc/contact-followups"] = () => ({items: followupItems, omitted: 0});
+    h.answers["hc/notices"] = () => ({items: noticeItems, acked_items: [], tallies: [], unavailable: []});
+    h.answers.followups = () => ({items: [], counts: urgentCount ? {urgent: urgentCount} : {}, next_cursor: null, not_counted: [], computed: true});
+    sandbox.hcPost = async (...args) => {h.posts.push(args); return {};};
+
+    // Pending contact read must be shown as loading, never silently zero.
+    releaseContacts = "hold";
+    const loadingOpen = h.open();
+    await settle();
+    const pendingNav = home.page.querySelector(".today-section-links");
+    assert.equal(pendingNav.hidden, false);
+    assert.match(content(pendingNav), /未確定の連絡を確認中/);
+    releaseContacts();
+    await loadingOpen;
+
+    const page = home.page;
+    const visitLine = page.querySelector(".today-visit-line");
+    assert.match(content(visitLine), /今日の訪問 残り 7件[\s\S]*予定時刻を過ぎた記録未確認 1件[\s\S]*この先の予定 11:00[\s\S]*同時刻にほか1件/);
+
+    // Past unconfirmed chip appears only on 09:30 (not on 09:45 onsite, 11:00, or same patient's 13:00).
+    const rows = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row");
+    assert.match(content(rows[0]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[1]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[2]), /予定時刻経過/);
+    assert.doesNotMatch(content(rows[4]), /予定時刻経過/);
+
+    // Top links expose all 4 sections without breaking notice deduplication (1 high notice, not 2).
+    const links = page.querySelector(".today-section-links");
+    assert.equal(links.hidden, false);
+    assert.match(content(links), /未確定の連絡[\s\S]*2件/);
+    assert.match(content(links), /連絡の返事待ち[\s\S]*1件/);
+    assert.match(content(links), /要対応のお知らせ[\s\S]*1件/);
+    assert.match(content(links), /MCS緊急[\s\S]*1件/);
+
+    // One click jumps focus to the heading without any write.
+    links.querySelectorAll("button").find(node => content(node).includes("未確定の連絡")).onclick();
+    assert.equal(h.posts.length, 0);
+    assert.equal(document.activeElement.textContent, "今日・明日の連絡が未確定の訪問 2件");
+
+    // Starting the 6th (folded) visit carries checkReturn and returning unfolds and focuses that row.
+    const more = part(page, "今日の訪問の一覧").querySelector(".today-board-more");
+    more.onclick();
+    const sixth = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    button(sixth, "訪問を始める").onclick();
+    const [dest, opts] = h.moves.at(-1);
+    assert.equal(dest, "visits");
+    assert.equal(opts.todayTarget.next.visit_id, 6);
+    assert.equal(opts.checkReturn.label, "今日に戻る");
+
+    // Clear unfolded memory and verify returning to visit:6 unfolds it and restores focus.
+    home.todayPlaces.clear();
+    let returnedOptions = null;
+    const origSetScreen = sandbox.setScreen;
+    sandbox.setScreen = async (_key, options) => {returnedOptions = options;};
+    opts.checkReturn.open();
+    sandbox.setScreen = origSetScreen;
+    await h.open(returnedOptions);
+    const landedSixth = part(home.page, "今日の訪問の一覧").querySelectorAll(".today-board-row").find(row => row.dataset.boardRow === "visit:6");
+    assert.equal(landedSixth.hidden, false, "returning to a folded visit row unfolds it");
+    assert.equal(document.activeElement, landedSixth.querySelector("button"));
+
+    // Operator switch clears the previous operator's link counts immediately.
+    const activeLinks = home.page.querySelector(".today-section-links");
+    assert.equal(activeLinks.hidden, false);
+    activeLinks.refreshActorRead();
+    assert.equal(activeLinks.hidden, true);
+    assert.equal(content(activeLinks).trim(), "");
+
+    // Rereading visit contacts down to 0 removes the link cleanly; failure shows failure, never zero.
+    const vcPanel = home.page.querySelectorAll(".contact-followups").find(node => !node.classList.contains("contact-replies"));
+    visitContactItems = [];
+    await vcPanel.reread();
+    assert.doesNotMatch(content(activeLinks), /未確定の連絡/);
+    failVisitContacts = true;
+    await vcPanel.reread();
+    assert.match(content(activeLinks), /未確定の連絡[\s\S]*取得失敗/);
+
+    // When every secondary section is empty, the top link bar stays hidden.
+    failVisitContacts = false;
+    followupItems = [];
+    noticeItems = [];
+    urgentCount = 0;
+    await h.open();
+    assert.equal(home.page.querySelector(".today-section-links").hidden, true);
+  }, {meta: {qualifications: {}, roles: {}, visit_kinds: {[KIND]: "訪問"}, modules: [{name: "pharmacy"}],
+    write_level: "nonclinical_write", contact_purposes: {visit: "訪問日時の調整"}}});
+}
+module.exports.push(collected("today section links, past unconfirmed visits, and return", checkTodaySectionLinksAndPastVisits));
+
+module.exports.push(collected("today recordings wait for a settled schedule", checkRecordingReviewWaitsForSchedule));
+module.exports.push(collected("today recordings expire old reads and actions with the schedule", checkRecordingReviewExpiresWithSchedule));
+module.exports.push(collected("today recordings open the statement in the chart", checkRecordingReviewOpensItsStatement));

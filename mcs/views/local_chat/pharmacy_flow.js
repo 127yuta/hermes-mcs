@@ -27,11 +27,21 @@ function pharmacyOpenRegister(target, section, line = null) {
     return openPatient(patient, {tab: "sheet", workTarget: {patient, section, current: careScopeGuard()}});
   }
   const workTarget = {...target, section, current: careRangeGuard()};
+  // Keep the Today row when switching tabs, including a jump to a specific edition or line.
+  const navigate = options => {
+    if (hc.mode === "patients" && hc.patient === patient && patientChartOrigin(patient)?.screen === "today") {
+      return openPatientTab(patient, "edit", section, workTarget, options.onShown);
+    }
+    return setScreen("patients", options);
+  };
   if (section === "prescriptions" && prescription) {
-    return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: prescription},
-      section, {caption: "選んだ処方", workTarget, expectedVersion: target.prescriptionVersion, line});
+    // A related prescription is only a read destination. The dispensing step keeps its original order.
+    const ref = target.orderReference;
+    if (ref && (!ref.current() || line != null)) return;
+    return openRegisterSearchHit({source: "prescriptions", patient_id: patient, prescription_id: ref?.prescription ?? prescription},
+      section, {caption: ref ? "指図の確認先" : "選んだ処方", workTarget, expectedVersion: ref?.version ?? target.prescriptionVersion, line, navigate});
   }
-  return setScreen("patients", {patient, tab: "edit", section, workTarget});
+  return navigate({patient, tab: "edit", section, workTarget});
 }
 
 function reportRecordButton(target, turn = null) {
@@ -64,12 +74,12 @@ function pharmacyRegisterFlow(card, patient, current, step) {
   return menu;
 }
 
-function pharmacyDaySelection({prescription, prescriptionVersion, order, orderKind, sourceOnly}) {
-  return {prescription, prescriptionVersion, order, orderKind, sourceOnly};
+function pharmacyDaySelection({prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly}) {
+  return {prescription, prescriptionVersion, order, orderVersion, orderKind, sourceOnly};
 }
 
 function pharmacyWithoutPrescription(target) {
-  return {...target, prescription: null, prescriptionVersion: null, order: null, orderKind: null, sourceOnly: false};
+  return {...target, prescription: null, prescriptionVersion: null, order: null, orderVersion: null, orderKind: null, sourceOnly: false};
 }
 
 function pharmacySelectWork(current, target) {
@@ -178,13 +188,17 @@ const preparationSteps = {
   delivery_unknown: ["調剤済み・配達未確認", "work"]
 };
 
+function pharmacyPrescriptionLabel() {
+  return canWriteNonclinical() ? "処方登録" : "処方履歴";
+}
+
 function pharmacyPreparation(row, origin) {
   const prep = row.preparation;
   if (!prep || row.status !== "planned") return null;
   const step = preparationSteps[prep.stage];
   if (!Array.isArray(step)) return el("span", "準備状況を取得できません", "visit-caution");
   const [label, key] = step;
-  const destination = {register: "処方登録", dispensing: "調剤", work: "訪問業務"}[key];
+  const destination = {register: pharmacyPrescriptionLabel(), dispensing: "調剤", work: "訪問業務"}[key];
   const valid = careScopeGuard();
   const button = el("button", null, "text-button", {type: "button", "data-preparation": prep.stage,
     "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)},
@@ -237,17 +251,15 @@ function pharmacyFlow(active, target, current) {
     if (!visit) return setScreen("patients", {patient, tab: "visits", workTarget: {...target, current: scope}});
     const openDay = origin => setScreen("visits", {date: origin.date,
       chartTarget: {...origin, work: pharmacyDaySelection(target)}});
-    if (back?.current()) return openDay(back);
+    if (back?.visitId === visit && back.current?.()) return openDay(back);
     // An order's delivery date can differ from the visit date.
     if (reading) return;
     reading = true;
     note.textContent = "訪問を確認中…";
     try {
-      const {items} = await api("hc/visits", {patient, visit});
+      const row = await readDayVisit(patient, visit);
       if (!valid()) return;
-      const row = items.length === 1 && items[0];
-      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row) ||
-          !isDayValue(row.visit_date)) throw new Error();
+      if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || !pharmacyWorkVisit(row)) throw new Error();
       note.textContent = "";
       const chartTarget = {patientId: patient, visitId: visit, date: row.visit_date, created: row.created_at,
         staff: "all", current: scope};
@@ -257,7 +269,7 @@ function pharmacyFlow(active, target, current) {
     } finally {reading = false;}
   }
   const steps = [
-    ["prescriptions", "処方登録", () => pharmacyOpenRegister(target, "prescriptions")],
+    ["prescriptions", pharmacyPrescriptionLabel(), () => pharmacyOpenRegister(target, "prescriptions")],
     ["dispensing", "調剤", () => pharmacyDispensingTarget(target)],
     ["schedule", "スケジュール", schedule],
     ["records", "訪問記録", () => pharmacyOpenRegister(target, "records")],

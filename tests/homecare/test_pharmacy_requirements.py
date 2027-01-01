@@ -7,6 +7,7 @@ import homecare_catalog
 import homecare_records
 import homecare_store
 import homecare_visits as visits
+import pharmacy_care_plans
 import pharmacy_requirements as requirements
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -25,6 +26,17 @@ def _done_visit(db, actor, pid, day, kind="pharmacy.home_visit"):
     created = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "visit_date": day, "kind": kind}, actor=actor)
     visits.update(db, REGISTRY, created["visit_id"], {"status": "done"},
                   expected_version=created["version"], actor=actor)
+
+
+def test_contact_plan_only_records_the_date(world):
+    db, actor, pid = world
+    with homecare_store.transaction(db):
+        pharmacy_care_plans.create_tx(db, {"patient_id": pid, "emergency_doc_on": "2026-01-12"}, actor=actor)
+    before = db.total_changes
+    doc = requirements.contact_document_status(db, REGISTRY, pid)
+    assert (doc["patient_id"], doc["source"], doc["delivered_on"]) == (pid, "care_plan", "2026-01-12")
+    assert not any(doc[k] for k in ("method", "method_label", "recipient", "delivered_version", "delivery_id"))
+    assert db.total_changes == before
 
 
 def test_monthly_count_over_limit_without_exception(world):

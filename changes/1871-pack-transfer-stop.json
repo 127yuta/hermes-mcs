@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "転院を追記した処方でも、旧包で中止した薬を特定",
+  "summary": "元の処方に転院の追記だけを加えた場合も、別の処方で中止した薬を、旧包の見直し対象として表示します。これまでは対象の薬が不明になることがありました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方の内容を訂正した場合と、元の処方を取り消した場合は、これまでどおり対象を確認できない扱いにします。",
+    "転院の追記を薬の中止としては扱いません。保存済みの記録は変わりません。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_pack_review_scope.py", "mcs/homecare/pharmacy/pharmacy_pack_review_input.py"]
+}

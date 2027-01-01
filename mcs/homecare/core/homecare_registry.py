@@ -9,6 +9,9 @@ docs/specs/homecare-permission-matrix.md.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 import sqlite3
 from types import SimpleNamespace
 
@@ -19,6 +22,44 @@ SUBJECTS = frozenset({"patient", "office", "reference", "self"})
 EFFECTS = frozenset({None, "output"})
 
 
+# The request key, the patient-bearing table and its key column, and whether to look in ``values``.
+# Table expressions, including joins, come exclusively from the server's route declarations.
+RowRefs = tuple[tuple[str, str, str, bool], ...]
+
+
+@dataclass(frozen=True)
+class Scope:
+    """Private scope decisions on a single route. SQL names never enter the published route list."""
+
+    row_refs: RowRefs = ()
+    alternate: tuple[str, RowRefs] | None = None
+    office_wide: bool = False
+    snapshot: bool = False
+
+    def __post_init__(self):
+        if self.alternate is not None and (not isinstance(self.alternate, tuple) or len(self.alternate) != 2
+                                           or not isinstance(self.alternate[0], str) or not self.alternate[0]):
+            raise ValueError("invalid scope alternate")
+        for refs in (self.row_refs, self.alternate[1] if self.alternate else ()):
+            if not isinstance(refs, tuple) or any(
+                    not isinstance(ref, tuple) or len(ref) != 4 or type(ref[3]) is not bool
+                    or not all(isinstance(name, str) and name for name in ref[:3]) for ref in refs):
+                raise ValueError("invalid scope row reference")
+
+    def references(self, body):
+        if self.alternate and self.alternate[0] in body:
+            return self.alternate[1]
+        return self.row_refs
+
+
+DEFAULT_SCOPE = Scope()
+
+
+def row_references(writes):
+    """Index the declarations for the exhaustive scope checks, including core extension routes."""
+    return {name: entry["scope"].row_refs for name, entry in writes.items() if entry["scope"].row_refs}
+
+
 def _require_declaration(level, effect):
     if level not in homecare_auth.LEVELS:
         raise ValueError(f"unknown route level: {level!r}")
@@ -26,13 +67,13 @@ def _require_declaration(level, effect):
         raise ValueError(f"unknown route effect: {effect!r}")
 
 
-def read(handler, *, actor="none", subject, level="read_only", effect=None):
+def read(handler, *, actor="none", subject, level="read_only", effect=None, row_refs: RowRefs = ()):
     """One read route's entry: the handler takes ``(db, params, ctx)`` inside a ledger snapshot.
 
     ``subject`` declares whose information the route answers (#1147); it is required so a new read
     cannot register without the decision. ``"patient"`` is one patient's data — the dispatch refuses
-    an out-of-scope ``patient``/``patient_id`` before the handler runs, and handlers that key on a
-    record id resolve and check it with ``links.require_row_patient_scope``. ``"office"`` is data
+    an out-of-scope ``patient``/``patient_id`` before the handler runs. Occupation modules can declare
+    ``row_refs`` for record ids. Core read handlers check indirect references themselves. ``"office"`` is data
     across patients or the office itself, which the handler filters or refuses inside the launch
     scope. ``"reference"`` answers no patient data at all. ``"self"`` implements its own scope
     answer — the register and the linking workflow scrub what they reach beyond the launch scope —
@@ -45,12 +86,17 @@ def read(handler, *, actor="none", subject, level="read_only", effect=None):
         raise ValueError(f"unknown read subject: {subject!r}")
     _require_declaration(level, effect)
     return {"handler": handler, "actor": actor, "transactional": False, "idempotent": True, "kind": "read",
-            "subject": subject, "level": level, "effect": effect}
+            "subject": subject, "level": level, "effect": effect, "scope": Scope(row_refs)}
 
 
 def write(handler, *, actor="required", transactional=True, idempotent=False, level, dated_request_key=False,
-          effect=None):
+          effect=None, row_refs: RowRefs = (), alternate: tuple[str, RowRefs] | None = None,
+          office_wide=False, snapshot=False):
     """One write op's entry: the handler takes ``(db, body, op, ctx)``.
+
+    ``row_refs`` declares indirect patient ids. The remaining scope options apply only to occupation modules.
+    ``alternate`` replaces that set when its key is present.
+    ``office_wide`` excludes restricted launches. A read-only POST preview can request one ``snapshot``.
 
     ``transactional`` records that the op's writes happen inside one transaction (the handler or its
     domain functions open it; the dispatcher opens one only to keep a restricted launch's scope check
@@ -66,14 +112,39 @@ def write(handler, *, actor="required", transactional=True, idempotent=False, le
     output record. It says what the op does, not who may run it: that stays with ``level`` (#457).
     """
     _require_declaration(level, effect)
+    if snapshot and transactional:
+        raise ValueError("a transactional write cannot use a read snapshot")
     return {"handler": handler, "actor": actor, "transactional": transactional,
             "idempotent": idempotent, "kind": "write", "level": level,
-            "dated_request_key": dated_request_key, "effect": effect}
+            "dated_request_key": dated_request_key, "effect": effect,
+            "scope": Scope(row_refs, alternate, office_wide, snapshot)}
 
 
 def context(**values):
     """The dispatch context handed to every handler: registry, scope and snapshot collaborators."""
     return SimpleNamespace(**values)
+
+
+@dataclass(frozen=True)
+class ModuleRoutes:
+    """The same scope and transaction boundary for route handlers and the original module API."""
+
+    reads: dict | None
+    writes: dict
+    patient_keys: tuple[str, ...] = ()
+    write_context: Callable[..., AbstractContextManager] | None = None
+    # Older modules supply their own dispatcher. It is always called *inside* the core guard.
+    api: object | None = None
+
+
+def module_routes(api):
+    """Resolve a module's routes without allowing the module to opt out of the launch guard."""
+    declared = getattr(api, "ROUTES", None)
+    if declared is None:
+        return ModuleRoutes(getattr(api, "READS", None), getattr(api, "WRITES", {}), api=api)
+    if (type(declared) is not ModuleRoutes or declared.reads is not api.READS or declared.writes is not api.WRITES):
+        raise ValueError("invalid module route table")
+    return declared
 
 
 def initial_reads(db, ctx, reads, requests):
@@ -97,7 +168,7 @@ def initial_reads(db, ctx, reads, requests):
 
 def describe(reads, writes):
     """The machine-readable route list of one api: names and metadata, without the handler closures."""
-    return {"reads": {name: {key: value for key, value in sorted(entry.items()) if key != "handler"}
+    return {"reads": {name: {key: value for key, value in sorted(entry.items()) if key not in ("handler", "scope")}
                       for name, entry in sorted(reads.items())},
-            "writes": {name: {key: value for key, value in sorted(entry.items()) if key != "handler"}
+            "writes": {name: {key: value for key, value in sorted(entry.items()) if key not in ("handler", "scope")}
                        for name, entry in sorted(writes.items())}}

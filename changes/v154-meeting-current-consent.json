@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "録音の同意を取り直した会議で、要約を開始できる時期を修正",
+  "summary": "同意を取り直した後は、新しい同意で録音した会話の文字起こしが少なくとも1件終わり、発言があるときに会議の要約を開始できます。以前の同意で録音した会話は要約に使いません。",
+  "upgrade": "追加の操作は不要です。録音や要約の設定、評価の承認条件は変わりません。",
+  "details": [
+    "要約の開始判定と資料の作成で、同じ会議、患者、録音同意に属する録音を参照します。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_manager.py",
+    "mcs/homecare/core/homecare_meeting_summary.py"
+  ]
+}

@@ -6,6 +6,7 @@ import homecare_profiles
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
+from mcs_values import payload_hash
 import pharmacy_episodes as episodes
 import pharmacy_prescriptions as prescriptions
 
@@ -37,8 +38,8 @@ def active_visit(db, patient, value):
     return ident
 
 
-def active_prescription(db, patient, ident):
-    rx = prescriptions.prescription(db, record_id(ident))
+def active_prescription(db, patient, ident, *, include_empty_instructions=False):
+    rx = prescriptions.prescription(db, record_id(ident), include_empty_instructions=include_empty_instructions)
     if rx["patient_id"] != patient:
         raise InvalidFields(["prescription_id"])
     if rx["voided_at"] is not None:
@@ -197,18 +198,25 @@ def listing(db, params, *, allowed, pending, prescription=None):
                 args = (value, *args)
         order = "r.received_at DESC,r.receipt_id DESC"
 
+    selection = (
+        "FROM pharmacy_rx_receipts r JOIN patients p USING(patient_id) JOIN staff s ON s.staff_id=r.received_by "
+        "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id AND x.patient_id=r.patient_id "
+        "LEFT JOIN visits v ON v.visit_id=r.visit_id "
+        f"WHERE {where} {clause} ORDER BY {order}")
+
     def fetch(limit, offset):
         rows = db.execute(
             "SELECT r.receipt_id,r.patient_id,r.channel,r.received_at,r.visit_id,r.received_by,r.institution,"
             "r.residual_instruction,r.prescriber,r.issued_on,r.file_id,r.note,r.prescription_id,r.cancelled_at,r.cancelled_by,r.version,"
             "p.name,s.name AS receiver,x.voided_at,x.issued_on AS prescription_date,v.visit_date "
-            "FROM pharmacy_rx_receipts r JOIN patients p USING(patient_id) JOIN staff s ON s.staff_id=r.received_by "
-            "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id AND x.patient_id=r.patient_id "
-            "LEFT JOIN visits v ON v.visit_id=r.visit_id "
-            f"WHERE {where} {clause} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))
+            f"{selection} LIMIT ? OFFSET ?", (*args, limit, offset))
         return [dict(row) for row in rows]
 
     result = page(fetch, params, size=50)
+    # A void can return an old receipt to the queue without changing its own version.
+    # Use the same ordered, visible set and read snapshot as the page, not the whole office ledger.
+    versions = db.execute(f"SELECT r.receipt_id,r.version,x.voided_at,x.issued_on {selection}", args)
+    result["history_revision"] = payload_hash([tuple(row) for row in versions])
     if not pending:
         status = homecare_profiles.for_patient(db, record_id(params.get("patient"))).get("rx_status")
         result["profile_status"] = homecare_profiles.FIELDS["rx_status"]["options"].get(status)

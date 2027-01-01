@@ -42,9 +42,16 @@ class CheckVariantTest(unittest.TestCase):
             small = "--smoke-map" in args
             data = dict(status="success", tag=tag, commit=commit, generator_commit="a" * 40,
                         map_cache="synthetic" if small else "hit", map_input="unused",
+                        map_input_definition=None if small else {"region": "kyushu", "edition": "2026-12-01", "bytes": 5,
+                                                                 "sha256": "d" * 64},
+                        map_cache_key=None if small else "e" * 64,
+                        map_workspace=None if small else "/runner/work/careboard-synthetic",
+                        map_input_cache=None if small else "/runner/work/inputs",
+                        map_network="not_applicable" if small else "not_needed",
                         seconds={"source_download": 2.5}, operations={"unclassified": self.unclassified})
             if self.failure:
-                data.update(status="failed", failed_phase="source_download", map_error=self.failure)
+                data.update(status="failed", failed_phase="source_download", map_error=self.failure,
+                            map_network="unavailable" if self.failure == "source_unavailable" else "reachable")
                 timing.write_text(json.dumps(data))
                 return 1, 2
             version = dict(tag=tag, commit=commit, files={"index.html": "e" * 64}, manifest="assets/manifest/synthetic.json")
@@ -62,6 +69,8 @@ class CheckVariantTest(unittest.TestCase):
         result = runner.run("HEAD", "smoke", self.temp, candidate="a" * 40, command=self.fake)
         self.assertIsNone(result["failure"])
         self.assertEqual(result["map_cache"], "synthetic")
+        self.assertIsNone(result["map_input_definition"])
+        self.assertEqual(result["map_network"], "not_applicable")
         self.assertIsNone(result["download_seconds"])
         self.assertEqual(self.names, ["build", "inspect_artifact", "acceptance", "smoke"])
         self.assertIn("--smoke-map", self.calls[0])
@@ -70,6 +79,10 @@ class CheckVariantTest(unittest.TestCase):
     def test_real_map_uses_one_shared_cache_directory_and_no_http_for_map_edits(self):
         row = runner.run("HEAD", "map", self.temp, candidate="a" * 40, command=self.fake)
         self.assertIsNone(row["failure"])
+        self.assertEqual(row["map_input_definition"]["edition"], "2026-12-01")
+        self.assertEqual(row["map_cache_key"], "e" * 64)
+        self.assertEqual((row["map_workspace"], row["map_input_cache"], row["map_network"]),
+                         ("/runner/work/careboard-synthetic", "/runner/work/inputs", "not_needed"))
         self.assertEqual(self.names, ["build", "inspect_artifact", "acceptance", "smoke"])
         self.assertEqual(self.calls[0][self.calls[0].index("--map-cache") + 1], self.temp / "careboard-maps")
         self.assertNotIn("--smoke-map", self.calls[0])
@@ -132,10 +145,14 @@ class CheckVariantTest(unittest.TestCase):
         self.assertEqual(runner.transfer(dict(map_input="download", pbf_bytes=12, download_seconds=2.5)),
                          "download 12 bytes in 2.50 s")
         self.failure = "source_unavailable"
-        result = runner.run("HEAD", "map", self.temp, candidate="a" * 40, command=self.fake)
-        self.assertEqual(result["failure"], self.failure)
-        self.assertEqual(len(self.calls), 1)
-        self.assertFalse((self.temp / "site-head").exists())
+        for tag, variant in (("HEAD", "head"), ("v1.5.1", "stable")):
+            self.calls = []
+            result = runner.run(tag, "generator", self.temp, candidate="a" * 40, command=self.fake)
+            self.assertEqual((result["failure"], result["failed_phase"], result["map_error"]),
+                             (self.failure, "source_download", self.failure))
+            self.assertEqual(result["map_network"], "unavailable")
+            self.assertEqual(len(self.calls), 1)
+            self.assertFalse((self.temp / f"site-{variant}").exists())
 
     def test_missing_application_reference_is_not_an_upstream_failure(self):
         self.failing = {"inspect_artifact": 1}

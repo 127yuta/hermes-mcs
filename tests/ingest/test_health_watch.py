@@ -1233,8 +1233,12 @@ def test_alert_counts_pending_notifications_and_names_a_jev_block():
         "last_ok_at": 0, "health_at": 3600})
     assert lines[1] == "影響: 通知・意味チェック（任意機能）に遅れや不具合があります。収集は動いています。"
     assert "・送信待ちの通知があります 2件（最古 17.6時間）" in lines
-    assert "・TypeSafe Jev が支払い未了（HTTP 402）を返しています" in lines
+    assert "・TypeSafe Jev で支払いに関するエラー（HTTP 402）が発生しました" in lines
+    assert "支払い未了" not in "\n".join(lines)
     text = "\n".join(lines)
+    assert "未処理の投稿があれば後で解析を再開します" in text
+    assert "処理済みの投稿で省略した外部確認は、復旧だけではやり直しません" in text
+    assert "解消まで意味チェックは待機" not in text
     assert "要約通知は遅れる場合があります" in text
     assert "収集・通知には影響しません" not in text
     assert all("AI" not in ln for ln in lines)

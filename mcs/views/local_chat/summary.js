@@ -304,14 +304,17 @@ async function showSummaries() {
   const modeBar = el("div", null, "summary-mode-bar");
   function switchMode(mode) {
     activeMode = mode;
+    const leavingSearch = mode !== "search" && !searchSection.box.hidden;
+    const enteringSearch = mode === "search" && searchSection.box.hidden;
     summaryBox.hidden = mode !== "summaries";
     digestSection.box.hidden = mode !== "digest";
-    if (mode !== "search" && !searchSection.box.hidden) searchSection.reset();
+    if (leavingSearch) searchSection.suspend();
     searchSection.box.hidden = mode !== "search";
     drugSection.box.hidden = mode !== "drugs";
     // New data redraws the screen on its first tab: hold it while another one is open.
     if (mode === "summaries") delete modeBar.dataset.keepSnapshot; else modeBar.dataset.keepSnapshot = "1";
     if (mode === "digest") digestSection.ensureLoaded();
+    if (enteringSearch) searchSection.restore();
     drawModeBar();
   }
   function drawModeBar() {

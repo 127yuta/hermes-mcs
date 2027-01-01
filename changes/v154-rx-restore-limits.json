@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "処方の下書きを復元しても未保存の変更を区別する",
+  "summary": "下書きを戻したとき、追加指示や薬ごとの変更などに未保存の修正があれば、画面に残っていることをお知らせします。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "下書きの対象と処方の登録条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_defaults.js"
+  ]
+}

@@ -185,6 +185,13 @@ def test_r03_conversion_keeps_display_amount_and_validates_master_unit():
                             "201,1,1,1,2,690000010,合成点眼液,1,1,容器", f"211,1,1,{coef}"], known=known)
         assert b_coef["drafts"][0]["record"]["lines"][0]["dosage"]["conversion"] == coef
 
+    for coef in ("0250", "250.0"):
+        _, padded = _build([*HEAD, "101,1,3,,1", "111,1,1,,合成外用,",
+                            "201,1,1,1,2,690000010,合成点眼液,1,1,容器", f"211,1,1,{coef}"], known=known)
+        item, = padded["drafts"]
+        assert item["record"]["lines"][0]["dosage"]["conversion"] == "250"
+        assert any(c["kind"] == "instruction" and coef in c["read"] for c in item["checks"])
+
     # 酵素製剤（特殊品目）: g → 20000単位 係数 2 は許可、係数 3 は未解決。
     _, b_enz_ok = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,",
                           "201,1,1,1,2,610444134,合成酵素顆粒,1,1,g", "211,1,1,2"], known=known)
@@ -224,6 +231,8 @@ def test_r03_conversion_unresolved_and_structural_errors():
         [*HEAD, "101,1,3,,1", "111,1,1,,合成外用,", "211,1,1,250", "201,1,1,1,1,,合成点眼,3,1,容器"],
         [*HEAD, "101,1,3,,1", "111,1,1,,合成外用,", "201,1,1,1,1,,合成点眼,3,1,容器", "211,2,1,250"],
         [*HEAD, "101,1,3,,1", "111,1,1,,合成外用,", "201,1,1,1,1,,合成点眼,3,1,容器", "211,1,1,0.666667"],
+        [*HEAD, "101,1,3,,1", "111,1,1,,合成外用,", "201,1,1,1,1,,合成点眼,3,1,容器", "211,1,1,.5"],
+        [*HEAD, "101,1,3,,1", "111,1,1,,合成外用,", "201,1,1,1,1,,合成点眼,3,1,容器", "211,1,1,２５０"],
     ):
         with pytest.raises(jahis.JahisError):
             paper.parse_rx(raw(bad))
@@ -250,6 +259,13 @@ def test_r04_portions_and_single_dose():
                     "201,1,1,1,1,,合成錠,5,1,錠", "221,1,1,0.5,1,1.5,1,1,,,,,"])
     assert b5["drafts"][0]["record"]["lines"][0]["dosage"]["portions"] == ["0.5", "1", "1.5", "1", "1"]
 
+    _, b_padded = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2",
+                          "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1.50,0.50,,,,C1,C2,,,"])
+    padded_line = b_padded["drafts"][0]["record"]["lines"][0]
+    assert padded_line["dosage"]["amount"] == "2" and padded_line["dosage"]["portions"] == ["1.5", "0.5"]
+    assert any(c["kind"] == "portions" and "reason" not in c and c["read"] == "1.50、0.50"
+               for c in b_padded["drafts"][0]["checks"])
+
     # 221 合計矛盾（日量2に 1.5+1.5）は依存欄を未確定にし確定不可。
     _, b_bad = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2",
                        "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1.5,1.5,,,,,,,,"])
@@ -259,6 +275,21 @@ def test_r04_portions_and_single_dose():
     errs = []
     dosage.clean(bad_line["dosage"], form="1", daily_count=2, errors=errs)
     assert "dosage.amount" in errs
+
+    for form, reason in (("1", "sum_mismatch"), ("3", "form")):
+        _, conflict = _build([*HEAD, f"101,1,{form},,1", "111,1,1,,合成用法,2",
+                              "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1.50,1.50,,,,,,,,"])
+        item, = conflict["drafts"]
+        dose = item["record"]["lines"][0]["dosage"]
+        assert not dose["amount"] and not dose["portions"]
+        assert any(c["kind"] == "portions" and c["reason"] == reason for c in item["checks"])
+
+    for form in ("9", "4", "2", "3"):
+        _, uncertain = _build([*HEAD, f"101,1,{form},,1", "111,1,1,,合成用法,2",
+                               "201,1,1,1,1,,合成錠,2,1,錠", "241,1,1,1,2"])
+        item, = uncertain["drafts"]
+        assert not item["record"]["lines"][0]["dosage"]["single"]
+        assert any(c["kind"] == "single" and c["reason"] == "form" for c in item["checks"])
 
     # 241 正常: 分数 1/2×2=1, 2/3×3=2、111省略・241省略、文字のみは未解決。
     _, b_half = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2",
@@ -279,6 +310,20 @@ def test_r04_portions_and_single_dose():
     assert any(c["kind"] == "single" and c["read"] == "半錠" and c["reason"] == "unparsed"
                for c in b_text["drafts"][0]["checks"])
 
+    _, b_width = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,3",
+                         "201,1,1,1,1,,合成錠,3,1,錠", "241,1,1,１．０,3"])
+    assert b_width["drafts"][0]["record"]["lines"][0]["dosage"]["single"] == ""
+    assert any(c["kind"] == "single" and c["read"] == "１．０" and c["reason"] == "unparsed"
+               for c in b_width["drafts"][0]["checks"])
+
+    # 表3-43の文字列は資料全体を拒否せず、原文を保って明示的な入力を求める。
+    for text in (".5", "1.", "1/2/3", "１．２．３"):
+        _, result = _build([*HEAD, *RP, f"241,1,1,{text},2"])
+        draft, = result["drafts"]
+        assert draft["record"]["lines"][0]["dosage"]["single"] == ""
+        assert any(c["kind"] == "single" and c["read"] == text and c["reason"] == "unparsed"
+                   for c in draft["checks"])
+
     # 構造破損・併記・近似値・ゼロ分母・回数不一致を拒否。
     for bad in (
         [*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2", "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,2,,,,,,,,,"],
@@ -290,6 +335,8 @@ def test_r04_portions_and_single_dose():
         [*HEAD, "101,1,1,,7", "111,1,1,,合成内服,3", "201,1,1,1,1,,合成錠,2,1,錠", "241,1,1,0.66667,3"],
         [*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2", "201,1,1,1,1,,合成錠,1,1,錠", "241,1,1,1/0,2"],
         [*HEAD, "101,1,1,,7", "111,1,1,,合成内服,", "201,1,1,1,1,,合成錠,1,1,錠", "241,1,1,0.5,"],
+        [*HEAD, *RP, "241,1,1,1,2", "241,1,1,1,2"],
+        [*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2", "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1,1,,,,全角＠,,,,"],
     ):
         with pytest.raises(jahis.JahisError):
             paper.parse_rx(raw(bad))
@@ -335,6 +382,18 @@ def test_r05_prep_scopes_are_not_merged_and_81_does_not_expand_across_multiple_r
         {"rp_no": 2, "one_pack": False, "pack_exclusion": "", "mix_no": None},
     ], bad)
     assert not bad and len(cleaned_groups) == 4
+
+
+def test_r05_supplement_codes_are_limited_to_type_x():
+    rp_rows = ["101,1,1,,7", "111,1,1,,合成内服,3", "201,1,1,1,1,,合成錠,3,1,錠"]
+    paper.parse_rx(raw([*HEAD, rp_rows[0], rp_rows[1], "181,1,100,1,漸減,,", rp_rows[2]]))
+    for rows in (
+        [*HEAD, rp_rows[0], rp_rows[1], "181,1,1,8,隔日,全角＠,", rp_rows[2]],
+        [*HEAD, rp_rows[0], rp_rows[1], "181,1,1,9,左耳,,あいう", rp_rows[2]],
+        [*HEAD, *rp_rows, "281,1,1,1,7,隔日,全角＠"],
+    ):
+        with pytest.raises(jahis.JahisError):
+            paper.parse_rx(raw(rows))
 
 
 def test_r05_same_code_different_meaning_and_change_restrictions_vs_brand_preference():

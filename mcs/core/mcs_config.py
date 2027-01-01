@@ -165,6 +165,11 @@ def remote_access_stopped(cfg) -> bool:
     return isinstance(cfg, dict) and cfg.get("remote_access") == {}
 
 
+def tailscale_derp_tokyo_only(cfg) -> bool:
+    """Whether the installation explicitly declared a Tokyo-only DERP relay policy."""
+    return isinstance(cfg, dict) and cfg.get("tailscale_derp_tokyo_only") is True
+
+
 def remote_access_problem(v):
     """An empty object disables the resident workspace. Only a pinned personal viewer may use direct TLS."""
     if not isinstance(v, dict) or set(v) - {"tailnet_host", "port", "route_settings", "viewer", "https_identity"}:
@@ -291,6 +296,7 @@ CONFIG_RULES = {
                              else "0から3600までの整数を指定してください"),
     "auto_recovery":         (False, _auto_recovery),
     "remote_access":         (False, remote_access_problem),
+    "tailscale_derp_tokyo_only": (False, _bool),
     "homecare":              (False, _homecare_config),
 }
 
@@ -700,6 +706,13 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         errors.append("extract.fewshot_select: true（有効）かfalse（無効）を指定してください")
     if isinstance(ext, dict) and "thin_cue_coverage" in ext and type(ext["thin_cue_coverage"]) is not bool:
         errors.append("extract.thin_cue_coverage: true（有効）かfalse（無効）を指定してください")
+    if isinstance(ext, dict) and "patient_context" in ext and "patient_context_nightly" in ext:
+        # 旧設定だけが停止の時に新しい空辞書が併存すると、既定値で再有効化され停止の意思が失われる（#1906）。
+        new_cfg, old_cfg = ext["patient_context"], ext["patient_context_nightly"]
+        if (isinstance(new_cfg, dict) and not new_cfg and isinstance(old_cfg, dict)
+                and old_cfg.get("enabled") is False):
+            warnings.append("extract.patient_context: 空の設定が旧設定の停止を上書きしています。"
+                            "停止を続ける場合は patient_context.enabled=false を明示してください")
     context_key = ("patient_context" if "patient_context" in ext else "patient_context_nightly") \
         if isinstance(ext, dict) else None
     if context_key is not None and context_key in ext:

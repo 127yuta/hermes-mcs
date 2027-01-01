@@ -25,7 +25,8 @@ def test_every_entry_carries_the_contract_metadata_and_a_handler():
                 # Reads additionally carry the declared patient-data subject of #1147 item 2 (#1206).
                 expected = {"handler", "actor", "transactional", "idempotent", "kind", "level", "effect"}
                 expected = expected | ({"subject"} if entry["kind"] == "read" else {"dated_request_key"})
-                assert set(entry) == expected, name
+                assert set(entry) == expected | {"scope"}, name
+                assert isinstance(entry["scope"], homecare_registry.Scope)
                 assert callable(entry["handler"])
                 assert entry["actor"] in ("none", "required", "first_optional")
                 assert entry["kind"] in ("read", "write")
@@ -55,7 +56,8 @@ def test_non_atomic_and_idempotent_and_bootstrap_ops_are_marked_correctly():
     assert writes["suggestion.propose"]["idempotent"] is True
     # 発行時刻つきの受付番号を使う操作を明示的に固定する
     dated = {"life-rule.save", "life-event.save", "life-exception.save", "onsite.save",
-             "home-observation.save", "prescription.create", "prescription.reconcile"}
+             "home-observation.save", "prescription.create", "prescription.reconcile",
+             "prescription.update", "inquiry.resolve", "zero-dispense.save", "zero-dispense.cancel", "zero-dispense.review"}
     assert {op for op, entry in pharmacy_api.WRITES.items() if entry["dated_request_key"]} == dated
     assert not any(entry["dated_request_key"] for entry in writes.values())
     assert REGISTRY.dated_ops == {f"pharmacy/{op}" for op in dated}

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "残薬調整で交付量の過不足と非交付の矛盾を区別",
+  "summary": "交付量と使用した残薬の合計が必要量に合わないときは、多いか少ないかを表示します。交付と非交付の記録の矛盾、全量を残薬でまかなう記録との矛盾、単位の違いや調剤資料の不足も別々に確認できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["交付量の不足と超過、調剤記録の欠落を区別します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "tests/views/local_chat_dom/suites/rx_residual_evidence.js"]
+}

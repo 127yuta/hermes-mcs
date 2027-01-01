@@ -314,6 +314,22 @@ async function checkVisitTaskNotices(run) {
       dialog = document.body.querySelector(".compose-dialog");
       const header = content(dialog.querySelector(".review-header"));
       assert.ok(header.includes("訪問番号 " + id) && header.includes(label) && header.includes("10:00"));
+      // #2043 訪問起点だけ「返答を確認」の定型があり、選ぶと期限は翌暦日・時刻は空になる。
+      const menu = dialog.querySelector(".compose-templates");
+      const labels = [...menu.options].map(o => o.textContent);
+      const replyIndex = labels.findIndex(text => text.startsWith("返答を確認（期限は翌日 "));
+      assert.ok(replyIndex > 0, "返答を確認の定型がある");
+      const date = dialog.querySelector('[name="due_date"]'), time = dialog.querySelector('[name="due_time"]');
+      assert.equal(date.value, visit.visit_date);
+      assert.equal(time.value, "10:00");
+      menu.value = String(replyIndex - 1);
+      menu.onchange();
+      assert.equal(date.value, run("shiftDay(siteToday(), 1)"), "期限は翌暦日");
+      assert.equal(time.value, "", "訪問開始時刻は引き継がない");
+      assert.equal(dialog.querySelector('[name="title"]').value, "返答を確認");
+      // 以降の従来の送信検証を変えないため、期限は元の訪問日へ人が直した状態に戻す。
+      date.value = visit.visit_date;
+      time.value = "10:00";
       const title = dialog.querySelector('[name="title"]');
       title.value = "合成の依頼"; title.listeners.input({});
       await dialog.querySelector("form").onsubmit({preventDefault() {}});
@@ -3216,7 +3232,7 @@ async function checkTenantCollabAndNotifications() {
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes, "hidden poll defers collab DOM refresh");
       assert.equal(run("notifState.pendingViewRefresh"), true);
       document.hidden = false;
-      listeners.visibilitychange.forEach(fn => fn());
+      for (const fn of [...listeners.visibilitychange]) fn({type: "visibilitychange", target: document});
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
@@ -3870,7 +3886,7 @@ async function checkTenantCollabAndNotifications() {
         run('notifState.channel.onmessage({data: {kind: "poll-sync", actor: 1, isInitial: true, hasNewAlerts: true, summary: {latest_id: 75, unread_total: 1, unread_urgent: 0, snoozed_total: 0, bookmarked_total: 0}}})');
         assert.equal(run("notifState.pendingViewRefresh"), true);
         document.hidden = false;
-        listeners.visibilitychange.forEach(fn => fn());
+        for (const fn of [...listeners.visibilitychange]) fn({type: "visibilitychange", target: document});
         await new Promise(r => setImmediate(r));
         assert.equal(snoozeRefreshLoads, beforeSnoozeSync + 1, "returning to tab refreshes open list after sibling initial snooze release");
       } finally {

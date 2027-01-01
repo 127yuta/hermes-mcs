@@ -3,6 +3,7 @@ from dataclasses import replace
 from email.message import Message
 import io
 import json
+from pathlib import Path
 import socket
 import ssl
 import sys
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 import mcs_local_chat as chat
+import remote_access_setup as remote
 import tailnet_client as client
 import tailnet_https as tls
 
@@ -20,10 +22,87 @@ V4, V6 = "100.99.7.1", "fd7a:115c:a1e0::1"
 LOCAL = client.Device(HOST, LOGIN, 17, "node-a", (V4, V6), 12)
 
 
+def _no_certificate_material(*args):
+    pytest.fail("no certificate material may be loaded")
+
+
 def test_client_context_requires_tls_1_2_or_newer():
     context = tls.client_context()
     assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
     assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
+
+
+@pytest.mark.parametrize("cli", [remote.APP_CLI, *remote.BREW_CLIS])
+def test_certificate_hands_the_selected_cli_to_tailscale_within_90_seconds(monkeypatch, cli):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=0, stdout="synthetic certificate material")
+
+    class Context:
+        def __init__(self, protocol):
+            self.protocol = protocol
+            self.minimum_version = None
+            self.loaded = []
+            self.servername_callback = None
+
+        def load_cert_chain(self, path):
+            pem = Path(path)
+            self.loaded.append((pem.read_bytes(), pem.stat().st_mode & 0o777))
+
+        def set_servername_callback(self, callback):
+            self.servername_callback = callback
+
+    monkeypatch.setattr(client.subprocess, "run", run)
+    monkeypatch.setattr(tls.ssl, "SSLContext", Context)
+    context = tls.certificate(cli, HOST)
+    assert [call[0] for call in calls] == [[
+        cli, "cert", "--min-validity=168h", "--cert-file=-", "--key-file=-", HOST,
+    ]]
+    kwargs = calls[0][1]
+    assert kwargs["timeout"] == 90 == tls.CERT_TIMEOUT_S
+    assert kwargs["capture_output"] is True and kwargs["text"] is True
+    assert kwargs["stdin"] is client.subprocess.DEVNULL
+    assert kwargs["env"]["TAILSCALE_BE_CLI"] == "1"
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+    assert context.loaded == [(b"synthetic certificate material", 0o600)]
+    assert context.servername_callback(None, HOST, context) is None
+    wrong_host = context.servername_callback(None, "other.example-tailnet.ts.net", context)
+    assert wrong_host == ssl.ALERT_DESCRIPTION_UNRECOGNIZED_NAME
+
+
+@pytest.mark.parametrize("cli", [remote.APP_CLI, *remote.BREW_CLIS])
+@pytest.mark.parametrize("failure", [
+    FileNotFoundError("synthetic missing cli"),
+    PermissionError(13, "synthetic cli permission denied"),
+    client.subprocess.TimeoutExpired("synthetic tailscale cert", 90),
+])
+def test_certificate_start_failures_keep_the_existing_unavailable_failure(monkeypatch, cli, failure):
+    def run(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(client.subprocess, "run", run)
+    monkeypatch.setattr(tls.ssl, "SSLContext", _no_certificate_material)
+    with pytest.raises(ValueError, match="^certificate_unavailable$"):
+        tls.certificate(cli, HOST)
+
+
+@pytest.mark.parametrize("cli", [remote.APP_CLI, *remote.BREW_CLIS])
+def test_certificate_refuses_a_nonzero_tailscale_answer(monkeypatch, cli):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(client.subprocess, "run", run)
+    monkeypatch.setattr(tls.ssl, "SSLContext", _no_certificate_material)
+    with pytest.raises(ValueError, match="^certificate_unavailable$"):
+        tls.certificate(cli, HOST)
+    expected = [cli, "cert", "--min-validity=168h", "--cert-file=-", "--key-file=-", HOST]
+    assert calls[0][0] == expected
+    assert calls[0][1]["timeout"] == 90
 
 
 @pytest.mark.parametrize("available", [False, True])

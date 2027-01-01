@@ -174,7 +174,27 @@ async function checkLoadingIsSaidOnce(h) {
   assert.match(content(host.querySelector(".period-current")), /介護保険 ・ 要介護1/);
 }
 
+// 13: the same list separates the period in force on the shown day from future and ended periods.
+async function checkCoveragePeriodStatuses() {
+  const today = run("siteToday")();
+  const shift = days => new Date(Date.parse(today + "T00:00:00Z") + days * 86400000).toISOString().slice(0, 10);
+  const rows = [
+    period({coverage_id: 11, started_on: shift(10), ended_on: ""}),
+    period({coverage_id: 12, started_on: shift(-10), ended_on: shift(10)}),
+    period({coverage_id: 13, started_on: shift(-30), ended_on: shift(-10)}),
+  ];
+  const view = run("periodList")(7, answer(rows), async () => {}, run("COVERAGE_PERIOD"));
+  const entries = view.querySelectorAll(".period-entry");
+  assert.equal(entries.length, 3);
+  assert.match(content(view.querySelector(".period-current")), /介護保険 ・ 要介護1/);
+  assert.match(content(entries[0]), /適用中[\s\S]*介護保険 ・ 要介護1/);
+  assert.match(content(entries[1]), /開始前/);
+  assert.match(content(entries[2]), /終了/);
+  assert.equal((content(view).match(/適用中/g) || []).length, 1);
+}
+
 module.exports = [
+  collected("1965-13 coverage periods separate current future and ended", checkCoveragePeriodStatuses),
   collected("checkCoverageLoadingIsSaidOnce", withSection(checkLoadingIsSaidOnce)),
   collected("checkCoverageRegisterAndCorrect", withSection(checkRegisterAndCorrect)),
   collected("checkCoverageRefusalsKeepInput", withSection(checkRefusalsKeepInput)),

@@ -151,6 +151,7 @@ def test_a_reopening_without_a_period_budget_or_a_valid_end_keeps_every_send_off
 
 def test_the_reopened_backlog_reserves_within_the_period_budget_and_stops_at_it(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud_policy, "api_key", lambda *a: "synthetic-key")
+    monkeypatch.setattr(time, "time", lambda: cloud_policy.until_epoch("2026-11-15T00:00:00+09:00"))
     body = {"model": MODEL, "max_tokens": 100, "system": "synthetic system",
             "messages": [{"role": "user", "content": hashlib.sha256(b"u").hexdigest()}]}
     with closing(Ledger(str(tmp_path / "resident.db"))) as ledger:    # outside the backlog worker: no send

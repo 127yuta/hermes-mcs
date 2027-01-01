@@ -31,7 +31,7 @@ _QUANTITY = {"1": ("days", "日分"), "3": ("times", "回分")}
 _UNDECIDED = frozenset({"6", "7"})
 _FIXED_UNIT = "調剤"
 _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
-# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる（_same_drug）。
+# 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる。
 _DASHES = str.maketrans({char: "-" for char in "ー－‐‑‒–—―−ｰ"})
 _MAKER = re.compile(r"「[^「」]+」\Z")
 # 薬名全体を照合した上で、規格や配合順の違いと名前の違いを区別して知らせる。
@@ -43,9 +43,7 @@ _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
 PRICE_CODE_TYPES = frozenset({"mhlw", "yj"})
 CANDIDATE_CODE_TYPES = frozenset({"mhlw", "yj", "hot", "none"})
 COMMENT_LIMIT = 200
-# 医薬品マスターの単位のうち、数で数えるもの。力価で量を書くことはない。
-_COUNTED_UNITS = frozenset(("錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶", "容器", "キット", "組",
-                            "セット", "シート", "カセット", "シリンジ", "ブリスター"))
+_COUNTED_UNITS = dosage.COUNTED_UNITS
 
 
 def _name_key(text):
@@ -54,17 +52,26 @@ def _name_key(text):
     return "".join(folded.split())
 
 
-def _drug_key(name):
+def drug_name_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
     folded = preserve_number_gaps(name or "").rstrip().translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
             _name_key("".join(_MAKER.findall(folded))).casefold())
 
 
+def drug_name_conflict(name, listed):
+    """屋号を除いた薬名から規格を比べる。屋号は両方にあるときだけ照合し、薬名だけで品目は決めない。"""
+    (base, maker), (listed_base, listed_maker) = drug_name_key(name), drug_name_key(listed)
+    if base != listed_base:
+        return "strength" if _STRENGTH.findall(base) != _STRENGTH.findall(listed_base) else "name"
+    if maker and listed_maker and maker != listed_maker:
+        return "name"
+    return None
+
+
 def _same_drug(read, master):
-    """読んだ薬名とマスターの薬名が同じか。屋号は両方にあるときだけ比べ、片方だけに付くのは表示の違いとする。"""
-    (name, maker), (master_name, master_maker) = _drug_key(read), _drug_key(master)
-    return name == master_name and (not maker or not master_maker or maker == master_maker)
+    """読んだ薬名とマスターの薬名が同じか。"""
+    return drug_name_conflict(read, master) is None
 
 
 def _kana_only(text):
@@ -206,17 +213,12 @@ def _usage(text, form, per_day, code, mappings):
     return (None, None, reason) if reason else (found, source, None)
 
 
-def _strengths(name):
-    folded = "".join(preserve_number_gaps(name or "").casefold().split())
-    return _STRENGTH.findall(folded)
-
-
 def _conflict(drug, form, item, basis, unit):
     name, listed = drug["name"], item["name"]
     if name:
-        if _strengths(name) != _strengths(listed):
-            return "strength"
-        if not _same_drug(name, listed) or (basis == "name" and exact_name_key(name) != exact_name_key(listed)):
+        if reason := drug_name_conflict(name, listed):
+            return reason
+        if basis == "name" and exact_name_key(name) != exact_name_key(listed):
             return "name"
     # 手帳08の一般名は矛盾を検出するためだけに使い、調剤銘柄を探す名前にはしない。
     if (drug.get("generic_name") and item.get("generic_name")
@@ -323,9 +325,10 @@ def _attach_complex_draft(rx, source_rps, lines, record, checks):
     """Attach complex instruction drafts and detail sections without fabricating from notebook free text."""
     detail_lines = _detail_lines(lines)
     if source_rps:
-        extracted = instruction_diff.extract_from_paper_rx(_paper_parsed_view(rx, source_rps))
+        draft = extract_paper_draft(_paper_parsed_view(rx, source_rps), detail_lines)
+        extracted = draft["extracted"]
         inst_drafts = extracted["instructions"]
-        details = instruction_diff.required_detail_sections(detail_lines, inst_drafts)
+        details = draft["required_detail_sections"]
         if inst_drafts:
             record["instruction_drafts"] = inst_drafts
         if details["has_complex_details"]:
@@ -357,19 +360,71 @@ def _attach_complex_draft(rx, source_rps, lines, record, checks):
         record["required_detail_sections"] = details
 
 
+_SAFE_PAPER_USAGE_SUPPLEMENTS = frozenset({"2", "4"})
+_SAFE_PAPER_DRUG_SUPPLEMENTS = frozenset({"1", "2", "3", "4", "5", "6", "8"})
+
+
+def _has_special_paper_usage_supplement(source_rp):
+    if not source_rp:
+        return False
+    if any(item.get("kind") not in _SAFE_PAPER_USAGE_SUPPLEMENTS
+           for item in source_rp.get("usage_supplements") or ()):
+        return True
+    return any(item.get("kind") not in _SAFE_PAPER_DRUG_SUPPLEMENTS
+               for drug in source_rp.get("drugs") or ()
+               for item in drug.get("supplements") or ())
+
+
+def carryover_guards(rx, source_rps, pending_prep):
+    """原本の補足を元行に固定する。本文は残さず、対象不明の指示は処方全体を保護する。"""
+    guards = [("81", None, kind) for kind in pending_prep]
+    if source_rps and ("備考" in rx.get("instructions", ())
+                       or rx.get("prep") and any(not (b["usage"] or {}).get("form") for b in rx["rps"])):
+        # 備考の本文や、剤形不明の薬が内服かどうかは分からない。今回の手入力には条件を足さない。
+        guards.append(("81", None, ""))
+    if rx.get("omitted", {}).get("281"):
+        # 転記対象外の手帳281は件数しか残っていない。
+        guards.append(("281", None, ""))
+    position = 0
+    for index, block in enumerate(rx["rps"]):
+        scope = []
+        if source_rps:
+            source = source_rps[index]
+            if (block["usage"] or {}).get("form") == "1":
+                scope.extend(("81", kind) for kind in rx.get("prep", ()) if kind not in pending_prep)
+            if source.get("usage_supplements") or block.get("prep"):
+                scope.extend(("181", kind) for kind in (block.get("prep") or [""]))
+            if "divided_total" in block or (block.get("unresolved_amount") and source.get("split_current") is not None):
+                scope.append(("63", "split_dispensing"))
+        elif block.get("has_usage_supplement") or (block["usage"] or {}).get("supplements"):
+            scope.append(("311", ""))
+        for offset, drug in enumerate(block["drugs"]):
+            position += 1
+            guards.extend((code, position, kind) for code, kind in scope)
+            original = source["drugs"][offset] if source_rps else drug
+            if original.get("supplements") or drug.get("prep"):
+                guards.extend(("281", position, kind) for kind in (drug.get("prep") or [""]))
+    return tuple(guards)
+
+
 def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=()):
     lines, checks = [], [*notes]
     units = {}
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
-        form, per_day, code = usage_rules(usage, source_rps[number - 1] if source_rps else None)
+        source_rp = source_rps[number - 1] if source_rps else None
+        form, per_day, code = usage_rules(usage, source_rp)
         if not form:
             checks.append({"kind": "form", "rp": number, "read": usage.get("form") or "",
                            **({"name": usage["form_name"]} if usage.get("form_name") else {})})
         text = usage.get("name") or ""
         entry, source, reason = _usage(text, form, per_day, code, mappings)
+        special_supplement = _has_special_paper_usage_supplement(source_rp)
         checks.append({"kind": "usage", "rp": number, "read": text, "source": source,
-                       **({"per_day": per_day} if per_day else {}), **({"reason": reason} if reason else {})})
+                       **({"per_day": per_day} if per_day else {}),
+                       **({"code": code} if code else {}),
+                       **({"has_special_supplement": True} if special_supplement else {}),
+                       **({"reason": reason} if reason else {})})
         quantity_field, quantity, quantity_read = _quantity(usage)
         if quantity_read is not None:
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。
@@ -430,7 +485,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     人が結んだ対応（``read_mappings.applicable``）、``excluded`` は処方に使えないコード、``candidates`` は
     ``candidate_queries`` を引いて 1 件に決まった品目（{``code``: {コード: (品目のコード, 品目)}, ``name``: {薬名: …}}）。
     患者が合わなければ初期値を作らない。戻り値は {``patient``: 照合の結果, ``mismatch``: 合わなかった項目, ``blocked``, ``drafts``, ``digest``}。
-    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``checks``, ``blocked``}。"""
+    ``drafts`` の各要素は {``record``, ``dispensed_on``, ``dispensing_no``, ``checks``, ``blocked``}。"""
     match, differs = patient_match(parsed["patient"], patient)
     result = {"patient": match, "mismatch": list(differs), "blocked": None, "drafts": [], "digest": parsed["digest"]}
     # 患者を照合できない・版の表に無いレコードがある、はどの下書きの注意にも出す。
@@ -446,6 +501,10 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
+    # 薬品行のない情報提供も同じ薬局・作成者の条件で照合し、下書きは作らない。
+    if count := sum(item["omitted"]["421"] for item in parsed.get("information_only", ())
+                    if code and not _source_block(item, code)):
+        result["information_only_421"] = count
     for rx in parsed["prescriptions"]:
         blocked = _source_block(rx, code)
         if blocked:
@@ -459,6 +518,7 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:
             # 調剤した日は処方の記録に別の項目として残す（登録の段で使う）。
-            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"], "checks": checks,
+            result["drafts"].append({"record": record, "dispensed_on": rx["dispensed_on"],
+                                     "dispensing_no": rx["dispensing_no"], "checks": checks,
                                      "blocked": None})
     return result

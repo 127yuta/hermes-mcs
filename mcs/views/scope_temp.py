@@ -1,7 +1,7 @@
 """読取り範囲の患者集合を接続ごとの一時表へ載せる。"""
 import sqlite3
 
-from mcs_util import payload_hash
+from mcs_values import payload_hash
 
 
 def project_table(db: sqlite3.Connection, projects) -> str:

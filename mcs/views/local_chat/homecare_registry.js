@@ -23,8 +23,12 @@ const LEGACY_MODE_MAP = {
   day: {screen: "visits"}, staff: {screen: "office", section: "staff"},
 };
 
+// Selecting A after B starts a new turn even if a read from A's previous turn is still pending.
+let careOperator = {id: null};
 const hc = {
-  enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", actor: null, resident: false, user: null,
+  enabled: false, notice: null, page: null, printSheet: null, routes: false, csrf: "", resident: false, user: null,
+  get actor() {return careOperator.id;},
+  set actor(id) {if (id !== careOperator.id) careOperator = {id};},
   meta: {qualifications: {}, roles: {}, visit_kinds: {}}, staff: [], patients: [], people: [], patient: null, patientIdentity: null,
   day: null, mode: "patients", patientView: "unified", patientSection: null, infoProject: null, request: 0, view: 0, linkRequest: 0,
   scope: "all", scopeResolved: null, officeWide: false,
@@ -155,6 +159,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   audio_out_of_order: "録音の途中で通信が途切れました。届いていない区間があります。",
   audio_too_long: "この訪問の録音は合わせて60分までです。",
   audio_busy: "ほかの訪問を録音しています。止めてから始めてください。",
+  transcription_needs_diarization: "話者分離の同意がないか、設定が無効のため、この録音は文字にできません。管理者は「LLM稼働状況」の「構成切替」で使う構成を確認できます。訪問メモは入力できます。",
+  transcription_config_unusable: "選んだ文字起こしの構成を使えないため、この録音は文字にできません。管理者は「LLM稼働状況」の「構成切替」で構成を確認してください。訪問メモは入力できます。",
   billing_on_hold: "保険請求と自己負担金の回収を保留しています。患者の保険情報と対象日を確認してください。",
   visit_settled: "請求や入金の記録があります。日付や種類の変更・中止の前に「用件・集金」で記録を確認してください。",
   event_crosses_midnight: "日付をまたぐ予定は1件では登録できません。その日の23:59までの予定と、翌日の00:00からの予定の2件に分けて登録してください。",
@@ -171,6 +177,8 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   module_disabled: "その設定の機能はいま使われていません。",
   resident_required: "この画面では、この設定を変更できません。職員認証付きのまちそいを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
+  provision_before_visit: "提供日が対象の訪問日より前です。提供日を確認してください。",
+  provision_date_unknown: "対象の訪問日を確認できません。提供日を記録できませんでした。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
   bad_request: "この操作は受け付けられませんでした。画面を更新してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
@@ -228,6 +236,10 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.status = status;
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
+    if (error.code === "version_conflict" && data.prior_decision) error.priorDecision = data.prior_decision;
+    if (code === "residual_duplicate" && Array.isArray(data.residual_candidates))
+      error.residualCandidates = data.residual_candidates;
+    error.provisionTargetDate = typeof data.provision_target_date === "string" ? data.provision_target_date : null;
     throw error;
   }
   // A saved write replaces the note of the one before it; ``quiet`` callers show the warnings beside their own result.
@@ -238,6 +250,11 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
   if (!COUNTS_KEPT.has(op)) navBadgesStale();
   return data;
 }
+
+// 保存に失敗したときの文。受け付けられたか分からない保存を「できていない」と言い切ると、二重に保存させてしまう。
+const saveProblemText = (error, verb = "保存") => error?.code === "outcome_unknown"
+  ? `${verb}できたか確認できません。もう一度送る前に、画面を更新して${verb}済みの内容を確かめてください。`
+  : `${verb}できませんでした。${error?.message || ""}`;
 
 // A saved write that overlaps a staff member's other plans is kept, and says so at the top of the screen: the form that
 // saved closes or redraws, so the note lives on the page (and is re-attached when the screen is rebuilt) until closed.
@@ -336,6 +353,18 @@ const dayLabel = date => {
   return `${year}${day.getUTCMonth() + 1}/${day.getUTCDate()}(${WEEKDAYS[day.getUTCDay()]})`;
 };
 const longDay = date => {const day = dayOf(date); return `${day.getUTCFullYear()}年${day.getUTCMonth() + 1}月${day.getUTCDate()}日(${WEEKDAYS[day.getUTCDay()]})`;};
+const validCalendarDay = date => typeof date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(date) && shiftDay(date, 0) === date;
+const recordedDay = date => validCalendarDay(date) ? longDay(date) : `${date}（不正な日付）`;
+const provisionTargetDay = day => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
+function provisionDateErrorText(error) {
+  if (error?.code === "provision_before_visit") {
+    const day = error.provisionTargetDate || error.provision_target_date;
+    return day ? `訪問日は${provisionTargetDay(day)}です。提供日を確認してください。` :
+      "提供日が対象の訪問日より前です。提供日を確認してください。";
+  }
+  if (error?.code === "provision_date_unknown") return "対象の訪問日を確認できません。提供日を記録できませんでした。";
+  return "";
+}
 const visitWhen = visit => `${dayLabel(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}`;
 function age(birth) {
   const now = dayOf(siteToday()), born = dayOf(birth);
@@ -375,6 +404,13 @@ function sameNameLabels(rows, nameOf = row => row.name) {
 function endedPatientVisits(status, count) {
   return status === "ended" && count ? el("p", "利用終了の患者に予定が残っています。予定を中止するか確かめてください。", "state-note") : null;
 }
+const facilityRef = facility => ["施設", `${facility.name}（施設ID ${facility.facility_id}）`];
+const visitIdentity = visit => ledgerIdentity(visit.patient_name, visit.patient_id);
+function visitPurposeText(visit) {
+  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
+    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
+}
+
 function patientRef(patient) {return ["患者", ledgerIdentity(patient.name, patient.patient_id)];}
 const personText = (name, relation) => name ? `${name}${relation ? `（${relation}）` : ""}` : "";
 const emptyRow = (text, span) => {const row = el("tr", null, "hc-empty"), cell = el("td", text); cell.colSpan = span; row.append(cell); return row;};
@@ -413,6 +449,11 @@ function careRangeGuard() {
 function careScopeGuard() {
   const {actor} = hc, range = careRangeGuard();
   return () => hc.actor === actor && range();
+}
+// A saved return destination can belong to the same operator again. An in-flight read cannot.
+function careOperatorReadGuard() {
+  const operator = careOperator, range = careRangeGuard();
+  return () => careOperator === operator && range();
 }
 function canFocusCareTarget({allowPanel = false} = {}) {
   const active = document.activeElement;

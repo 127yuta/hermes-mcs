@@ -428,11 +428,12 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                    "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
-                   "residual_duplicate", "residual_recounted", "residual_conflict",
+                   "residual_duplicate", "residual_recounted", "residual_conflict", "residual_days_unavailable",
                    "office_profile_missing", "report_form_disabled", "report_form_replaced",
                    "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
                    "scan_timeout", "scan_too_many", "scan_too_large",
-                   "read_rows", "read_registered", "unconfirmed_instruction")
+                   "read_rows", "read_registered", "unconfirmed_instruction", "zero_dispense_adjustment_exists",
+                   "provision_before_visit", "provision_date_unknown")
 
 
 @pytest.mark.parametrize("code", PHARMACY_ERRORS)
@@ -444,10 +445,11 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
     def refuse(*_args, **_kwargs):
         raise ValueError(code)
 
-    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "read", refuse)
-    monkeypatch.setattr(REGISTRY.module("pharmacy").api, "write", refuse)
+    api = REGISTRY.module("pharmacy").api
+    monkeypatch.setitem(api.READS["prescriptions"], "handler", refuse)
+    monkeypatch.setitem(api.WRITES["prescription.create"], "handler", refuse)
     with pytest.raises(ValueError) as read_refusal:
-        homecare_api.read(db, "pharmacy/anything", {}, registry=REGISTRY)
+        homecare_api.read(db, "pharmacy/prescriptions", {}, registry=REGISTRY)
     with pytest.raises(ValueError) as write_refusal:
         homecare_api.write(db, "pharmacy/prescription.create", {}, registry=REGISTRY, allowed=None)
     assert homecare_api.error_body(read_refusal.value) == homecare_api.error_body(write_refusal.value) == {"error": code}
@@ -458,7 +460,6 @@ _PHARMACY_LITERAL = re.compile(r"""["'`]pharmacy(?:[./"'`]|$)|\bpharmacy\b""", r
 # Narrow allowlist for legacy/CSS/summary-key compatibility in non-pharmacy*.js files.
 # New core JS files must use hc.registerModule / hc.enabledModules / hc.moduleForKind hooks instead.
 _CORE_PHARMACY_CODE_ALLOWLIST = frozenset({
-    "change_worklist.js",   # pharmacy change worklist screen (hc/pharmacy/change-worklist)
     "document_paper.js",    # shared paper CSS class default ("pharmacy-document")
     "homecare_registry.js", # backward-compatible alias showLinkedPharmacyPatient
     "summary.js",           # MCS summary API section tone key ("pharmacy")

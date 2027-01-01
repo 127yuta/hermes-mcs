@@ -68,6 +68,41 @@ def test_stamp_gates_require_boolean(key, value):
     _assert_bool_key(key, value)
 
 
+@pytest.mark.parametrize("value", [False, True])
+def test_tailscale_derp_tokyo_only_is_an_optional_boolean_declaration(value):
+    base = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
+    errors, warnings = mcs_setup.validate_config({**base, "tailscale_derp_tokyo_only": value})
+    assert errors == [] and warnings == []
+    assert mcs_config.tailscale_derp_tokyo_only({**base, "tailscale_derp_tokyo_only": value}) is value
+
+
+def test_tailscale_derp_tokyo_only_is_independent_of_remote_access_stop():
+    assert mcs_config.tailscale_derp_tokyo_only({"remote_access": {}, "tailscale_derp_tokyo_only": True}) is True
+
+
+def test_tailscale_derp_tokyo_only_defaults_to_undeclared_for_legacy_configs():
+    base = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
+    errors, warnings = mcs_setup.validate_config(base)
+    assert errors == [] and not any("tailscale_derp_tokyo_only" in warning for warning in warnings)
+    assert mcs_config.tailscale_derp_tokyo_only(base) is False
+
+
+@pytest.mark.parametrize("value", [1, "true", None])
+def test_tailscale_derp_tokyo_only_requires_boolean(value):
+    _assert_bool_key("tailscale_derp_tokyo_only", value)
+
+
+def test_tailscale_derp_tokyo_only_is_forward_compatible_with_older_validators(monkeypatch):
+    cfg = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic",
+           "tailscale_derp_tokyo_only": True}
+    rules = dict(mcs_config.CONFIG_RULES)
+    rules.pop("tailscale_derp_tokyo_only")
+    monkeypatch.setattr(mcs_config, "CONFIG_RULES", rules)
+    errors, warnings = mcs_setup.validate_config(cfg)
+    assert errors == []
+    assert warnings == ["未対応の設定項目: tailscale_derp_tokyo_only（この版では使いません）"]
+
+
 def test_self_reaction_response_requires_boolean():
     base = {"mcs_login_id": "synthetic", "mcs_account_user_id": 77, "notify_target": "slack:#synthetic"}
     ok = mcs_setup.validate_config({**base, "metadata_refresh_publish": True,

@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "旧包の確認先を服用日と時点ごとに区別",
+  "summary": "調剤指図から旧包を確認するときに、現在の薬の行へ移る誤りを防ぎます。現物を確認した記録と未確認の時点を区別します。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ日の同じ時点で複数の場所に記録があるときも、観察番号と版ごとにたどれます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py", "mcs/homecare/pharmacy/pharmacy_dispensing_handoff.py"]
+}

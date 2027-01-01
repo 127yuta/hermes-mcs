@@ -13,6 +13,7 @@ from clinical_scope import axis_version_for_extraction, source_axes, source_pola
 from patient_context import noncurrent_detail
 from medication_queries import item_unverified
 from mcs_util import locate_quote_span, search_fold
+from semantic_render import FACT_ATTRIBUTE_LABELS
 from structured_view import (
     RX_LABEL as _RX_LABEL, REQ_LABEL as _REQ_LABEL, _FINDING_LABEL, _LAB_FLAG_JP as _LAB_FLAG_LABEL,
     _ROUTE_JP as _ROUTE_LABEL, _SEVERITY_JP as _SEVERITY_LABEL, _TIME_SCOPE_JP as _TIME_SCOPE_LABEL,
@@ -91,9 +92,6 @@ _CONTEXT_DOMAIN = {
     'orders_documents': 'life_family_intention_contact_document',
     'followup': 'request_instruction_progress',
 }
-_FACT_ATTRIBUTE_LABELS = (('quantity', '量'), ('polarity', '極性'), ('epistemic', '確度'),
-                          ('workflow_status', '状態'), ('action', '行為'), ('valid_time', '有効時点'),
-                          ('actor', '記録者'))
 
 
 @dataclass(frozen=True)
@@ -490,7 +488,7 @@ def _canonical_rows(llm, context):
             fields['subject_text'] = fact['subject'].strip()
         elif scoped_subject != 'patient':
             fields['subject_text'] = {'family': '家族', 'other': '本人以外', 'unknown': '未確認'}[scoped_subject]
-        for key, _label_text in _FACT_ATTRIBUTE_LABELS:
+        for key, _label_text in FACT_ATTRIBUTE_LABELS:
             if isinstance(fact.get(key), str) and fact[key] not in ('', 'unknown'):
                 fields[key] = fact[key]
         if isinstance(fact.get('event_time'), str) and fact['event_time'].strip():
@@ -646,7 +644,7 @@ def _field_text(row):
         attrs = []
         if fields.get('subject_text'):
             attrs.append('対象:' + str(fields['subject_text']))
-        attrs.extend(f'{label}:{fields[key]}' for key, label in _FACT_ATTRIBUTE_LABELS if fields.get(key))
+        attrs.extend(f'{label}:{fields[key]}' for key, label in FACT_ATTRIBUTE_LABELS if fields.get(key))
         if fields.get('event_time'):
             attrs.append('時点:' + str(fields['event_time']))
         if row.state.get('status') in _TIME_SCOPE_LABEL and not fields.get('workflow_status'):

@@ -11,11 +11,7 @@ and Loop inputs retain unverified candidates without upgrading their status.
 """
 from __future__ import annotations
 
-# Bump whenever project_v2_doc_legacy's output changes for the same
-# canonical document: writers store it in the row meta and reuse an
-# existing projection only when the version matches, so a reprocessed
-# message never keeps serving an older projection's clinical semantics.
-PROJECTION_VERSION = 7
+from projection_version import PROJECTION_VERSION as PROJECTION_VERSION
 
 
 def projection_current(meta: dict, doc_hash: str) -> bool:

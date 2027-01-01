@@ -38,24 +38,28 @@ function confirmationEditor(item, contacts, limit, reload) {
 
 // ``context`` = {route, params, current, guard, patient, name, empty, keepReversed}: where the rows are read and who may still write.
 function communicationEntry(item, data, context, reload) {
-  const title = [item.label, item.method_label, longDay(item.done_on)].filter(Boolean).join(" ・ ");
+  const title = [item.label, item.method_label, recordedDay(item.done_on)].filter(Boolean).join(" ・ ");
   const marks = item.reversed ? [chip("打ち消し済み", "muted")] : [chip(item.state_label, COMMUNICATION_TONE[item.state])];
   if (!item.reversed && item.state === "none" && item.changed) marks.push(chip("渡した後に変更", "warn"));
+  if (["before_visit", "unknown"].includes(item.provided_date_state)) marks.push(chip("日付の確認が必要", "warn"));
   const node = el("article", null, "contact-entry", el("h4", null, "", el("span", item.label), ...marks));
   node.dataset.handed = `${item.target}-${item.id}`;
   // The server answers nothing else about a schedule that covers a patient outside the launch scope.
   if (item.partial) {
-    node.append(kv([["渡した日", longDay(item.done_on)]]),
+    node.append(kv([["渡した日", recordedDay(item.done_on)]]),
       el("p", "閲覧範囲外の患者を含みます。確認の内容の表示と記録には、事業所全体の起動が必要です。", "hc-quiet"));
     return node;
   }
   node.append(kv([["患者", !context.patient && item.patient_id && ledgerIdentity(item.patient, item.patient_id)],
-    ["相手", context.patient && item.recipient], ["渡した日", longDay(item.done_on)], ["方法", item.method_label],
+    ["相手", context.patient && item.recipient], ["渡した日", recordedDay(item.done_on)],
+    item.provision_target_date ? ["対象の訪問日", longDay(item.provision_target_date)] :
+      item.provided_date_state === "unknown" ? ["対象の訪問日", "確認できません"] : null,
+    ["方法", item.method_label],
     [item.target === "communication" ? "伝えたこと" : "メモ", item.note],
-    ["記録", `${item.staff_name}　${postTime(item.created_at)}`]].filter(([, value]) => value)));
+    ["記録", `${item.staff_name}　${postTime(item.created_at)}`]].filter(Boolean).filter(([, value]) => value)));
   if (item.note_withheld) node.append(el("p", "メモがあるかどうかは、事業所全体の起動で確かめられます。", "hc-quiet"));
   const review = [...(context.patient ? [patientRef(context.patient)] : item.patient_id ? [["患者", ledgerIdentity(item.patient, item.patient_id)]] : []),
-    ["相手", item.recipient], ["内容", item.label], ["渡した日", longDay(item.done_on)]];
+    ["相手", item.recipient], ["内容", item.label], ["渡した日", recordedDay(item.done_on)]];
   const undo = (label, op, id, asked, fields, saved) => {
     const actions = recordActions(label, reload);
     actions.controls.append(el("button", label, "text-button", {type: "button", "aria-label": `${title}　${label}`,

@@ -12,6 +12,45 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   const details = el("details", null, "hc-details hearing-reuse", el("summary", "使う欄を選ぶ"));
   const body = el("div"), status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   details.append(body, status);
+  if (fact?.source_kind === "transcript") {
+    // 約束の登録先は「次回確認」への利用が許可された聞き取りだけで作れる（サーバーも確かめる）。
+    if (typeof pharmacyTranscriptPromisePanel === "function" && fact.purposes?.includes("carryover")) {
+      const wrap = el("details", null, "hc-details", el("summary", "約束を既存用件として登録"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptPromisePanel({patient, visit, fact, guard: () => current(), onSaved: refresh}));
+      };
+      details.append(wrap);
+    }
+    if (typeof pharmacyTranscriptSelectiveReusePanel === "function") {
+      const wrap = el("details", null, "hc-details", el("summary", "宛先別に必要範囲を個別再利用"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptSelectiveReusePanel({patient, visit, factIds: [fact.fact_id], guard: () => current(), onSaved: refresh}).panel);
+      };
+      details.append(wrap);
+    }
+    if (typeof pharmacyTranscriptReconfirmationPanel === "function") {
+      const wrap = el("details", null, "hc-details", el("summary", "変更時の影響範囲を再確認"));
+      const inner = el("div");
+      wrap.append(inner);
+      let mounted = false;
+      wrap.ontoggle = () => {
+        if (!wrap.open || mounted) return;
+        mounted = true;
+        inner.replaceChildren(pharmacyTranscriptReconfirmationPanel({patient, visit, audioId: fact.source_id, guard: () => current()}).panel);
+      };
+      details.append(wrap);
+    }
+  }
   const params = {patient, visit: visit.visit_id, id: fact.fact_id};
   // A new visit version can still verify the old receipt. Only the submitting version may retry.
   const key = JSON.stringify([patient, visit.visit_id, visit.visit_date, fact.fact_id, fact.version]);
@@ -258,7 +297,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
           notice.replaceChildren("元の記録か反映先が変わりました。入力は残しています。",
             button("画面を更新する", () => leaveEditors(details, refresh, {reloading: true, current})));
         } else if (doubt) unknown(op);
-        else notice.textContent = "未保存です。" + error.message;
+        else notice.textContent = "未保存です。" + hearingReuseProblem(error);
       } finally {locked(false);}
     }
     function decide(decision) {
@@ -445,6 +484,7 @@ function hearingRemovals(form, record, field, available) {
   }
   form.append(marker);
   return {choice, text: (key, input) => selected.get(key)?.text ?? input.value,
+    fields: () => new Set(selected.keys()),
     request() {
       if (!selected.size) return {};
       const uses = ids();
@@ -491,6 +531,7 @@ function hearingImpacts(patient, target, current, removals = null) {
       else if (!removals && row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
         panel.append(el("p", "報告書の下書きで、外す引用を選んでください。"));
       if (row.provided_on) panel.append(el("p", row.provided_on + " 提供済み。当時の宛先と版を確認してください。"));
+      else if (row.recorded_provided_on) panel.append(el("p", row.recorded_provided_on + " の提供の記録がありますが、日付の確認が必要です。当時の宛先と版を確認してください。", "hc-caution"));
       else if (prior || row.report_id && row.status === "confirmed") panel.append(el("p", "提供の記録なし。"));
       else if (row.confirmed_version) panel.append(el("p", "提供の記録なし。変更が必要な場合は訂正してください。"));
       if (row.copied_version) panel.append(el("p", "薬歴への転記印あり ・ 訪問記録 第" + row.copied_version + "版"));
@@ -515,10 +556,20 @@ function hearingImpacts(patient, target, current, removals = null) {
         if (documentId) panel.append(open("元の訪問を確認", visit));
         else if (row.report_id) panel.append(open("旧様式の報告を確認", () =>
           openRegisterSearchHit({source: "reports", patient_id: patient, report_id: row.report_id}, "reports", {caption: row.recipient})));
-        else if (row.document_id) panel.append(open(row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認", () =>
-          openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.document_id}, "reports", {
-            caption: row.recipient, openDocument: true, workTarget: {patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
-              organization: row.recipient_organization_id, contact: row.recipient_contact_id, relation: row.recipient_relation}})));
+        else if (row.document_id) {
+          const documentVersion = Number.isSafeInteger(row.version) && row.version > 0 ? row.version : null;
+          // The row may be an older edition: its number stays in the reason, and the latest edition is what the paper is compared with.
+          const confirmedVersion = Number.isSafeInteger(row.latest) && row.latest > 0 ? row.latest : null;
+          panel.append(open(row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認", () =>
+            openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.document_id}, "reports", {
+              caption: row.recipient, openDocument: true, workTarget: {
+                patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
+                organization: row.recipient_organization_id, contact: row.recipient_contact_id, relation: row.recipient_relation,
+                documentVersion, confirmedVersion, listedProvidedOn: prior ? null : row.provided_on || null,
+                provisionEvents: prior ? null : row.provision_events,
+                documentReviewReason: [prior && number, reasons[0]].filter(Boolean).join("　"),
+              }})));
+        }
         else if (row.purpose === "record" || row.purpose === "plan") {
           const section = row.purpose === "record" ? "records" : "plans";
           panel.append(open("反映先を確認", () => openRegisterSearchHit({source: section, patient_id: patient,

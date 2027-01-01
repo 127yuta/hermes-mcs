@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問で重複した残薬や、持ち帰り前後の実測を照合",
+  "summary": "残薬の入力中に別の職員が同じ薬を記録したときは、保存済みの明細を確認できます。別の現物なら目印を付けて数え直せます。持ち帰りの入力中に実測が変わったときは、入力を残して日時と数量の再確認を求めます。",
+  "upgrade": "追加操作は不要です。持ち帰りは元の明細に記録します。",
+  "details": ["同じ訪問で処方行と残薬を一緒に確認し、製品・単位・版の一致する記録には、元の処方と行番号を表示します。"],
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/homecare/pharmacy/pharmacy_residual_counts.py", "tests/views/local_chat_dom/suites/visit_run.js"]
+}

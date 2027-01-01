@@ -11,6 +11,7 @@ import pharmacy_hearing_evidence as evidence_checks
 import pharmacy_hearing_spans as spans
 import pharmacy_hearings as hearings
 import pharmacy_plan_hearings as plan_hearings
+import pharmacy_report_delivery
 import pharmacy_state_review as state
 import pharmacy_visit_report as reports
 import pharmacy_wishes as wishes
@@ -84,8 +85,13 @@ def _legacy(db, patient, keys, cache):
     for row in db.execute(
             "SELECT * FROM pharmacy_reports WHERE patient_id=? AND record_id IN "
             "(SELECT value FROM json_each(?)) ORDER BY report_id", (patient, json.dumps(sorted(keys)))):
+        raw = row["provided_on"]
+        target_date = pharmacy_report_delivery.legacy_target_date(db, row)
+        date_state = pharmacy_report_delivery.state(target_date, raw)
         target = {k: row[k] for k in ("patient_id", "report_id", "version", "status", "provided_on", "recipient")}
-        target.update(target_id=row["report_id"], recipient_relation=row["recipient_kind"])
+        target.update(target_id=row["report_id"], recipient_relation=row["recipient_kind"],
+                      recorded_provided_on=raw, provision_target_date=target_date, provided_date_state=date_state,
+                      provided_on=raw if date_state == pharmacy_report_delivery.VALID else None)
         yield from _automatic(db, row["record_id"], json.loads(row["snapshot_json"]), target, cache)
 
 
@@ -117,7 +123,8 @@ def _documents(db, patient, ids, uses, *, history, allowed=None, keys=None, cach
         else:
             values = documents.draft_values(row)
             office, contact = row["office"], row["contact"]
-        target = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version", "provided_on", *_RECIPIENT)}
+        target = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version",
+                                      "provided_on", "provision_events", *_RECIPIENT)}
         target.update(recipient="　".join(filter(None, (office, contact))), target_id=row["document_id"], latest=row["latest"])
         for pin in records_used:
             yield from _automatic(db, pin.row_id, values, target, cache, pin.version)

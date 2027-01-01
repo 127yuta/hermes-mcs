@@ -928,8 +928,8 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
         assert 'viewBox="0 0 256 256"' in document
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "today.js",
-                 "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "professional_review.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "install_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "pharmacy_interventions.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_life.js", "pharmacy_visit_effort.js", "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js", "pharmacy_life_timeline.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_rx_batches.js", "pharmacy_schedule_fields.js", "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_dose_view.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js", "pharmacy_goals.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_change_impact.js", "change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_state.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_hearing_organize.js", "pharmacy_reuse.js", "pharmacy_hearings.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+_SCRIPT_ORDER = ("ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "visit_audio_review.js", "today.js",
+                 "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "professional_review.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "audio_ops.js", "audio_manager.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "install_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "pharmacy_interventions.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_life.js", "pharmacy_visit_effort.js", "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js", "pharmacy_life_timeline.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_rx_batches.js", "pharmacy_schedule_fields.js", "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_injection_view.js", "pharmacy_prn_view.js", "pharmacy_dose_view.js", "pharmacy_mixture_view.js", "pharmacy_schedule_view.js", "pharmacy_schedule_diff.js", "pharmacy_dose_table.js", "pharmacy_prep_plan.js", "pharmacy_prep_batch.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js", "pharmacy_goals.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_change_impact.js", "pharmacy_change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_time_axis.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_state.js", "pharmacy_transcript_followup.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_hearing_organize.js", "pharmacy_reuse.js", "pharmacy_transcript_clinical.js", "pharmacy_hearings.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_transcript_candidates.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -1067,18 +1067,47 @@ def test_nodelist_results_are_spread_before_array_methods():
         assert not lines, f"{name}: spread querySelectorAll results before array methods (lines {lines})"
 
 
-@pytest.mark.parametrize("pharmacy", [False, True], ids=["core", "pharmacy"])
-def test_browser_dom_contracts(pharmacy):
+# Split only the expensive prescription suites. The surrounding suites share page state
+# (e.g. collab needs patient_selection), so they stay together in the pharmacy run.
+_DOM_SPLITS = ("rx_prep", "rx_usage_flow", "rx_keyboard", "rx_u09_u12", "dispensing")
+
+
+def _pharmacy_suites(listing, part):
+    suites = list(dict.fromkeys(line.split("\t", 1)[0] for line in listing.splitlines()))
+    cuts = [suites.index(name) for name in _DOM_SPLITS]
+    assert cuts == sorted(set(cuts))
+    if part == "pharmacy":
+        return suites[:cuts[0]] + suites[cuts[-1]:]
+    index = _DOM_SPLITS.index(part)
+    return suites[cuts[index]:cuts[index + 1]]
+
+
+@pytest.mark.parametrize("part", ["core", "pharmacy", *_DOM_SPLITS[:-1]])
+def test_browser_dom_contracts(part):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    names = [name for name in _SCRIPT_ORDER if pharmacy or not name.startswith("pharmacy")]
-    run = subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")),
-                          *(str(chat.ASSETS / name) for name in names)],
-                         capture_output=True, text=True,
-                         env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+    names = [name for name in _SCRIPT_ORDER if part != "core" or not name.startswith("pharmacy")]
+
+    def invoke(*options):
+        return subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")), *options,
+                               *(str(chat.ASSETS / name) for name in names)],
+                              capture_output=True, text=True,
+                              env={**os.environ, "MCS_LOCAL_CHAT_VOCABULARY": json.dumps(local_chat_vocabulary.payload())})
+
+    if part == "core":
+        run = invoke()
+    else:
+        listing = invoke("--list")
+        assert listing.returncode == 0, listing.stderr
+        suites = _pharmacy_suites(listing.stdout, part)
+        assert suites
+        run = invoke("--suite=" + ",".join(suites))
     # The failing checks name themselves on stderr, the first one first; the report carries them.
     assert run.returncode == 0, run.stderr[:40000] or run.stdout[-2000:]
+    if part != "core":
+        # --suite adds prerequisites automatically. Reject any that would run in two parts.
+        assert run.stdout.splitlines()[-1] == "local chat DOM contracts passed for: " + ", ".join(suites)
 
 
 @pytest.mark.parametrize("script", ["office_status_race.cjs", "clinical_editor_race.cjs", "emergency_contact_race.cjs", "section_runtime_race.cjs", "system_news_render.cjs"])

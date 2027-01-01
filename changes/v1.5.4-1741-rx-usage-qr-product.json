@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "QRから入力した薬品の変更中と確認後に処方内の用法候補を正しく表示",
+  "summary": "薬品の変更中に別の剤の用法欄を開いても、元の薬に戻すか、変更後の薬品と用量を確認すると、条件に合う用法が再び候補に出ます。検索での選択が必要な薬で、医薬品コードを手入力しただけで用法候補を選べる問題も修正しました。",
+  "upgrade": "追加操作は不要です。YJコードなどの手入力、正式用法の検索、登録時の確認条件は変わりません。",
+  "details": [
+    "薬品を変更中の行や用量を確認していない行と、調剤指示の対象を削除して原文との対応が失われた行を区別します。",
+    "元の剤と入力先の剤について、用法候補を表示するときと選ぶときに、登録前の検査と同じ条件で医薬品の選択記録を確認します。"
+  ],
+  "refs": [
+    "#1741",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_usage_flow.js"
+  ]
+}

@@ -3,8 +3,8 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 import re
 
-import homecare_records as records
-from mcs_util import payload_hash
+from homecare_fields import InvalidFields
+from mcs_values import payload_hash
 
 REASONS = {"conflict": "同じ場面で異なる報告", "other_scope": "観察範囲が違います",
            "other_time": "別の時点の記録", "quoted": "過去の報告の引用", "unknown": "比較条件が不足しています",
@@ -12,6 +12,10 @@ REASONS = {"conflict": "同じ場面で異なる報告", "other_scope": "観察�
 _CONDITIONS = ("target", "place", "scene", "role", "condition", "scale", "unit", "denominator")
 _UNOBSERVED = {"", "不明", "未確認", "未観察", "観察なし", "記録なし", "unknown", "unclear"}
 _OPPOSITES = ({"あり", "なし"}, {"有", "無"}, {"set", "empty"}, {"設置", "空"}, {"服用", "未服用"})
+
+
+def unobserved(value):
+    return value in _UNOBSERVED
 
 
 def scope(row):
@@ -39,7 +43,7 @@ def comparable(row):
         return False
     return bool(moment(row) and row["subject"] in ("patient", "family") and row["source_kind"] != "quoted"
                 and row["state"] not in ("plan", "unconfirmed") and not row["needs_review"]
-                and all(checked.get(key, "") not in _UNOBSERVED for key in
+                and all(not unobserved(checked.get(key, "")) for key in
                         ("target", "place", "scene", "informant", "method", "value")))
 
 
@@ -286,5 +290,5 @@ def comparisons(items, events=(), *, visible=None, successors=None, adjacent=Non
 
 def resolve(pair, decision, values):
     if values or decision not in ("different_time", "different_scope", "corrected", "unresolved"):
-        raise records.InvalidFields(["decision"])
+        raise InvalidFields(["decision"])
     return pair["item"], pair["sources"], {k: pair[k] for k in ("rows", "versions", "relation")}

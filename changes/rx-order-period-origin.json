@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "調剤指図で登録時の開始日と交付記録の変更を区別",
+  "summary": "薬剤師は、開始日を自動で入力した薬のうち、前回の交付記録や残薬使用の根拠が変わった薬を確認できます。手持ちを先に使う場合は、服用全体の期間と交付分の開始日を分けて表示します。",
+  "upgrade": "追加操作は不要です。保存済みの処方や期間確定は変更しません。",
+  "details": ["開始日の由来と登録後の交付記録の変化を分けて照合します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py", "mcs/views/local_chat/pharmacy_dispensing.js"]
+}

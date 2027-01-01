@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "調剤資料と処方の行を照合中に「いつもの調剤方法」が変わったときの案内を修正",
+  "summary": "保留中の調剤資料と処方の行を対応付けている間に「いつもの調剤方法」が変わると、登録を止めて反映分の戻し方を案内します。「戻る」を押すと、処方内容の該当ボタンに移ります。",
+  "upgrade": "追加設定は不要です。",
+  "details": [
+    "手入力では「反映分を戻す」、前回Doでは「前回の調剤方法に戻す」を案内します。調剤方法を手直しした場合は「反映分を外す」で手入力を残せます。",
+    "反映分を戻しても、選んだ調剤資料は残ります。行の対応をもう一度確認してから登録できます。"
+  ],
+  "refs": ["mcs/views/local_chat/pharmacy_defaults.js", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_registration.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

@@ -2,6 +2,7 @@
 import hashlib
 import argparse
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -42,6 +43,19 @@ def test_provider_selection_and_split_preserve_total_and_existing_settings(conf,
     assert cloud_provider_cli.providers_command(args) == 0
     shown = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert shown["provider"] == "openai" and shown["model"] == "gpt-6-luna"
+
+
+def test_provider_list_distinguishes_an_off_switch_from_an_absent_key(conf, monkeypatch, capsys):
+    monkeypatch.setattr(mcs_util, "HOME", str(conf.parent))
+    env = conf.parent / ".env"
+    env.write_text("MCS_OPENAI_API_KEY=synthetic-openai\nMCS_OPENAI_ENABLED=off\n")
+    env.chmod(0o600)
+    assert cloud_provider_cli.providers_command(SimpleNamespace()) == 0
+    raw = capsys.readouterr().out
+    assert "synthetic-openai" not in raw
+    shown = json.loads(raw.splitlines()[-1])
+    assert shown["keys"]["openai"] is True and shown["enabled"]["openai"] is False
+    assert shown["keys"]["anthropic"] is False
 
 
 def test_provider_split_over_total_or_partial_caps_never_saves(conf):
@@ -327,6 +341,7 @@ def test_daily_monthly_caps_allow_both_windows_after_explicit_period_removal(con
 def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(monkeypatch, route):
     import semantic_jev
     monkeypatch.setattr(semantic_jev, "api_key", lambda *a: pytest.fail("not a key observation"))
+    monkeypatch.setattr(time, "time", lambda: cloud_policy.until_epoch("2026-11-15T00:00:00+09:00"))
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
         "window_start": "2026-11-01T00:00:00+09:00", "window_budget_usd": 60,

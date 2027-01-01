@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "週や月の服用回数、曜日の範囲を確認して試算",
+  "summary": "「週に1回」「平日のみ」「月〜金」などの指示が備考や処方せんQRの用法補足にあるとき、服用日を確認できない薬を毎日分として数えないようにしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "「分1 月のみ」「食直後木に服用」などの略記も照合します。原文から服用日を作りません。",
+    "備考に「最終日は朝まで」とある場合は、最終の服用時点が一致するときだけその時点までを数えます。"
+  ],
+  "refs": [
+    "#1781",
+    "#1735",
+    "mcs/homecare/pharmacy/pharmacy_schedule_text.py",
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py",
+    "docs/specs/pharmacy-dose-schedule.md"
+  ]
+}

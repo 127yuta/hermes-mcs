@@ -42,6 +42,22 @@ function careSearchGroups() {
   return groups;
 }
 
+const CARE_SEARCH_MEMORY_MS = 120000;
+function careSearchRetentionGuard({sameGeneration = true} = {}) {
+  const inScope = careScopeGuard();
+  const generation = sameGeneration && typeof state !== "undefined" ? state.generation : undefined;
+  const {staffAdmin, officeWide, summary, personalViewer} = hc;
+  const writeLevel = hc.meta?.write_level;
+  const groupsKey = careSearchGroups().join(",");
+  return () => inScope() &&
+    (!sameGeneration || typeof state === "undefined" || state.generation === generation) &&
+    hc.staffAdmin === staffAdmin &&
+    hc.officeWide === officeWide &&
+    hc.summary === summary &&
+    hc.personalViewer === personalViewer &&
+    hc.meta?.write_level === writeLevel &&
+    careSearchGroups().join(",") === groupsKey;
+}
 function checkCareSearchScope() {
   $("open-search-all")?.checkSearchScope?.();
   for (const box of document.querySelectorAll?.(".care-search") || []) box.checkScope?.();
@@ -68,9 +84,8 @@ function installCareSearch() {
   button.rememberSearch = (q, group, order, key) => {
     forget();
     if (closingSession || document.hidden || !q || group === "screens") return;
-    const lifetime = 120000;
-    recent = {q, group, order, key, current: careScopeGuard(), until: Date.now() + lifetime};
-    expiry = setTimeout(forget, lifetime);
+    recent = {q, group, order, key, current: careSearchRetentionGuard({sameGeneration: false}), until: Date.now() + CARE_SEARCH_MEMORY_MS};
+    expiry = setTimeout(forget, CARE_SEARCH_MEMORY_MS);
     button.dataset.resume = "1";
     button.title = "直前の条件で再検索（⌘K / Ctrl+K）";
     button.setAttribute("aria-label", "全体検索・直前の条件で再検索");
@@ -231,6 +246,7 @@ function openCollabSearchHit(section, id, reply) {
 }
 function searchRegisterField(item) {
   if (item.source === "meetings") return "meeting_id";
+  if (item.source === "files") return "file_id";
   // One kind may cover several record types, each with its own number. A row names exactly one.
   const fields = Object.keys(moduleSearchKinds()[item.source]?.records || {}).filter(field => item[field] != null);
   return fields.length === 1 ? fields[0] : null;
@@ -274,8 +290,12 @@ async function focusRegisterHit(section, record, current) {
   const active = () => current() && section.isConnected && !document.hidden && !signal?.aborted &&
     signal === heading.registerFocus && document.activeElement === heading;
   await section.registerReady;
+  if (!current() || !section.isConnected) return;
+  // A failed history read gives no evidence that the selected record is missing.
+  if (section.querySelector('[data-retry-history="' + field + '"]') ||
+      field === "file_id" && section.querySelector(".read-problem")) return;
   if (!active()) return;
-  const selector = '[data-register-record="' + key + '"]';
+  const selector = field === "file_id" ? '[data-file-id="' + record.id + '"]' : '[data-register-record="' + key + '"]';
   let matches = section.querySelectorAll(selector);
   let older = false, unavailable = false;
   const history = !matches.length && section.querySelector('[data-history-field="' + field + '"]');
@@ -288,10 +308,11 @@ async function focusRegisterHit(section, record, current) {
     if (!active()) return;
     matches = section.querySelectorAll(selector);
   }
-  const candidate = matches.length === 1 ? matches[0] : null;
+  // Mark the description of a photo or paper, beside its buttons. Search never opens the file.
+  const found = matches.length === 1 ? matches[0] : null, candidate = field === "file_id" ? found?.firstElementChild : found;
   // A dated instruction may refer to a superseded edition. Check the row
   // actually rendered, including one just retrieved from older history.
-  if (record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
+  if (record.field !== "document_id" && record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
       record.expectedVersion < 1 || candidate?.registerVersion !== record.expectedVersion)) {
     heading.parentNode.after(searchHitHeading(heading,
       "選んだ処方の版を確認できません。移動元に戻り、表示を更新してください。", false));
@@ -332,14 +353,14 @@ async function focusRegisterHit(section, record, current) {
   } else hit.prepend(bar);
   focusRegisterSection(section, line || target);
 }
-function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line} = {}) {
+function openRegisterSearchHit(item, section, {caption, openDocument, workTarget, expectedVersion, line, navigate} = {}) {
   const patient = item.patient_id, field = searchRegisterField(item);
   const key = field && registerRecordKey(item, field);
   // A profession can have both register entries and shared documents with the same number.
   const kind = moduleSearchKinds()[item.source];
   const workspace = kind?.workspace && kind.section === section;
-  const sheet = field === "document_id" && !workspace;
-  const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
+  const sheet = !workspace && {document_id: "documents", file_id: "files"}[field];
+  const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet || section};
   const back = workTarget?.back;
   if (back?.changeWork && back.screen === hc.mode && workTarget.patient === patient) {
     options.chartOrigin = {...back, patientId: patient, current: careScopeGuard()};
@@ -350,8 +371,10 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
     options.workTarget = {patient, section, current: careRangeGuard()};
   } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
-    const current = careScopeGuard(), intent = scopeRequest;
-    const active = () => current() && (!(sheet || workspace || line != null) || intent === scopeRequest) &&
+    const current = careScopeGuard(), intent = scopeRequest, generation = state.generation;
+    const prescription = field === "prescription_id";
+    const active = () => current() && (!(sheet || workspace || line != null || prescription) || intent === scopeRequest) &&
+      (!prescription || generation === state.generation && scopeAllowsPatient(patient)) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
@@ -361,12 +384,24 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');
       if (sheet) {
         if (!canFocusCareTarget()) return;
+        const loading = !card && hc.page?.querySelector(".sheet-loading");
+        if (loading) {
+          // The part that lists it could not be read. Say so, and look for the same record after a retry.
+          loading.afterRetry = () => options.onShown(tab);
+          loading.prepend(searchHitHeading(loading, (caption || "検索した" + label) + "はまだ確認できていません。", false));
+          return;
+        }
         focusRegisterSection(card);
       }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
     };
+    if (prescription) options.onShown.retryRegisterHit = card => {
+      if (!active() || !card.isConnected) return;
+      focusRegisterSection(card);
+      return focusRegisterHit(card, record, active);
+    };
   }
-  return setScreen("patients", options);
+  return navigate ? navigate(options) : setScreen("patients", options);
 }
 function searchHitAction(item) {
   const {source, patient_id: patient, project_id: project, message_id: message} = item;
@@ -398,13 +433,7 @@ function searchHitAction(item) {
         return setScreen("patients", {patient, tab: "visits", section});
       };
     }
-    if (source === "files") return async () => {
-      await setScreen("patients", {patient, tab: "sheet"});
-      if (hc.patient === patient && hc.patientIdentity?.patient_id === patient && Number.isSafeInteger(item.file_id)) {
-        const file = hc.page?.querySelector('[data-file-id="' + item.file_id + '"] h4');
-        if (file) focusSearchTarget(file);
-      }
-    };
+    if (source === "files") return () => openRegisterSearchHit(item, "files", {caption: "検索した写真・書類"});
     if (source === "profiles" && item.section === "profile") return () => setScreen("patients", {patient, tab: "profile"});
     const section = kind ? kind.section :
       {profiles: item.section, contacts: item.section, visits: item.kind, meetings: "meetings"}[source];
@@ -709,9 +738,21 @@ function careSearchSection(current, close = null) {
   box.append(el("div", null, "search-toolbar", head, form), controls, body);
 
   let inScope, groups, requested, filterLayout, broad = null;
+  let suspended = null, suspendExpiry = null;
   const reads = sectionRuntime({index: 0}, "index");
   const active = () => box.isConnected && !box.hidden && current() && inScope();
   const lookup = bindDebouncedSearch(input, () => requested, () => search(), {delay: 300, enabled: active});
+  function forgetSuspended() {
+    if (!suspended) return;
+    clearTimeout(suspendExpiry);
+    suspendExpiry = null;
+    suspended = null;
+  }
+  function checkSuspended() {
+    if (suspended && (!suspended.current() || document.hidden || closingSession || Date.now() >= suspended.until)) {
+      forgetSuspended();
+    }
+  }
   function stopRead() {
     reads.cancel();
     filterLayout?.disconnect();
@@ -724,7 +765,29 @@ function careSearchSection(current, close = null) {
     broad = null;
     requested = "";
   }
-  current.signal?.addEventListener?.("abort", cancel, {once: true});
+  const onVisibility = () => {
+    if (document.hidden) {
+      forgetSuspended();
+      if (!box.hidden) start();
+    } else checkSuspended();
+  };
+  const onPageHide = () => {
+    forgetSuspended();
+    cancel();
+    start();
+  };
+  if (!close) {
+    document.addEventListener?.("visibilitychange", onVisibility);
+    globalThis.addEventListener?.("pagehide", onPageHide);
+  }
+  current.signal?.addEventListener?.("abort", () => {
+    forgetSuspended();
+    if (!close) {
+      document.removeEventListener?.("visibilitychange", onVisibility);
+      globalThis.removeEventListener?.("pagehide", onPageHide);
+    }
+    cancel();
+  }, {once: true});
   function start() {
     cancel();
     inScope = careScopeGuard();
@@ -736,6 +799,40 @@ function careSearchSection(current, close = null) {
         .map(([source, label]) => new Option(label, source)));
     group.value = "all"; order.value = "relevance"; input.value = "";
     syncGroup();
+    prompt();
+  }
+  function reset() {
+    forgetSuspended();
+    start();
+  }
+  // Temporarily hold only the search conditions across sibling tabs of まとめ配信
+  // under the same retention window and guards as the top bar; discard all results immediately.
+  function suspend() {
+    forgetSuspended();
+    const q = input.value.trim(), picked = group.value, sort = order.value;
+    const remember = !closingSession && !document.hidden && active() && Boolean(q) && picked !== "screens";
+    const searched = remember && requested === q;
+    start();
+    if (!remember) return;
+    suspended = {
+      q, group: picked, order: sort, searched,
+      current: careSearchRetentionGuard(),
+      until: Date.now() + CARE_SEARCH_MEMORY_MS,
+    };
+    suspendExpiry = setTimeout(forgetSuspended, CARE_SEARCH_MEMORY_MS);
+  }
+  function restore() {
+    checkSuspended();
+    const saved = suspended;
+    forgetSuspended();
+    if (!saved || !active() || saved.group !== "all" && !groups.has(saved.group)) return;
+    input.value = saved.q;
+    group.value = saved.group;
+    order.value = saved.order;
+    syncGroup();
+    clear.hidden = !input.value;
+    submit.disabled = !input.value.trim();
+    if (saved.searched) return search(false);
     prompt();
   }
   function prompt() {
@@ -758,7 +855,9 @@ function careSearchSection(current, close = null) {
     body.replaceChildren(help);
   }
   box.checkScope = () => {
+    checkSuspended();
     if (inScope()) return;
+    forgetSuspended();
     cancel();
     if (close) close(); else start();
   };
@@ -773,7 +872,7 @@ function careSearchSection(current, close = null) {
   }
   input.oninput = changed;
   clear.onclick = () => {
-    cancel(); input.value = ""; prompt(); input.focus();
+    forgetSuspended(); cancel(); input.value = ""; prompt(); input.focus();
   };
   function filter(source) {
     group.value = source;
@@ -1016,7 +1115,7 @@ function careSearchSection(current, close = null) {
     focusResult(choices[next] || input, "nearest");
   });
   start();
-  return {box, input, cancel, reset: start, resume};
+  return {box, input, cancel, reset, suspend, restore, resume};
 }
 hcNav.checkCareSearchScope = (...args) => checkCareSearchScope(...args);
 hcNav.installCareSearch = (...args) => installCareSearch(...args);

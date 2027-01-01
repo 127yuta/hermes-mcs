@@ -9,7 +9,7 @@ const {collected, whenPharmacy} = require("../registry");
 async function withComparison(test) {
   const hc = vm.runInContext("hc", sandbox);
   const saved = {api: sandbox.api, scope: hc.scope, focus: document.activeElement};
-  const visit = {patient_id: 3, visit_id: 7}, reads = [], inputs = [];
+  const visit = {patient_id: 3, visit_id: 7, version: 4, visit_date: "2026-12-20"}, reads = [], inputs = [];
   const now = rxPreviousRecord({patient_id: 3, prescription_id: 8});
   const previous = rxPreviousRecord({patient_id: 3, prescription_id: 7});
   const diff = {state: "ok", items: ["合成の変更A"], evidence: [now, previous]};
@@ -19,14 +19,15 @@ async function withComparison(test) {
   form.append(guidance);
   form.dataset.autosave = "yes";
   form.addEventListener("input", () => inputs.push(guidance.value));
+  let targetEcho = {visit_id: 7, version: 4, visit_date: "2026-12-20", start_time: null, actual_start_time: null};
   const response = new Map();
   const delay = id => {
     let resolve;
     response.set(id, new Promise(done => {resolve = done;}));
     return resolve;
   };
-  const draw = () => {
-    const box = sandbox.pharmacyRunDiff(visit, () => true, form);
+  const draw = (editable = true) => {
+    const box = sandbox.pharmacyRunDiff(visit, () => true, editable ? form : null);
     host.replaceChildren(box, form);
     return box;
   };
@@ -35,7 +36,10 @@ async function withComparison(test) {
     hc.scope = "all";
     sandbox.api = async (route, params) => {
       assert.equal(params.patient, visit.patient_id);
-      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff}};
+      if (route === "hc/pharmacy/previsit-sheet") {
+        assert.deepEqual({...params}, {patient: 3, part: "prescription_diff", visit: 7, visit_version: 4});
+        return {sheet: {patient_id: 3, prescription_diff: diff, comparison_visit: targetEcho}};
+      }
       assert.equal(route, "hc/pharmacy/prescriptions");
       if (params.offset !== undefined) {
         const page = await response.get("history-" + params.offset);
@@ -47,7 +51,8 @@ async function withComparison(test) {
       if (!rx) throw new Error("合成の取得失敗");
       return {items: [rx]};
     };
-    await test({draw, delay, now, previous, reads, inputs, guidance, diff, hc});
+    await test({draw, delay, now, previous, reads, inputs, guidance, diff, hc,
+      setTargetEcho: changed => {targetEcho = {...targetEcho, ...changed};}});
   } finally {
     sandbox.api = saved.api;
     hc.scope = saved.scope;
@@ -66,7 +71,8 @@ async function changedWhileReading() {
   await withComparison(async ({draw, delay, previous, reads, inputs, guidance, diff}) => {
     const finish = delay(7), box = draw();
     await settle();
-    const [, before, , changes] = box.querySelector(".tabs").children;
+    const [targeted, before, , changes] = box.querySelector(".tabs").children;
+    assert.equal(targeted.textContent, "訪問時点");
     assert.deepEqual(reads, [8]);
     before.click();
     changes.click();
@@ -226,6 +232,60 @@ async function missingOriginal() {
   });
 }
 
+async function missingTargets() {
+  await withComparison(async ({draw, now, previous, diff, reads, inputs, guidance, delay}) => {
+    const visible = box => content(box.querySelectorAll(".tabbed-panel").find(node => !node.hidden));
+    const ref = ({prescription_id, version, issued_on, institution}) => ({prescription_id, version, issued_on, institution});
+    previous.issued_on = "2026-11-05";
+    previous.unreadable_targets = ["prep_groups.1.positions"];
+    Object.assign(diff, {state: "unreadable_targets", items: [], evidence: [ref(now)], unchosen: ref(previous)});
+    const box = draw();
+    await settle();
+    const [today, before, history, changes] = box.querySelector(".tabs").children;
+    assert.equal(changes.getAttribute("aria-selected"), "true");
+    assert.match(visible(box), /前回の処方で指示の対象.*比較できません。原本を確認/);
+    assert.doesNotMatch(content(box), /処方元が違う|比べています|比較した項目|変更なし|違いはありません/);
+    assert.equal(box.querySelector("input"), null);
+    assert.deepEqual(reads, []);
+    before.click();
+    await settle();
+    assert.match(visible(box), /原本を確認[\s\S]*11\/5/);
+    today.click();
+    await settle();
+    assert.match(visible(box), /11\/19/);
+    assert.deepEqual(reads, [7, 8]);
+    const page = delay("history-0");
+    history.click();
+    page({items: [{...previous, version: previous.version + 1}]});
+    await settle();
+    assert.match(content(box), /処方が変わりました/);
+
+    diff.unchosen = null;
+    now.unreadable_targets = ["mixes.1"];
+    const current = draw(false);
+    await settle();
+    assert.match(visible(current), /今回の処方で指示の対象.*比較できません。原本を確認/);
+    current.querySelector(".tabs").children[1].click();
+    assert.match(visible(current), /今回の処方で指示の対象.*原本を確認/);
+    current.querySelector(".tabs").children[0].click();
+    await settle();
+    assert.match(visible(current), /原本を確認[\s\S]*11\/19/);
+    assert.equal(current.querySelector("input"), null);
+    assert.deepEqual(reads, [7, 8, 8]);
+
+    delete now.unreadable_targets;
+    Object.assign(diff, {state: "no_same_source", unchosen: {...ref(previous), institution: "合成別院"}});
+    const other = draw();
+    await settle();
+    other.querySelector(".tabs").children[1].click();
+    await settle();
+    assert.match(visible(other), /同じ処方元の前回の処方はありません/);
+    assert.deepEqual(reads, [7, 8, 8, 8]);
+    assert.equal(guidance.value, "職員の入力");
+    assert.deepEqual(inputs, []);
+  });
+}
+
 async function failedOriginal() {
   await withComparison(async ({draw, delay, previous, inputs, guidance}) => {
     const finish = delay(7), box = draw();
@@ -320,6 +380,17 @@ function longHistory() {
   }
 }
 
+
+async function targetMismatchRejected() {
+  await withComparison(async ({draw, setTargetEcho}) => {
+    setTargetEcho({version: 5});
+    const box = draw();
+    await settle();
+    assert.match(content(box), /訪問を開き直してください/);
+    assert.doesNotMatch(content(box), /見本錠A|合成の変更A/);
+  });
+}
+
 module.exports = [changedWhileReading, changedInHistory, historyWhileComparing, failedHistory, twoPendingOriginals,
-  missingOriginal, failedOriginal, longHistory]
+  missingOriginal, missingTargets, failedOriginal, longHistory, targetMismatchRejected]
   .map(check => whenPharmacy(collected(check.name, check)));

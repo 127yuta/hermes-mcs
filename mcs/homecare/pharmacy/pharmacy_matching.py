@@ -314,5 +314,6 @@ def verified_answer(db, fields, ctx):
 READS = {"matching": homecare_registry.read(_read, subject="patient")}
 WRITES = {
     "matching.review": homecare_registry.write(_review, level="clinical_confirm"),
-    "matching.link": homecare_registry.write(_link, level="nonclinical_write"),
+    "matching.link": homecare_registry.write(_link, level="nonclinical_write",
+        row_refs=(("id", "pharmacy_inquiries", "inquiry_id", False),)),
 }

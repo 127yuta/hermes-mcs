@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "退院日の訂正で照合から外れた記録を確認する",
+  "summary": "薬の継続を確認するとき、退院日が訂正されて記録が対象から外れた場合も、最新の記録を開くよう案内します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "照合結果に元の明細が含まれなければ、退院記録と明細の版を読み直します。記録の保存は行いません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_discharge.js",
+    "tests/views/local_chat_dom/suites/pharmacy_clinical.js"
+  ]
+}

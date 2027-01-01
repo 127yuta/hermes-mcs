@@ -37,7 +37,8 @@ function rxPaperAction(label, build) {
 }
 
 function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
-  {preview = null, inline = null, failure = null, guard = null, onReviewChanged = null, draft = null, clock = null} = {}) {
+  {preview = null, reviewInputs = null, inline = null, failure = null, guard = null, onReviewChanged = null,
+    draft = null, clock = null, verifyResult = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -82,17 +83,20 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
         else input.focus();
         return;
       }
+      if (reviewInputs) continue;
       if (values[key] || key === "residual_instruction" || type === "checkbox") fields.push([name, type === "select" ? options[values[key]] :
         type === "staff" ? staffLabel(values[key]) : type === "checkbox" ? (values[key] ? "はい" : "いいえ") : values[key]]);
     }
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
+    if (reviewInputs) fields.push(...reviewInputs(values));
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
       onDenied: reload?.onDenied, onReadBack: reload?.onReadBack, readBackRoot: reload?.readBackRoot,
-      failure: inline ? error => error.code === "outcome_unknown" ?
-        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message : failure,
+      blocked: inline?.blocked,
+      failure: inline ? error => inline.recover?.(error, reset) || (error.code === "outcome_unknown" ?
+        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message) : failure && (error => failure(error, body)),
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";
@@ -101,9 +105,14 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
         if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()], inline?.current);
         return result;
       } : null,
-      verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
-        (!inline || inline.verify(record, body.values || body)) &&
-        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id ?? record.work_item_id) === body.id : record.patient_id === body.values.patient_id)};
+      verify: data => {
+        const {record} = data;
+        return record?.version === (body.expected_version || 0) + 1 && (!verifyResult || verifyResult(data, body)) &&
+          (!inline || inline.verify(record, body.values || body)) &&
+          (body.item_key ? record.item_key === body.item_key : body.id ?
+            (record.receipt_id ?? record.adjustment_id ?? record.inquiry_id ?? record.work_item_id) === body.id :
+            record.patient_id === body.values.patient_id);
+      }};
     return actions.submit(preview ? async () => {
       try {
         fields.push(...await preview(body));
@@ -142,13 +151,13 @@ function rxPaperField(spec, value) {
   return el("div", null, "", wrap, more, status);
 }
 
-async function rxPagedChoices(patient, path, add, label = "候補をさらに表示", lazy = false) {
+async function rxPagedChoices(patient, path, add, label = "候補をさらに表示", lazy = false, query = {}) {
   const choices = {"": "選択してください"};
   let offset = 0, revision;
   const current = rxPaperReadGuard();
   const load = async () => {
     if (!current()) throw new Error("画面を更新して候補を確認してください。");
-    const data = await api(path, offset ? {patient, offset} : {patient});
+    const data = await api(path, offset ? {...query, patient, offset} : {...query, patient});
     if (!current()) throw new Error("画面を更新して候補を確認してください。");
     if (offset && revision !== data.history_revision) throw new Error("履歴が変わりました。入力欄を開き直してください。");
     if (data.items.some(row => row.patient_id !== patient) || (data.more && !data.items.length)) throw new Error("候補を照合できませんでした。");
@@ -162,16 +171,17 @@ async function rxPagedChoices(patient, path, add, label = "候補をさらに表
   return choices;
 }
 
-function rxPaperChoices(patient, visits = false, addLines = null) {
+function rxPaperChoices(patient, visits = false, addLines = null, query = {}) {
   return rxPagedChoices(patient, visits ? "hc/visits" : "hc/pharmacy/prescriptions", (choices, row) => {
     if (visits) {
       if (row.status !== "cancelled") choices[row.visit_id] = [row.visit_date, row.start_time, row.staff_name].filter(Boolean).join(" ");
     } else if (row.voided_at == null) {
-      const label = [pharmacyRxLabel(row), row.department, row.prescriber, row.lines?.[0]?.drug_name].filter(Boolean).join(" ");
-      if (addLines) addLines(choices, row, label);
+      const source = [pharmacyRxLabel(row), row.department, row.prescriber].filter(Boolean).join(" ");
+      const label = [source, row.lines?.[0]?.drug_name].filter(Boolean).join(" ");
+      if (addLines) addLines(choices, row, label, source);
       else choices[row.prescription_id] = label;
     }
-  });
+  }, undefined, false, query);
 }
 
 async function rxReceiptFile(patient) {
@@ -182,31 +192,152 @@ async function rxReceiptFile(patient) {
 
 function rxPaperList(title, route, patient, current, render, create = null, params = {}, count = null) {
   const root = el("details", null, "rx-estimate-source");
+  if (patient && !params.prescription && Object.hasOwn(hc.modules.pharmacy.registerParents, route)) {
+    root.dataset.registerChild = route;
+  }
   const summary = el("summary", count == null ? title : title + "（" + count + "件）");
   summary.style.minHeight = "44px";
   root.append(summary);
   root.ontoggle = () => {
     if (!root.open || root.children.length > 1) return;
-    let samePage;
-    const fetchPage = async offset => {
-      if (!offset) samePage = rxPaperReadGuard();
+    const key = route.startsWith("residual") ? "item_key" : route.startsWith("inquiries") ? "inquiry_id" : "receipt_id";
+    const work = current.workTarget;
+    let selected = route === "inquiries" && !params.prescription && work?.inquiry;
+    let samePage, restore;
+    const locate = selected && ((box, retry) => root.open && (retry || document.activeElement === summary) &&
+      samePage() && work.current() && (box.querySelector(".rx-record[open]")?.querySelector("summary") ||
+        box.querySelector(".read-problem")?.querySelector("button") || summary));
+    const pageGuard = () => {
       const same = samePage;
-      if (!current() || !same()) throw new Error("画面を更新して記録を確認してください。");
-      const page = await api("hc/pharmacy/" + route, {patient, offset, ...params});
-      if (!current() || !same() || patient && page.items.some(row => row.patient_id !== patient))
+      return () => current() && same === samePage && same?.();
+    };
+    const fetchPage = async (offset, onDenied = null) => {
+      const valid = pageGuard();
+      if (!valid()) throw new Error("画面を更新して記録を確認してください。");
+      const query = {patient, offset, ...params};
+      if (selected) {
+        if (!work.current() || work.patient !== patient ||
+            ![selected.id, selected.version].every(n => Number.isSafeInteger(n) && n > 0)) {
+          throw new Error("照会の対象を確認できません。連絡から開き直してください。");
+        }
+        query.id = selected.id;
+      }
+      let page;
+      try {page = await api("hc/pharmacy/" + route, query);}
+      catch (error) {
+        // The server may have refused the read even when the response body was lost.
+        if (valid() && root.isConnected && ([401, 403].includes(error?.status) ||
+            ["bad_scope", "project_not_allowed"].includes(error?.code))) {
+          summary.textContent = title;
+          const refusal = new Error("この履歴を表示できません。閲覧範囲と権限を確認してください。");
+          onDenied?.(refusal);
+          throw refusal;
+        }
+        throw error;
+      }
+      if (!valid() || patient && page.items.some(row => row.patient_id !== patient) ||
+          params.item_key && page.items.some(row => row.item_key !== params.item_key))
         throw new Error("画面を更新して記録を確認してください。");
       return page;
     };
-    const part = pharmacyPart(title, current, () => fetchPage(0), (data, reload) => {
-      const list = el("div");
-      if (params.prescription) summary.textContent = title + "（" + data.items.length + (data.more ? "件以上" : "件") + "）";
+    const read = async () => {
+      samePage = rxPaperReadGuard();
+      const resume = restore;
+      restore = null;
+      const first = await fetchPage(0);
+      // Rebuild the visible range on request, searching at most two more pages for a displaced row.
+      if (!resume) return {data: first};
+      const matches = row => Number.isSafeInteger(resume.id) && Number.isSafeInteger(resume.version) &&
+        row.patient_id === resume.patient && row[key] === resume.id && row.version === resume.version;
+      const rows = [...first.items];
+      let page = first, extra = 2;
+      resume.row = rows.find(matches);
+      while (page.more && (rows.length < resume.shown || (!resume.row && extra > 0))) {
+        if (rows.length >= resume.shown) extra--;
+        page = await fetchPage(rows.length);
+        if (page.history_revision !== first.history_revision || !page.items.length)
+          throw new Error("履歴が再び変わりました。表示を更新してください。");
+        resume.row ||= page.items.find(matches);
+        rows.push(...page.items);
+      }
+      return {data: {...first, items: rows, more: page.more}, resume};
+    };
+    const part = pharmacyPart(title, current, read, ({data, resume}, reload) => {
+      if (selected) {
+        const [row] = data.items;
+        if (!work.current() || data.more || data.items.length !== 1 ||
+            row.inquiry_id !== selected.id || row.version !== selected.version) {
+          return readProblem("連絡で選んだ提案・照会の版を照合できません。連絡から開き直してください。", null, reload);
+        }
+        const entry = render(row, reload);
+        // A subsequent edit or an explicit return to the list must read the current edition.
+        selected = null;
+        entry.open = true;
+        return el("div", null, "", entry, el("button", "提案・照会を一覧で見る", "text-button", {type: "button", onclick: reload}));
+      }
+      const list = el("div"), valid = pageGuard();
+      const countRows = (n, more) => {
+        if (params.prescription) summary.textContent = title + "（" + n + (more ? "件以上" : "件") + "）";
+      };
+      countRows(data.items.length, data.more);
+      if (resume && !resume.row) {
+        const reason = data.more ? "表示した範囲に同じ版の記録がありません。「さらに表示」で続きを確認してください。" :
+          "更新後の一覧に同じ版の記録がありません。一覧を確認してください。";
+        resume.target = el("p", "元の位置に戻れませんでした。" + reason, "hc-caution", {role: "status"});
+        list.append(resume.target);
+      }
       if (data.unanswered_count > 0) list.append(el("p", "回答の記録なし　" + data.unanswered_count + "件", "hc-quiet"));
       if (data.profile_status) list.append(el("p", "プロフィールでの処方箋の状況　" + data.profile_status, "hc-quiet"));
       if (create) list.append(create(reload));
       if (!data.items.length) list.append(el("p", "該当する記録はありません。", "hc-quiet"));
-      const more = historyPages(list, data, row => render(row, reload), fetchPage, "さらに表示", current, reload);
+      let shown = 0, last;
+      const draw = row => {
+        const node = render(row, reload);
+        last = row;
+        shown++;
+        if (resume?.row === row) resume.target = node;
+        return node;
+      };
+      const retire = error => {
+        if (!list.isConnected) return;
+        const focused = part.box.contains(document.activeElement);
+        part.box.replaceChildren(readProblem(error.message, null, reload, valid));
+        if (focused && root.open) part.box.querySelector("button").focus();
+      };
+      const next = async offset => {
+        const page = await fetchPage(offset, retire);
+        if (valid() && list.isConnected && page.history_revision === data.history_revision) {
+          countRows(offset + page.items.length, page.more);
+          if (resume && !resume.row) resume.target.remove();
+        }
+        return page;
+      };
+      const resync = async () => {
+        const place = restore = {id: last?.[key], version: last?.version, patient: last?.patient_id, shown};
+        const loading = reload();
+        // A sibling editor can postpone the read. A later manual retry starts from page one.
+        if (restore === place) restore = null;
+        await loading;
+        const target = place.target;
+        if (target?.isConnected && document.activeElement === part.box && root.open && current() && samePage()) {
+          target.tabIndex = -1;
+          target.focus({preventScroll: true});
+          target.scrollIntoView({block: "start", inline: "nearest"});
+        }
+      };
+      const more = historyPages(list, data, draw, next, "さらに表示", valid, resync);
       return el("div", null, "", list, more);
-    });
+    }, locate);
+    root.classList.add("actor-restricted");
+    root.refreshActor = () => {
+      restore = null;
+      if (!root.isConnected || !current()) return;
+      if (params.prescription) summary.textContent = title;
+      if (root.open || hasEditors(part.box)) return part.refresh();
+      // A closed list is read under the new scope the next time it is opened.
+      samePage = null;
+      part.box.remove();
+    };
     root.append(part.box);
   };
   return root;
@@ -221,7 +352,7 @@ function receiptEntry(row, reload, office) {
   const label = [row.received_at.replace("T", " "), RECEIPT_CHANNELS[row.channel], receiptState(row)].join("・");
   const node = el("div", null, "hc-section-body");
   if (office && !scopeAllowsPatient(row.patient_id)) {
-    node.append(...coopScopedOpen("未入力の処方箋", false, pharmacyPatientOpen(row.patient_id, "prescriptions")));
+    node.append(...coopScopedOpen("処方入力・紐付けの確認", false, pharmacyPatientOpen(row.patient_id, "prescriptions")));
     return node;
   }
   node.append(el("strong", label), el("p", [row.visit_id && "訪問 " + row.visit_id, "受取 " + row.receipt_id,
@@ -265,7 +396,7 @@ function receiptEntry(row, reload, office) {
 }
 
 function pharmacyReceipts(patient, current) {
-  if (!patient) return card("処方箋", [rxPaperList("未入力の処方箋", "receipts.pending", null, current,
+  if (!patient) return card("処方箋", [rxPaperList("処方入力・紐付けの確認", "receipts.pending", null, current,
     (row, reload) => receiptEntry(row, reload, true))], {wide: true});
   return rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
     rxPaperAction("受取を記録", async () => rxPaperForm("受取を記録", "receipt.record", [
@@ -297,7 +428,7 @@ function visitPaperSection(visit, current, changed, title, route, describe, buil
   const form = pharmacyPart(title + "の入力", current, () => build({
     current, once: true,
     saved: () => {
-      notice.textContent = route === "receipts" ? "保存しました。薬局の「未入力の処方箋」に表示されます。" : "下書きを保存しました。";
+      notice.textContent = route === "receipts" ? "保存しました。薬局の「処方入力・紐付けの確認」に表示されます。" : "下書きを保存しました。";
       history.refresh();
       form.refresh();
       return changed();
@@ -353,7 +484,9 @@ function visitReceipts(visit, current, changed) {
       const planned = call?.external_id ? run.planned_calls?.find(row => row.external_id === call.external_id) :
         run.planned_calls?.length === 1 ? run.planned_calls[0] : null;
       const institution = call?.organization || planned?.organization;
-      const rx = institution && call?.doctor ? null : await residualLatestRx(patient, current).catch(() => null);
+      const latest = institution && call?.doctor ? null :
+        await residualLatestRx(patient, current, visit.visit_date).catch(() => null);
+      const rx = latest?.record;
       const same = !institution || institution === rx?.institution;
       const source = institution || (!call?.doctor || call.doctor === rx?.prescriber ? rx?.institution : "");
       const spec = [["channel", "受け取った相手（必須）", "select", {"": "選択してください",

@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "残薬の依頼日数を試算し、回答に合わせて薬ごとに期間を選べるようにした",
+  "summary": "薬剤師が処方の訂正画面で、手持ちから依頼日数と余りを確かめられます。回答の日数を入力した後、根拠がそろった薬では、残薬を先に使うか服用期間を短くするかを選び、服用全体と今回分の期間を保存前に比較できます。",
+  "upgrade": "追加の設定は不要です。初めは期間の扱いを選択していません。試算だけで処方、残薬の使用記録、交付実績は変わりません。",
+  "details": [
+    "回答と依頼案が異なるときは日数の違いを示します。",
+    "回答を反映する前に対象の薬と期間を照合し、保存後は期間の選択と照会の反映状況を区別します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js"
+  ]
+}

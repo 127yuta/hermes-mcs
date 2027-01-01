@@ -349,6 +349,25 @@ def test_reinstall_budget_predicts_the_installers_memory_ladder(tmp_path, monkey
     assert update_preflight._selected_model_profile(cfg, profiles, install_sh) == expected
 
 
+@pytest.mark.parametrize("slow_key", ["hw.memsize", "machdep.cpu.brand_string"])
+def test_model_probe_timeout_never_estimates_a_smaller_download(tmp_path, monkeypatch, slow_key):
+    install_sh = (Path(__file__).parents[2] / "install.sh").read_text()
+    profiles = update_preflight._install_model_profiles(install_sh)
+    monkeypatch.delenv("MCS_LOCAL_MODEL", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(update_preflight, "HOME", str(tmp_path))
+
+    def probe(argv, *, timeout, **kwargs):
+        assert timeout == 2
+        if argv[-1] == slow_key:
+            raise update_preflight.subprocess.TimeoutExpired(argv, timeout)
+        return str(128 * 1024 ** 3)
+
+    monkeypatch.setattr(update_preflight.subprocess, "check_output", probe)
+    with pytest.raises(ValueError, match="^reinstall_model_budget_unverified$"):
+        update_preflight._selected_model_profile({"runtime_mode": "standalone"}, profiles, install_sh)
+
+
 def test_install_sh_model_tables_parse_completely():
     # The budget mirrors install.sh by parsing its MODEL_LADDER and
     # MODEL_FALLBACK_FIRST_FILES blocks; a format edit that breaks parsing must

@@ -358,7 +358,8 @@ def test_only_one_actual_provision_of_a_confirmed_report(world, monkeypatch):
     assert saved["provided_note"] == "合成の記録" and saved["provided_method"] == "fax"
 
 
-def test_a_repeated_provision_reaches_the_screen_as_already_provided(world):
+def test_a_repeated_provision_reaches_the_screen_as_already_provided(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-12")
     db, pharmacist, clerk, pid, visit_id = world
     with homecare_store.transaction(db):
         rec = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成の記録"},
@@ -371,7 +372,7 @@ def test_a_repeated_provision_reaches_the_screen_as_already_provided(world):
     def provide(version):
         return homecare_api.write(db, "pharmacy/report.provided", {
             "actor": clerk, "id": report["report_id"], "expected_version": version,
-            "values": {"provided_method": "fax", "provided_on": "2020-01-01"}}, registry=REGISTRY, allowed=None)["record"]
+            "values": {"provided_method": "fax", "provided_on": "2026-12-10"}}, registry=REGISTRY, allowed=None)["record"]
 
     provided = provide(report["version"])
     with pytest.raises(homecare_store.Conflict) as refused:
@@ -574,9 +575,10 @@ def test_report_confirmation_checks_the_name_and_footer_seen_by_the_pharmacist(w
     assert confirm(current)["status"] == "confirmed"
 
 
-def test_report_review_uses_the_live_visit_without_changing_the_document(world):
+def test_report_review_uses_the_live_visit_without_changing_the_document(world, monkeypatch):
     import pharmacy_api
 
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-16")
     db, pharmacist, clerk, pid, visit_id = world
     with homecare_store.transaction(db):
         record = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
@@ -618,7 +620,8 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     printed = read(2)
     homecare_visits.update(db, REGISTRY, visit_id, {"status": "done"},
                            expected_version=printed["visit"]["version"], actor=pharmacist)
-    values = {"provided_method": "hand", "provided_on": "2020-01-01"}
+    assert printed["provision_target_date"] == "2026-12-15"
+    values = {"provided_method": "hand", "provided_on": "2026-12-15"}
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         write("report.provided", printed, values=values)
     assert not db.execute("SELECT 1 FROM audit_events WHERE kind='report.provided'").fetchone()
@@ -628,7 +631,8 @@ def test_report_review_uses_the_live_visit_without_changing_the_document(world):
     assert write("report.provided", refreshed, values=values)["version"] == 3
 
 
-def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_version(world):
+def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_version(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-12")
     db, pharmacist, clerk, pid, visit_id = world
     with homecare_store.transaction(db):
         record = records_reports.create_tx(db, {"visit_id": visit_id, "patient_id": pid, "patient_specific": "合成所見"},
@@ -651,7 +655,7 @@ def test_report_confirmation_and_provision_reject_a_reused_visit_at_the_same_ver
         if action == "report.confirm":
             body.update(actor=pharmacist, expected_record_version=doc["source_version"], expected_digest=doc["digest"])
         else:
-            body.update(actor=clerk, values={"provided_method": "hand", "provided_on": "2020-01-01"})
+            body.update(actor=clerk, values={"provided_method": "hand", "provided_on": "2026-12-11"})
         # Only the visit's creation time changes. The printed document and its digest still match.
         current = math.nextafter(visit["created_at"], math.inf)
         db.execute("UPDATE visits SET created_at=? WHERE visit_id=?", (current, visit_id))

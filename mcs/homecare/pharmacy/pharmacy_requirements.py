@@ -210,8 +210,6 @@ def _care_plan_contact_delivery(db, patient_id) -> dict | None:
     return {
         "delivered_on": row["day"],
         "template_version": 0,
-        "method": "hand",
-        "recipient": "",
         "source": "care_plan",
     }
 
@@ -272,6 +270,7 @@ def contact_document_status(db, registry, patient_id) -> dict:
     delivery = latest or legacy or {}
     method = delivery.get("method", "")
     return {
+        "patient_id": patient_id,
         "doc_kind": pharmacy_settings.CONTACT_DOC_KIND,
         "status": status,
         "level": level,

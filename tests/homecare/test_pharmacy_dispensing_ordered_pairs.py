@@ -1,4 +1,4 @@
-"""処方の保存行に欠番があっても、手帳との照合では同じ明細の一包化指示だけを比べる。"""
+"""手帳との照合で、処方の保存行と対応する明細の追加指示を確認から履歴まで比べる。"""
 import time
 from unittest import TestCase
 from unittest.mock import patch
@@ -9,10 +9,12 @@ from homecare_store import Conflict, transaction
 from homecare_testkit import REGISTRY
 import pharmacy_api
 import pharmacy_dispensing_sources as documents
+import pharmacy_instructions as instructions
 import pharmacy_read_session as session
 from rx_testkit import line
 from techo_testkit import encode, example, oral_rp
 import test_pharmacy_paper_trace as trace
+from test_pharmacy_prior_instructions import _instruction
 
 
 def _packing(number, method="one_pack"):
@@ -41,7 +43,6 @@ class TestDispensingOrderedPairs(TestCase):
         return key
 
     def _request(self, book_target, *, drugs="AB", gap=True):
-        case = self.case
         rows = example(date="R081218")[:7]
         lines = [line("合成先発錠５ｍｇ", drug_code="690000011", days=7)] if gap else []
         for rp, letter in enumerate(drugs, 1):
@@ -50,13 +51,16 @@ class TestDispensingOrderedPairs(TestCase):
             rows.extend(oral_rp(rp, name=name, code=code, amount="1", usage="合成用法", days=7))
         # 欠番のある処方では保存行3への指示が表示順の2番に対応する。
         key = self._prescription("2026-12-17", lines, len(lines), gap=gap)
+        return self._link_request(key, rows, None if book_target is None else [_packing(book_target)])
+
+    def _link_request(self, key, rows, book_instructions):
+        case = self.case
         draft, = session.scan(case.db, REGISTRY, {"patient_id": case.pid, "scan_id": None,
                               "symbols": [(encode(rows), None)], "unreadable": 0},
                               actor=case.actor, staff_id=case.actor, allowed=None)["drafts"]
-        instructions = None if book_target is None else [_packing(book_target)]
         with transaction(case.db):
             held = documents.create_tx(case.db, REGISTRY, case.pid, draft["read_id"], actor=case.actor, allowed=None,
-                                       expected_patient_version=1, instructions=instructions)
+                                       expected_patient_version=1, instructions=book_instructions)
         return {"patient_id": case.pid, "expected_patient_version": 1, "action": "link",
                 "read_source_id": held["read_source_id"], "expected_version": 1,
                 "prescription_id": key, "prescription_version": 1}
@@ -94,6 +98,35 @@ class TestDispensingOrderedPairs(TestCase):
 
     def test_packing_on_b_matches_b(self):
         self._check(2, "same")
+
+    def test_existing_prn_intervals_survive_proposal_review_and_link_with_minute_entry_off(self):
+        case = self.case
+        name = "合成薬A錠５ｍｇ"
+        prn = {"pattern": "prn_conditional", "condition": "合成条件"}
+        minute = _instruction("schedule", "line", 1, **prn, min_interval_minutes=30)
+        hour = _instruction("schedule", "line", 1, **prn, min_interval_hours=1)
+        with patch.object(instructions, "PRN_INTERVAL_MINUTES_ENABLED", True):
+            rx = case.save({"values": {"patient_id": case.pid, "issued_on": "2026-12-17",
+                                      "lines": [line(name, form="2", times=5, usage="合成頓用")],
+                                      "instructions": [minute], "prn_interval_minutes": True}})
+        self.assertIs(instructions.PRN_INTERVAL_MINUTES_ENABLED, False)
+        drug, usage = oral_rp(1, name=name, form="3", days=5, usage="合成頓用", amount="1")
+        rows = [*example(date="R081218")[:7], drug, "281,1,合成補足90分,1", usage.replace("日分", "回分")]
+        body = self._link_request(rx["prescription_id"], rows, [hour])
+        suggested = case.write("reconcile-preview", body)
+        self.assertIsNone(suggested["digest"])
+        request = {**body, "pairs": _pairs(1)}
+        reviewed = case.write("reconcile-preview", request)
+        with self.assertRaises(InvalidFields) as stale:
+            self._save(request, "0" * 64)
+        self.assertEqual(stale.exception.fields, ["expected_digest"])
+        self.assertEqual(self._save(request, reviewed["digest"])["state"], "linked")
+        history, = case.history(rx["prescription_id"])["three_layer"]["dispensing_sources"]
+        for result in (suggested, reviewed, history):
+            item, = result["instruction_comparison"]["items"]
+            self.assertEqual(item["axes"]["prn"]["reason"], "different_time_unit")
+            self.assertEqual(item["prn_intervals"], {"before": {"min_interval_minutes": 30},
+                                                     "after": {"min_interval_hours": 1}})
 
     def test_repeated_drug_needs_a_unique_pair_for_the_selected_occurrence(self):
         body = self._request(1, drugs="AA")

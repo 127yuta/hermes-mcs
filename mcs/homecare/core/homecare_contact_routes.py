@@ -70,11 +70,12 @@ READS = {"contact-topics": homecare_registry.read(topics.read, subject="patient"
 WRITES = {
     "contact.topics": homecare_registry.write(topics.write, level="nonclinical_write"),
     "contact.record": homecare_registry.write(write_record, level="nonclinical_write"),
-    "contact.reverse": homecare_registry.write(write_reverse, level="nonclinical_write"),
-    "visit-contact.record": homecare_registry.write(write_visit_record, level="nonclinical_write"),
+    "contact.reverse": homecare_registry.write(write_reverse, level="nonclinical_write",
+        row_refs=(("id", "contact_logs", "contact_id", False),)),
+    "visit-contact.record": homecare_registry.write(write_visit_record, level="nonclinical_write",
+        row_refs=(("visit", "visits", "visit_id", False), ("round", "visits", "round_id", False))),
     "contact.text": homecare_registry.write(write_text, level="nonclinical_write", effect="output"),
 }
-ROW_REFS = {"contact.reverse": (("id", "contact_logs", "contact_id", False),),
-            "visit-contact.record": (("visit", "visits", "visit_id", False), ("round", "visits", "round_id", False))}
+ROW_REFS = homecare_registry.row_references(WRITES)
 DIRECT = frozenset({"contact.record", "contact.topics", "contact.text"})
 ERRORS = frozenset({"visit_not_planned"})

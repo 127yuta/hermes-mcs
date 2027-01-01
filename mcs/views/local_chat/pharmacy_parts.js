@@ -5,9 +5,19 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+function rxProfession() {
+  const staff = hc.staff.find(row => row.staff_id === hc.actor);
+  return !!staff?.active && staff.qualifications?.includes("pharmacy.pharmacist");
+}
+
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
+}
+// A clinical edit can change just the allergy digest without advancing the patient version.
+function rxPatientEdition(patientId) {
+  const patient = ledgerPatient(patientId);
+  return [patient?.version, patient?.allergies_digest];
 }
 const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
 
@@ -21,8 +31,8 @@ function inquiryState(row) {
 }
 
 // Opens the register of one patient at one section.
-function pharmacyPatientOpen(patientId, section) {
-  return () => setScreen("patients", {patient: patientId, tab: "edit", section});
+function pharmacyPatientOpen(patientId, section, onShown) {
+  return () => setScreen("patients", {patient: patientId, tab: "edit", section, onShown});
 }
 
 // A prescription is named the way the office reads it: issue date and institution, never an internal number.
@@ -44,8 +54,27 @@ function pharmacyFollowupSaved(action, reload, source, message, acknowledge = nu
   };
 }
 
+// Enrollment and QR controls can start together. Never reuse a completed office read.
+const pharmacySettingsReads = new Map();
+function pharmacyRegisterSettings(patientId) {
+  const pending = pharmacySettingsReads.get(patientId);
+  if (pending?.current()) return pending.request;
+  const scope = careScopeGuard(), {patient, resident, view} = hc;
+  const current = () => view === hc.view && patient === hc.patient && resident === hc.resident && scope();
+  const request = api("hc/settings", {module: "pharmacy"}).then(data => {
+    if (!current() || pharmacySettingsReads.get(patientId)?.request !== request) {
+      throw new DOMException("Staff or patient changed", "AbortError");
+    }
+    return data;
+  }).finally(() => {
+    if (pharmacySettingsReads.get(patientId)?.request === request) pharmacySettingsReads.delete(patientId);
+  });
+  pharmacySettingsReads.set(patientId, {current, request});
+  return request;
+}
+
 // Independent register reads. An unavailable part must not turn into an empty list or erase a sibling draft.
-function pharmacyPart(title, current, read, render) {
+function pharmacyPart(title, current, read, render, locate = null) {
   const box = el("div", null, "pharmacy-part");
   let generation = 0;
   async function load(focus) {
@@ -53,6 +82,8 @@ function pharmacyPart(title, current, read, render) {
     const turn = ++generation;
     box.replaceChildren(el("p", `${title}を読み込んでいます…`, "state-note"));
     const before = document.activeElement;
+    const follow = locate ? watchActionFocus(before, {reading: true}) : null;
+    let canFollow;
     try {
       const data = await read();
       if (!current() || turn !== generation) return;
@@ -60,10 +91,13 @@ function pharmacyPart(title, current, read, render) {
     } catch (error) {
       if (!current() || turn !== generation) return;
       box.replaceChildren(readProblem(`${title}を読み込めませんでした。`, error, reload));
+    } finally {
+      canFollow = follow?.();
     }
-    if (focus && box.isConnected && !document.hidden && document.activeElement === before) {
+    const picked = canFollow && box.isConnected && locate(box, focus);
+    if (picked || (focus && !locate && box.isConnected && !document.hidden && document.activeElement === before)) {
       // The whole list may be taller than the viewport. Return to the open entry itself.
-      const heading = box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
+      const heading = picked || box.querySelector(".pharmacy-selected")?.querySelector(".pharmacy-entry[open]")?.querySelector("summary");
       if (!heading) box.tabIndex = -1;
       const target = heading || box;
       target.focus({preventScroll: true});
@@ -116,19 +150,21 @@ function reportWriteDenied(error) {
 // A visit can be removed independently of the patient screen. Watch only while a read
 // is pending, and keep its cancellation separate from the owner of a submitted form.
 function pharmacyPanelReads(panel, screenSignal) {
-  const reads = panelReads(screenSignal);
+  const reads = panelReads();
   function begin() {
     const {signal, current} = reads.begin();
+    const live = () => current() && !screenSignal?.aborted;
     async function get(route, params) {
-      let observer;
-      if (signal && typeof MutationObserver === "function") {
-        observer = new MutationObserver(() => {if (current() && !panel.isConnected) reads.cancel();});
-        observer.observe(document.body, {childList: true, subtree: true});
-      }
+      if (!live()) throw new DOMException("Panel changed", "AbortError");
+      const {disconnect} = watchPanelRemoval(panel, () => {if (current()) reads.cancel();}, screenSignal);
+      signal?.addEventListener("abort", disconnect, {once: true});
       try {return await patientApi(route, params, signal);}
-      finally {observer?.disconnect();}
+      finally {
+        signal?.removeEventListener("abort", disconnect);
+        disconnect();
+      }
     }
-    return {get, current};
+    return {get, current: live};
   }
   return {begin, cancel: reads.cancel, follow: reads.follow};
 }
@@ -142,7 +178,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
   const panel = el("details", null, className + " actor-restricted", summary, body);
   // A reference inside a still-current visit must deliver its parent's denial even after closing.
   const reads = pharmacyPanelReads(panel, cancelReads ? current.signal : null);
-  const clear = () => {reads.cancel(); body.replaceChildren();};
+  const clear = () => {reads.cancel(); delete panel.resumeRead; body.replaceChildren();};
   panel.refreshActorRead = panel.refreshActor = () => {
     clear();
     summary.textContent = label;
@@ -151,7 +187,14 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
   const reload = async () => {
     if (hasEditors(panel)) {
       for (const form of panel.querySelectorAll("form")) form.refreshDraftAvailability?.();
-      return;
+      if (!panel.open) return;
+      // Opening a parent does not fire toggle on its already-open descendants.
+      // Only panels that suspended a read have anything to resume.
+      const pending = [];
+      for (const child of [panel, ...body.querySelectorAll("details[open]")]) {
+        if (child.resumeRead) pending.push(child.resumeRead());
+      }
+      return Promise.all(pending);
     }
     clear();
     if (!panel.open) return;
@@ -163,7 +206,8 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
-    body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    const progress = el("p", loading, "hc-quiet", {role: "status"});
+    body.append(progress);
     // A save and a late read can retire only their own mounted panel, never a replacement.
     const refresh = () => reload();
     refresh.readBackRoot = panel;
@@ -175,6 +219,14 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() :
       (current.ownsWrite || current)());
     valid.ownsWrite = refresh.ownsPanel = ownsWrite;
+    refresh.deferRead = retry => {
+      if (!ownsWrite()) return;
+      panel.resumeRead = () => {
+        if (!valid()) return;
+        delete panel.resumeRead;
+        return retry();
+      };
+    };
     refresh.hold = (message, retry = reload) => {
       if (!ownsWrite() || preserveEditors(body, retry, label, false, message)) return;
       const focus = body.contains(document.activeElement);
@@ -206,10 +258,13 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
       try {
         const data = await read.get(route, {...params, patient});
+        if (data?.clinical_restricted) throw Object.assign(new Error(), {code: "forbidden"});
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
-        if (valid() && !refresh.onDenied(error) && error?.code === "version_conflict") {
+        // A collapsed panel can still own a draft and its pending read.
+        // A denial retires that owner even while hidden, never a replacement.
+        if (!refresh.onDenied(error) && valid() && error?.code === "version_conflict") {
           panel.onReferenceInvalid?.(error);
           if (valid()) {summary.focus(); await reload();}
         }
@@ -223,6 +278,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!valid() || refresh.onDenied(error)) return;
       if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
+    } finally {
+      // A retired read must remove only its own progress message, never its successor.
+      progress.remove();
     }
   };
   panel.ontoggle = reload;

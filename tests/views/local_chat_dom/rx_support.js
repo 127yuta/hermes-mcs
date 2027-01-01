@@ -1,7 +1,7 @@
 "use strict";
 // Synthetic prescriptions and the prescription workspace harness.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {StubEvent, document, sandbox, content, settle} = require("./runtime");
+const {StubEvent, document, sandbox, content, settle, button} = require("./runtime");
 
 // Every reply is synthetic. The harness answers every read and write it is asked for, so no await is left pending.
 const rxShiftDay = (day, days) => {const date = new Date(day + "T00:00:00Z"); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10);};
@@ -18,6 +18,7 @@ function leavingEditors() {
 }
 // Synthetic prescriptions use official usage codes with fully invented products.
 const RX_TEST_AM = {code: "1011000400000000", name: "１日１回朝食後　服用", forms: ["1", "4", "6", "9"], per_day: 1, site: 0};
+const RX_TEST_12H = {code: "1022000000000000", name: "１日２回　１２時間毎　服用", forms: ["1", "4", "6", "9"], per_day: 2, site: 0, timings: []};
 const RX_TEST_MEALS = {code: "1013044400000000", name: "１日３回朝昼夕食後　服用", forms: ["1", "4", "6", "9"], per_day: 3, site: 0};
 const RX_TEST_PRN = {code: "1050110000000000", name: "疼痛時　服用", forms: ["2", "4", "6", "9"], per_day: null, as_needed: true, site: 0};
 const RX_TEST_SKIN = {code: "2B72000000000000", name: "１日２回　塗布", forms: ["3", "6", "9"], per_day: 2, site: 3};
@@ -56,7 +57,39 @@ async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.ro
   for (const key of ["days", "times"]) if (line[key] != null) h.type(form, String(line[key]), rp.inputs[key]);
   return row;
 }
-function rxChecked({values, read, use_dispensed_on}, fields = {}) {
+// Ordinary batch exercises wait for the same two reads as the UI. Cases that
+// test the schedule itself supply their own conflicts, revisions and dose sets.
+function rxBatchProjection(values, {operation, changes}) {
+  const lines = values.lines.map(({started_on}, i) => {
+    const position = i + 1;
+    if (!operation.targets.positions.includes(position)) return {position, decision: "outside_scope"};
+    const period = started_on ? {status: "resolved", starts_on: started_on} : {status: "unresolved", starts_on: null};
+    const start = changes.find(change => change.position === position)?.started_on;
+    const after = start ? {status: "resolved", starts_on: start} : period;
+    const input = {before: {unresolved_reasons: started_on ? [] : ["start_missing"]},
+      after: {unresolved_reasons: after.starts_on ? [] : ["start_missing"]}};
+    return {position, before: period, after, decision: started_on ? "eligible" : "hold",
+      reasons: started_on ? [] : ["comparison_unresolved"], input,
+      diff: {comparison_status: started_on ? "same" : "unresolved", added_doses: [], removed_doses: []}};
+  });
+  return {operation, lines, revision: "a".repeat(64),
+    validation: {applicable: !lines.some(line => line.decision === "hold"), stale: false, partial_allowed: false}};
+}
+function rxChecked({values, schedule_preview, read, use_dispensed_on, period_origins, period_context, registration_choice}, fields = {}) {
+  if (schedule_preview && !Object.hasOwn(fields, "schedule_preview")) fields = {
+    medication_changes: values.medication_changes, medication_withdrawals: values.medication_withdrawals,
+    ...fields, schedule_preview: rxBatchProjection(values, schedule_preview),
+  };
+  if (period_origins && fields.digest !== null) {
+    const periods = values.lines.map(({rp_no, started_on, ended_on}, i) =>
+      ({rp_no, started_on, ended_on, origin: period_origins[i].origin, previous_end: null, basis: {revision: 1}}));
+    const can_confirm = periods.every(p => p.started_on);
+    const count = origins => new Set(periods.filter(p => p.started_on && origins.includes(p.origin)).map(p => p.rp_no)).size;
+    const period_review = {periods, digest: "9".repeat(64), can_register: true, can_confirm,
+      initial_checked: can_confirm && !period_context.auto_used && periods.every(p => p.origin === "manual"),
+      previous_rps: count(["auto", "batch_reference"]), individual_rps: count(["manual", "manual_retype_auto"])};
+    fields = {period_review, ...(registration_choice ? {digest: "8".repeat(64)} : {}), ...fields};
+  }
   const header = {patient_id: values.patient_id || 1};
   if (read) header.issued_on_basis = use_dispensed_on ? "same_as_dispensed" : "manual";
   for (const key of ["issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note"]) {
@@ -69,7 +102,18 @@ function rxChecked({values, read, use_dispensed_on}, fields = {}) {
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }
 function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
-  const run = code => vm.runInContext(code, sandbox);
+  // A staff refresh visits every mounted workspace, including unedited forms
+  // absent from changedEditors. Track the creator even when harnesses nest.
+  const forms = [];
+  const run = code => {
+    const value = vm.runInContext(code, sandbox);
+    if (code !== "rxForm") return value;
+    return (...args) => {
+      const form = value(...args);
+      forms.push(form);
+      return form;
+    };
+  };
   const model = run("hc");
   const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity",
     "patients", "people", "mode", "resident", "readOnly", "notice", "navLoaded"];
@@ -114,6 +158,7 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     const op = path.replace(/^api\/hc\//, "");
     if (Object.hasOwn(writes, op)) return writes[op](sent);
     if (op === "pharmacy/prescription.preview") {
+      if (sent.review_carryover) return {ok: true, data: {carryover_review: null}};
       const preview = rxChecked(sent);
       if (sent.read && readBasis) preview.data.header.issued_on_basis = readBasis;
       return preview;
@@ -145,13 +190,35 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     root.listeners?.input?.(event);
     return input;
   };
+  const applyBatch = async (control, double = false) => {
+    await settle();
+    flush();
+    await settle();
+    control.click();
+    if (double) control.click();
+    await settle();
+  };
   const leave = leavingEditors();
-  const restore = () => {leave(); Object.assign(sandbox, before.sandbox); Object.assign(model, before.model);};
-  return {run, model, patient, reads, posts, reviews, answers, writes, flush, press, type, restore,
+  const restore = () => {
+    for (const form of forms) if (document.body.contains(form)) form.remove();
+    forms.length = 0;
+    leave();
+    Object.assign(sandbox, before.sandbox);
+    Object.assign(model, before.model);
+  };
+  return {run, model, patient, reads, posts, reviews, answers, writes, flush, applyBatch, press, type, restore,
     review: next => {answer = next;}, created: () => posts.filter(([path]) => path.endsWith("prescription.create")),
     updated: () => posts.filter(([path]) => path.endsWith("prescription.update"))};
 }
 const rxRps = form => form.querySelectorAll(".rx-rp");
+
+function rxSplitFill() {
+  const original = {kind: "split", basis: "rx_original", split: {current: 1, total: 2}, portions: [
+    {rp_no: 1, current: 14, total: 28, unit: "日分", positions: [1]},
+    {rp_no: 2, current: 10, total: 20, unit: "日分", positions: [2]}]};
+  return {...original, basis: "corrected", original, portions: [{...original.portions[0], current: 8}, original.portions[1]],
+    registered: [{position: 1, days: 7, times: null}, {position: 2, days: 10, times: null}]};
+}
 
 function rxPreviousRecord(extra = {}) {
   const first = {days: 28, timings: ["morning"], started_on: "2026-11-20", ended_on: "2026-12-17", one_pack: true,
@@ -170,5 +237,71 @@ function rxPreviousRecord(extra = {}) {
     mixes: [{mix_no: 1, rp_no: 2, ratio_text: "1:1", note: ""}], ...extra};
 }
 
-module.exports = {leavingEditors, RX_TEST_AM, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine,
-  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord};
+// #1887: the optional result belongs to the ordinary preview, never to a write.
+function rxOutlookReply(body, overrides = {}) {
+  const refs = body.values.lines.map((line, i) => ({position: i + 1, drug_name: line.drug_name,
+    timing: line.timings[0], source_ref: null}));
+  return {status: "ready", reason: null, owner: "edit", expanded: true, zero_dispense_status: "not_requested",
+    current: refs.map(ref => ({...ref, text: "今回の夕は別包。次回は同じ構成なら一包化が候補"})),
+    details: refs.map(ref => ({...ref, label: "次回に照合する", classification: "candidate_if_same_composition",
+      reference: "dispensing_changed", reasons: ["onetime_restore_if_same_composition"], period_status: "unconfirmed",
+      period_confirmed: false, recheck_required: true, confirmation_only: false})), ...overrides};
+}
+async function rxOutlookEditor(h) {
+  const record = rxPreviousRecord({prescription_id: null, period_confirmed_at: null, instructions: [], mixes: [],
+    rp_numbers: [1, 1], lines: rxPreviousRecord().lines.slice(0, 2)});
+  for (const line of record.lines) {
+    line.timings = ["evening"];
+    line.usage = "１日１回夕食後　服用";
+    line.direction.code = "1011000004000000";
+  }
+  record.prep_groups[0].timings = ["evening"];
+  const form = h.run("rxForm")(1, record, () => {});
+  await settle();
+  const grid = form.grid;
+  grid.prepTarget("prep_groups", 1).click();
+  grid.prepPanel.querySelector('[name="prep_kind"]').value = "separate";
+  button(grid.prepPanel, "入力に反映").click();
+  const node = form.querySelector(".rx-next-regular");
+  const toggle = () => grid.legend.querySelector("[aria-pressed]").click();
+  const open = () => {node.open = true; return node.ontoggle();};
+  return {form, grid, node, toggle, open};
+}
+
+// reviewAction renders the field values alongside the table. Preserve the raw
+// values for checks that verify the evidence or the outgoing prescription.
+function rxReviewLinks({fields, controls}) {
+  const values = fields.flatMap(([, , render]) => typeof render === "function" ? [render()] : []);
+  return [...values.filter(node => node.matches?.(".rx-review-jump")), ...controls.flatMap(node => node.querySelectorAll(".rx-review-jump"))];
+}
+
+// Bind the mixture or instruction to the completed period. Re-entering the same
+// days temporarily changes its review state, without editing the instruction.
+async function rxBindSecondPeriod(h, form, kind) {
+  const {grid} = form, second = grid.rps()[1];
+  h.type(form, "2026-12-23", second.inputs.started_on);
+  await second.periodRead;
+  assert.equal(second.inputs.ended_on.value, "2026-12-29");
+  if (kind === "mix") {
+    grid.openPrep("mix", grid.rows()[2]);
+    grid.prepPanel.querySelectorAll('[name="prep_member"]')[3].checked = true;
+    grid.prepPanel.querySelector('[name="prep_ratio"]').value = "1:2";
+    button(grid.prepPanel, "入力に反映").click();
+    assert.equal(grid.displayRx().mixes[0].change, undefined);
+  } else {
+    grid.loadInstructions([{kind: "schedule", status: "confirmed", targets: [{scope: "rp", number: 2}],
+      origin: {kind: "manual"}, value: {pattern: "weekdays", weekdays: ["mon"]}}]);
+    assert.equal(grid.displayRx().instructions[0].stale, "");
+  }
+  return () => {
+    h.type(form, "", second.inputs.days);
+    h.type(form, "7", second.inputs.days);
+    const view = grid.displayRx();
+    assert.equal(second.inputs.ended_on.value, "");
+    if (kind === "mix") assert.match(view.mixes[0].change, /期間/);
+    else assert.equal(view.instructions[0].stale, "course");
+  };
+}
+
+module.exports = {rxOutlookEditor, rxOutlookReply, rxReviewLinks, leavingEditors, RX_TEST_AM, RX_TEST_12H, RX_TEST_MEALS, RX_TEST_PRN, RX_TEST_SKIN, rxOfficial, rxElectronicLine, rxBindSecondPeriod,
+  rxFillLine, rxChecked, rxWorkspaceHarness, rxRps, rxPreviousRecord, rxSplitFill};

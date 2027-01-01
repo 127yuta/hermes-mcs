@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "残薬調整の再読込み後も操作中のボタンを表示する",
+  "summary": "処方の訂正中に長い訪問記録を読み込んでも、残薬調整のボタンが見出しに隠れないようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "読み込みを待つ間にほかの欄へ移動したり、スクロールしたりした場合は、新しい位置を保ちます。",
+    "縦にスクロールする内訳では、記録を開く欄とスクロールバーの間に余白を取ります。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "tests/views/local_chat_dom/suites/rx_residual_evidence.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

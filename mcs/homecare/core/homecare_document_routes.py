@@ -76,7 +76,8 @@ def read_versions(db, params, ctx):
 
 def read_provisions(db, params, ctx):
     """提供の記録と、入力に使う方法の表示名・備考の上限。画面は方法の表を持たず、ここから受け取る。"""
-    return {"provisions": delivery.provisions(db, _document_id(db, params, ctx), allowed=ctx.allowed),
+    return {"provisions": delivery.provisions(db, _document_id(db, params, ctx), allowed=ctx.allowed,
+                                                         registry=ctx.registry),
             "methods": dict(delivery.METHODS), "note_limit": delivery.NOTE_LIMIT}
 
 

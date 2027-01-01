@@ -1398,6 +1398,36 @@ async function checkVisitCompletionPending() {
   }
 }
 
+// 録音の確認の続き：済んだ訪問の欄を開き、その訪問の会話の文字へ位置を渡す。
+async function checkAudioResumeOpensTheStatementOfADoneVisit() {
+  const run = code => vm.runInContext(code, sandbox), saved = {visitVoice: sandbox.visitVoice, api: sandbox.api};
+  const box = document.createElement("div"), opened = [];
+  document.body.append(box);
+  const visit = {visit_id: 71, patient_id: 7, visit_date: "2099-04-02", start_time: "10:00", staff_id: 2, staff_name: "合成 二",
+    version: 3, status: "done", kind: "core.other", created_at: 123};
+  try {
+    sandbox.api = withoutTags(async () => ({items: []}));
+    sandbox.visitVoice = row => {
+      const node = document.createElement("div"), list = document.createElement("section");
+      list.className = "visit-transcript";
+      list.visitTranscript = {open: async (ref, current) => {opened.push([row.visit_id, ref, current()]); return true;}};
+      node.append(list);
+      return node;
+    };
+    const ref = {audio_id: 5, version: 2, segment: 14};
+    const draw = target => run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => true, true, visit.visit_date,
+      async () => {}, async () => ({items: [visit], more: false}), target);
+    await draw({visit: 71, date: visit.visit_date, audioResume: ref});
+    assert.deepEqual(opened, [[71, ref, true]]);
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    await draw({visit: 71, date: visit.visit_date});
+    assert.equal(opened.length, 1, "a visit opened for another reason moves to no statement");
+  } finally {
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    box.remove(); Object.assign(sandbox, saved);
+  }
+}
+
 // The editor stays open after the save: the row behind it already says 実施, and nothing typed beside it is lost.
 async function checkRowAfterVisitDone() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
@@ -1870,6 +1900,8 @@ async function checkVisitPurposeHistory() {
     assert.equal(missing, true);
     assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "draft", provided: "none"})),
       /記録 確定.*報告 下書き.*提供 記録が見つからない/s);
+    assert.match(content(run("visitHistoryMarks")({record: "confirmed", report: "confirmed", provided: "date_check"})),
+      /提供 日付の確認が必要/);
   } finally {
     run("changedEditors.clear(); syncUnloadGuard()"); // the edited visit form was never saved
     sandbox.api = previous;
@@ -3017,6 +3049,31 @@ async function checkVisitFromChecks(visit, scheduleApi) {
     pending[1].resolve({check: info});
     await returning;
     assert.equal(hc.page.querySelector(".check-filter").querySelector("input").value, field.value);
+    assert.equal(document.activeElement, hc.page.querySelector(".check-item"));
+    // Open the 31st finding. Its position, and even its presence, can change before the return.
+    const rows = Array.from({length: 62}, (_, i) => ({...finding, target_key: "check-" + i, review_version: "version-" + i}));
+    const showChecks = async (findings, back) => {
+      const showing = run("showScheduleChecks")(back);
+      pending.pop().resolve({check: {...info, findings}});
+      await showing;
+    };
+    await showChecks(rows);
+    button(hc.page, "さらに30件を表示").onclick();
+    const items = () => hc.page.querySelectorAll(".check-item");
+    button(items()[30], "この日の訪問を見る").onclick();
+    const back = target.checkReturn;
+    assert.equal(back.filters.limit, 60);
+    const remaining = rows.filter(item => item !== rows[30]);
+    await showChecks([...remaining, rows[30]], back);
+    assert.equal(items().length, 62);
+    assert.equal(document.activeElement, items()[61]);
+    for (const replacements of [[], [{...rows[30], review_version: "changed"}], [rows[30], rows[30]]]) {
+      await showChecks([...remaining, ...replacements], back);
+      assert.match(content(document.activeElement), /元の項目を現在の一覧で確認できません/);
+    }
+    info.visits[visit.visit_id] = {...visit, created_at: visit.created_at + 1};
+    await showChecks(rows, back);
+    assert.match(content(document.activeElement), /元の項目を現在の一覧で確認できません/);
     const thisMonth = button(hc.page, "今月").onclick();
     button(hc.page, "今月").onclick();
     assert.equal(pending.length, 3, "one read for repeated taps while the same period is still loading");
@@ -4810,7 +4867,357 @@ async function checkFirstOperatorKeepsInput() {
   }
 }
 
+
+// --- #1843. 時間表の重なり: 終端を含めない判定と両方向の到達 ---
+async function checkTimeGridOverlaps() {
+  const run = code => vm.runInContext(code, sandbox);
+  const visit = (id, start, minutes, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id,
+    start_time: start, status: "planned", kind: "pharmacy.visit", visit_date: "2026-06-16", version: 1,
+    staff_id: 1, staff_name: "合成 職員", planned_minutes: minutes, ...attrs});
+  // 13:00〜14:00 と 14:00 開始は重ならない。13:35 開始は重なる。
+  const first = visit(1, "13:00", 60), touching = visit(2, "14:00", 30), cutting = visit(3, "13:35", 30);
+  // 接するだけの2件: 13:00〜13:30 と 13:30〜14:00 は重ならない。
+  let pairGrid = sandbox.timeGrid("2026-06-16", [first, touching], [], []);
+  document.body.append(pairGrid);
+  assert.equal(pairGrid.querySelectorAll(".time-grid-overlap-link").length, 0,
+    "14:00 開始は 13:00〜14:00 と接するだけで重ならない");
+  pairGrid.remove();
+  let grid = sandbox.timeGrid("2026-06-16", [first, cutting], [], []);
+  document.body.append(grid);
+  const linkOf = key => grid.querySelector(`[data-grid-key="visit:${key}"]`);
+  const overlapOf = key => {
+    const cell = linkOf(key)?.closest("td");
+    return cell ? [...cell.querySelectorAll(".time-grid-overlap-link")].map(node => content(node)) : [];
+  };
+  assert.equal(overlapOf(1).length, 1, "13:35 開始とは重なる");
+  assert.equal(overlapOf(3).length, 1, "重なりは両方向に出る");
+  assert.match(overlapOf(1)[0], /13:35/);
+  assert.match(overlapOf(1)[0], /合成 患者3/);
+  assert.match(overlapOf(3)[0], /13:00〜14:00/);
+  // 文字一覧とタップで相手へ到達し、予定の操作（詳細を開く等）を誤発火しない。
+  const jump = linkOf(3).closest("td").querySelector(".time-grid-overlap-link");
+  const before = document.activeElement;
+  let stopped = true;
+  jump.onclick({stopPropagation: () => {}, preventDefault: () => {}});
+  assert.equal(document.activeElement, linkOf(1), "タップで重なった相手の予定へ移る");
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 2, "重なった2件だけ");
+  grid.remove();
+  // 担当が違えば重なりにしない。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 4, staff_id: 2, staff_name: "合成 別職員"}], [], []);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 0, "担当違いは重なりにしない");
+  grid.remove();
+  // 同行は同行する職員の列で重なる。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 5, staff_id: 2, staff_name: "合成 同行", joined: true},
+    {...first, visit_id: 6, staff_id: 2, staff_name: "合成 同行"}], [], []);
+  document.body.append(grid);
+  const companionCell = grid.querySelector('[data-grid-key="visit:5:2"]')?.closest("td") ||
+    grid.querySelectorAll("td")[2];
+  assert.ok(grid.querySelectorAll(".time-grid-overlap-link").length >= 2, "同行先の列でも重なる");
+  grid.remove();
+  // 取消・所要不明・終日は重なりに数えない。所要不明は空白を空き時間と読ませないよう示す。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 7, status: "cancelled"},
+    {...cutting, visit_id: 8, planned_minutes: null}], [],
+    [{event_id: 1, staff_id: 1, staff_name: "合成 職員", title: "終日の予定", all_day: 1}]);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 0, "取消と所要不明は重なりに数えない");
+  assert.match(content(linkOf(8)), /所要時間は未定/);
+  assert.doesNotMatch(content(linkOf(1)), /所要時間は未定/);
+  grid.remove();
+  // 日またぎ: 23:50〜翌00:20 と 23:55 開始は重なる。
+  grid = sandbox.timeGrid("2026-06-16", [visit(1, "23:50", 30), visit(2, "23:55", 30)], [], []);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 2, "日またぎの区間も重なる");
+  grid.remove();
+  // 会議は出席者の列で訪問と重なる。開始だけの実績は予定の比較に変換しない。
+  const meeting = {meeting_id: 1, kind: "care_conference", start_time: "13:15", end_time: "14:00",
+    staff_ids: [1], patient_name: null, patient_id: null, staff_id: 1};
+  grid = sandbox.timeGrid("2026-06-16", [{...first, actual_start_time: "13:05"}], [], [], [meeting]);
+  document.body.append(grid);
+  const overlaps = grid.querySelectorAll(".time-grid-overlap-link");
+  assert.ok(overlaps.length >= 2, "会議と訪問の重なり");
+  assert.match(content(grid), /13:15〜14:00/);
+  grid.remove();
+}
+
+// ---------- N07: why one appointment changed, and what one bulk operation did ----------
+const HISTORY = "hc/history/visit", BATCH = "hc/history/batch";
+const deferred = () => {let resolve, reject; const promise = new Promise((done, fail) => {resolve = done; reject = fail;}); return {promise, resolve, reject};};
+const visitChange = (version, extra = {}) => ({at: 1798700000 + version, kind: "visit.update", kind_label: "訪問の変更", actor: "合成職員" + version,
+  entity_id: 71, version, visit_date: "2099-04-02", start_time: "10:00", fields: [{field: "担当", before: 2, after: 3}], ...extra});
+const batchEntry = (kind, fields, extra = {}) => ({at: 1798700100, kind, kind_label: "その他の操作", actor: "合成職員乙", entity_id: 9, version: null,
+  visit_date: null, start_time: null, fields: Object.entries(fields).map(([field, after]) => ({field, before: null, after})), ...extra});
+const applied = visits => batchEntry("visit_batch.apply", {count: visits.length, "種類": "core.reassign", visit_ids: visits});
+const undone = (reverted_items, skipped = []) => batchEntry("visit_batch.revert", {reverted_items, skipped}, {at: 1798700200, actor: "合成職員丙"});
+
+async function withVisitHistory(check) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const parts = visitParts();
+  const saved = Object.fromEntries(["api", "hcPost", "setScreen", "reviewAction", "visitWork"].map(key => [key, sandbox[key]]));
+  const box = document.createElement("div"), h = {run, home, box, reads: [], others: [], writes: [], answers: {}, live: true};
+  document.body.append(box);
+  const visit = {visit_id: 71, patient_id: 7, visit_date: "2099-04-02", start_time: "10:00", staff_id: 3, version: 4, status: "planned",
+    kind: "core.other", created_at: 123};
+  try {
+    Object.assign(home, {actor: 1, scope: "all", scopeResolved: null, readOnly: false});
+    sandbox.visitWork = () => null;
+    for (const name of ["hcPost", "setScreen", "reviewAction"]) sandbox[name] = async (...args) => {h.writes.push([name, ...args]);};
+    sandbox.api = withoutTags(async (kind, params = {}) => {
+      if (!Object.hasOwn(h.answers, kind)) {h.others.push(kind); return {items: []};}
+      h.reads.push([kind, {...params}]);
+      return h.answers[kind](params);
+    });
+    // The row behind a day card, a month's day and the patient's own list is this one.
+    await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => h.live, true, visit.visit_date,
+      async () => {}, async () => ({items: [visit], more: false}), {visit: 71, date: visit.visit_date});
+    parts.keep(box);
+    h.open = async (start, on = true, root = box) => {
+      const summary = find(root, node => node.tagName === "summary" && content(node).trim().startsWith(start));
+      assert.ok(summary, start + " の入口がない");
+      summary.parentNode.open = on;
+      await summary.parentNode.ontoggle();
+      return summary.parentNode;
+    };
+    h.history = on => h.open("この訪問の変更履歴", on);
+    await check(h);
+    assert.deepEqual(h.writes, [], "reading a history saves nothing, moves nowhere and asks nothing");
+    assert.ok(!h.others.includes("hc/visit-batch"), "the withheld values are not looked up elsewhere");
+  } finally {
+    for (const control of sandbox.editingControls(box)) sandbox.trackEditor(control, false);
+    parts.close();
+    box.remove(); Object.assign(sandbox, saved);
+    for (const key of Object.keys(home)) if (!(key in before)) delete home[key];
+    Object.assign(home, before);
+  }
+}
+
+const checkOneVisitHistory = () => withVisitHistory(async h => {
+  const rows = [visitChange(4, {fields: [{field: "担当", before: 2, after: 3}, {field: "備考", changed: true}]}), visitChange(3), visitChange(2)];
+  h.answers[HISTORY] = ({offset}) => offset ? {items: [visitChange(1, {kind: "visit.create"})], more: false, offset: 53} : {items: rows, more: true, offset: 50};
+  assert.deepEqual(h.reads, [], "nothing is read before the reader asks");
+  const panel = await h.history();
+  assert.deepEqual(h.reads, [[HISTORY, {id: 71}]]);
+  assert.equal(panel.querySelectorAll(".visit-change").length, 3, "every edition is its own row");
+  const row = panel.querySelector(".visit-change");
+  // Which change moved the visit to another member of staff is seen without opening each one. No value is named here.
+  assert.match(content(row.firstElementChild), /変更した項目　担当、備考/);
+  assert.doesNotMatch(content(row.firstElementChild), /職員ID/);
+  row.open = true; await row.ontoggle();
+  assert.match(content(row), /訪問番号 71.*合成職員4.*職員ID 2 → 職員ID 3.*備考.*変更あり/s);
+  // The next page is counted in rows shown, not in the server's page size.
+  await button(panel, "以前の変更を表示").onclick();
+  assert.deepEqual(h.reads.at(-1), [HISTORY, {id: 71, offset: 3}]);
+  assert.equal(panel.querySelectorAll(".visit-change").length, 4);
+  assert.equal(button(panel, "以前の変更を表示"), null);
+  assert.equal(panel.querySelectorAll("form, input, select").length, 0);
+  // Closing releases it and opening reads again.
+  await h.history(false);
+  assert.equal(panel.querySelector(".visit-change"), null);
+  h.answers[HISTORY] = () => ({items: [], more: false, offset: 50});
+  await h.history();
+  assert.match(content(panel), /変更の記録は見つかりません/);
+  // A row of another visit is never shown as this one's.
+  await h.history(false);
+  h.answers[HISTORY] = () => ({items: [visitChange(4, {entity_id: 72})], more: false, offset: 50});
+  await h.history();
+  assert.match(content(panel), /読み込めませんでした/);
+  assert.doesNotMatch(content(panel), /合成職員4/);
+});
+
+// This read has no boundary: a change saved between two pages moves every row down by one.
+const checkVisitHistoryMoves = () => withVisitHistory(async h => {
+  h.answers[HISTORY] = ({offset}) => offset ? {items: [visitChange(3), visitChange(2)], more: false, offset: 52} :
+    {items: [visitChange(4), visitChange(3)], more: true, offset: 50};
+  const panel = await h.history();
+  await button(panel, "以前の変更を表示").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 2, "no edition is listed twice");
+  assert.match(content(panel), /表示中に履歴が変わりました/);
+  h.answers[HISTORY] = () => ({items: [visitChange(5), visitChange(4), visitChange(3), visitChange(2)], more: false, offset: 50});
+  await button(panel, "もう一度読み込む").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 4);
+});
+
+const denied = () => {throw Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403});};
+const broken = () => {throw Object.assign(new Error("合成の失敗"), {code: "connection_failed"});};
+// A refusal takes the rows already shown away. A broken connection says nothing about the reader's range.
+const checkVisitHistoryDenied = () => withVisitHistory(async h => {
+  const first = {items: [visitChange(4), visitChange(3)], more: true, offset: 50};
+  let next = broken;
+  h.answers[HISTORY] = ({offset}) => offset ? next() : first;
+  const panel = await h.history();
+  await button(panel, "以前の変更を表示").onclick();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 2);
+  assert.match(content(panel), /以前の記録を読み込めませんでした/);
+  next = denied;
+  h.answers[HISTORY] = ({offset}) => offset ? next() : denied();
+  await button(panel, "以前の変更を表示").onclick(); await settle();
+  assert.equal(panel.querySelectorAll(".visit-change").length, 0);
+  assert.match(content(panel), /記録を読み込めませんでした/);
+  assert.doesNotMatch(content(panel), /合成職員|読み込んでいます/);
+});
+
+const checkPatientHistoryDenied = () => withVisitHistory(async h => {
+  const nav = h.run("hcNav"), {invalidatePatient} = nav, PATIENT = "hc/history/patient";
+  let gone = 0;
+  nav.invalidatePatient = () => {++gone; h.live = false; h.box.replaceChildren();};
+  try {
+    const start = async () => {
+      h.live = true;
+      h.box.replaceChildren(h.run("historyCard")(7, () => h.live));
+      await find(h.box, node => node.tagName === "button" && /履歴を読む/.test(content(node))).onclick(); await settle();
+    };
+    const page = {items: [visitChange(4)], more: true, through: 9};
+    let next = broken;
+    h.answers[PATIENT] = ({offset}) => offset ? next() : page;
+    await start();
+    await button(h.box, "以前の変更を表示").onclick();
+    assert.equal(h.box.querySelectorAll(".visit-change").length, 1);
+    assert.equal(gone, 0);
+    next = denied;
+    await button(h.box, "以前の変更を表示").onclick(); await settle();
+    assert.equal(gone, 1, "the chart is taken away with the rows already shown");
+    h.answers[PATIENT] = broken;
+    await start();
+    assert.equal(gone, 1);
+    assert.match(content(h.box), /変更履歴を読み込めませんでした/);
+    h.answers[PATIENT] = denied;
+    await start();
+    assert.equal(gone, 2);
+    // A late refusal belongs to the chart that was left.
+    const reply = deferred();
+    h.answers[PATIENT] = () => reply.promise;
+    const opening = start();
+    await settle();
+    h.live = false;
+    reply.reject(Object.assign(new Error("合成の拒否"), {code: "project_not_allowed", status: 403}));
+    await opening; await settle();
+    assert.equal(gone, 2);
+  } finally {nav.invalidatePatient = invalidatePatient;}
+});
+
+const checkVisitHistoryLateReplies = () => withVisitHistory(async h => {
+  const answer = {items: [visitChange(4)], more: false, offset: 50};
+  const held = async change => {
+    const reply = deferred();
+    h.answers[HISTORY] = () => reply.promise;
+    const opening = h.history();
+    await change();
+    reply.resolve(answer);
+    await opening; await settle();
+    return content(h.box);
+  };
+  assert.doesNotMatch(await held(() => h.history(false)), /合成職員4/, "closed before the answer");
+  const wide = await held(() => {h.home.scope = "mine"; h.home.scopeResolved = {patients: [7], projects: []};});
+  assert.doesNotMatch(wide, /合成職員4|読み込んでいます/, "the range changed before the answer");
+  assert.match(wide, /画面を更新/);
+  // The visit was drawn for the earlier range, so opening again reads nothing for it.
+  await h.history(false);
+  const count = h.reads.length;
+  await h.history();
+  assert.equal(h.reads.length, count);
+  assert.match(content(h.box), /画面を更新/);
+  await h.history(false);
+  Object.assign(h.home, {scope: "all", scopeResolved: null});
+  h.answers[HISTORY] = () => answer;
+  const panel = await h.history();
+  assert.match(content(panel), /合成職員4/);
+  // The next operator starts from a closed history.
+  h.home.actor = 2;
+  for (const control of h.box.querySelectorAll(".actor-restricted")) control.refreshActor?.();
+  assert.equal(panel.open, false);
+  assert.doesNotMatch(content(panel), /合成職員4/);
+  h.live = false;
+  const left = h.reads.length;
+  await h.history();
+  assert.equal(h.reads.length, left, "a screen that was left reads nothing");
+});
+
+const checkBatchHistory = () => withVisitHistory(async h => {
+  h.answers[HISTORY] = () => ({more: false, offset: 50, items: [
+    visitChange(4, {batches: [{batch_id: 10, kind: "core.revert", kind_label: "取り消し"}]}),
+    visitChange(3, {batches: [{batch_id: 9, kind: "core.reassign", kind_label: "振り直し"}]})]});
+  const panel = await h.history(), [undo, moved] = panel.querySelectorAll(".visit-change");
+  for (const row of [undo, moved]) {row.open = true; await row.ontoggle();}
+  assert.equal(h.reads.length, 1, "opening a change does not read its bulk operation");
+  const read = async (reply, row = moved, label = "まとめ操作　振り直し（操作番号 9）") => {
+    h.answers[BATCH] = () => reply;
+    await h.open(label, false, row);
+    const node = await h.open(label, true, row);
+    assert.deepEqual([...node.querySelectorAll("button, form, input")].map(control => content(control).trim()).filter(text => text !== "もう一度読み込む"), [],
+      "nothing here undoes or edits");
+    assert.doesNotMatch(content(node), /object Object|visit_ids|reverted_items|skipped|core\.|undefined|null/);
+    return content(node);
+  };
+  const base = {kind: "core.reassign", kind_label: "振り直し", visits: [71, 72]};
+  const whole = await read({...base, entries: [applied([71, 72])]});
+  assert.deepEqual(h.reads.at(-1), [BATCH, {id: 9}]);
+  assert.match(whole, /振り直し.*71、72.*元に戻した記録なし.*実行.*合成職員乙/s);
+  assert.doesNotMatch(whole, /全2件|訪問番号 9(?!\d)/, "the count is of this range only, and 9 is not a visit");
+  const part = await read({...base, entries: [undone([72], [{visit_id: 71, skip_reason: "already_done"}]), applied([71, 72])]});
+  assert.match(part, /2件のうち1件を元に戻した/);
+  assert.match(part, /元に戻した.*合成職員丙.*72.*戻さなかった.*71（実施済みです）/s);
+  assert.match(await read({...base, entries: [undone([71, 72]), applied([71, 72])]}), /2件すべてを元に戻した/);
+  // A second try can restore what the first one left.
+  assert.match(await read({...base, entries: [undone([71]), undone([72], [{visit_id: 71, skip_reason: "future_reason"}]), applied([71, 72])]}),
+    /2件すべてを元に戻した.*71（理由を確認できません）/s);
+  assert.match(await read({...base, visits: [71], entries: [applied([71])]}), /今の表示範囲.*1件/s);
+  // Outside the range and unknown read the same: neither is called an operation without a record.
+  const none = await read({entries: [], kind: null, kind_label: null, visits: []});
+  assert.match(none, /今の表示範囲では確認できません/);
+  assert.doesNotMatch(none, /元に戻した|0件/);
+  for (const wrong of [{...base, entries: [{...applied([71]), entity_id: 8}]}, {...base, visits: [72], entries: [applied([72])]}, {...base, entries: null}]) {
+    const text = await read(wrong);
+    assert.match(text, /読み込めませんでした/);
+    assert.doesNotMatch(text, /合成職員乙/);
+  }
+  // The undo itself is another operation. Its record is kept with the original, so nothing is missing here.
+  const back = await read({kind: "core.revert", kind_label: "取り消し", visits: [71], entries: []}, undo, "まとめ操作　元に戻した変更（操作番号 10）");
+  assert.match(back, /1つ前の変更/);
+  assert.doesNotMatch(back, /元に戻した記録なし|見つかりません/);
+  // A slow answer for one operation is dropped when it is closed first.
+  const late = deferred();
+  h.answers[BATCH] = () => late.promise;
+  await h.open("まとめ操作　振り直し", false, moved);
+  const waiting = h.open("まとめ操作　振り直し", true, moved);
+  await h.open("まとめ操作　振り直し", false, moved);
+  late.resolve({...base, entries: [applied([71, 72])]});
+  await waiting;
+  assert.doesNotMatch(content(moved), /合成職員乙/);
+});
+
+// A day card opens the patient, not the visit. The reason for a changed visit is read beside the card, without leaving the day.
+const checkDayVisitHistory = () => withVisitHistory(async h => {
+  const row = (visit_id, extra) => ({visit_id, patient_id: visit_id, patient_name: "合成 患者" + visit_id, visit_date: "2099-04-02", start_time: "10:00",
+    staff_id: 3, staff_name: "合成 三", version: 2, status: "planned", kind: "core.other", created_at: 123, ...extra});
+  const wraps = [row(71, {}), row(72, {status: "done"}), row(73, {status: "cancelled"}), row(74, {version: 1})]
+    .map(visit => h.run("visitMoveWrap")(visit, () => {}));
+  h.box.replaceChildren(...wraps);
+  const entries = wraps.map(wrap => find(wrap, node => node.tagName === "summary" && content(node).trim() === "変更履歴"));
+  // Only a visit written again after its registration has a change to explain.
+  assert.deepEqual(entries.map(Boolean), [true, true, true, false]);
+  assert.match(entries[0].getAttribute("aria-label"), /変更履歴.*合成 患者71.*患者ID 71/);
+  assert.deepEqual(h.reads, []);
+  h.answers[HISTORY] = ({id}) => ({items: [visitChange(2, {entity_id: id})], more: false, offset: 50});
+  const panel = await h.open("変更履歴", true, wraps[1]);
+  assert.deepEqual(h.reads, [[HISTORY, {id: 72}]]);
+  assert.match(content(panel), /訪問番号 72.*合成職員2/s);
+  // A resident's row in a round is one appointment too.
+  const visits = [row(75, {staff_id: 1}), row(76, {version: 1, staff_id: 1})];
+  const round = h.run("roundCard")({round_id: 5, facility_id: 1, facility_name: "合成施設", unit_id: null, round_date: "2099-04-02", start_time: "10:00",
+    status: "planned", staff_id: 1, staff_name: "合成 一", version: 1, visits_digest: "a".repeat(64), visits});
+  assert.deepEqual([...round.querySelectorAll("li")].map(item => /変更履歴/.test(content(item))), [true, false]);
+});
+
 module.exports = [
+  collected("1843 checkTimeGridOverlaps", checkTimeGridOverlaps),
+  collected("N07 a changed visit on the day", checkDayVisitHistory),
+  collected("N07 one visit's history is read on request", checkOneVisitHistory),
+  collected("N07 a change saved between two pages", checkVisitHistoryMoves),
+  collected("N07 late replies, another range and another operator", checkVisitHistoryLateReplies),
+  collected("a refused page of one visit's history", checkVisitHistoryDenied),
+  collected("a refused page of a patient's history", checkPatientHistoryDenied),
+  collected("N07 a bulk operation and its undo", checkBatchHistory),
+  collected("visit recording review resumes at its statement", checkAudioResumeOpensTheStatementOfADoneVisit),
   direct(checkBulkLinkReview),
   collected("checkRoomIntake", checkRoomIntake),
   collected("checkQuietRooms", checkQuietRooms),

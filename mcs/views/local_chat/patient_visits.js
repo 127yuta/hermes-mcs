@@ -3,7 +3,7 @@
 function patientVisitTarget(target) {
   return Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
 }
-// target ({visit, date}) opens one visit on that day. A work-item search shows its
+// target ({visit, date}) opens one visit on that day; audioResume ({audio_id, version, segment}) then its statement. A work-item search shows its
 // current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null, standalone = false) {
   const aim = patientVisitTarget(target);
@@ -253,11 +253,6 @@ function visitCausePicker(patient, cause, ref) {
     sync();
   });
   sync();
-}
-
-function visitPurposeText(visit) {
-  return [...(visit.purposes || []).map(code => hc.meta.purpose_labels?.[code] || hc.meta.visit_purposes?.[code] || code),
-    visit.purpose_note].filter(Boolean).join("、") || "目的は未記入";
 }
 
 function visitPurposePicker(form, record) {
@@ -635,11 +630,12 @@ function nextVisitLine(data, status) {
 
 function visitHistoryMarks(marks) {
   const status = {none: "なし", draft: "下書き", confirmed: "確定"};
-  if (!status[marks?.record] || !status[marks?.report] || !["none", "recorded"].includes(marks?.provided)) {
+  if (!status[marks?.record] || !status[marks?.report] || !["none", "recorded", "date_check"].includes(marks?.provided)) {
     return "印を確認できませんでした";
   }
   return el("div", null, "", el("div", "記録 " + status[marks.record]), el("div", "報告 " + status[marks.report]),
-    el("div", marks.provided === "recorded" ? "提供 記録あり" : "提供 記録が見つからない"));
+    el("div", marks.provided === "recorded" ? "提供 記録あり" :
+      marks.provided === "date_check" ? "提供 日付の確認が必要" : "提供 記録が見つからない"));
 }
 
 function carryoverSummary(visit) {
@@ -752,7 +748,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const pair = expandRow(cells,
       () => {
         const saved = record => reload(record, visit.kind);
-        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed), patientVisitForm(patient, visit, saved, "", {carryoverChanged}));
+        const editor = el("div", null, "visit-edit", memoEditor(visit, null, changed),
+          visitHistory(visit.visit_id, current.chart || current), patientVisitForm(patient, visit, saved, "", {carryoverChanged}));
         if (!hc.readOnly && hc.meta.visit_purposes) {
           const list = el("div", null, "visit-carryovers");
           const feedback = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
@@ -811,7 +808,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     const row = pair.firstChild;
     if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
         (target.created == null || target.created === visit.created_at)) {
-      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle")};
+      landing = {visit, open: pair.open, toggle: row?.querySelector(".hc-toggle"),
+        transcript: () => row?.nextElementSibling?.querySelector(".visit-transcript")?.visitTranscript};
     }
     return pair;
   };
@@ -856,6 +854,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     if (landing?.toggle) {
       target.onFound?.(landing.visit);
       openVisit();
+      // 録音の確認の続きから来たときは、会話の文字を読み終えてから同じ発言へ移る。
+      if (target.audioResume) landing.transcript()?.open(target.audioResume, current).catch(fail);
       return true;
     }
     // Not in the day's records (moved or cancelled since): no other row stands in for it.

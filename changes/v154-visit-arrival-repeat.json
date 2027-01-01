@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "再出発後の実施開始に新しい到着時刻を使う",
+  "summary": "訪問を中断して再び到着したとき、実施の開始欄に前の到着時刻が自動入力されていれば、今回の到着時刻に更新します。職員が入力した時刻や、意図して空欄にした欄はそのままにします。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "中断の応答が届かなかったときは、同じ理由の記録だけで自分の操作が保存されたとは表示しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_run.js",
+    "tests/views/local_chat_dom/suites/visit_run.js",
+    "changes/v154-visit-interruption.json"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "前回Doで他の薬を外した後も、一包化の組を個別に復元",
+  "summary": "前回Doで「いつもの調剤方法」を入れた後に別包の外用薬を外しても、反映を取り消すと内服薬の一包化の組と印が戻ります。下書きの復元でも同じように組が戻り、外した薬は戻りません。",
+  "upgrade": "追加設定は不要です。",
+  "details": [
+    "夕の組だけを手直ししたり消したりした場合は、その変更を残し、薬と服用時点が変わっていない朝の組を戻します。"
+  ],
+  "refs": ["#1750", "mcs/views/local_chat/pharmacy_defaults.js", "tests/views/local_chat_dom/suites/rx_defaults.js"]
+}

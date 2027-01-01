@@ -23,15 +23,19 @@ async function pharmacyVisitRun(row, current, stop) {
   if (!run.supported) return null;
   const phase = () => run.episode?.phase || "planned";
   if (["cancelled", "visit_finished"].includes(phase())) throw new Error();
-  const opened = phase();
+  const place = () => [phase(), run.episode?.departed_at, run.episode?.onsite_at].join();
+  const opened = place();
   const versions = () => pharmacyRunVersions(row, run.episode);
-  const depart = () => ["planned", "blocked"].includes(phase());
+  const interrupted = () => phase() === "blocked";
+  const depart = () => phase() === "planned" || interrupted();
   const options = () => el("div", null, "visit-run-options");
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
   const ixNotice = el("section", null, "rx-visit-instruction-changes record-result",
     {"aria-label": "追加指示の変更・確認事項", hidden: true});
+  // Why the visit stopped, on the one step an interrupted visit can show.
+  const pause = el("div", null, "visit-run-interrupted", {role: "note", "aria-label": "訪問の中断"});
   // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
   // Their headings show the latest answers next to the arrival action.
   const fold = title => {
@@ -56,7 +60,7 @@ async function pharmacyVisitRun(row, current, stop) {
     part.state.textContent = text;
     part.state.className = done ? "chip chip-done" : "chip";
   };
-  let busy = false, sending = null, refreshing = false, turn = 0, navigate, finishButton;
+  let busy = false, sending = null, refreshing = false, turn = 0, navigate, whenSaved, finishButton, blockReason = "";
   const labels = {accompany: "往診に同行したか", accompany_who: "同行した医師か医療機関",
     absence: "同行しない理由", receipt: "処方箋を受け取ったか"};
   function missing(fields) {
@@ -77,6 +81,11 @@ async function pharmacyVisitRun(row, current, stop) {
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
+    // #2042 件数だけでは完了や未関連を断定できない。受取未確認・なし明記・指図の記録なし・対象なしを理由で示す。
+    const reasons = {receipt_unconfirmed: "受取の確認がまだ", order_partial: "一部の指図がまだ", no_receipt_declared: "受取なしと明記",
+      receipt_without_entry: "受取済み・入力はまだ", entry_partial: "一部の入力がまだ", entered: "",
+      order_not_linked: "原本は受取済み・対応する指図の記録なし", no_dispensing_target: "調剤の対象なし",
+      delivery_partial: "一部の配達がまだ", no_delivery_work: "配達の仕事なし"};
     // Report numbers can overlap. Open the visit, never an untyped report number.
     const history = run.followup.find(item => item.kind === "drug_history");
     const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
@@ -94,7 +103,9 @@ async function pharmacyVisitRun(row, current, stop) {
       drug_history: record, report: () => register("reports")};
     follow.replaceChildren();
     for (const item of run.followup) {
-      const parts = [el("span", names[item.kind]), chip(...states[item.state])];
+      const reason = reasons[item.reason];
+      const parts = [el("span", names[item.kind]), chip(...states[item.state]),
+        ...(reason ? [el("span", reason, "hc-quiet")] : [])];
       follow.append(item.state === "none" ? el("div", null, "visit-run-work", ...parts) :
         el("button", null, "button visit-run-work", {type: "button",
           onclick: () => explainPatientScope(follow, row.patient_id) || open[item.kind]()}, ...parts));
@@ -112,8 +123,14 @@ async function pharmacyVisitRun(row, current, stop) {
   }
   function draw() {
     arrival.replaceChildren();
-    if (phase() !== "onsite") arrival.append(button("到着を記録", () => write("progress", {to: "onsite"})));
-    else arrival.append(el("p", "到着を記録済み"));
+    if (phase() === "onsite") arrival.append(el("p", "到着を記録済み"));
+    else if (!interrupted()) arrival.append(button("到着を記録", () => write("progress", {to: "onsite"})));
+    if (["departed", "onsite"].includes(phase()))
+      arrival.append(el("button", "訪問を中断", "text-button", {type: "button", onclick: () => whenSaved(interrupt)}));
+    pause.hidden = !interrupted();
+    pause.replaceChildren(...interrupted() ? [
+      el("p", "この訪問は中断しています。続けるには再出発を記録してください。", "state-note"),
+      el("p", "中断の理由　" + (run.episode.blocked_reason || "記録なし"))] : []);
     receipt.replaceChildren(el("p", {yes: "受け取り済み", no: "受け取りなしを記録済み", unknown: "受け取りは未記録"}[run.receipt.state]));
     if (run.receipt.waiting) receipt.append(el("p", "処方の入力待ち　" + run.receipt.waiting + "件"));
     if (run.receipt.state === "unknown") receipt.append(button("受け取りなし", () => write("save", {receipt: "no"})));
@@ -135,15 +152,30 @@ async function pharmacyVisitRun(row, current, stop) {
       if (current() && id === turn) stop("訪問の進みを確認できませんでした。");
     } finally {if (id === turn) refreshing = false;}
   }
-  // The answer was lost. The visit itself tells whether this input was stored; anything else stays unknown.
-  async function readBack(values, body, lost) {
+  // Interrupting is neither cancelling the visit nor stopping a recording. Each keeps its own control.
+  async function interrupt() {
+    if (!hc.actor) {message.textContent = "操作者を選んでください。"; return;}
+    const version = run.episode.version;
+    const reason = await reviewAction({title: "訪問を中断しますか？", accept: "中断を記録", owner: arrival,
+      fields: [["患者", `${row.patient_name || ""}（患者ID ${row.patient_id}）`], ["訪問", visitWhen(row)], ["種類", kindLabel(row.kind)]],
+      description: "訪問の予定は残ります。続けるときは再出発を記録します。" +
+        (audioRecordingState(row.visit_id) ? "録音は続きます。止めるときは画面の下の帯で操作してください。" : ""),
+      reason: {label: "中断の理由（必須）", limit: 500, value: blockReason}});
+    if (!reason || version !== run.episode.version) return;
+    blockReason = reason;
+    return write("block", {reason}, () => {blockReason = ""; navigate("prepare");});
+  }
+  const reached = (op, values, episode) => op === "block" ?
+    episode?.phase === "blocked" && episode.blocked_reason === values.reason : !values.to || episode?.phase === values.to;
+  // A read can confirm the latest state, but another operator may have recorded the same change.
+  async function readBack(op, values, body, lost) {
     message.textContent = "保存結果を確認しています…";
     const latest = await read().catch(() => {throw lost;});
     if (!matches(latest, body.expected_visit_version) || !latest.supported) throw lost;
     const version = latest.episode?.version ?? null;
     // A write that still arrives after this meets the same expected version, so trying again cannot store it twice.
     if (version === body.expected_episode_version) throw new Error("もう一度お試しください。");
-    if (version > (body.expected_episode_version ?? 0) && (!values.to || latest.episode.phase === values.to) &&
+    if (version > (body.expected_episode_version ?? 0) && reached(op, values, latest.episode) &&
         (!values.receipt || latest.receipt.state === values.receipt) &&
         (!values.accompany || Object.entries(values.accompany).every(([key, value]) => latest.accompany[key] === value))) return latest;
     throw lost;
@@ -152,9 +184,9 @@ async function pharmacyVisitRun(row, current, stop) {
   async function write(op, values, after) {
     if (!current() || busy || refreshing || phase() === "visit_finished") return;
     if (!hc.actor) {message.textContent = "操作者を選んでください。"; return;}
-    let settle;
+    let answered;
     busy = true;
-    sending = new Promise(resolve => {settle = resolve;});
+    sending = new Promise(resolve => {answered = resolve;});
     ++turn;
     message.textContent = "保存しています…";
     const section = message.closest(".visit-run-stage");
@@ -162,14 +194,14 @@ async function pharmacyVisitRun(row, current, stop) {
     section.inert = true;
     try {
       const body = {...versions(), ...values};
-      const saved = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
+      const {saved, reread} = await hcPost("pharmacy/visit-run." + op, body, {quiet: true,
         verify: data => matches(data.run, body.expected_visit_version) && data.run.supported &&
           data.run.episode?.version > (body.expected_episode_version ?? 0) &&
-          (!values.to || data.run.episode.phase === values.to) &&
+          reached(op, values, data.run.episode) &&
           (!values.receipt || data.run.receipt.state === values.receipt) &&
-          (!values.accompany || data.run.accompany.state === values.accompany.state)}).then(data => data.run, error => {
+          (!values.accompany || data.run.accompany.state === values.accompany.state)}).then(data => ({saved: data.run}), async error => {
         if (error.code !== "outcome_unknown" || !current()) throw error;
-        return readBack(values, body, error);
+        return {saved: await readBack(op, values, body, error), reread: true};
       });
       if (!current()) return;
       run = saved;
@@ -183,7 +215,7 @@ async function pharmacyVisitRun(row, current, stop) {
           (accompany.querySelector("select") || accompany.querySelector("input"))?.focus();
         }
       }
-      message.textContent = "保存しました。";
+      message.textContent = reread ? "今回の保存結果は不明です。最新の記録を表示しています。" : "保存しました。";
       busy = false;
       after?.();
     } catch (error) {
@@ -202,7 +234,7 @@ async function pharmacyVisitRun(row, current, stop) {
       section.removeAttribute("aria-busy");
       if (current()) section.inert = false;
       sending = null;
-      settle();
+      answered();
     }
   }
 
@@ -270,11 +302,13 @@ async function pharmacyVisitRun(row, current, stop) {
   return {
     steps: VISIT_RUN_STEPS,
     initial: ["onsite", "departed"].includes(phase()) ? "onsite" : "prepare",
-    depart, departNow: after => write("progress", {to: "departed"}, after),
-    next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
+    depart, interrupted, departNow: after => write("progress", {to: "departed"}, after),
+    next: slot => slot === "prepare" ? interrupted() ? "再出発を記録して訪問中へ" :
+      depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
     ...PHARMACY_VISIT_LAYOUT,
-    stage(slot, go) {
+    stage(slot, go, proceed) {
       navigate = go;
+      if (slot === "onsite") whenSaved = proceed;
       if (slot === "onsite") return el("div", null, "visit-run-events", ixNotice, arrival, joining.box, receiving.box);
       if (slot === "followup") return el("div", null, "visit-run-follow", follow, gaps);
       return null;
@@ -293,6 +327,7 @@ async function pharmacyVisitRun(row, current, stop) {
     shown(slot, section) {
       // The narrow layout hides the arrival pane when the prescription or notes are selected.
       if (slot === "onsite") section.prepend(ixNotice);
+      if (slot === "prepare") section.prepend(pause);
       message.remove();
       section.prepend(message);
       if (slot === "followup") summary();
@@ -305,7 +340,7 @@ async function pharmacyVisitRun(row, current, stop) {
     saving: () => busy || refreshing,
     // Settles once a write that is on its way has been answered, whether or not this editor is still open.
     sending: () => sending,
-    progressed: () => phase() !== opened,
+    progressed: () => place() !== opened,
     incomplete: () => busy || refreshing || Boolean(gaps.children.length),
     focusMissing: () => gaps.querySelector("button")?.focus(),
     completed(saved) {

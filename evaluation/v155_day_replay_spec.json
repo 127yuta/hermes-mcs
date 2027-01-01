@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "case_version": "v155-baseline-1",
+  "note": "#2040 受付直前から翌11時訂正までの再生仕様。件数は合成症例の期待で、製品の既定を示すものではない。",
+  "phases": [
+    {"id": "intake_ready", "business_time": "2027-01-15T08:45", "expect": {"afternoon_info_visible": 0}},
+    {"id": "morning_visit", "business_time": "2027-01-15T09:30"},
+    {"id": "noon_interrupt", "business_time": "2027-01-15T12:10"},
+    {"id": "afternoon_revisit", "business_time": "2027-01-15T15:00"},
+    {"id": "return_office", "business_time": "2027-01-15T18:00", "expect": {"report_recipients": 2}},
+    {"id": "next_morning", "business_time": "2027-01-16T08:30", "expect": {"unreplied": 1, "corrections_before_1100": 0}},
+    {"id": "next_day_1100", "business_time": "2027-01-16T11:00"}
+  ]
+}

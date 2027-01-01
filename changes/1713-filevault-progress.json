@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "FileVaultの暗号化中と復号中の表示を認識",
+  "summary": "Macの診断で、FileVaultの状態に進捗が続く場合も状態を読み取れます。通常のオフでは従来どおり警告せず、取得に失敗した場合や内容が不明な場合は注意を表示します。",
+  "upgrade": "追加操作は不要です。端末の設定は変更しません。",
+  "details": ["オンと暗号化中、オフと復号中の組み合わせを認識します。状態と進捗が矛盾する場合は状態不明として扱います。"],
+  "refs": ["mcs/ops/diagnostics/environment_diagnostics.py"]
+}

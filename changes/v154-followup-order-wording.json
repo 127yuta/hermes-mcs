@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "受取後に確認できた指図の範囲を示す",
+  "summary": "訪問後の確認で、原本に対応する指図の記録が見つからない場合に、職員の対応の有無を断定しない表示に変更しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["患者情報の取得状態は画面共通の用語を使います。"],
+  "refs": ["mcs/views/local_chat/pharmacy_visit_run.js", "mcs/patients/patient_context_usability.py"]
+}

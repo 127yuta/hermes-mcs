@@ -1,0 +1,21 @@
+{
+  "category": "fixed",
+  "title": "残薬の申告を録音開始時点の処方と照合",
+  "summary": "訪問後に処方の行順や交付日を訂正しても、録音開始時点の処方の版と行を表示します。発言が複数あるときは、照合する発言を選び直せます。版を確認できない処方は照合から外し、対象を未確定とします。",
+  "upgrade": "追加の設定は不要です。申告によって処方や職員が保存した残薬数が変わることはありません。",
+  "details": [
+    "訪問日以前に交付された処方に限り、同じ患者の処方履歴から当時の版を確かめます。録音後に登録された処方や、当時の履歴が欠けた処方を現在の行で補いません。",
+    "薬名だけが一致し、規格の一致を確認できない場合は現物の確認を促します。申告された包数から錠数や日数を推定しません。",
+    "行番号や一包化の対象は、以前の記録の管理番号に欠番があっても、処方の表示順で示します。",
+    "最初の発言を照合できないときも別の発言を選べます。再試行に成功すると、選択欄にも発言を表示します。古い応答や、患者・訪問・発言の版が合わない応答は表示しません。"
+  ],
+  "refs": [
+    "#1701",
+    "mcs/homecare/pharmacy/pharmacy_change_impact.py",
+    "mcs/homecare/pharmacy/pharmacy_change_reasons.py",
+    "mcs/homecare/pharmacy/pharmacy_transcript_clinical.py",
+    "mcs/views/local_chat/pharmacy_hearings.js",
+    "mcs/views/local_chat/pharmacy_transcript_clinical.js",
+    "tests/homecare/test_visit_audio_prescription_history.py"
+  ]
+}

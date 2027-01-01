@@ -219,12 +219,8 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack, initialVisit);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
-  const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
-  const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
-  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"), initialVisit);
+  const {memoDraft, conversationReady, conversation} = visitRecordDrafts(visit, record, patientId, fields, none, limits, {initialVisit, voice});
   if (initialVisit) times.onReload = memoDraft.recoverMemo;
-  const conversationReady = ready("visit_conversation");
-  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady, null, voice);
   actions.controls.append(memoDraft.box, conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
@@ -366,7 +362,8 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       problems.push({input, text: visitActualIssue(key, actual, input)});
     }
     const decisions = [memoDraft?.decision(), conversation?.decision()].filter(Boolean);
-    const recordChanged = decisions.length > 0 || Boolean(choiceChange.value) || !record || Object.keys(values).some(key => record[key] !== values[key]);
+    const transcriptRefs = conversation?.transcriptRefs?.() || [];
+    const recordChanged = decisions.length > 0 || transcriptRefs.length > 0 || Boolean(choiceChange.value) || !record || Object.keys(values).some(key => record[key] !== values[key]);
     const timesChanged = Boolean(actual) && !sameVisitActual(times.row, actual);
     if (correction && recordChanged && !reason.value.trim()) problems.push({input: reason, text: "訂正の理由を入力してください。"});
     if (issues.show(problems)) return;
@@ -377,6 +374,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
     if (removal?.uses) body.removed_hearing_uses = removal.uses;
     if (choiceData) body.choices = JSON.parse(JSON.stringify(choices));
     if (decisions.length) body.inference_request = decisions;
+    if (transcriptRefs.length) body.transcript_refs = transcriptRefs;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);
@@ -402,9 +400,13 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
+    const acknowledgeRecord = () => {
+      conversation?.acknowledgeTranscriptRefs?.(transcriptRefs);
+      acknowledge();
+    };
     const options = {guard: removal?.current};
     if (!timesChanged) return actions.submit({op, body, review, failure: error => "保存できていません。" + error.message,
-      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledge)}, options);
+      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledgeRecord)}, options);
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -440,7 +442,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
           }
         }
         const message = "実際の時刻を保存しました。" + (recordChanged ? saved : "");
-        await pharmacyFollowupSaved(actions, reload, visit, message, acknowledge)(result);
+        await pharmacyFollowupSaved(actions, reload, visit, message, acknowledgeRecord)(result);
       }}, options);
   };
   return form;
@@ -524,9 +526,11 @@ function pharmacyRecordEntry(record, limits, reload) {
     }
     if (!draft) panels.set("revisions", ["訂正履歴", () => recordCorrections(record)]);
     if (!draft) {
-      const target = {patient: record.patient_id, visit: record.visit_id, date: record.visit_date,
-        time: record.start_time, created: record.visit_created_at};
-      body.append(reportPageButton(record.patient_id, () => entry.isConnected, target));
+      if (record.visit_status !== "cancelled") {
+        const target = {patient: record.patient_id, visit: record.visit_id, date: record.visit_date,
+          time: record.start_time, created: record.visit_created_at};
+        body.append(reportPageButton(record.patient_id, () => entry.isConnected, target));
+      }
       if (Object.keys(hc.meta?.documents || {}).some(kind => !documentKinds[kind]?.workspace)) {
         panels.set("documents", ["この訪問の文書", () =>
           patientDocuments(record.patient_id, {visitId: record.visit_id}).node]);

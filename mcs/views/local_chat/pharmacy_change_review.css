@@ -15,6 +15,32 @@
 .rx-impact h5, .rx-change-reasons h5 { margin-block: var(--space-12) var(--space-6); font-size: inherit; }
 .rx-change-entry + .rx-change-entry { border-top: 1px solid var(--line); margin-top: var(--space-10); }
 .rx-impact-source .rx-summary { overflow: auto; }
+.rx-pack-scope {
+  display: grid;
+  gap: var(--space-6);
+  container: rx-pack / inline-size;
+  border-inline-start: var(--space-4) solid var(--line-strong);
+  padding-inline-start: var(--space-8);
+  margin-block: var(--space-8);
+  min-width: 0;
+}
+.rx-pack-places { table-layout: fixed; }
+.rx-pack-places th { white-space: normal; overflow-wrap: anywhere; }
+.rx-pack-places .hc-caution { display: block; }
+.rx-pack-count { display: inline-block; }
+@container rx-pack (width < 46rem) {
+  .rx-pack-places, .rx-pack-places tbody { display: block; }
+  .rx-pack-places thead { position: absolute; inset: 0; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
+  .rx-pack-places tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .rx-pack-places td {
+    display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+    padding-block: var(--space-4);
+  }
+  .rx-pack-places td::before { content: attr(data-label); color: var(--muted); }
+}
+.rx-pack-scope details section { margin-block: var(--space-8); }
+.rx-pack-scope > button { justify-self: start; }
+.rx-pack-scope summary { cursor: pointer; color: var(--accent); align-content: center; }
 
 /* Compare within the available pane, including the narrower timeline detail. */
 .rx-impact-source .rx-change-pair, .rx-change-directions {
@@ -46,3 +72,82 @@
 .rx-change-view :is(.rx-change-reasons, .rx-change-original > summary, .rx-impact-source) { scroll-margin-top: var(--size-44); }
 .rx-impact-source .rx-change-pair h5 { background: var(--bg-soft); padding: var(--space-6) var(--space-8); }
 .rx-impact-source .rx-summary { container-type: inline-size; }
+
+/* Show the original pair before the decision. Fit both the prescription table
+   and the narrower history pane without changing the workspace's column widths. */
+.rx-medication, .rx-med-list, .rx-med-hints, .rx-med-actions, .rx-med-slots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-8);
+  align-items: center;
+  min-width: 0;
+}
+.rx-medication:has(.rx-med-editor:not([hidden])), .rx-med-editor { flex-basis: 100%; }
+.rx-medication :is(button, label), .rx-med-history :is(button, label), .rx-med-details summary {
+  min-height: var(--size-44);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.rx-medication .text-button { max-width: 100%; }
+.rx-med-hints:empty, .rx-med-list:empty { display: none; }
+.rx-med-hints > details { min-width: 0; max-width: 100%; }
+.rx-med-hints summary.text-button { display: list-item; list-style-position: inside; overflow-wrap: anywhere; }
+.rx-med-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-8);
+  min-width: 0;
+  max-block-size: calc(3 * var(--size-44) + 2 * var(--space-4));
+  overflow: auto;
+}
+.rx-med-targets .text-button { padding-inline: var(--space-4); }
+@container rx-main (width < 48rem) {
+  .rx-medication:has(.rx-med-editor[hidden]):has(.rx-med-targets) { display: contents; }
+  .rx-med-hints:has(.rx-med-targets) { flex-basis: 100%; gap: 0 var(--space-8); }
+  .rx-med-targets { gap: var(--space-4); }
+}
+.rx-med-editor:not([hidden]), .rx-med-history, .rx-med-fields {
+  display: grid;
+  gap: var(--space-8);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.rx-med-editor {
+  padding-block: var(--space-8);
+  border-block: 1px solid var(--line-strong);
+}
+.rx-med-editor p, .rx-med-history p { margin-block: 0; }
+.rx-med-editor .rx-field > [role="alert"] { color: var(--danger); line-height: 1.5; }
+.rx-med-editor p:empty { display: none; }
+.rx-med-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  align-items: end;
+}
+.rx-med-fields .rx-field, .rx-med-fields > button { min-width: 0; }
+.rx-med-fields .rx-field[hidden] { display: none; }
+.rx-med-fields .rx-field > span:not(.field-problem) { white-space: normal; }
+.rx-med-fields:has(.rx-field:not([hidden]) > .scope-choice) { align-items: start; }
+.rx-med-fields .scope-choice {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--size-44);
+  font-size: var(--fs-field);
+  color: var(--ink);
+}
+.rx-med-fields .scope-choice > span { min-width: 0; text-wrap: balance; }
+.rx-med-reason-detail { word-break: keep-all; }
+.rx-med-fields .rx-field :is(input, select),
+.rx-workspace .rx-med-fields .rx-field :is(input:not([type=checkbox]), select) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--size-44);
+}
+.rx-med-slots { padding: 0; border: 0; margin: 0; }
+.rx-med-slots legend { padding-inline: 0; }
+.rx-med-slots label { display: inline-flex; align-items: center; gap: var(--space-4); }
+.rx-med-details > summary { cursor: pointer; align-content: center; }
+.rx-med-events, .rx-change-entry { min-width: 0; overflow-wrap: anywhere; }
+.rx-med-fields [aria-invalid="true"], .rx-med-fields .scope-choice:has([aria-invalid="true"]) { border-color: var(--danger); }

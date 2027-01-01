@@ -1,7 +1,7 @@
 "use strict";
 // Facility rounds, the facility board and the settings history.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox, realApi, content, button, settle, reply} = require("../runtime");
+const {Element, StubEvent, document, sandbox, realApi, content, button, settle, runTimers, reply} = require("../runtime");
 const {direct} = require("../registry");
 
 // ---------- Facility rounds and the facility card (schedule.js roundCard, round_planner.js roundForm and facilities.js facilityCard) ----------
@@ -453,6 +453,50 @@ async function checkInstallSettings() {
       receipts.push(receipt);
       return new Promise(resolve => {finish = resolve;});
     };
+    Object.assign(hc, admin);
+    const settingsRead = sandbox.api;
+    let returned = 0;
+    const entry = {section: "settings", focusSetting: "same", returnTo: {
+      label: "報告書作成に戻る", current: () => hc.actor === 31, open: () => {returned++;}
+    }};
+    sandbox.api = async route => {
+      assert.equal(route, "hc/settings");
+      throw new Error("合成の読取失敗");
+    };
+    await run("showOffice")(entry);
+    sandbox.api = settingsRead;
+    await button(hc.page, "もう一度読み込む").onclick();
+    await settle();
+    assert.equal(document.activeElement.name, "same");
+    await button(hc.page.querySelector(".settings-return"), entry.returnTo.label).onclick();
+    assert.equal(returned, 1);
+    assert.equal(posts.length, 0);
+    const other = document.createElement("button");
+    document.body.append(other);
+    try {
+      for (const retry of [false, true]) {
+        if (retry) {
+          sandbox.api = async () => {throw new Error("合成の設定取得失敗");};
+          await run("showOffice")(entry);
+        }
+        let release;
+        sandbox.api = route => route === "hc/settings" ? new Promise(resolve => {
+          release = () => resolve(settingsRead(route));
+        }) : settingsRead(route);
+        const pending = retry ? button(hc.page, "もう一度読み込む").onclick() : run("showOffice")(entry);
+        await settle();
+        other.focus();
+        release();
+        await pending;
+        await settle();
+        assert.ok(hc.page.querySelector('[name="same"]'));
+        assert.equal(document.activeElement === other, true, "読込中に移った焦点を設定欄に戻さない");
+        document.body.focus();
+      }
+    } finally {
+      other.remove();
+      sandbox.api = settingsRead;
+    }
     for (const overrides of [{staffAdmin: false}, {user: null}, {resident: false, user: null}, {officeWide: false},
       {readOnly: true}, {actor: 32}]) {
       Object.assign(hc, admin, overrides);
@@ -694,13 +738,44 @@ async function checkInstallSettings() {
       assert.equal(field("stamps.enabled"), null);
       assert.equal(field("self_posts").checked, true);
     } finally {stampWork.delete(hc.user);}
+    // #1968 設定を編集中に別の区画の監視を再読する。権限を失った後の応答は採用しない。
+    const beforeMonitor = [reads.length, posts.length, receipts.length];
+    const permissions = {localAI: hc.localAI, tenantAdmin: hc.tenantAdmin};
+    Object.assign(hc, {localAI: true, tenantAdmin: true});
+    const monitor = run("modelProgressPanel")(() => true);
+    const paths = [];
+    let resumeMonitor;
+    sandbox.api = async (path, ...args) => {
+      if (path !== "ops/model.progress") return settingsRead(path, ...args);
+      paths.push(path);
+      if (paths.length === 1) throw new Error("合成の回線断");
+      return new Promise(resolve => {resumeMonitor = resolve;});
+    };
+    await monitor.load();
+    assert.match(content(monitor.box), /処理状況を取得できません/);
+    await select("collection");
+    assert.equal(field("self_posts"), draft);
+    assert.equal(draft.checked, true);
+    const failed = content(monitor.box);
+    const retryMonitor = button(monitor.box, "進捗を更新").onclick();
+    assert.deepEqual(paths, ["ops/model.progress", "ops/model.progress"]);
+    assert.deepEqual([reads.length, posts.length, receipts.length], beforeMonitor);
     edit(draft, false);
 
     // Revocation while reviewing must clear the old editor without contacting the write endpoint.
     await select("team");
     edit(teamBox(), false);
-    sandbox.reviewAction = async () => {hc.staffAdmin = false; return "合成の変更理由";};
+    sandbox.reviewAction = async () => {hc.staffAdmin = false; hc.tenantAdmin = false; return "合成の変更理由";};
     await submit(teamBox());
+    resumeMonitor({patients: {total: 0}, work: null});
+    await retryMonitor;
+    await monitor.load();
+    assert.equal(content(monitor.box), failed);
+    assert.equal(paths.length, 2);
+    assert.equal(field("self_posts"), null);
+    assert.deepEqual([posts.length, receipts.length], beforeMonitor.slice(1));
+    Object.assign(hc, permissions);
+    sandbox.api = settingsRead;
     assert.equal(posts.length, 2);
     assert.equal(teamBox(), null);
     hc.staffAdmin = true;
@@ -2314,7 +2389,7 @@ async function checkFacilityBoard() {
       {patient_id: 12, name: "合成 太郎", display_name: "合成 太郎（202）", room_label: "202", unit_id: 5, state: "ok", project_id: 2, waiting: 0, complete: true, open: {}, status: "", absence_kind: null, days: cells("complete")},
       {patient_id: 13, name: "見本 次郎", display_name: "見本 次郎", room_label: "301", unit_id: 6, state: "ok", project_id: 3, waiting: 0, complete: false, open: {}, status: "", absence_kind: "hospital", days: cells("incomplete")},
       {patient_id: 14, name: "見本 三郎", display_name: "見本 三郎", room_label: "", unit_id: null, state: "unlinked", project_id: null, waiting: null, complete: false, open: null, status: "", absence_kind: null, days: []}]};
-  run("hc.facilityView = null; hc.facilityReturn = null");
+  run("hc.facilityView = null; hc.chartOrigin = null");
   const view = run("facilityBoardView(boardData)");
   const text = content(view);
   assert.match(text, /北棟[\s\S]*入居 2人・確認項目あり 1人（2件）/);
@@ -2325,7 +2400,7 @@ async function checkFacilityBoard() {
   // The row breaks its open items down by kind in the inbox's words, urgent first and emphasised.
   const kinds = view.querySelector(".facility-kind-list");
   assert.deepEqual(kinds.children.map(node => [node.textContent, node.className]), [["緊急 1", "chip chip-urgent"], ["依頼 1", "facility-kinds"]]);
-  assert.match(text, /合成 花子（201）[\s\S]*次回訪問 11\/5/);
+  assert.match(text, /合成 花子（201）[\s\S]*次回訪問 (?:2026\/)?11\/5/);
   assert.doesNotMatch(text, /緊急1・依頼1/, "the server's status string is not repeated beside the breakdown");
   // Kinds this version does not know never show their internal name, and are added up under one label.
   assert.equal(run('itemKindLabel("synthetic_kind")'), "その他の確認項目");
@@ -2337,7 +2412,7 @@ async function checkFacilityBoard() {
   assert.doesNotMatch(summary, /次の施設訪問/);
   const partiallyCovered = run(`facilityBoardRow({...boardData.items[1], days: boardData.items[1].days.map(
     (day, i) => i === 4 || i === 5 ? {...day, state: "unverified"} : day)})`);
-  assert.match(content(partiallyCovered.querySelector(".board-coverage")), /11\/1.*〜11\/2.*取得未確認/);
+  assert.match(content(partiallyCovered.querySelector(".board-coverage")), /(?:2026\/)?11\/1.*〜(?:2026\/)?11\/2.*取得未確認/);
   assert.equal(run('facilityBoardRow(boardData.items[1])').querySelector(".board-coverage"), null);
   assert.equal(run('facilityBoardRow({...boardData.items[2], waiting: null})').querySelector(".board-coverage").textContent, "取得不足");
   // The meaning of 取得不足 shows because a resident has it; 未確認 does not appear on this board.
@@ -2437,41 +2512,55 @@ async function checkFacilityBoard() {
   assert.ok(!card.querySelector(".facility-next-round"));
   // From the board: a resident's chart, with a way back that lasts only for that chart.
   const moves = [], savedSetScreen = sandbox.setScreen;
-  sandbox.setScreen = (key, options = {}) => {run("++state.patientRequest"); moves.push([key, {...options}]);};
+  sandbox.setScreen = (key, options = {}) => {run("hc").chartOrigin = options.chartOrigin || null; moves.push([key, {...options}]);};
+  const chartMove = (patient, extra = {}) => {
+    const [key, {chartOrigin, ...options}] = moves.pop();
+    assert.deepEqual([key, options, chartOrigin.screen, chartOrigin.patientId], ["patients", {patient, fromPatient: true, ...extra}, "facilities", patient]);
+  };
+  const headingReturns = patient_id => {
+    sandbox.chartPatient = {patient_id, name: "合成 花子", kana: "", birth_date: null, status: "active"};
+    run('patientHeading(chartPatient, "sheet")');
+    delete sandbox.chartPatient;
+    return document.getElementById("patient-chips").querySelectorAll(".notice-return");
+  };
   run("scroller().scrollTop = 640");
   card.querySelector('.board-person[data-patient-id="11"]').onclick();
-  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
+  chartMove(11);
   assert.deepEqual(run("JSON.stringify(hc.facilityView.back)"), JSON.stringify({facility_id: 2, patient_id: 11, scroll: 640}));
-  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームのボードへ戻る");
-  assert.equal(run("facilityReturnAction(12)").length, 0, "another patient's chart has no way back");
+  assert.equal(headingReturns(12).length, 0, "another patient's chart has no way back");
   // The patient heading itself carries the button (homecare.js patientHeading).
-  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
-  const headingButtons = () => document.getElementById("patient-chips").querySelectorAll(".facility-return").length +
-    document.getElementById("heading-actions").querySelectorAll(".facility-return").length;
-  assert.equal(headingButtons(), 1);
-  run("facilityReturnAction(11)")[0].onclick();
-  assert.deepEqual(moves.pop(), ["facilities", {}]);
-  assert.equal(run("hc.facilityView.returning"), true, "only the return button marks the trip back");
-  assert.equal(run("facilityReturnAction(11)").length, 0, "the way back ends with the next screen change");
-  run('patientHeading({patient_id: 11, name: "合成 花子", kana: "", birth_date: null, status: "active"}, "sheet")');
-  assert.equal(headingButtons(), 0);
+  const [back, ...rest] = headingReturns(11);
+  assert.deepEqual([back.textContent, rest.length], ["見本ホームのボードへ戻る", 0]);
+  back.onclick();
+  assert.deepEqual(moves.pop(), ["facilities", {chartReturn: true}]);
+  assert.equal(headingReturns(11).length, 0, "the way back ends with the next screen change");
   // An unlinked resident's row says what to do next and opens that chart's 登録内容.
   const guide = card.querySelector(".facility-row-guide");
   assert.equal(content(guide).trim(), "登録内容を開く");
   assert.match(guide.querySelector("button").title, /MCSの部屋を対応付ける/);
   guide.querySelector("button").onclick();
-  assert.deepEqual(moves.pop(), ["patients", {patient: 14, fromPatient: true, tab: "edit"}]);
-  // With a planned round, the summary opens that day's visits.
-  const planned = run('facilityCard({...facility, next_round: {round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
+  chartMove(14, {tab: "edit"});
+  // With a planned round, the summary opens that round and comes back to its own line.
+  const planned = run('facilityCard({...facility, next_round: {round_id: 31, facility_id: facility.facility_id, round_date: "2026-11-20", start_time: "10:00", unit_name: "北棟"}}, [], "board", null)');
   await tick();
   const round = planned.querySelector(".facility-next-round");
   assert.equal(round.textContent, `次の施設訪問　${run('dayLabel("2026-11-20")')} 10:00　北棟`);
   round.onclick();
-  assert.deepEqual(moves.pop(), ["visits", {date: "2026-11-20"}]);
+  const [screen, {date, roundTarget, checkReturn}] = moves.pop();
+  assert.deepEqual([screen, date, roundTarget.roundId, roundTarget.facilityId, roundTarget.date, roundTarget.label],
+    ["visits", "2026-11-20", 31, run("facility.facility_id"), "2026-11-20", "見本ホームの巡回"]);
+  assert.equal(checkReturn.label, "見本ホームのボードへ戻る");
+  checkReturn.open();
+  assert.deepEqual(moves.pop(), ["facilities", {}]);
+  assert.equal(run("hc.facilityView.returning"), true);
+  assert.equal(run("hc.facilityView.back.round"), true);
+  run('restoreFacilityPlace')(planned, run("hc.facilityView.back"));
+  assert.equal(document.activeElement, round);
+  Object.assign(run("hc.facilityView"), {back: null, returning: false});
   // From 申し送り項目 the way back names that panel and keeps its day and unit.
   run('openFacilityResident(facility, 11, "", {day: "2026-11-19", unit: "5"})');
-  assert.deepEqual(moves.pop(), ["patients", {patient: 11, fromPatient: true}]);
-  assert.equal(run("facilityReturnAction(11)")[0].textContent, "見本ホームの申し送り項目へ戻る");
+  chartMove(11);
+  assert.equal(headingReturns(11)[0].textContent, "見本ホームの申し送り項目へ戻る");
   assert.equal(run("JSON.stringify(hc.facilityView.back.sheet)"), JSON.stringify({day: "2026-11-19", unit: "5"}));
   sandbox.setScreen = savedSetScreen;
   sandbox.boardData.snapshot = {generation_id: "g", generated_at: 1793664600};
@@ -2517,13 +2606,13 @@ async function checkFacilityBoard() {
     throw new Error(`unexpected ${kind}`);
   };
   run('hc.facilityView = {id: 2, panel: "board", board: {facility_id: 2, unit: "5", filter: "waiting"}, back: {facility_id: 2, patient_id: 11, scroll: 480}}');
-  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
   run("scroller().scrollTop = 0; hc.facilitySort = 'name'");
-  // The real order: the screen change moves the request counter on, then the board draws.
-  const realSetScreen = sandbox.setScreen;
-  sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
-  await run("facilityReturnAction(11)")[0].onclick();
-  sandbox.setScreen = realSetScreen;
+  // As the return button on the chart does, through the screen's own registration.
+  const comeBackToFacility = () => {
+    run("scroller().scrollTop = 0");
+    return run("hcScreens").definition("facilities").show({chartReturn: true});
+  };
+  await comeBackToFacility();
   await tick();
   const names = () => page.querySelectorAll(".facility-card").map(node => node.querySelector("strong").textContent);
   const opened = page.querySelectorAll(".facility-card").filter(node => node.open);
@@ -2549,14 +2638,14 @@ async function checkFacilityBoard() {
     const directory = page.querySelector(".facility-directory");
     const search = directory.querySelector(".facility-tools").querySelector("input");
     const results = directory.querySelector(".facility-results"), reset = results.querySelector("button");
-    const filter = value => {search.value = value; search.oninput();};
+    const filter = async value => {search.value = value; search.listeners.input({isComposing: false}); await runTimers();};
     const arrow = (key, extra = {}) => {
       let handled = false;
       directory.listeners.keydown({target: document.activeElement, key, preventDefault() {handled = true;}, ...extra});
       return handled;
     };
     const [home, village, , ended] = directory.querySelectorAll(".facility-heading");
-    filter("ホーム");
+    await filter("ホーム");
     assert.match(content(results), /2 \/ 4施設が該当/);
     assert.doesNotMatch(content(results), /編集中/);
     search.focus();
@@ -2571,19 +2660,44 @@ async function checkFacilityBoard() {
     assert.equal(document.activeElement, home);
     assert.ok(arrow("ArrowUp"));
     assert.equal(document.activeElement, search);
-    filter("見本の里");
+    await filter("見本の里");
     assert.ok(arrow("ArrowDown"));
     assert.equal(document.activeElement, village, "hidden rows are skipped at the head too");
     const editor = new Element("input");
     home.parentNode.append(editor);
     sandbox.trackEditor(editor, true, "合成の編集");
-    filter("該当なし");
+    await filter("該当なし");
     assert.match(content(results), /0 \/ 4施設が該当（ほかに編集中の1施設を表示）/);
     assert.equal(home.parentNode.hidden, false);
     sandbox.trackEditor(editor, false);
     editor.remove();
-    filter("該当なし");
+    await filter("ホーム");
+    await filter("該当なし");
     assert.match(content(results), /該当する施設はありません/);
+    const status = results.querySelector("span");
+    let statusText = status.textContent, statusWrites = 0;
+    Object.defineProperty(status, "textContent", {configurable: true, get: () => statusText, set: value => {statusWrites++; statusText = value;}});
+    search.listeners.compositionstart();
+    for (const value of ["ほ", "ほー", "ほーむ"]) {
+      search.value = value;
+      search.listeners.input({isComposing: true});
+    }
+    assert.equal(statusWrites, 0, "three composing inputs leave the facility list and count unchanged");
+    assert.match(status.textContent, /該当する施設はありません/);
+    search.value = "ホーム";
+    search.listeners.compositionend();
+    search.listeners.input({isComposing: false});
+    await runTimers();
+    assert.equal(statusWrites, 1, "the confirmed value and duplicate input redraw once");
+    assert.match(status.textContent, /2 \/ 4施設が該当/);
+    search.listeners.compositionstart();
+    search.value = "別";
+    search.listeners.input({isComposing: true});
+    search.value = "ホーム";
+    search.listeners.compositionend();
+    await runTimers();
+    assert.equal(statusWrites, 1, "a cancelled conversion keeps the committed condition");
+    Object.defineProperty(status, "textContent", {configurable: true, writable: true, value: statusText});
     reset.onclick();
     assert.equal(search.value, "");
     assert.equal(document.activeElement, search);
@@ -2593,10 +2707,9 @@ async function checkFacilityBoard() {
   // Arriving by the navigation while that chart was shown: the facility and panel open again, but neither the
   // scroll nor the focus comes back.
   run('hc.facilityView.back = {facility_id: 2, patient_id: 11, scroll: 480}');
-  run('hc.facilityReturn = {facility_id: 2, name: "見本ホーム", patient_id: 11, request: state.patientRequest}');
   document.activeElement = null;
-  run("++state.patientRequest; scroller().scrollTop = 0");
-  await run("showFacilities()");
+  run("scroller().scrollTop = 0");
+  await run("hcScreens").definition("facilities").show();
   await tick();
   assert.equal(run("scroller().scrollTop"), 0, "the navigation does not restore the board's scroll");
   assert.equal(document.activeElement, null, "nor the focus on the resident");
@@ -2618,10 +2731,7 @@ async function checkFacilityBoard() {
       answers = reads; asked.length = 0; document.activeElement = null;
       sandbox.sheetLeft = left;
       run('hc.facilityView = {id: 2, panel: "sheet", board: null, returning: false, back: {facility_id: 2, patient_id: 12, scroll: 360, sheet: sheetLeft}}');
-      run('hc.facilityReturn = {facility_id: 2, name: "見本ホームの申し送り項目", patient_id: 12, request: state.patientRequest}');
-      sandbox.setScreen = key => {assert.equal(key, "facilities"); run("++state.patientRequest; scroller().scrollTop = 0"); return run("showFacilities()");};
-      await run("facilityReturnAction(12)")[0].onclick();
-      sandbox.setScreen = realSetScreen;
+      await comeBackToFacility();
       await tick();
       return page.querySelector(".facility-sheet");
     };
@@ -2657,7 +2767,7 @@ async function checkFacilityBoard() {
     assert.equal(document.activeElement, null);
     sandbox.api = before;
     delete sandbox.sheetLeft;
-    run('hc.facilityView = null; hc.facilityReturn = null');
+    run('hc.facilityView = null; hc.chartOrigin = null');
   }
   // A scope-bound read may still be pending when the actor changes, including A -> B -> A.
   {
@@ -2676,7 +2786,7 @@ async function checkFacilityBoard() {
     await run('showFacilities(2, "board")'); await tick();
     const directory = page.querySelector(".facility-directory"), panel = page.querySelector(".facility-board");
     const search = directory.querySelector(".facility-tools").querySelector("input");
-    search.value = "見本"; search.oninput();
+    search.value = "見本"; search.listeners.input({isComposing: false}); await runTimers();
     assert.match(content(directory), /確認項目 読み込み中/);
     for (const actor of [2, 1]) {
       run(`hc.actor = ${actor}`);
@@ -2718,7 +2828,7 @@ async function checkFacilityBoard() {
     const problem = page.querySelector(".facility-count-problem"), retry = problem.querySelector("button");
     assert.match(content(problem), /施設ごとの確認項目を取得できません/);
     assert.match(content(page.querySelector(".facility-heading")), /確認項目 未取得/);
-    search.value = "見本"; search.oninput();
+    search.value = "見本"; search.listeners.input({isComposing: false}); await runTimers();
     const editor = new Element("input");
     page.querySelector(".facility-card").append(editor);
     sandbox.trackEditor(editor, true, "合成の編集");
@@ -2765,9 +2875,11 @@ async function checkFacilityBoard() {
 // ---------- Actual times entered while completing a round (schedule.js roundActualEditor), in the real review dialog ----------
 async function checkRoundActualTimes() {
   const run = code => vm.runInContext(code, sandbox), proto = Element.prototype;
+  const home = run("hc"), {enabled, actor, csrf, navLoaded} = home;
+  const network = run("connection"), {lost, timer, recovery} = network;
   const names = ["showModal", "close", "setCustomValidity", "checkValidity"];
   const previous = {proto: names.map(name => [name, Object.getOwnPropertyDescriptor(proto, name)]),
-    fetch: sandbox.fetch, observer: sandbox.ResizeObserver};
+    fetch: sandbox.fetch, observer: sandbox.ResizeObserver, changeDay: sandbox.changeScheduleDay};
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.navLoaded = false');
   proto.showModal = function() {this.open = true;};
   proto.close = function() {this.open = false; this.onclose?.();};
@@ -2797,6 +2909,9 @@ async function checkRoundActualTimes() {
   const shown = ({start, end, mark}) => [start.value, end.value, Boolean(mark.checked)];
   const kept = card => !card.querySelectorAll("p").find(node => node.textContent.startsWith("入力した実際の時刻")).hidden;
   try {
+    // A completed round opens the day. Do not feed its independent GETs to the POST-only stub.
+    const refreshed = [];
+    sandbox.changeScheduleDay = day => {refreshed.push(day);};
     const card = run("roundCard")(round);
     assert.equal(kept(card), false);
     let review = open(card);
@@ -2919,8 +3034,12 @@ async function checkRoundActualTimes() {
     assert.equal(run("roundActualDrafts.size"), 0);
     assert.equal(run("roundDecision")(round, "round.cancel").controls.some(node => node.querySelector(".round-actual")), false);
     await settle();
+    assert.ok(refreshed.length && refreshed.every(day => day === round.round_date));
+    assert.deepEqual([network.lost, network.timer, network.recovery], [lost, timer, recovery]);
   } finally {
-    run("for (const draft of roundActualDrafts.values()) trackPageDraft(draft, false); roundActualDrafts.clear(); hc.actor = 1");
+    run("for (const draft of roundActualDrafts.values()) trackPageDraft(draft, false); roundActualDrafts.clear()");
+    sandbox.changeScheduleDay = previous.changeDay;
+    Object.assign(home, {enabled, actor, csrf, navLoaded});
     for (const dialog of document.body.querySelectorAll(".action-review")) dialog.remove();
     for (const [name, held] of previous.proto) {
       if (held) Object.defineProperty(proto, name, held);

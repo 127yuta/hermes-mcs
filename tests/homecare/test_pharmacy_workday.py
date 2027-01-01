@@ -228,6 +228,10 @@ def test_receipt_to_chart_and_history(desk):
     row, = missing["items"]
     assert row["visit_id"] == visit["visit_id"] and row["marks"]["provided"] == "none"
     assert w.status()[0]["state"] == "output"
+    w.db.execute("INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,note,reverses,actor,created_at)"
+                 " VALUES(?,?,?,?,?,NULL,?,?)", (doc["document_id"], 1, "fax", "2026-12-09", "合成の既存記録", w.clerk, 1.0))
+    marks = w.read("pharmacy/visit-marks", patient=w.pid, visits=visit["visit_id"])["items"]
+    assert marks[str(visit["visit_id"])]["provided"] == "date_check"
 
 
 @pytest.mark.parametrize("confirmed", [False, True])

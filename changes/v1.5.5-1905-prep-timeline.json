@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "薬の年表と休日準備の内部整理",
+  "summary": "表示や抽出の結果は変わりません。期間境界の確認、選択日の処方行の投影、休日準備の期間内判定を、後続の期限表示と全処方元の抽出で再利用しやすい純粋な単位へ分けました。",
+  "upgrade": "追加操作は不要です。適用期間、時点不明の扱い、編集保護、印刷、閲覧監査、権限、復旧の動作は変わりません。",
+  "details": [
+    "休日準備では、患者ごとの見込み候補を集める処理と訪問予定の取得を分けました。",
+    "生活と処方の年表では、有効処方の読み出しと選択日への投影を分けました。",
+    "服用予定の展開では、期間境界の日付と日数の検証を共通の内部関数へ移しました。"
+  ],
+  "refs": [
+    "#1905",
+    "mcs/homecare/pharmacy/pharmacy_holiday_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_life_timeline.py",
+    "mcs/homecare/pharmacy/pharmacy_dose_schedule.py"
+  ]
+}

@@ -123,9 +123,15 @@ def build_scene(root, *, modules=None):
                " VALUES(1,2,'合成訂正','{}',1,?)", (ts("2026-12-02", 9),))
     db.execute("INSERT INTO pharmacy_visit_record_revisions(record_id,version,reason,snapshot_json,actor,created_at)"
                " VALUES(1,3,'合成訂正2','{}',1,?)", (ts("2026-12-02", 10),))
-    db.execute("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,status,created_by,confirmed_by,"
-               "confirmed_at,provided_on,created_at,updated_at) VALUES(1,1,'physician','{}','confirmed',1,1,?,'2026-12-03',?,1)",
-               (ts("2026-12-02", 9), ts("2026-12-02", 8)))
+    report = db.execute(
+        "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,status,created_by,confirmed_by,"
+        "confirmed_at,provided_on,created_at,updated_at) VALUES(1,1,'physician','{}','confirmed',1,1,?,'2026-12-03',?,1)",
+        (ts("2026-12-02", 9), ts("2026-12-02", 8))).lastrowid
+    # 旧様式の提供日は、報告確定時の訪問日を監査履歴から復元して照合する。
+    db.executemany("INSERT INTO audit_events(at,actor_staff_id,kind,entity_id,after_json) VALUES(?,1,?,?,?)", [
+        (ts("2026-11-30", 12), "visit.create", 1, json.dumps({"patient_id": 1, "visit_date": "2026-12-01"})),
+        (ts("2026-12-02", 9), "report.confirm", report, json.dumps({"status": "confirmed"})),
+    ])
     before = json.dumps({"status": "active"}, ensure_ascii=False)
     after = json.dumps({"status": "ended"}, ensure_ascii=False)
     db.execute("INSERT INTO audit_events(at,kind,entity_id,before_json,after_json) VALUES(?,?,?,?,?)",

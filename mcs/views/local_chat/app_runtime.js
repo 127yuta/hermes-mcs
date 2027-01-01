@@ -58,9 +58,11 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     if (ifNoneMatch) fetchOpts.headers = {"If-None-Match": ifNoneMatch};
     if (signal) fetchOpts.signal = signal;
   }
-  if (kind === "search-all" && params.has("group")) {
+  const recordingSearch = kind === "hc/audio-recordings" && params.has("q");
+  if (recordingSearch || (kind === "search-all" && params.has("group"))) {
     // Never place a care-board query in the URL, the service's access record or a referrer.
     params.delete("q");
+    if (recordingSearch) params.set("search", "1");
     fetchOpts ||= {};
     fetchOpts.headers = {...fetchOpts.headers, "X-MCS-Search": encodeURIComponent(values.q)};
   }

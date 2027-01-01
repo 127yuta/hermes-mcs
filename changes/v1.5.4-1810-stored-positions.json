@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "処方の再照合で元の薬の並びと保存位置を区別",
+  "summary": "保存位置に欠番がある処方でも、再照合の対象を元の薬に結び付けられるようにしました。",
+  "upgrade": "追加操作は不要です。処方の保存形式は変わりません。",
+  "details": [
+    "同じ患者と処方版を閲覧できる薬剤師に限り、再照合の準備時に元の処方の順で保存位置を返します。"
+  ],
+  "refs": [
+    "#1810",
+    "#1790",
+    "mcs/homecare/pharmacy/pharmacy_evidence_resume.py",
+    "docs/specs/pharmacy-evidence-snapshot.md"
+  ]
+}

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 
 import homecare_document_delivery as delivery
+import homecare_documents as documents
 import homecare_facilities as facilities
 import homecare_handovers as handovers
 import homecare_links as links
@@ -19,6 +20,7 @@ import homecare_organizations as organizations
 import homecare_recipient_schedules as recipient_schedules
 import homecare_records as records
 import homecare_visits as visits
+from homecare_document_context import ContextError
 from homecare_modules import read_hook
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -64,6 +66,28 @@ def _load(db, target, where, params):
     return [{**dict(row), "target": target, "reversed": bool(row["reversed"])} for row in db.execute(
         f"SELECT x.*,EXISTS(SELECT 1 FROM {table} r WHERE r.reverses=x.id) AS reversed FROM ({select}) x "
         f"WHERE {where} ORDER BY x.done_on DESC,x.id DESC", params)]
+
+
+def _with_provision_date_state(db, registry, rows, allowed):
+    """文書の提供だけに、種別ごとの検査が示す対象日との関係を足す。事実の日付は書き換えない。"""
+    editions = {}
+    for row in rows:
+        if row["target"] != "provision":
+            continue
+        check = getattr(registry, "document_provision_checks", {}).get(row["kind"])
+        if check is None:
+            continue
+        key = (row["subject_id"], row["version"])
+        if key not in editions:
+            try:
+                editions[key] = documents.version(db, registry, row["subject_id"], row["version"], allowed=allowed)
+            except (ContextError, ValueError):
+                editions[key] = None
+        edition = editions[key]
+        target = check.document_target_date(db, edition) if edition is not None else None
+        row["provision_target_date"] = target
+        row["provided_date_state"] = check.state(target, row["done_on"])
+    return rows
 
 
 # ---- 相手 ----
@@ -253,7 +277,7 @@ def _require_target(db, registry, target, ident, allowed):
     row = next(iter(_load(db, target, "x.id=?", (ident,))), None)
     if row is None or not _whole(db, registry, row, allowed):
         raise ValueError("not_found" if allowed is None else "project_not_allowed")
-    return row
+    return _with_provision_date_state(db, registry, [row], allowed)[0]
 
 
 def _enabled(registry, row):
@@ -358,7 +382,8 @@ def _listed(db, registry, rows, allowed):
 
     A schedule covering a patient outside the launch scope answers only the day it was handed over and its state."""
     rows = sorted(rows, key=lambda row: (row["done_on"], row["created_at"]), reverse=True)
-    shown = _mark_current(db, registry, rows[:SHOWN])
+    shown = _with_provision_date_state(db, registry, rows[:SHOWN], allowed)
+    shown = _mark_current(db, registry, shown)
     held = _confirmations(db, shown)
     staff = {row["staff_id"]: row["name"] for row in db.execute("SELECT staff_id,name FROM staff")}
     patients = {row["patient_id"]: row["name"] for row in db.execute(
@@ -387,7 +412,8 @@ def _listed(db, registry, rows, allowed):
             "method_label": _method_label(row), "staff_name": staff.get(row["actor"], ""),
             "changed": None if row["current"] is None else
             row["current"] != {"version": row["version"], "digest": row["digest"]},
-            "confirmations": confirmations})
+            "confirmations": confirmations,
+            **({key: row[key] for key in ("provision_target_date", "provided_date_state") if key in row})})
     return {"items": items, "omitted": max(0, len(rows) - SHOWN), "limits": {"summary": SUMMARY_LIMIT, "person": PERSON_LIMIT},
             "contacts": {f"{kind}/{ident}": list(_contacts(db, kind, ident).values()) for kind, ident in sorted(places)}}
 

@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "体験版検査で地図入力の取得失敗と生成失敗を記録上分けました",
+  "summary": "体験版の互換検査が失敗したとき、固定した地図入力を取得・検証できなかったのか、入力を読んだ後の生成処理で失敗したのかを記録だけで区別できるようにしました。地図入力の版、キャッシュキー、一時作業場所、入力キャッシュ、実行機から配布元への到達可否も検査結果に残ります。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "検証済みの固定入力を再利用した場合は通信不要、新たに取得できた場合は到達できたこと、通信できなかった場合は到達できなかったことが分かります。配布元が応答したが固定入力がない・壊れている場合も通信不能とは分けます。",
+    "変換済み地図の再利用、固定入力の再利用、破損入力の再取得という従来の判定は変えません。小さな合成地図を正式版の公開判定に使う経路も追加していません。",
+    "取得失敗では地図変換やブラウザー操作試験を成功扱いにせず、入力取得後の変換失敗は入力失敗とは別の工程として残ります。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/build.py",
+    "scripts/development/careboard_demo/map_input.py",
+    "scripts/development/careboard_demo/ci_run.py",
+    "scripts/development/careboard_demo/MEASUREMENTS.md",
+    "tests/meta/test_careboard_build_timing.py",
+    "tests/meta/test_careboard_ci_run.py"
+  ]
+}

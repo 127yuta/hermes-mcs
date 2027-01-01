@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "変更した服用時点に合わせて旧包の記録を絞り込み",
+  "summary": "薬の変更が夕から翌朝までなら、旧包のセット記録に昼の包を含めません。",
+  "upgrade": "設定変更は不要です。保存済みの記録は変わりません。",
+  "details": [
+    "初回と最終が同じ日の夕なら、数日分の記録から夕の分だけを示します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_entry_packets.py",
+    "mcs/homecare/pharmacy/pharmacy_pack_review_scope.py",
+    "tests/homecare/test_pharmacy_entry_packets.py",
+    "docs/specs/pharmacy-entry-summary.md"
+  ]
+}

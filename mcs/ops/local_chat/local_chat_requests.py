@@ -1,4 +1,8 @@
 """まちそいの依頼操作（人承認の preview・confirm・受領確認）と依頼一覧の閲覧を、認証済み職員だけに提供する。"""
+import base64
+import hmac
+import json
+import secrets
 import sqlite3
 from urllib.parse import parse_qs, urlencode
 
@@ -613,8 +617,52 @@ def read(handler, query):
     handler._json(200, result)
 
 
-_READ_ALL_KEYS = frozenset({"status", "assignee", "mine", "limit"})
+_READ_ALL_KEYS = frozenset({"status", "assignee", "mine", "limit", "cursor"})
 _READ_ALL_LIMIT = 200
+_CURSOR_KEY = secrets.token_bytes(32)
+_CURSOR_CHANGED = "cursor_scope_or_generation_changed"
+
+
+def _read_all_context(handler, view, status, assignee, mine, limit):
+    """Bind a continuation to the resolved filters, visible scope, staff identity and immutable snapshot."""
+    allowed = handler.server.allowed
+    return {"kind": "requests-all", "status": status or "", "assignee": assignee, "mine": mine == "1",
+            "staff_id": handler.user.get("staff_id"), "scope": None if allowed is None else sorted(allowed),
+            "generation_id": view.meta.get("generation_id"), "generated_at": view.meta.get("generated_at"),
+            "limit": limit}
+
+
+def _read_all_mac(context, position):
+    return hmac.digest(_CURSOR_KEY, canonical({"context": context, "position": position}), "sha256").hex()
+
+
+def _read_all_token(context, row):
+    position = [1 if row["due_date"] is None else 0, row["due_date"], row["request_id"]]
+    key = base64.urlsafe_b64encode(json.dumps(position, separators=(",", ":")).encode()).decode()
+    return key + "." + _read_all_mac(context, position)
+
+
+def _read_all_position(token, context):
+    """Return the keyset position or fail closed: a moved/foreign continuation is never reinterpreted."""
+    if not token.isascii() or len(token) > 512:
+        raise ValueError("bad_request")
+    key, dot, mac = token.rpartition(".")
+    if not dot or not key or not mac:
+        raise ValueError("bad_request")
+    try:
+        position = json.loads(base64.urlsafe_b64decode(key.encode()))
+    except ValueError:
+        raise ValueError("bad_request") from None
+    if (not isinstance(position, list) or len(position) != 3 or position[0] not in (0, 1)
+            or (position[1] is not None and not isinstance(position[1], str))
+            or position[0] == 0 and not position[1]
+            or position[0] == 1 and position[1] is not None
+            or type(position[2]) is not int or position[2] <= 0):
+        raise ValueError("bad_request")
+    if not hmac.compare_digest(_read_all_mac(context, position), mac):
+        raise ValueError(_CURSOR_CHANGED)
+    return position
+
 
 
 def read_all(handler, query):
@@ -631,7 +679,7 @@ def read_all(handler, query):
         # More fields than the ceiling aborts parsing before any answer was sent.
         handler._error(400, "bad_request")
         return
-    if set(parts) - _READ_ALL_KEYS:
+    if set(parts) - _READ_ALL_KEYS or ("cursor" in parts and any(len(values) != 1 for values in parts.values())):
         handler._error(400, "bad_request")
         return
     status = (parts.get("status") or [""])[0].strip() or None
@@ -653,16 +701,27 @@ def read_all(handler, query):
         handler._error(400, "bad_request")
         return
     limit = int(limit_raw)
+    cursor = (parts.get("cursor") or [""])[0].strip()
     if handler.server.allowed is not None and not handler.server.allowed:
+        # An empty scope cannot have issued a continuation. Keep the first-page empty response only.
+        if cursor:
+            handler._error(400, _CURSOR_CHANGED)
+            return
         if not handler._audit("view", "requests_all", project_id=None, patients=[], outcome="ok"):
             handler._error(503, "access_log_unavailable")
             return
-        handler._json(200, {"items": [], "truncated": False})
+        handler._json(200, {"items": [], "truncated": False, "next_cursor": None})
         return
     try:
         from notify_task_views import assignee_matches
         local_chat_homecare.refresh_import(handler.server)
         with handler._view() as view:
+            context = _read_all_context(handler, view, status, assignee, mine, limit)
+            try:
+                position = _read_all_position(cursor, context) if cursor else None
+            except ValueError as exc:
+                handler._error(400, fixed_code(exc))
+                return
             sql = (
                 "SELECT r.request_id, r.project_id, p.patient_name, r.source_message_id, r.title, "
                 "r.assignee, r.due_date, r.status, r.revision, r.created_at, r.updated_at, "
@@ -682,6 +741,13 @@ def read_all(handler, query):
             elif status is not None:
                 sql += " AND r.status = ?"
                 params.append(status)
+            if position:
+                rank, due_date, request_id = position
+                sql += (" AND ((r.due_date IS NULL) > ?"
+                        " OR ((r.due_date IS NULL) = ? AND r.due_date > ?)"
+                        " OR ((r.due_date IS NULL) = ?"
+                        " AND (r.due_date = ? OR (r.due_date IS NULL AND ? IS NULL)) AND r.request_id < ?))")
+                params.extend((rank, rank, due_date, rank, due_date, due_date, request_id))
             sql += " ORDER BY r.due_date IS NULL, r.due_date ASC, r.request_id DESC"
             if not assignee:
                 sql += " LIMIT ?"
@@ -709,4 +775,5 @@ def read_all(handler, query):
                           **local_chat_access.fields("requests_all", applied, None, patients)):
         handler._error(503, "access_log_unavailable")
         return
-    handler._json(200, {"snapshot": snapshot, "items": items, "truncated": truncated})
+    handler._json(200, {"snapshot": snapshot, "items": items, "truncated": truncated,
+                        "next_cursor": _read_all_token(context, items[-1]) if truncated else None})

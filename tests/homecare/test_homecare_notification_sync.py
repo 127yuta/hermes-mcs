@@ -653,6 +653,13 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path, reason):
     non_admin_items = homecare_notifications.listing(db, actor=s2, category="system_alert")["items"]
     assert len(admin_items) == 5
     assert non_admin_items == []
+    jev, = [item for item in admin_items if item["dedupe_key"].startswith("sysalert:jev_budget_or_402:")]
+    if reason == "semantic_jev_payment_required":
+        assert "契約と残高" in jev["title"]
+        assert "未処理分は後で解析" in jev["summary"]
+        assert "処理済みの投稿で省略した外部確認は復旧後もそのまま" in jev["summary"]
+    else:
+        assert "予算上限または" in jev["summary"]
 
 
 @pytest.mark.parametrize(("health", "expected"), [
@@ -750,6 +757,42 @@ def test_repeat_scan_queries_have_a_category_time_index(db):
     details = [tuple(row)[-1] for row in plan]
     assert any("staff_notifications_repeat_scan" in detail and "created_at" in detail for detail in details)
     assert any("staff_notifications_repeat_message" in detail and "mcs_message_id" in detail for detail in details)
+
+
+@pytest.mark.parametrize("category,pref,emit,key,title,note,severity", [
+    ("mcs_urgent", "mcs_urgent", homecare_notifications.emit_urgent_repeat_tx,
+     "mcs_urgent_repeat:101:77:1", "【緊急MCS・再通知】合成", homecare_notifications.URGENT_REPEAT_NOTE, "urgent"),
+    ("mcs_post", "mcs_posts", homecare_notifications.emit_request_repeat_tx,
+     "mcs_request_repeat:101:77:1", "【MCS依頼・再通知】合成", homecare_notifications.REQUEST_REPEAT_NOTE, "important"),
+])
+def test_repeat_supersedes_only_delivered_rows_in_the_same_transaction(db, category, pref, emit, key, title, note, severity):
+    reader, muted, _, patient = _setup_tenant(db)
+    original = dict(recipients=[reader, muted], category=category, title="【MCS】合成",
+                    summary=note + "本文", entity_type="mcs_message", entity_id=77, patient_id=patient,
+                    project_id=101, mcs_message_id=77, dedupe_key="mcs:101:77", created_at=100)
+    _saved(homecare_notifications.emit_tx, db, **original)
+    _saved(homecare_notifications.update_prefs_tx, db, {pref: False}, actor=muted)
+    post = dict(original, message_id=77)
+
+    def inbox():
+        return [tuple(row) for row in db.execute(
+            "SELECT recipient_staff_id, dedupe_key, dismissed_at, read_at FROM staff_notifications "
+            "ORDER BY notification_id")]
+
+    before = inbox()
+    with pytest.raises(RuntimeError, match="outside transaction"):
+        emit(db, post, 1, now=200)
+    with pytest.raises(RuntimeError, match="undo"):
+        with homecare_store.transaction(db):
+            assert len(emit(db, post, 1, now=200)) == 1
+            raise RuntimeError("undo")
+    assert inbox() == before
+    created, = _saved(emit, db, post, 1, now=200)
+    assert _saved(emit, db, post, 1, now=201) == []
+    assert inbox() == [(reader, "mcs:101:77", 200, None), (muted, "mcs:101:77", None, None),
+                       (reader, key, None, None)]
+    row = db.execute("SELECT title, summary, severity FROM staff_notifications WHERE notification_id=?", (created,))
+    assert tuple(row.fetchone()) == (title, note + "本文", severity)
 
 
 def test_repeat_emit_rechecks_recipients_inside_the_transaction(db):
@@ -1019,6 +1062,35 @@ def test_auto_archive_events_become_per_room_alerts_with_the_failure_guidance(db
     assert local_chat_notifications.sync_system_alerts(db, server, now=now + 60) == 0
     assert len(homecare_notifications.listing(db, actor=s1, category="system_alert")["items"]) == 3
     assert homecare_notifications.listing(db, actor=s2, category="system_alert")["items"] == []
+
+
+@pytest.mark.parametrize("action", ["read", "dismiss"])
+def test_pruned_archive_alert_stays_delivered_only_to_its_recipient(db, tmp_path, action):
+    """An old event is still new to a promoted admin, and a later archive is new to both."""
+    import local_chat_notifications
+
+    admin, promoted, _, _ = _setup_tenant(db)
+    live = _archive_event_ledger(tmp_path, [{"project_id": 101, "at": 1_800_000_000.0}])
+    server = SimpleNamespace(live_ledger=str(live), homecare=live.parent / "homecare.db")
+    sync = local_chat_notifications.sync_system_alerts
+    assert sync(db, server) == 1
+    nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='system_alert'").fetchone()[0]
+    if action == "read":
+        at = homecare_notifications.mark_read(db, [nid], actor=admin)["read_at"]
+    else:
+        at = homecare_notifications.dismiss(db, nid, actor=admin)["dismissed_at"]
+    cutoff = at + homecare_notifications.RETENTION_SECONDS
+    assert homecare_notifications.prune_notifications(db, now=cutoff)["deleted_notifications"] == 0
+    assert homecare_notifications.prune_notifications(db, now=cutoff + 1)["deleted_notifications"] == 1
+    assert sync(db, server, now=cutoff + 2) == 0
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (promoted,))
+    assert sync(db, server, now=cutoff + 3) == 1
+    assert [r[0] for r in db.execute(
+        "SELECT recipient_staff_id FROM staff_notifications WHERE category='system_alert'")] == [promoted]
+    _archive_event_ledger(tmp_path, [{"project_id": 101, "at": cutoff + 4}])
+    assert sync(db, server, now=cutoff + 5) == 2
+    assert sync(db, server, now=cutoff + 6) == 0
 
 
 def test_a_restored_room_archived_again_is_announced_again(db, tmp_path):

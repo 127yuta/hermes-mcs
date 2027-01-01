@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "月次の比較用の訪問から元の行に戻れるように修正",
+  "summary": "月の実績を絞り込み、「この月のほかの訪問」から選んだ訪問にも、同じ条件と行に戻れるようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "元の訪問が一覧や絞り込みの対象から外れたときは、ほかの患者を自動で開かず、変わったことを元の位置で知らせます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/monthly_outputs.js",
+    "tests/views/local_chat_dom/suites/visit_links.js"
+  ]
+}

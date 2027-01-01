@@ -311,7 +311,7 @@ function placeSettingActions(host, signal) {
 
 // The index points at existing fields. It never copies current values into a
 // second form, and finding a setting cannot become a saved office setting.
-function officeSettingsWorkspace(current, daily, links, controls, stamp) {
+function officeSettingsWorkspace(current, daily, links, controls, stamp, navRef = null) {
   const host = el("div", null, "settings-workspace");
   placeSettingActions(host, current.signal);
   const bar = el("div", null, "settings-bar");
@@ -331,6 +331,7 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
     focus.focus({preventScroll: true});
     focus.scrollIntoView({block: "center", inline: "nearest"});
   }
+  if (navRef) navRef.go = go;
   jump.onchange = () => {
     if (!jump.value) return;
     const target = choices[Number(jump.value)]?.[1];
@@ -397,18 +398,27 @@ function officeSettingsWorkspace(current, daily, links, controls, stamp) {
   return host;
 }
 
-async function showOfficeSettings(savedKey = null) {
+async function showOfficeSettings(entry = null) {
+  const options = entry && typeof entry === "object" ? entry : {};
+  const savedKey = typeof entry === "string" ? entry : options.savedKey || null;
+  const focusSetting = typeof options.focusSetting === "string" && options.focusSetting ? options.focusSetting : null;
+  const returnTo = options.returnTo && typeof options.returnTo.open === "function" ? options.returnTo : null;
+  const deniedLocalAI = options.section === "local-ai" || options.deniedSection === "local-ai";
+  const deniedPanel = typeof options.panel === "string" ? options.panel : null;
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("事業所の設定", "事業所全体で使う設定の確認・変更と変更履歴");
   officeLoading("settings");
-  let data;
+  const finishFocus = focusSetting && watchActionFocus(document.activeElement, {reading: true});
+  let data, canLand;
   try {
     data = await api("hc/settings");
     if (!current()) return;
     if (!data?.settings || typeof data.settings !== "object" || Array.isArray(data.settings)) throw new Error();
   } catch {
-    if (current()) officeReadProblem("settings");
+    if (current()) officeReadProblem("settings", entry, current);
     return;
+  } finally {
+    canLand = finishFocus?.();
   }
   const isAdmin = hc.resident ? hc.staffAdmin === true : staffCanManage();
   const canEdit = isAdmin && canWriteNonclinical();
@@ -416,7 +426,7 @@ async function showOfficeSettings(savedKey = null) {
   const settings = data.settings;
   hc.meta.visit_default = data.visit_default;
   let written = null;
-  const reload = () => leaveEditors(workspace, () => showOfficeSettings(written), {current});
+  const reload = () => leaveEditors(workspace, () => showOfficeSettings({savedKey: written, returnTo}), {current});
   const actions = recordActions("事業所の設定", reload);
   const form = el("form", null, "settings-form", actions.box, {noValidate: true});
   const jump = el("button", null, "text-button form-problem-jump", {type: "button", hidden: true});
@@ -424,6 +434,39 @@ async function showOfficeSettings(savedKey = null) {
   const controls = new Map();
 
   const intro = el("div", null, "settings-intro");
+  if (deniedLocalAI) {
+    const panelNames = {
+      "audio-ops": "訪問録音の稼働状況・比較・切替",
+      models: "ローカルAI・モデルの比較と切替",
+      cloud: "クラウドLLMの送信先と上限",
+    };
+    const subject = panelNames[deniedPanel] || "LLM稼働状況";
+    intro.append(el("p", `${subject}を表示できません。管理者の権限とローカルAIの有効設定を確認してください。`,
+      "hc-caution", {role: "alert", tabIndex: -1}));
+  }
+  const returnAction = (label = returnTo?.label || "元の画面に戻る") => {
+    const btn = el("button", label, "button", {type: "button"});
+    const statusNote = el("p", "", "hc-caution", {role: "status", hidden: true});
+    btn.onclick = () => {
+      if (!current()) return;
+      if (typeof returnTo.current === "function" && !returnTo.current()) {
+        btn.disabled = true;
+        statusNote.textContent = "操作者または表示範囲が変わったため、元の作業へ戻れません。一覧から選び直してください。";
+        statusNote.hidden = false;
+        return;
+      }
+      return leaveEditors(workspace, () => returnTo.open(), {
+        current: () => current() && (typeof returnTo.current !== "function" || returnTo.current()),
+      });
+    };
+    return {btn, statusNote};
+  };
+  if (returnTo && (typeof returnTo.current !== "function" || returnTo.current())) {
+    const {btn, statusNote} = returnAction();
+    const text = returnTo.summary ? `${returnTo.summary}から移動しました。` : "元の作業から移動しました。";
+    intro.append(el("div", null, "state-note settings-return",
+      el("p", `${text}設定を確認・保存したあと、元の画面へ戻れます。`), btn, statusNote));
+  }
   if (!hc.actor) {
     intro.append(el("p", "閲覧専用で表示しています。設定を変更するには、管理者の操作者を選んでください。", "state-note"), operatorPrompt());
   } else if (!isAdmin) {
@@ -514,7 +557,12 @@ async function showOfficeSettings(savedKey = null) {
   const saveBtn = el("button", "変更を確認して保存", "button button-primary", {type: "submit", disabled: true});
   const resetBtn = el("button", "入力を元に戻す", "button", {type: "button", disabled: true});
   const feedback = el("p", null, "state-note", {role: "status", tabIndex: -1});
-  const formBar = el("div", null, "hc-actions settings-actions", feedback, jump, saveBtn, resetBtn);
+  const barReturn = returnTo && (typeof returnTo.current !== "function" || returnTo.current()) ? (() => {
+    const {btn} = returnAction();
+    btn.className = "text-button";
+    return btn;
+  })() : null;
+  const formBar = el("div", null, "hc-actions settings-actions", feedback, jump, saveBtn, resetBtn, ...(barReturn ? [barReturn] : []));
   actions.controls.append(intro, problems.summary, ...cards, ...(canEdit ? [formBar] : []));
 
   const resetGuard = guardForm(form, "事業所の設定", dirty => {
@@ -610,6 +658,12 @@ async function showOfficeSettings(savedKey = null) {
     models.type = "button";
     models.onclick = () => setScreen("office", {section: "local-ai"});
     tools.append(models);
+    if (typeof buildAudioOpsPanel === "function") {
+      tools.append(el("button", "訪問録音の稼働状況・比較・切替を開く", "text-button", {
+        type: "button",
+        onclick: () => setScreen("office", {section: "local-ai", panel: "audio-ops"}),
+      }));
+    }
   }
   const stamp = canManageStampOperators() ? stampOperatorSettings(current) : null;
   const mapSettings = isAdmin && hc.actor && hc.officeWide && hc.visitMap && !hc.readOnly &&
@@ -624,7 +678,8 @@ async function showOfficeSettings(savedKey = null) {
   }
   links.push([localAIAllowed() ? "書き出し・稼働状況" : "設定の書き出し", tools]);
   const daily = el("div", null, "settings-daily", ...sections);
-  const workspace = officeSettingsWorkspace(current, daily, links, controls, stamp);
+  const navRef = {};
+  const workspace = officeSettingsWorkspace(current, daily, links, controls, stamp, navRef);
   hcMain(officePage("settings", workspace));
   const notice = savedKey && hc.page?.querySelector(".hc-notice");
   if (notice && hc.notice?.tone === "done") {
@@ -638,8 +693,24 @@ async function showOfficeSettings(savedKey = null) {
       notice.classList.add("settings-saved");
       notice.querySelector("button").before(back);
     }
+    if (returnTo && (typeof returnTo.current !== "function" || returnTo.current())) {
+      const {btn} = returnAction();
+      btn.className = "text-button";
+      notice.querySelector("button").before(btn);
+    }
     notice.tabIndex = -1;
     if (document.activeElement === document.body) notice.focus();
+  } else if (focusSetting) {
+    const target = controls.get(focusSetting);
+    if (target) {
+      if (canLand) navRef.go?.(target.control);
+    } else {
+      const missing = el("p", "指定された設定項目が見つかりませんでした。一覧から確認してください。", "hc-caution", {role: "status", tabIndex: -1});
+      intro.prepend(missing);
+      if (canLand) missing.focus({preventScroll: true});
+    }
+  } else if (deniedLocalAI && document.activeElement === document.body) {
+    intro.querySelector(".hc-caution")?.focus({preventScroll: true});
   }
   return reload;
 }
@@ -845,4 +916,4 @@ function stampOperatorSettings(current) {
   panel.ontoggle = () => {if (panel.open) load();};
   return panel;
 }
-officeScreens.register("settings", {label: "設定", order: 80, show: () => showOfficeSettings()});
+officeScreens.register("settings", {label: "設定", order: 80, show: options => showOfficeSettings(options)});

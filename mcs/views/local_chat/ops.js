@@ -3,7 +3,7 @@
 // Resident-screen stamp sending (#463): the browser names only the displayed generation, the target, the operation and
 // the automatic reason for that press; the server derives the actor from the staff session and the evidence from the
 // snapshot.  The answer is the queued state — the outcome arrives later through stamp-status.
-// Kind → [label, emoji], as mcs/stamps/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
+// Kind → [label, emoji], as mcs/core/stamp_contract.py STAMP_TYPES; the snapshot names one's own stamps by emoji.
 const stampKinds = {viewed: ["見ました", "👀"], accepted: ["承知", "🙆"], thanked: ["感謝", "🙏"], good: ["いいね", "👍"], completed: ["完了", "✅"]};
 const stampOutcomes = {rejected: "拒否", queued: "受理（送信待ち）"};
 const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタンプの送信が許可されていません（操作者またはアカウントの設定を確認）",

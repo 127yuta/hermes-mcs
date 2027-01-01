@@ -5,6 +5,7 @@ import json
 import math
 import time
 
+import homecare_auth
 import homecare_locations as locations
 import homecare_records as records
 from homecare_store import audit
@@ -195,6 +196,35 @@ CORE_SCHEMA = {
         "label": "訪問の会話を録音する", "type": "bool", "default": False,
         "description": "録音の同意を記録した患者の訪問で、スマホなどから導入先のMacへ会話を録れるようにします。"
                        "切っても、同意の取消しと音声の削除はこれまでどおり行います。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.audio.diarization_enabled": {
+        "label": "訪問録音の話者分離を使う", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
+        "description": "話者分離の同意を記録した患者の訪問録音で、導入先のMac内だけで発言ごとの話者区分を補助表示します。"
+                       "切っても、同意の取消しと話者区分の削除はこれまでどおり行います。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.audio.benchmark_enabled": {
+        "label": "管理画面から音声モデルの比較を実行する", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
+        "description": "登録済みのローカル音声モデル候補を完全合成の音声で比較できるようにします。比較だけでは本番構成は変わりません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.audio.switch_enabled": {
+        "label": "管理画面から承認済みの音声構成を切り替える", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
+        "description": "承認済みのローカル音声構成の切替予約・取消・復帰を管理画面から操作できるようにします。切替だけでは録音や要約を有効にしません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.inference.meeting_summary": {
+        "label": "会議会話の要約を下書きする（ローカル限定）", "type": "bool", "default": False,
+        "topic": "録音と文字起こし",
+        "description": "同意済みの会議録音から作った文字記録をもとに、導入先のMac内だけで会議の要点・伝えたこと・決まったこと・次にすること・確認が必要な点の下書きを作ります。外部のクラウドへは送信しません。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
@@ -420,6 +450,15 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         validate(declarations[key], before + 1)
         save(key, row, {"value": before}, before + 1, "連絡先・様式設定の変更に伴う自動更新")
     return {"updated": results}
+
+
+def launch_level(db, registry, actor_context):
+    """A signed-in session, and a caller that is no browser launch, may go as far as its qualification allows.
+    Any other launch stops at the office's setting and never reaches a confirmation (#452)."""
+    if actor_context is None or actor_context.get("auth_method") == "session":
+        return "clinical_confirm"
+    level = value(db, registry, "core.security.normal_mode_write_level")
+    return level if level in homecare_auth.LEVELS[:-1] else "nonclinical_write"
 
 
 def value(db, registry, key):

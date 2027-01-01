@@ -6,6 +6,10 @@ from fractions import Fraction
 import re
 import unicodedata
 
+# 医薬品マスターの単位のうち、数で数えるもの。力価で量を書くことはない。
+COUNTED_UNITS = frozenset(("錠", "カプセル", "丸", "包", "枚", "個", "本", "瓶", "管", "筒", "袋", "缶", "容器", "キット", "組",
+                           "セット", "シート", "カセット", "シリンジ", "ブリスター"))
+
 # Only width variants: general NFKC would turn, for instance, a superscript into another digit.
 _WIDTH = str.maketrans("０１２３４５６７８９．／", "0123456789./")
 
@@ -67,19 +71,51 @@ def count_conflicts(row, count):
     return bool(values["single"]) and not _single_matches(values["amount"], values["single"], count)
 
 
+def _units(values):
+    yield values["unit"], "1"
+    if values["conversion"]:
+        yield values["standard_unit"], values["conversion"]
+
+
+def _oral_single_matches(values, amount, count):
+    if values["portions"]:
+        return all(amount == Fraction(part) for part in values["portions"])
+    if values["single"]:
+        return amount == Fraction(values["single"])
+    return amount > 0 and _single_matches(values["amount"], amount, count)
+
+
+_SINGLE_LABEL = r"1\s*回(?:\s*量|\s*につき)?"
+_SINGLE_AMOUNT = rf"(?:{_SINGLE_LABEL} *:? *)?([0-9]+(?:[./][0-9]+)?)"
+_DOSE_UNITS = COUNTED_UNITS | {"粒", "滴", "単位", "mg", "g", "μg", "mL", "ml"}
+
+
+_NOTE_AMOUNT = re.compile(
+    rf"(?<![0-9./])(?:(?<!日)(?<!日に){_SINGLE_LABEL}:?)?([0-9]+(?:[./][0-9]+)?)"
+    rf"(?:{'|'.join(map(re.escape, sorted(_DOSE_UNITS, key=lambda u: (-len(u), u))))})(?:ずつ)?")
+
+
+def without_note_amounts(text):
+    """時点照合用に分量だけを外す。「1日1回」の回数は「1回量」の見出しと区別する。"""
+    return _NOTE_AMOUNT.sub(lambda m: "" if _number(m[1], single=True) else m[0], text)
+
+
+def single_amount_only(text):
+    """幅と空白をそろえた補足の全体が、既知の単位を使う1回量かを判定する。"""
+    match = re.fullmatch(_SINGLE_AMOUNT + r"([^0-9./]+)", text)
+    return bool(match and match[2] in _DOSE_UNITS and _number(match[1], single=True))
+
+
 def single_conflicts(row, text, *, daily_count=None):
     """Compare a standalone dose in the recorded unit or its explicit equivalent."""
     form, values = row["direction"]["form"], row["dosage"]
     if form not in ("1", "2", "3"):
         return False
     text = unicodedata.normalize("NFKC", text).strip()
-    units = [(values["unit"], "1")]
-    if values["conversion"]:
-        units.append((values["standard_unit"], values["conversion"]))
-    for unit, factor in units:
+    for unit, factor in _units(values):
         # A package size starting with a digit needs a separator.
         separator = r" +" if unit[:1].isdigit() or unit.startswith(".") else r" *"
-        match = re.fullmatch(r"(?:1回量? *:? *)?([0-9]+(?:[./][0-9]+)?)" + separator + re.escape(unit), text)
+        match = re.fullmatch(_SINGLE_AMOUNT + separator + re.escape(unit) + r"(?: *[。.])?", text)
         if match:
             try:
                 amount = Fraction(match[1]) / Fraction(factor)
@@ -92,11 +128,42 @@ def single_conflicts(row, text, *, daily_count=None):
         return not amount or amount > Fraction(values["amount"])
     if form == "2":
         return amount != Fraction(values["amount"])
-    if values["portions"]:
-        return any(amount != Fraction(part) for part in values["portions"])
-    if values["single"]:
-        return amount != Fraction(values["single"])
-    return not amount or not _single_matches(values["amount"], amount, row["per_day"] or daily_count)
+    return not _oral_single_matches(values, amount, row["per_day"] or daily_count)
+
+
+def quantity_matches(row, quantity, count, *, whole):
+    """Require positive evidence for a first dose, using the original number of slots on the line."""
+    values = row.get("dosage") or {}
+    basis = {"1": "product", "2": "potency"}.get(values.get("potency"))
+    if (row.get("direction") or {}).get("form") != "1" or not basis or quantity["basis"] != basis:
+        return False
+    for unit, factor in _units(values):
+        if quantity["unit"] == unit:
+            amount = Fraction(quantity["amount"]) / Fraction(factor)
+            break
+    else:
+        return False
+    if quantity["meaning"] == "day":
+        return whole and amount == Fraction(values["amount"])
+    # A partial schedule does not establish equal doses at the other slots.
+    if quantity["meaning"] != "single" or not (whole or values["single"] or values["portions"]):
+        return False
+    return _oral_single_matches(values, amount, count)
+
+
+def supplement_matches(row, text, count, *, single):
+    """A 181 single dose can omit its label. A continuation must identify the amount's meaning."""
+    # Preserve digit boundaries. NFKC on the whole note could turn a superscript into another digit.
+    match = re.fullmatch(rf"(?:({_SINGLE_LABEL}|1\s*日\s*量)\s*[:：]?\s*)?"
+                         r"([0-9]+(?:[./][0-9]+)?)(\s*)(\S+?)\s*。?", text.translate(_WIDTH))
+    if not match or not (single or match[1]):
+        return False
+    daily = "日" in (match[1] or "")
+    amount, unit = _number(match[2], single=True), _unit(match[4])
+    if (single and daily) or not amount or not unit or (not match[3] and (unit[0].isdigit() or unit[0] == ".")):
+        return False
+    quantity = {"amount": amount, "unit": unit, "basis": "product", "meaning": "day" if daily else "single"}
+    return quantity_matches(row, quantity, count, whole=True)
 
 
 def clean(raw, *, form, daily_count, errors):

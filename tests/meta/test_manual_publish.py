@@ -775,15 +775,53 @@ class ManualTest(unittest.TestCase):
         self.build()
 
         def lost_answer(stage, *args):
+            if args == ("history",):
+                return [{"versions": [{"version_id": version, "percentage": 100}]}
+                        for version in (AFTER, BEFORE)]
             answer = self.cf(stage, *args)
             if args[0] == "switch":
                 raise subprocess.TimeoutExpired("synthetic", 1)
             return answer
 
         self.cli.side_effect = lost_answer
-        with self.assertRaises(subprocess.TimeoutExpired):
-            self.step("deploy")
+        self.step("deploy")
+        self.assertEqual(self.events[-1], "live")
+        self.assertEqual(self.step("prepare"), {})
         self.assertEqual([args[0] for args in self.writes], ["upload", "switch"])
+
+    def test_uncertain_switch_requires_matching_history_live_worker_and_public_version(self):
+        self.build()
+        other = "30000000-0000-4000-8000-000000000003"
+
+        def lost_answer(stage, *args):
+            if args == ("history",):
+                if case == "unavailable":
+                    raise manual.Refused("unavailable")
+                previous = other if case == "intervening" else BEFORE
+                return [{"versions": [{"version_id": AFTER, "percentage": 100}]},
+                        {"versions": [{"version_id": previous, "percentage": 100}]}]
+            answer = self.cf(stage, *args)
+            if args[0] == "switch":
+                if case == "old":
+                    self.active, self.label = BEFORE, BEFORE_TAG
+                if case == "other":
+                    self.active = other
+                if case == "split":
+                    self.share = 50
+                if case == "public":
+                    self.current = OLDER
+                raise manual.UnconfirmedSwitch("missing switch receipt")
+            return answer
+
+        self.cli.side_effect = lost_answer
+        for case in ("old", "other", "split", "unavailable", "intervening", "public"):
+            with self.subTest(case=case), patch.object(manual.time, "sleep"):
+                self.current, self.active, self.label, self.share = OLDER, BEFORE, BEFORE_TAG, 100
+                self.writes.clear()
+                with self.assertRaises(manual.Refused):
+                    self.step("deploy")
+                self.assertEqual([args[0] for args in self.writes], ["upload", "switch"])
+                (self.stage / manual.cf_cli.CONFIG).unlink()
 
     def test_public_verification_failure_repeats_only_reads(self):
         self.build()

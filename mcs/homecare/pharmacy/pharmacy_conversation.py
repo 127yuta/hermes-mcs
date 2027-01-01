@@ -10,6 +10,7 @@ import pharmacy_conversation_terms as terms
 from pharmacy_conversation_terms import compact, tokens as _tokens
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_transcript_curation as curation
 import homecare_transcription as transcription
 from homecare_inference_contract import Purpose
 from homecare_visits import CARE_VISITS
@@ -315,7 +316,10 @@ def collect(db, ids):
             state = clip["state"] or ("recording" if clip["audio_state"] == "recording" else "unprocessed")
             issues.append(dict(audio_id=key, created_at=clip["created_at"], state=state, start_sample=0, end_sample=clip["samples"]))
             continue
-        for segment in transcription.segments(db, visit, key, version):
+        # 職員が直した文から作り、作った後に訂正が増えたら前の下書きを古いものとする。
+        segments, corrected = curation.apply_corrections(db, key, version, transcription.segments(db, visit, key, version))
+        versions.append([key, corrected])
+        for segment in segments:
             text = segment["text"]
             rows.append(dict(n=len(rows), offset=0, length=len(text), text=text,
                              audio_id=key, created_at=clip["created_at"], version=version, segment=segment["n"],
@@ -354,9 +358,12 @@ class ConversationPurpose(Purpose):
     merge: Callable = merge
 
     def prompt_text(self, data):
-        # 録音の番号や欠けの位置は、推論後にサーバーで付ける。
-        turns = [{k: row[k] for k in ("n", "offset", "text")} for row in strict_json(data["turns"])]
-        return canonical(dict(turns=turns, drugs=strict_json(data["drugs"]), background=data["background"])).decode()
+        # 録音の番号・欠けの位置・話者投影は、初版の要約入力と根拠ハッシュに混ぜない。
+        import pharmacy_transcript_sources as transcript_sources
+
+        cleaned = transcript_sources.strip_speaker_projection_from_draft_input(data)
+        turns = [{k: row[k] for k in ("n", "offset", "text")} for row in strict_json(cleaned["turns"])]
+        return canonical(dict(turns=turns, drugs=strict_json(cleaned["drugs"]), background=cleaned["background"])).decode()
 
 
 PURPOSE = ConversationPurpose(

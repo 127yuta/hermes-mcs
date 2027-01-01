@@ -1,16 +1,88 @@
 {
-  "supported": true,
-  "visit": {"visit_id": 41, "patient_id": 7, "patient_version": 8, "staff_id": 1, "created_at": 1781053000.0, "version": 3, "status": "planned", "kind": "pharmacy.home_visit"},
-  "episode": {"episode_id": 7, "version": 4, "phase": "onsite", "departed_at": 1781053200.0, "onsite_at": 1781055000.0, "visit_finished_at": null, "blocked_reason": null},
-  "accompany": {"state": "yes", "external_id": 5, "organization_id": 2, "organization": "合成 医院", "doctor": "合成 一郎", "house_call_time": "13:30", "joined_time": "13:35", "left_time": "", "absence": "", "absence_note": ""},
-  "planned_calls": [{"external_id": 5, "organization_id": 2, "organization": "合成 医院", "start_time": "13:30", "end_time": "14:00", "note": ""}],
-  "receipt": {"state": "unknown", "count": 0, "waiting": 0},
-  "missing": ["receipt"],
+  "accompany": {
+    "absence": "",
+    "absence_note": "",
+    "doctor": "合成 一郎",
+    "external_id": 5,
+    "house_call_time": "13:30",
+    "joined_time": "13:35",
+    "left_time": "",
+    "organization": "合成 医院",
+    "organization_id": 2,
+    "state": "yes"
+  },
+  "episode": {
+    "blocked_reason": null,
+    "departed_at": 1781053200.0,
+    "episode_id": 7,
+    "onsite_at": 1781055000.0,
+    "phase": "onsite",
+    "version": 4,
+    "visit_finished_at": null
+  },
   "followup": [
-    {"kind": "entry", "state": "none", "ids": []},
-    {"kind": "dispensing", "state": "open", "ids": [12]},
-    {"kind": "delivery", "state": "none", "ids": []},
-    {"kind": "drug_history", "state": "open", "ids": [9]},
-    {"kind": "report", "state": "open", "ids": []}
-  ]
+    {
+      "ids": [],
+      "kind": "entry",
+      "reason": "receipt_unconfirmed",
+      "state": "none"
+    },
+    {
+      "ids": [
+        12
+      ],
+      "kind": "dispensing",
+      "reason": "open",
+      "state": "open"
+    },
+    {
+      "ids": [],
+      "kind": "delivery",
+      "reason": "no_delivery_work",
+      "state": "none"
+    },
+    {
+      "ids": [
+        9
+      ],
+      "kind": "drug_history",
+      "reason": "open",
+      "state": "open"
+    },
+    {
+      "ids": [],
+      "kind": "report",
+      "reason": "open",
+      "state": "open"
+    }
+  ],
+  "missing": [
+    "receipt"
+  ],
+  "planned_calls": [
+    {
+      "end_time": "14:00",
+      "external_id": 5,
+      "note": "",
+      "organization": "合成 医院",
+      "organization_id": 2,
+      "start_time": "13:30"
+    }
+  ],
+  "receipt": {
+    "count": 0,
+    "state": "unknown",
+    "waiting": 0
+  },
+  "supported": true,
+  "visit": {
+    "created_at": 1781053000.0,
+    "kind": "pharmacy.home_visit",
+    "patient_id": 7,
+    "patient_version": 8,
+    "staff_id": 1,
+    "status": "planned",
+    "version": 3,
+    "visit_id": 41
+  }
 }

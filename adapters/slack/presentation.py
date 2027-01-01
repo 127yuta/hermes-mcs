@@ -29,34 +29,36 @@ def escape_mrkdwn(text: str) -> str:
 
 def _provider_context(states, prefix=None, visible=None, sequence=None, *, compact=False,
                       display_version=None, ordered=None):
-    from processing_route import (PROVIDERS, UNPROVEN_ORDER_TEXT, compact_marks, display_provider_order,
+    from processing_route import (PROVIDERS, compact_provider_entries, display_provider_order,
                                   provider_display_entry)
     if ordered is None:
         ordered = display_provider_order(PROVIDERS if visible is None else visible, sequence)
     if compact:
-        # The prefix is already compacted by processing_route.compact_header_parts.
-        marks = compact_marks(display_version)
-        ordered = [key for key in ordered if states[key] in marks]
-    else:
-        marks = _STATE_MARKS
-    displays = with_provider_logos(provider_display_entry(states, key) for key in ordered)
+        return _provider_block(compact_provider_entries(states, ordered, display_version), prefix)
+    return _provider_block((provider_display_entry(states, key) for key in ordered), prefix, sequence)
+
+
+def _provider_block(providers, prefix, sequence=None):
+    from processing_route import UNPROVEN_ORDER_TEXT
+    displays = with_provider_logos(providers)
     elements = ([{"type": "plain_text", "text": prefix}] if prefix else [])
     for index, provider in enumerate(displays):
-        if not compact and sequence is not None and index == len(sequence):
+        if sequence is not None and index == len(sequence):
             elements.append({"type": "plain_text", "text": UNPROVEN_ORDER_TEXT})
+        mark = provider.mark if provider.mark is not None else _STATE_MARKS[provider.state]
         if provider.image_url is None:
-            text = f"{provider.name} {marks[provider.state]}"
-            if not compact:
+            text = f"{provider.name} {mark}"
+            if provider.mark is None:
                 text += f" {provider.label}"
             elements.append({"type": "plain_text", "text": text})
         else:
             elements.append({"type": "image", "image_url": provider.image_url,
                              "alt_text": f"{provider.name} {provider.label}"})
-            elements.append({"type": "plain_text", "text": marks[provider.state]})
+            elements.append({"type": "plain_text", "text": mark})
     return {"type": "context", "elements": elements}
 
 
-def _compact_header_context(header, view, display_version):
+def _compact_header_context(view):
     """The sealed compact header as context blocks: the Jev logo image
     plus the local 💻 mark. The sealed 💬/👤 progress stays inside the text
     prefix, split into plain context blocks when it overflows."""
@@ -65,9 +67,7 @@ def _compact_header_context(header, view, display_version):
     if len(prefix) > CONTEXT_MAX:
         blocks.extend(contexts(prefix[:-CONTEXT_MAX]))
         prefix = prefix[-CONTEXT_MAX:]
-    context = _provider_context(header["provider_states"], prefix,
-                                visible=list(view.ordered), compact=True, display_version=display_version,
-                                ordered=view.ordered)
+    context = _provider_block(view.providers, prefix)
     if context["elements"]:
         blocks.append(context)
     return blocks
@@ -290,7 +290,7 @@ def render_parts(parts, names=None, silent=False, card_kind=None, stamp_control=
                                           sealed_header_view, validate_visible_providers)
             view = sealed_header_view(parts, item)
             if view is not None:
-                blocks.extend(_compact_header_context(item, view, parts["processing_display_version"]))
+                blocks.extend(_compact_header_context(view))
                 continue
             states = item["provider_states"]
             text = item["text"]

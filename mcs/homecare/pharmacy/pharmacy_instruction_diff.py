@@ -16,6 +16,7 @@ __all__ = [
     "compare_instructions",
     "compare_paper_and_book_instructions",
     "compare_prior_instructions",
+    "prn_interval_review",
     "prior_notices",
     "prior_timeline_changes",
     "extract_from_paper_rx",
@@ -51,6 +52,40 @@ _KIND_LABELS = {
     "continuous_infusion": "持続注射",
     "narcotic_pca": "麻薬持続注射・PCA",
 }
+
+# 画面（pharmacy_lines.js の RX_IX_AXES）と同じ項目名。内部キーや生の状態値は利用者に出さない（#1934）。
+_AXIS_LABELS = {
+    "period": "期間", "timings": "服用時点", "method": "方法", "quantity": "数量", "route": "経路",
+    "pattern": "服用パターン", "components": "構成薬", "dose": "用量", "concentration": "濃度", "diluent": "希釈液",
+    "rate": "流量", "basal_rate": "基礎流量", "bolus": "追加投与", "duration": "投与時間", "total_volume": "総液量",
+    "administrator": "投与者", "applied_at": "適用日時", "bags": "調製数", "base": "基剤", "calendar_days": "暦日数",
+    "change_kind": "変更区分", "confirmation": "薬剤師確認", "container": "容器", "containers": "容器",
+    "cycle": "周期", "dates": "指定日", "delivery_form": "交付形態", "device": "器具", "device_kind": "器具の種類",
+    "direction": "用法", "dispensed_units": "交付数", "dosage_form": "剤形", "dose_days": "服用日数",
+    "excipient": "賦形剤", "exclusion_reason": "除外理由", "finish_mode": "仕上げ方", "finish_quantity": "仕上がり量",
+    "group_label": "包の名称", "hourly_limit": "追加投与の上限", "interval": "間隔", "lockout_minutes": "追加投与の間隔",
+    "mix_scope": "混合の範囲", "mode": "指示方法", "narcotic_status": "麻薬の区分", "packets": "分包",
+    "pca_status": "PCAの使用", "per_day": "1日の回数", "prep_mode": "調製方法", "prn": "頓用条件",
+    "product_digest": "製品", "ratio_text": "配合比", "reason": "理由", "site": "部位", "start_basis": "開始の基準",
+    "status": "指示の状態", "steps": "投与の順序", "target_ingredient": "対象成分", "technique": "手技",
+    "total_drug": "薬剤の総量", "value": "内容", "weekdays": "曜日", "note": "指示の補足", "exclusion_note": "包外の補足",
+    "presence": "指示の有無", "targets": "対象",
+}
+UNKNOWN_AXES_NOTE = "比較できない項目あり"
+
+
+def axis_labels(axes):
+    """比較の軸を既存の項目名で返す。未知の軸は落とさず『比較できない項目あり』に寄せ、内部キーは出さない。"""
+    out, unknown = [], False
+    for key in axes or ():
+        label = _AXIS_LABELS.get(key)
+        if label is None:
+            unknown = True
+        elif label not in out:
+            out.append(label)
+    if unknown and UNKNOWN_AXES_NOTE not in out:
+        out.append(UNKNOWN_AXES_NOTE)
+    return out
 
 # X14: 前回Doから自動確定せず必ず再確認すべき項目
 _MUST_RECONFIRM_FIELDS = {
@@ -369,6 +404,46 @@ def _compare_component_list(a_list, b_list, src_to_rx, *, kind):
     return _combined_axis(a_list, b_list, checks, default_reason="component_mismatch")
 
 
+_PRN_EXACT_KEYS = ("condition", "max_times", "max_per_day")
+_PRN_ALL_KEYS = (*_PRN_EXACT_KEYS, "min_interval_hours", "min_interval_minutes")
+
+
+def _compare_prn_interval(va, vb):
+    """Compare PRN minimum intervals without implicit hour<->minute rewriting."""
+    a_h, a_m = va.get("min_interval_hours"), va.get("min_interval_minutes")
+    b_h, b_m = vb.get("min_interval_hours"), vb.get("min_interval_minutes")
+    a_val = {k: va[k] for k in ("min_interval_hours", "min_interval_minutes") if va.get(k) is not None} or None
+    b_val = {k: vb[k] for k in ("min_interval_hours", "min_interval_minutes") if vb.get(k) is not None} or None
+    if a_val is None and b_val is None:
+        return _axis("same", None, None)
+    if a_val is None or b_val is None:
+        return _axis("uncomparable", a_val, b_val, reason="not_recorded")
+    if (a_h is not None and a_m is not None) or (b_h is not None and b_m is not None):
+        return _axis("uncomparable", a_val, b_val, reason="different_time_unit")
+    if a_h is not None and b_h is not None:
+        if type(a_h) is not int or type(b_h) is not int:
+            return _axis("uncomparable", a_val, b_val, reason="invalid_number")
+        return _compare_exact(a_h, b_h)
+    if a_m is not None and b_m is not None:
+        if type(a_m) is not int or type(b_m) is not int:
+            return _axis("uncomparable", a_val, b_val, reason="invalid_number")
+        return _compare_exact(a_m, b_m)
+    # 1時間と60分など単位が異なる場合は原表記を書き換えず比較不能とする。
+    return _axis("uncomparable", a_val, b_val, reason="different_time_unit")
+
+
+def _compare_prn_block(va, vb):
+    a_block = {k: va[k] for k in _PRN_ALL_KEYS if k in va} or None
+    b_block = {k: vb[k] for k in _PRN_ALL_KEYS if k in vb} or None
+    if a_block is None and b_block is None:
+        return _axis("same", None, None)
+    if a_block is None or b_block is None:
+        return _axis("uncomparable", a_block, b_block, reason="not_recorded")
+    checks = [_compare_exact(va.get(key), vb.get(key)) for key in _PRN_EXACT_KEYS]
+    checks.append(_compare_prn_interval(va, vb))
+    return _combined_axis(a_block, b_block, checks)
+
+
 def _compare_dict_block(a, b, quantity_keys=(), number_keys=(), exact_keys=()):
     if a is None and b is None:
         return _axis("same", None, None)
@@ -411,11 +486,7 @@ def _compare_values(kind, a_item, b_item, src_to_rx):
         )
         axes["steps"] = _compare_steps(va.get("steps"), vb.get("steps"))
         axes["direction"] = _compare_exact(va.get("direction"), vb.get("direction"))
-        axes["prn"] = _compare_dict_block(
-            {k: va[k] for k in ("condition", "max_times", "max_per_day", "min_interval_hours") if k in va} or None,
-            {k: vb[k] for k in ("condition", "max_times", "max_per_day", "min_interval_hours") if k in vb} or None,
-            exact_keys=("condition", "max_times", "max_per_day", "min_interval_hours"),
-        )
+        axes["prn"] = _compare_prn_block(va, vb)
     elif kind == "packing":
         axes["method"] = _compare_exact(va.get("method"), vb.get("method"))
         axes["group_label"] = _compare_exact(va.get("group_label"), vb.get("group_label"))
@@ -807,9 +878,42 @@ def _prior_rows(previous, current, pairs):
         yield _prior_entry(entry, previous, current, unmatched_kinds), entry
 
 
-def compare_prior_instructions(previous, current, pairs):
-    """Public preview contains only statuses, axis names and the positions in each prescription."""
-    items = [item for item, _ in _prior_rows(previous, current, pairs)]
+def prn_interval_review(entry):
+    """Expose only integer intervals of an already matched PRN pair, never the condition or evidence."""
+    if "prn" not in entry["axes"]:
+        return {}
+    intervals = {}
+    for key, side in (("before", "prescribed"), ("after", "dispensed")):
+        value = entry[side].get("value") or {}
+        if value.get("pattern") != "prn_conditional":
+            return {}
+        interval = {k: value[k] for k in ("min_interval_hours", "min_interval_minutes") if k in value}
+        if len(interval) > 1 or any(type(n) is not int or n < 1 for n in interval.values()):
+            return {}
+        intervals[key] = interval
+    # Leave the public shape of hour-only comparisons unchanged.
+    return {"prn_intervals": intervals} if any("min_interval_minutes" in i for i in intervals.values()) else {}
+
+
+def compare_prior_instructions(previous, current, pairs, *, include_numbers=False):
+    """Return instruction ordinals only for callers that tie each change to an edition or a draft."""
+    if include_numbers:
+        # Pairing keeps the original objects, even when two orders share every drug row.
+        def numbers(course):
+            return {id(item): number for number, item in enumerate(course.get("instructions") or (), 1)}
+
+        old, new = numbers(previous), numbers(current)
+    items = []
+    for item, entry in _prior_rows(previous, current, pairs):
+        item = {**item, **prn_interval_review(entry)}
+        if include_numbers:
+            item.update(previous_number=old.get(id(entry["prescribed"])), current_number=new.get(id(entry["dispensed"])))
+            for side, key in (("prescribed", "before_timings"), ("dispensed", "timings")):
+                if slots := (entry[side] or {}).get("timings"):
+                    item[key] = list(slots)
+        items.append(item)
+    if include_numbers:
+        items.sort(key=lambda item: item["current_number"] or len(new) + item["previous_number"])
     states = {item["status"] for item in items}
     status = "different" if "different" in states else "uncomparable" if "uncomparable" in states else "same"
     return {"status": status, "items": items}
@@ -994,15 +1098,22 @@ def _unconfirmed_reason(item):
     return confirmation_blocker(item)
 
 
-def _entry_summary_text(kind, status, changed_axes, unconfirmed_reason):
+def _entry_summary_text(kind, status, changed_axes, unconfirmed_reason, uncomparable_axes=()):
+    """確かな変更を先に、比べられない項目を続けて一度だけ示す。比較不能を『変更なし』に丸めない（#1934）。"""
     label = _KIND_LABELS.get(kind, kind)
     if unconfirmed_reason:
         return f"{label}：薬剤師未確認（要確認）"
-    if status == "different":
-        axes_text = "・".join(changed_axes) if changed_axes else "内容"
-        return f"{label}：変更あり（{axes_text}）"
-    if status == "uncomparable":
-        return f"{label}：照合不能・要確認"
+    parts = []
+    if status == "different" or changed_axes:
+        changed = axis_labels(changed_axes)
+        parts.append(f"変更あり（{'・'.join(changed) if changed else '内容'}）")
+    uncomparable = axis_labels(uncomparable_axes)
+    if uncomparable:
+        parts.append(f"照合不能・要確認（{'・'.join(uncomparable)}）")
+    elif status == "uncomparable":
+        parts.append("照合不能・要確認")
+    if parts:
+        return f"{label}：" + "・".join(parts) if len(parts) == 1 else f"{label}：" + "、".join(parts)
     return f"{label}：変更なし"
 
 
@@ -1015,7 +1126,7 @@ def summarize_instruction_changes(before_instructions, after_instructions, *, li
 
 
 def review_needs_lines(course, *, comparing):
-    """Resolve embedded line references even when there is no partner or outstanding check."""
+    """Read full courses for embedded references and row numbers visible in a staff review."""
     for item in course.get("instructions", ()):
         value = item.get("value") or {}
         if value.get("components") or value.get("diluent"):
@@ -1113,7 +1224,8 @@ def _summaries(after, entries):
         if entry["status"] == "different" or entry["uncomparable_axes"] == ["presence"]:
             has_changes = True
         targets = list((after_item or before_item or {}).get("targets") or ())
-        summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason)
+        summary_text = _entry_summary_text(kind, entry["status"], entry["changed_axes"], u_reason,
+                                           entry.get("uncomparable_axes"))
         base = {
             "kind": kind,
             "label": _KIND_LABELS.get(kind, kind),
@@ -1121,6 +1233,9 @@ def _summaries(after, entries):
             "reason": u_reason or entry["reason"],
             "targets": targets,
             "changed_axes": list(entry["changed_axes"]),
+            "uncomparable_axes": list(entry.get("uncomparable_axes") or ()),
+            "previous_positions": list(entry.get("previous_positions") or ()),
+            "current_positions": list(entry.get("current_positions") or ()),
             "unconfirmed": u_reason is not None,
             "summary": summary_text,
         }

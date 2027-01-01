@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "「今回だけ」包外にした薬と同包薬の次回試算を統一",
+  "summary": "本人や家族の希望で今回だけ包外にした薬は、元の組の全員と服用条件が一致した場合に限り、同包に戻す案と解除できる行を試算で示します。原本の指定や安全上の包外は解除しません。",
+  "upgrade": "追加操作は不要です。試算で今回の指示や保存済みの処方、患者の既定は変わりません。",
+  "details": ["中止・休薬・切替元の薬が組に含まれる場合や、連続指定で通常版を特定できない場合は復元案を出しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py", "tests/homecare/test_pharmacy_next_regular_outlook.py"]
+}

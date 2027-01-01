@@ -1,0 +1,1 @@
+{"category": "added", "title": "受付から翌訂正までの通し再生の手順と記録の検査を追加", "summary": "開発用の検証として、受付直前から翌日の訂正まで業務の時計を進める通し再生の仕様と、試行の記録（比較元SHA・候補SHA・症例版・業務日・試行ID・役割）を検査する手順を追加しました。製品の動作は変わりません。", "upgrade": "追加操作は不要です。", "details": [], "refs": ["scripts/development/replay_v155_day.py", "evaluation/v155_day_replay_spec.json"]}

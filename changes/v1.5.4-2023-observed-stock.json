@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "旧包の現物と一緒に選んだ残薬の経過を表示",
+  "summary": "調剤指図で旧包を開くと、その日の服用時点と場所を照合して、残薬の回収予定、持ち帰った量、再計数、活用済みの量を別々に確認できます。閲覧しても回収や使用は記録されません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["同じ訪問の現物記録で選んだ残薬だけを表示し、複数の場所や日付にまたがる数量は割り振りません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_packet_impact.py", "mcs/views/local_chat/pharmacy_dispensing.js"]
+}

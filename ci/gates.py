@@ -957,17 +957,25 @@ _HOMECARE_PHARMACY_LITERAL = re.compile(r"(?:^|[^a-z0-9_])pharmacy(?:[._]|$)", r
 
 
 def gate_homecare_core_neutral() -> list[str]:
-    """The home-care core never imports an occupation's module or hardcodes pharmacy literals.
+    """Neither the core nor another occupation may depend on an occupation's implementation.
 
-    It meets occupation modules only through _HOMECARE_BRIDGES; any other file outside core/ and eval/
+    The core meets occupation modules only through _HOMECARE_BRIDGES; any other file outside core/ and eval/
     counts as an occupation's (gate_no_eval_import covers eval/). Non-docstring string literals in core/
     referencing ``pharmacy.``/``pharmacy_``/``pharmacy`` are also forbidden unless explicitly allowlisted."""
     homecare = MCS / "homecare"
-    names = {p.stem for p in _py_files(homecare)
-             if p.relative_to(homecare).parts[0] not in {"core", "eval", *_HOMECARE_BRIDGES}}
-    bad = [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
-           for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
-    for path in _py_files(homecare / "core"):
+    owners = {p: p.relative_to(homecare).parts[0] for p in _py_files(homecare)}
+    modules = {p.stem: owner for p, owner in owners.items()
+               if owner not in {"core", "eval", *_HOMECARE_BRIDGES}}
+    names = set(modules)
+    bad = []
+    for path, owner in owners.items():
+        if owner == "eval" or path.parent == homecare:
+            continue
+        for line, name in _imports_among(path, names):
+            if modules[name.split(".")[0]] != owner:
+                bad.append(f"{path.relative_to(MCS)}:{line} imports occupation module {name}")
+        if owner != "core":
+            continue
         rel = path.relative_to(MCS).as_posix()
         allowed = _HOMECARE_CORE_LITERAL_ALLOWLIST.get(rel, frozenset())
         try:
@@ -982,6 +990,156 @@ def gate_homecare_core_neutral() -> list[str]:
                     and _HOMECARE_PHARMACY_LITERAL.search(node.value)
                     and node.value not in allowed):
                 bad.append(f"{rel}:{node.lineno} references pharmacy literal {node.value!r}")
+    return bad
+
+
+# Only transport constructors are restricted. Catching HTTPException or
+# annotating a response does not make a module a transport owner.
+_HTTP_OWNERS = {
+    "urllib.request.build_opener": {"mcs/core/mcs_util.py"},
+    "http.client.HTTPConnection": {
+        "mcs/llm/transport/llm_switch.py", "mcs/ops/update/update_preflight.py",
+        "mcs/ops/local_chat/tailnet_https.py", "mcs/ops/setup/remote_access_setup.py",
+        "mcs/ops/backup/cloud_s3.py",
+    },
+    "http.client.HTTPSConnection": {"mcs/ops/backup/cloud_s3.py"},
+}
+_FORBIDDEN_CALLS = {
+    "os.system", "os.popen", "asyncio.create_subprocess_shell", "subprocess.getoutput",
+    "subprocess.getstatusoutput", "yaml.load", "urllib.request.urlopen",
+    "urllib.request.urlretrieve", "urllib.request.OpenerDirector", "urllib.request.install_opener",
+}
+
+
+def _qualified(expr, aliases):
+    if isinstance(expr, ast.Name):
+        return aliases.get(expr.id, expr.id)
+    if isinstance(expr, ast.Attribute):
+        return _qualified(expr.value, aliases) + "." + expr.attr
+    return ""
+
+
+def _unbounded(decorator, aliases):
+    if not isinstance(decorator, ast.Call):
+        return _qualified(decorator, aliases) == "functools.cache"
+    if _qualified(decorator.func, aliases) != "functools.lru_cache":
+        return False
+    sizes = list(decorator.args[:1]) + [kw.value for kw in decorator.keywords if kw.arg == "maxsize"]
+    return any(isinstance(size, ast.Constant) and size.value is None for size in sizes)
+
+
+def _runtime_violations(path, source):
+    aliases = {}
+    for node in source.nodes(ast.Import):
+        if isinstance(node, ast.ImportFrom) and node.level:
+            continue
+        for item in node.names:
+            if isinstance(node, ast.ImportFrom):
+                name = f"{node.module}.{item.name}"
+                aliases[item.asname or item.name] = name
+            else:
+                name = item.name
+                if item.asname:
+                    aliases[item.asname] = name
+            if name.split(".")[0] in {"pickle", "_pickle"}:
+                yield f"{path}:{node.lineno} pickle import"
+
+    for node in source.nodes(ast.Call):
+        name = _qualified(node.func, aliases)
+        if name in _FORBIDDEN_CALLS or name in _HTTP_OWNERS and path not in _HTTP_OWNERS[name]:
+            yield f"{path}:{node.lineno} prohibited call {name}"
+        if name.startswith("subprocess."):
+            flags = [kw.value for kw in node.keywords if kw.arg == "shell"]
+            if name == "subprocess.Popen":
+                flags.extend(node.args[8:9])
+            if any(not isinstance(flag, ast.Constant) or flag.value is not False for flag in flags):
+                yield f"{path}:{node.lineno} shell must be off"
+    for cls in source.nodes(ast.ClassDef):
+        for base in cls.bases:
+            name = _qualified(base, aliases)
+            if name in _HTTP_OWNERS and path not in _HTTP_OWNERS[name]:
+                yield f"{path}:{cls.lineno} prohibited transport base {name}"
+    for item in source.nodes(ast.withitem):
+        expr = item.context_expr
+        if isinstance(expr, ast.Call) and _qualified(expr.func, aliases) == "sqlite3.connect":
+            yield f"{path}:{expr.lineno} use closing() to close the connection"
+    for fn in source.nodes(ast.FunctionDef) + source.nodes(ast.AsyncFunctionDef):
+        args = fn.args
+        if args.posonlyargs or args.args or args.vararg or args.kwonlyargs or args.kwarg:
+            for deco in fn.decorator_list:
+                if _unbounded(deco, aliases):
+                    yield f"{path}:{deco.lineno} unbounded cache with arguments"
+
+
+def gate_runtime_policy() -> list[str]:
+    """Use declared network owners, argument-list processes and bounded resources."""
+    return [error for path in _py_files(MCS, ADAPTERS)
+            for error in _runtime_violations(path.relative_to(ROOT).as_posix(), _source(path))]
+
+
+# Count INSERT column lists with an interpolated identifier, not bound
+# parameters in VALUES or table selection. Baseline at 25207197b.
+_INTERPOLATED_COLUMNS = re.compile(r"\bINSERT\s+(?:OR\s+\w+\s+)?INTO\b[^(]*\([^)]*\x00", re.I)
+_COLUMN_LIMITS = {"core": 10, "pharmacy": 33}
+
+
+def gate_homecare_sql_columns() -> list[str]:
+    """Prevent growth in dynamic INSERT column lists within each home-care module."""
+    homecare = MCS / "homecare"
+    sites = defaultdict(list)
+    for path in _py_files(homecare):
+        owner = path.relative_to(homecare).parts[0]
+        if owner == "eval":
+            continue
+        for node in _source(path).nodes(ast.JoinedStr):
+            sql = "".join(part.value if isinstance(part, ast.Constant) else "\x00" for part in node.values)
+            if _INTERPOLATED_COLUMNS.search(sql):
+                sites[owner].append(f"{path.name}:{node.lineno}")
+    return [f"{owner}: {len(rows)} dynamic column lists (max {_COLUMN_LIMITS.get(owner, 0)}): {', '.join(rows)}"
+            for owner, rows in sites.items() if len(rows) > _COLUMN_LIMITS.get(owner, 0)]
+
+
+_DOM_CALL = re.compile(r"""\.\s*(?:innerHTML|insertAdjacentHTML)\b|\[\s*['"](?:innerHTML|insertAdjacentHTML)['"]\s*\]"""
+                       r"""|\bdocument\s*(?:\.\s*write(?:ln)?|\[\s*['"]write(?:ln)?['"]\s*\])\s*\("""
+                       r"|\beval\s*\(|\bnew\s+Function\s*\(")
+
+
+def gate_dom_policy() -> list[str]:
+    """Cover every tracked web source, including demos and inline HTML scripts."""
+    files = _tracked_files()
+    if files is None:
+        return ["git ls-files unavailable"]
+    bad = []
+    for name in files:
+        if name.endswith((".js", ".mjs", ".cjs", ".html", ".htm")):
+            text = (ROOT / name).read_text(encoding="utf-8")
+            for match in _DOM_CALL.finditer(text):
+                line = text.count("\n", 0, match.start()) + 1
+                bad.append(f"{name}:{line} prohibited DOM API")
+    return bad
+
+
+_ACTION = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)['"]?uses['"]?\s*:\s*['"]?([^'"\s#,}]+)""")
+_PERMISSIONS = re.compile(r"""^['"]?permissions['"]?[ \t]*:[ \t]*(?:\{|read-all|write-all|"""
+                          r"(?:#[^\n]*)?\n(?:[ \t]*(?:#[^\n]*)?\n)*[ \t]+[\w-]+[ \t]*:)", re.M)
+
+
+def gate_workflow_policy() -> list[str]:
+    """Require top-level permissions and immutable external action refs, including composite steps."""
+    bad = []
+    github = ROOT / ".github"
+    for folder, stem in (("workflows", "*"), ("actions", "action")):
+        for path in sorted((github / folder).rglob(stem + ".y*ml")):
+            if path.suffix not in (".yml", ".yaml"):
+                continue
+            name = path.relative_to(ROOT)
+            text = path.read_text(encoding="utf-8")
+            if folder == "workflows" and not _PERMISSIONS.search(text):
+                bad.append(f"{name}: declare top-level permissions")
+            for line, raw in enumerate(text.splitlines(), 1):
+                for ref in _ACTION.findall(raw.partition("#")[0]):
+                    if not ref.startswith("./") and not re.fullmatch(r"[\w./-]+@[0-9a-fA-F]{40}", ref):
+                        bad.append(f"{name}:{line} pin the external action to a full SHA")
     return bad
 
 
@@ -1016,6 +1174,10 @@ GATES = {
     "docstring_summary": gate_docstring_summary,
     "no_eval_import": gate_no_eval_import,
     "homecare_core_neutral": gate_homecare_core_neutral,
+    "runtime_policy": gate_runtime_policy,
+    "homecare_sql_columns": gate_homecare_sql_columns,
+    "dom_policy": gate_dom_policy,
+    "workflow_policy": gate_workflow_policy,
     "agents_size": gate_agents_size,
 }
 

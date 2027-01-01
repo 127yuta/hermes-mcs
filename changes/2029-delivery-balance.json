@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "手持ちの充当量と交付量を薬ごとに照合",
+  "summary": "手持ちで全量を賄えるのに交付量もある場合や、合計に過不足がある場合に確認を促します。お薬手帳に行がないだけで非交付とは判定しません。編集中の内訳を保存済みの交付記録と区別し、服用期間や使用記録は変更しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["手持ちを一部だけ使い、交付量を0と入力した場合も不足を確認します。単位が異なる場合や分割交付の対象範囲が分からない場合は、数量を合計せず確認の理由を示します。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_residual_dispensing.py", "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py"]
+}
