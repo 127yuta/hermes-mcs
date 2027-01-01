@@ -452,7 +452,10 @@ async function checkLLMStatus() {
       /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
     report = {...report, policy: all, stops: null, endpoint: {down_since: at - 100, last_success: at + 60},
       cloud: {at, counts, providers: {anthropic: counts}}};
-    await update.onclick();
+    const refreshing = update.onclick();
+    box.querySelector("summary").focus();
+    await refreshing;
+    assert.equal(document.activeElement, box.querySelector("summary"), "送信設定の見出しで操作を続けられる");
     assert.match(content(box.querySelector("summary")), /停止状況は未取得/);
     assert.doesNotMatch(content(box.querySelector("summary")), /送信対象あり/);
     assert.match(content(box.querySelector(".ai-progress-metric")), /接続障害の記録/);
@@ -708,6 +711,51 @@ async function checkJevSettings() {
   }
 }
 
+async function checkCloudSaveRefreshFocus() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    const policy = {state: "off"}, provider = "openai";
+    sandbox.reviewAction = async review => {
+      find(review.controls.at(-1), node => node.type === "checkbox").checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async path => ({ok: true, data: path.endsWith(".preview")
+      ? {provider, policy, ticket: "synthetic", reason: "disable", enabled: false} : {provider, state: "saved"}});
+    for (const scenario of ["failed", "saved", "moved", "left"]) {
+      let here = true, reply;
+      const report = {keys: {openai: "saved"}, enabled: {openai: true}, stops: {}, policy};
+      sandbox.api = async () => report;
+      const {box, load, update} = sandbox.llmStatusPanel(() => here);
+      await load();
+      box.querySelector("details").open = true;
+      // Native disabled buttons cannot take focus, unlike the default fake DOM.
+      const focus = update.focus.bind(update);
+      update.focus = () => {if (!update.disabled) focus();};
+      sandbox.api = () => new Promise((resolve, reject) => {reply = {resolve, reject};});
+      const saving = button(box, "送信をオフにする").onclick();
+      await settle();
+      assert.equal(update.disabled, true);
+      const outside = new Element("button");
+      box.querySelector("summary").focus();
+      if (scenario === "left") here = false;
+      if (!here || scenario === "moved") outside.focus();
+      if (scenario === "saved") reply.resolve({...report, enabled: {openai: false}});
+      else reply.reject(new Error("合成の通信断"));
+      await saving;
+      const expected = scenario === "saved" ? box.querySelector("summary") : scenario === "failed" ? update : outside;
+      assert.equal(document.activeElement === expected, true, scenario);
+      if (scenario === "failed") assert.match(content(box), /送信をオフにしました。.*稼働状況を取得できません/s);
+    }
+  } finally {
+    Object.assign(sandbox, saved);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -755,8 +803,19 @@ async function checkPatientProgress() {
     assert.doesNotMatch(text(), /人数は.*前のデータ/);
     assert.match(text(), /未取得/);
     assert.equal(findAll(box, node => node.tagName === "progress").length, 1);
+    data = {patients, work: {...work, state: "fresh"}};
+    const openDuringRead = update.onclick();
+    box.querySelector("summary").focus();
+    await openDuringRead;
+    assert.equal(document.activeElement, box.querySelector("summary"));
+    assert.equal(box.querySelector("details").open, true);
+    assert.match(text(), /根拠の照合待ち/);
+    assert.doesNotMatch(text(), /前回の集計が古い/);
     data = new Error(MARKUP);
-    await update.onclick();
+    const failed = update.onclick();
+    box.querySelector("summary").focus();
+    await failed;
+    assert.equal(document.activeElement, update, "内訳を取得できなければ更新操作に戻る");
     assert.match(text(), /処理状況を取得できません/);
     assert.doesNotMatch(text(), /onerror|解析待ち/);
     data = {patients: {total: 0}, work: null};
@@ -875,7 +934,8 @@ async function checkModelScreenCancellation() {
 
 async function checkLocalAIEntryDistinctionAndFallbacks() {
   const hc = vm.runInContext("hc", sandbox), prior = {...hc};
-  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, setScreen: sandbox.setScreen, buildAudioOpsPanel: sandbox.buildAudioOpsPanel};
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, setScreen: sandbox.setScreen,
+    buildAudioOpsPanel: sandbox.buildAudioOpsPanel, ResizeObserver: sandbox.ResizeObserver};
   const screens = [], posts = [];
   const defer = () => {
     let resolve, reject;
@@ -916,6 +976,7 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     amPanel.dispose();
 
     // 2) 読込み順逆転（audio.status 先行・上部パネル遅延）でも録音見出しに着地維持、自動比較/切替/DLは0件
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
     const dLlm = defer(), dProg = defer(), dStat = defer(), dRuns = defer(), dAudio = defer();
     sandbox.api = route => ({
       "ops/llm.status": dLlm.promise,
@@ -929,12 +990,16 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     await settle();
     const audioHeading = find(hc.page, n => typeof n.className === "string" && n.className.split(" ").includes("audio-ops"))?.querySelector("h3");
     assert.ok(audioHeading && document.activeElement === audioHeading, "録音パネル見出しへ直接着地");
+    let repeatedFocus = 0;
+    audioHeading.focus = () => {repeatedFocus++;};
     dLlm.resolve({at: 1800000000, local: {at: 1799999900, counts: {responded: 1, failed: 0, not_sent: 0, unknown: 0}}, cloud: {at: 1799999900, counts: {responded: 0, failed: 0, not_sent: 0, unknown: 0}, providers: {}}, keys: {}, enabled: {}, stops: {}, policy: {state: "auto"}});
     dProg.resolve({patients: {total: 0}, work: null});
     dStat.resolve({enabled: true, active: "qwen", models: {qwen: "合成Qwen"}, metrics: {disk: 1e10, models: 1e10}, job: {state: "idle"}, results: {}});
     dRuns.resolve({enabled: true, state: "idle", current: {name: "合成Qwen"}, models: [], texts: {}});
     await opening;
     assert.equal(document.activeElement, audioHeading, "上部パネル遅延完了後も着地維持");
+    assert.equal(repeatedFocus, 0, "他パネルの読込み完了ごとに同じ見出しへ移動しない");
+    sandbox.ResizeObserver = saved.ResizeObserver;
     assert.equal(posts.filter(([route, body]) => route === "api/ops/model.switch" || (route === "api/ops/model.runs" && body?.action !== "inspect")).length, 0, "自動比較・切替・DLを行わない");
 
     // 3) 汎用リンクは先頭のまま着地を奪わない
@@ -1029,6 +1094,7 @@ module.exports = [
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
   collected("LLM稼働状況: Jevの初回登録・送信切替と結果確認", checkJevSettings),
+  collected("LLM稼働状況: 送信設定を保存した後の再取得とフォーカスの復帰", checkCloudSaveRefreshFocus),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),
