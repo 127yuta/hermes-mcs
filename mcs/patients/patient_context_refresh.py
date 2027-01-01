@@ -435,13 +435,14 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
     the publisher fence, not this lock, decides whether the save is still current."""
     returned = []
     patient_lock = []
+    continuation = ledger.__dict__.get(_PREFER)  # _preferred_patient drops an exhausted turn
     prefer = _preferred_patient(ledger, cfg)
     history_waits = _history_waits(ledger)
     if prefer in history_waits:
         prefer = None
     unit = _run_due_unit(ledger, cfg, deadline=deadline, admit=admit, complete=complete,
                          local_admit=local_admit, returned=returned, role=role,
-                         patient_lock=patient_lock, prefer=prefer,
+                         patient_lock=patient_lock, prefer=prefer, continuation=continuation,
                          passed_over=_child_waits(ledger, role), history_waits=history_waits)
     try:
         try:
@@ -586,7 +587,7 @@ class _Claim(NamedTuple):
 
 
 def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role, patient_lock, prefer,
-                passed_over, history_waits):
+                passed_over, history_waits, continuation=None):
     """Select the pass's unit and claim it: the lane's turn and the attempt are written under the
     writer fence, after the selection is checked again.
 
@@ -617,6 +618,18 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
             return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
         rotation = scan_rotation[0]
         lane, index, next_cursor = context_schedule.lane_rotation(best, rotation)
+        edit_turn = best['A'][0].get('_edit_turn') if lane == 'A' else None
+        if edit_turn:
+            # Leave room for the remaining scan/audit and the overview in the
+            # ordinary continuation. Never extend a patient's turn for an edit.
+            _, units, since = (continuation if continuation and continuation[0] == pid
+                               else (pid, 0, selected_at))
+            remaining = 3 if 'B' in best else 2  # B/C/A or C/A
+            if units + remaining <= CONTINUE_UNITS and selected_at - since < CONTINUE_S:
+                lane, index, next_cursor = context_schedule.lane_rotation(
+                    {name: entry for name, entry in best.items() if name != 'A'}, rotation)
+            else:
+                edit_turn = None
         if lane is None:
             # A skipped patient keeps waiting >= 1, so a pass that skipped is never
             # complete; an interrupted pass reports the interruption, not the skip.
@@ -671,6 +684,10 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     # Keep that attempt's retry state bound to its original input.
                     progress, _ = patient_context_refresh_state._latest(
                         ledger.db, patient_context_refresh_state.PROGRESS, pid)
+                    if edit_turn:
+                        # Claim once per publication, even if admission fails or
+                        # this worker stops before saving the source checkpoint.
+                        progress = {**progress, "edit_turn": edit_turn}
                 progress = {**progress, "last_attempt": now,
                             "last_attempt_unit": rotation.get("units", 0) + 1,
                             "workday_id": workday_id,
@@ -726,7 +743,7 @@ def _unit_result(u):
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
-                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
+                  patient_lock=None, prefer=None, passed_over=(), history_waits=(), continuation=None):
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     local_admit = local_admit or admit
@@ -742,7 +759,7 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     claim, unclaimed = _claim_unit(
         ledger, cfg, now=now, workday_id=workday_id, deadline=deadline, admit=admit, complete=complete,
         role=role, patient_lock=patient_lock, prefer=prefer, passed_over=passed_over,
-        history_waits=history_waits)
+        history_waits=history_waits, continuation=continuation)
     if claim is None:
         return unclaimed
     u, unopened = _open_unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,
