@@ -1,11 +1,15 @@
 """残薬と提供先の再確認で使う確定版・宛先・日付を、合成の提供履歴から照合する。"""
+import pytest
+
 import homecare_document_delivery as delivery
 import homecare_document_lifecycle as lifecycle
 import homecare_store
 import homecare_visits
+import pharmacy_api
 import pharmacy_records_reports as reports
 import pharmacy_report_delivery
 import pharmacy_residual_followup
+from rx_testkit import line
 from test_pharmacy_change_worklist import work
 from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, drafted, world as world
 
@@ -77,3 +81,52 @@ def test_invalid_date_on_corrected_edition_does_not_hide_the_recipient_check(wor
     assert item["provided_on"] is None
     _deliver(world, current, VISIT_DAY)
     assert not work(world.db, world.pharmacist)["items"]
+
+
+def test_provision_retry_reversal_and_correction_leave_count_and_use_untouched(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    db = world.db
+    drug = line("合成薬A錠5mg", days=14, started_on="2026-12-01")
+    rx = world.rx("2026-12-01", drug)
+    item = pharmacy_api.write(db, "residual.save", {"values": {
+        "patient_id": world.pid, "drug_name": drug["drug_name"], "quantity": 14, "unit": "錠", "reuse": True,
+        "code_system": drug["code_system"], "drug_code": drug["drug_code"], "counted_at": "2026-12-01T09:00"}},
+        actor=world.clerk, registry=REGISTRY)["record"]
+    used = pharmacy_api.write(db, "residual.use", {
+        "item_key": item["item_key"], "expected_version": item["version"], "used_quantity": 7,
+        "prescription": rx["prescription_id"], "prescription_version": rx["version"], "used_at": "2026-12-01T11:00"},
+        actor=world.pharmacist, registry=REGISTRY)["record"]
+    assert used["remaining"] == 7 and used["uses"][0]["use_id"]
+
+    def stock():
+        return (list(map(tuple, db.execute("SELECT * FROM pharmacy_residual_items ORDER BY item_key"))),
+                list(map(tuple, db.execute("SELECT * FROM pharmacy_residual_uses ORDER BY use_id"))))
+
+    before = stock()
+    visit, _, draft = drafted(world, leftover_none=1, leftover="")
+    assert draft["values"]["leftover"] == "残薬なし"
+    doctor = world.confirm(draft)
+    manager = world.confirm(world.generate(world.open(visit, "caremanager")))
+    targets = {doc["document_id"]: world.pid for doc in (doctor, manager)}
+    with pytest.raises(homecare_store.Conflict, match="provision_before_visit"):
+        _deliver(world, doctor, "2026-12-09")
+    assert not db.execute("SELECT 1 FROM document_provisions").fetchone()
+    first = _deliver(world, doctor, VISIT_DAY)
+    assert _deliver(world, doctor, VISIT_DAY)["provision_id"] == first["provision_id"]
+    other = _deliver(world, manager, VISIT_DAY)
+    with homecare_store.transaction(db):
+        delivery.reverse_provision_tx(db, REGISTRY, first["provision_id"], actor=world.clerk)
+    assert stock() == before
+    _deliver(world, doctor, TODAY)
+    with homecare_store.transaction(db):
+        correction = lifecycle.start_correction_tx(db, REGISTRY, doctor["document_id"], "合成の訂正",
+                                                   expected_version=doctor["version"], actor=world.pharmacist, today=TODAY)
+    updated = world.confirm(world.save(correction, {"key_message": "合成の訂正後の文"}))
+    current = pharmacy_report_delivery.current_provisions(db, targets)
+    assert not current[doctor["document_id"]]["events"]
+    receipt = _deliver(world, updated, TODAY)
+    current = pharmacy_report_delivery.current_provisions(db, targets)
+    for doc, event in ((updated, receipt), (manager, other)):
+        row, = current[doc["document_id"]]["events"]
+        assert (row["provision_id"], row["confirmed_version"]) == (event["provision_id"], doc["confirmed_version"])
+    assert stock() == before

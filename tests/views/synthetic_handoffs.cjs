@@ -56,8 +56,8 @@ function stock(rx, index, {used = 14, id = 31, cancelled = false, conflict = fal
 }
 
 function report(document_id, visit_id, organization) {
-  return {document_id, visit_id, patient_id: 1, kind: "pharmacy.report", status: "confirmed", current: true,
-    version: 5, confirmed_version: 2, digest: "synthetic-" + document_id, form: [], values: {visit_date: "2027-01-09"},
+  return {document_id, visit_id, patient_id: 1, kind: "pharmacy.visit_report", status: "confirmed", current: true,
+    version: 5, confirmed_version: 2, digest: "synthetic-" + document_id, form: [], values: {visit_date: "2027-01-09", leftover: "残薬なし"},
     header: {patient: {name: "合成 花子"}, recipient: {organization}}};
 }
 

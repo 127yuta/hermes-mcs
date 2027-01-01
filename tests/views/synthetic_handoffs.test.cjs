@@ -273,6 +273,12 @@ async function checkDeliveryHandoff(t, when) {
   assert.match(content(rows(doctor)[0]), /日付の確認が必要.*打ち消し済み/s);
   assert.equal(rows(care).length, 0);
   assert.equal(rows(other).length, 1);
+  const unfinished = care.querySelector("form");
+  const draft = name => unfinished.querySelector('[name="' + name + '"]');
+  draft("method").value = "fax";
+  draft("provided_on").value = "2027-01-08";
+  draft("note").value = "合成居宅用の下書き";
+  draft("note").dispatchEvent(new sandbox.Event("input", {bubbles: true}));
   const form = doctor.querySelector("form");
   form.querySelector('[name="method"]').value = "fax";
   form.querySelector('[name="note"]').value = "合成控え";
@@ -295,6 +301,20 @@ async function checkDeliveryHandoff(t, when) {
   assert.equal(rows(other).length, 1);
   assert.equal(posts.length, 1);
   assert.equal(h.reviews.length, 1);
+  // 別の職員が主治医分だけを打ち消し、訂正版を確定した後に再読する。
+  history.get(12)[2].reversed = true;
+  history.get(12).push(entry(docs[0], 5, "2027-01-09", {reverses: 4}));
+  docs[0] = {...docs[0], version: 7, confirmed_version: 3, digest: "synthetic-correction"};
+  await doctor.refresh();
+  await care.refresh();
+  assert.match(content(rows(doctor)[2]), /打ち消し済み/);
+  assert.match(content(doctor), /確定 第3版.*合成主治医/s);
+  assert.match(content(doctor), /文書の確定版が変わりました/);
+  assert.equal(care.querySelector("form"), unfinished);
+  assert.deepEqual(["method", "provided_on", "note"].map(name => draft(name).value),
+    ["fax", "2027-01-08", "合成居宅用の下書き"]);
+  assert.equal(rows(care).length, 0);
+  assert.equal(rows(other).length, 1);
   if (when === "提供後") await reread();
   assert.equal(h.reads.filter(([path]) => path === route).length, 2);
   assert.equal(otherAmount.value, "2");
