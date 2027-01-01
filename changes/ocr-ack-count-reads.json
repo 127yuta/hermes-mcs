@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "添付OCRの警報集計で重複する読み取りを削減",
+  "summary": "同じ患者に複数の添付があるとき、警報の集計中に患者の閲覧可否を確認する回数を減らしました。集計対象や受付の条件は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "閲覧可否の判定を共有するのは、同じ集計で各添付を最初に確認するときだけです。添付ごとの最新のOCR結果と、受付記録の根拠は引き続き個別に確認します。"
+  ],
+  "refs": ["mcs/extract/attachment_ocr_ack.py", "mcs/extract/attachment_ocr.py"],
+  "meaning_contract": "unchanged"
+}

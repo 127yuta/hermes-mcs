@@ -208,7 +208,11 @@ def build_plan(db, artifact_ids):
 
 def observe_failure(db, attachment_id):
     """One downloaded attachment's latest OCR record and whether it is a current failure."""
-    source = attachment_ocr._source(db, attachment_id)
+    return _observe_failure(db, attachment_id, None)
+
+
+def _observe_failure(db, attachment_id, scope_by_project):
+    source = attachment_ocr._source(db, attachment_id, _scope_by_project=scope_by_project)
     prior = attachment_ocr._retry_basis(db, source) if source is not None else None
     pending = (source is not None and attachment_ocr._matching(prior, source)
                and prior['state'] in ('failed', 'unavailable'))
@@ -249,10 +253,12 @@ def failure_counts(db, *, cfg=None, deadline=None):
     observed = db.execute("SELECT attachment_id FROM attachments WHERE state='downloaded' "
                           'ORDER BY attachment_id LIMIT 257').fetchall()
     checked, cohort = 0, []
+    # Only the initial scope check is shared within this read. Proofs recheck it independently.
+    scope_by_project = {}
     for item in observed[:256]:
         if deadline is not None and time.monotonic() >= deadline:
             break
-        source, prior, pending = observe_failure(db, item[0])
+        source, prior, pending = _observe_failure(db, item[0], scope_by_project)
         if prior is not None and not attachment_ocr._matching(prior, source):
             verified = False
         if pending:
