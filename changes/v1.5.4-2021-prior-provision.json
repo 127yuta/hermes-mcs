@@ -3,5 +3,12 @@
   "title": "残薬使用の取消後も提供時の報告と現在の確認理由を表示",
   "summary": "使用を取り消した後や数え直した後も、薬と訪問を特定できる場合は医師に提供した版を確認できます。過去の報告だけで現在の提供済みや説明済みとは判断しません。手帳に明細がないだけの薬には同じ受付の報告を結び付けません。",
   "upgrade": "追加設定は不要です。",
-  "refs": ["#2021", "mcs/homecare/pharmacy/pharmacy_residual_followup.py"]
+  "details": [
+    "過去の提供の版は薬と訪問を特定できる場合だけ表示します。",
+    "現在の提供済み・説明済みの判定には使いません。"
+  ],
+  "refs": [
+    "#2021",
+    "mcs/homecare/pharmacy/pharmacy_residual_followup.py"
+  ]
 }
