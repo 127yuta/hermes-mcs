@@ -639,33 +639,56 @@ def _correction_scope(fact):
     return (entity, attrs or None)
 
 
-def _unconfirmed_use(fact):
+def _use_mention(fact):
+    import extract_schema
+
+    return patient_medication_reports.mention(fact, _ACTION, schema=extract_schema)
+
+
+def _unconfirmed_use(fact, mention=None):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
     from extract_med_grounding import use_unconfirmed
-    from extract_schema import RX_DOSE, RX_PARTICLE
 
+    mention = mention or _use_mention(fact)
+    if not mention:
+        return False
+    # A separate service change does not alter the dose. Keep a genuine
+    # drug action available for comparison even when it follows a request.
     t = fact["temporal"]
-    if t.get("corrections"):
+    if not (mention.service_action or mention.instruction_changed) and (
+            t.get("action") or t.get("unknown") and _ACTION.search(fact["evidence"])):
         return False
-    name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
-    quote = fact.get("evidence") or ""
-    if not name or quote.count(name) != 1:
-        return False
-    tail = quote.partition(name)[2]
-    # Several actions leave temporal.action unset and both reports uncertain.
-    if t.get("action") or t.get("unknown") and _ACTION.search(quote):
-        # The next sentence may change a dose without repeating the drug name.
-        # Keep ambiguous actions in scope just like direct ones.
-        for sentence in re.split(r"[。．！!?？;；\n]", quote):
-            if name in sentence:
-                if _ACTION.search(sentence):
-                    return False
-            elif not patient_medication_reports.service_actions_only(sentence, _ACTION):
-                return False
-    lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
-    predicate = tail[lead.end():]
     return patient_medication_reports.unconfirmed_predicate(
-        predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed)
+        mention.predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed)
+
+
+def _comparison_report(fact):
+    """Keep presentation-only readings separate from the stored dependency witness."""
+    if fact["category"] != "medications":
+        return fact
+    mention = _use_mention(fact)
+    if not mention:
+        return fact
+    record = {**fact, "_mention": mention}
+    t = fact["temporal"]
+    if (mention.service_action or (mention.occasion and not t.get("action"))) and not fact.get("open_medication_quote"):
+        quote = fact["evidence"]
+        polarity = source_polarity(quote, 0, len(quote), target_end=len(quote) - len(mention.predicate), medication=True)
+        if mention.service_action or polarity is not None:
+            record["temporal"] = {**t, "action": None, "negated": polarity,
+                                  "use_state": None if mention.service_action else t.get("use_state")}
+    return record
+
+
+def _comparison_scope(fact, axis):
+    """Only a clinical per-intake dose can have a distinct named occasion."""
+    if axis != "actual_dose":
+        return None
+    scope = fact.get("dose_scope")
+    mention = fact.get("_mention")
+    if scope != "daily" and fact["category"] == "medications" and mention and mention.occasion:
+        return (scope, mention.occasion)
+    return scope
 
 
 def _correction_targets(facts):
@@ -788,16 +811,18 @@ def project(facts, *, dependency_losses=()):
             if (buckets[fact["id"]] == "current" and other_days
                     and (day is None or None in other_days or day in other_days)):
                 buckets[fact["id"]] = "unknown"
-    medication_reports, unbound_actions = _medication_reports(facts, buckets)
+    reports = [_comparison_report(fact) for fact in facts]
+    medication_reports, unbound_actions = _medication_reports(reports, buckets)
     groups = {}
-    for fact in facts:
+    for fact in reports:
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
         if fact["category"] == "medications":
             # Compare a separate actual report, never the polarity of a request
             # or an unrelated service action. Keep the stored source untouched.
-            if _unconfirmed_use(fact):
+            mention = fact.get("_mention")
+            if mention and _unconfirmed_use(fact, mention):
                 import extract_schema
                 polarity = patient_medication_reports.following_dose_report(
                     fact, _ACTION, scope=clinical_scope, schema=extract_schema)
@@ -808,7 +833,8 @@ def project(facts, *, dependency_losses=()):
             t = fact["temporal"]
             if (buckets[fact["id"]] == "current" and not fact.get("open_medication_quote")
                     and not t.get("action") and type(t.get("negated")) is bool):
-                groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
+                polarity_axis = ("negated", _state_day(t), mention.occasion if mention else None)
+                groups.setdefault((entity, polarity_axis), []).append((fact, t["negated"]))
         for key, value in _observed_values(fact):
             if key in ("action", "use_state") and fact["id"] in unbound_actions:
                 continue
@@ -826,24 +852,32 @@ def project(facts, *, dependency_losses=()):
                 continue
             temporal = fact.get("temporal") or {}
             day = _state_day(temporal)
-            known.append((fact["id"], day))
+            scope = _comparison_scope(fact, axis)
+            known.append((fact["id"], day, scope))
             if day is not None:
-                scope = fact.get("dose_scope") if axis == "actual_dose" else None
                 by_day.setdefault((day, scope), set()).add(value)
-        if any(len(items) > 1 for items in by_day.values()):
-            disputed.update(fid for fid, _ in known)
+        conflicts = {slot for slot, items in by_day.items() if len(items) > 1}
+        if conflicts:
+            timed = any(isinstance(scope, tuple) for _, _, scope in known)
+            multiple_days = len({day for _, day, _ in known}) > 1
+            for fid, day, scope in known:
+                # An evening report cannot be a witness to a disputed morning dose.
+                if not timed or (day, scope) in conflicts:
+                    disputed.add(fid)
+                elif day is None or multiple_days:
+                    buckets[fid] = "unknown"
         elif len(known) < len(rows):
-            for fid, _ in known:
+            for fid, _, _ in known:
                 buckets[fid] = "unknown"
-        elif any(day is None for _, day in known):
-            disputed.update(fid for fid, _ in known)
+        elif any(day is None for _, day, _ in known):
+            disputed.update(fid for fid, _, _ in known)
         else:
-            latest = max(day for _, day in known)
-            for fid, day in known:
+            latest = max(day for _, day, _ in known)
+            for fid, day, _ in known:
                 if day != latest:
                     buckets[fid] = "history"
     dependency_barriers = _dependency_barriers(dependency_losses)
-    for fact in facts:
+    for fact in reports:
         fid = fact["id"]
         if fid in replaced:
             buckets[fid] = "history"
@@ -852,6 +886,12 @@ def project(facts, *, dependency_losses=()):
         elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
+        elif (buckets[fid] == "current" and fact["category"] == "medications"
+              and fact.get("_mention") and fact["_mention"].service_action
+              and by_id[fid]["temporal"].get("use_state")):
+            # Display reads the original state. Never apply a delivery or
+            # visit's stopped/held/ongoing flag to this medication.
+            buckets[fid] = "unknown"
     for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers)):
         buckets[fact["id"]] = "unknown"
         relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})

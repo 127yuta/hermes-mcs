@@ -1,5 +1,6 @@
 """Read medication reports for the clinical rollup, independently of stored overview facts."""
 import re
+from typing import NamedTuple
 
 from extract_request_cues import _REQUEST_END
 
@@ -24,6 +25,57 @@ _USE_DIRECTIVE = re.compile(
     rf"{_USE_VERB}(?:(?:する|[がの])?{_NECESSITY}(?:です|[がは](?:あります|ありません|ある|ない))?"
     r"|(?:しないと|しなくては|しなくちゃ|しなければ|しなきゃ|せねば|しては)(?:いけません|いけない|なりません|ならない)"
     r"|(?:する?|しない)べき(?:です)?|したい(?:です)?|したくない(?:です)?|しないでください|してください)")
+
+
+_INTAKE_TIME = (
+    r"(?:朝|昼|夕)食(?:前|後)|就寝前|起床時|今?[朝昼夕晩夜]"
+    r"|(?<!\d)(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分|半)?|[:：][0-5]\d)")
+_BEFORE_DRUG = re.compile(rf"(?:^|本日|今日|[、，, \t　はがの])(?P<when>{_INTAKE_TIME})(?:に|は|の|分の)?[ \t　]*$")
+_AFTER_DRUG = re.compile(rf"(?P<when>{_INTAKE_TIME})(?:に|は|の)?[ \t　]*(?=服用|内服|投与|使用|飲|使)")
+
+
+def _occasion(value):
+    """Keep patient-written occasions distinct without assigning times to meals."""
+    if value is None:
+        return None
+    clock = re.fullmatch(r"(\d+)(?:時|[:：])(\d+|半)?分?", value)
+    if clock:
+        return (int(clock[1]), 30 if clock[2] == "半" else int(clock[2] or 0))
+    return value.removeprefix("今")
+
+
+class Mention(NamedTuple):
+    predicate: str
+    occasion: str | tuple[int, int] | None
+    service_action: bool
+    instruction_changed: bool
+
+
+def mention(fact, action, *, schema):
+    """Read only the time adjacent to this drug or its own use predicate."""
+    quote = fact.get("evidence") or ""
+    name = next((d["value"] for d in fact.get("details", ()) if d["key"] == "drug_name"), None)
+    if not fact.get("temporal") or fact["temporal"].get("corrections") or not name or quote.count(name) != 1:
+        return None
+    prefix, _, tail = quote.partition(name)
+    lead = re.match(rf"{schema.RX_PARTICLE}{schema.RX_DOSE}{schema.RX_PARTICLE}(?:で)?", tail)
+    predicate = tail[lead.end():]
+    before = _BEFORE_DRUG.search(prefix)
+    after = _AFTER_DRUG.match(predicate)
+    if after:
+        predicate = predicate[after.end():]
+    when = _occasion((after or before)["when"]) if after or before else None
+    service = changed = False
+    if action.search(quote):
+        sentences = re.split(r"[。．！!?？;；\n]", quote)
+        service = all(not action.search(s) if name in s else service_actions_only(s, action) for s in sentences)
+        # A request followed directly by a revised instruction does not
+        # report the requested amount, even if the new dose was then taken.
+        directive = _USE_DIRECTIVE.match(predicate)
+        changed = bool(directive and re.match(
+            rf"(?:が[、，,]?|[。．;；\n])\s*(?:医師[はが])?指示(?:量|内容)?(?:を|は|が|も)?"
+            rf"{schema.RX_DOSE_ONE}(?:に|へ)変更", predicate[directive.end():]))
+    return Mention(predicate, when, service, changed)
 
 
 def service_actions_only(sentence, action):
