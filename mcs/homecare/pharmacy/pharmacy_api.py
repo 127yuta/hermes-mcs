@@ -109,6 +109,7 @@ import pharmacy_previsit as previsit
 import pharmacy_visit_choices
 import pharmacy_dose_timing
 import pharmacy_duration_stats
+import pharmacy_visit_windows
 import pharmacy_memo_draft
 import pharmacy_notices
 import pharmacy_outlook
@@ -266,6 +267,11 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
+
+def _read_visit_windows(db, params, ctx):
+    return pharmacy_visit_windows.required(db, ctx.registry, today=params.get("today") or "",
+                                           period_end=params.get("period_end") or "9999-12-31")
+
 
 def _read_duration_stats(db, params, ctx):
     since = params.get("since")
@@ -1211,6 +1217,7 @@ READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
+    "visit-windows": homecare_registry.read(_read_visit_windows, subject="office"),
     "duration-stats": homecare_registry.read(_read_duration_stats, subject="office"),
     "dose-timing": homecare_registry.read(_read_dose_timing, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
