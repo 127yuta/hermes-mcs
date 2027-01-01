@@ -79,6 +79,8 @@ class PendingPublication(unittest.TestCase):
         for name, question in body["questions"].items():
             options = question["criteria"]
             choice = next(option for option in ("supports", "omission_ok", "complete") if option in options)
+            if choice == "omission_ok" and getattr(self, "require_repair", False):
+                choice = "important_missing"
             answers[name] = dict(type="choice", choice=choice, confidence=1.0,
                                  probabilities={option: float(option == choice) for option in options})
         return 200, {}, json.dumps(dict(model=body["model"], answers=answers,
@@ -143,7 +145,8 @@ class PendingPublication(unittest.TestCase):
 
     def accounting(self):
         return (len(self.fixture.posts), self.jev, [tuple(row) for row in self.db.execute(
-            "SELECT * FROM artifacts WHERE kind IN (?,?) ORDER BY artifact_id", (quota.KIND, state.QUALITY))])
+            "SELECT * FROM artifacts WHERE kind IN (?,?,'cloud_usage_reserve','semantic_usage') ORDER BY artifact_id",
+            (quota.KIND, state.QUALITY))])
 
     def test_missing_pass_reopens_only_overview_after_reconnect(self):
         self.assert_published_once()
@@ -184,7 +187,7 @@ class PendingPublication(unittest.TestCase):
                     self.assertTrue(view and coverage["complete"])
                     self.assertEqual(self.accounting(), before)
 
-    def test_missing_pass_does_not_reverse_a_prior_refusal(self):
+    def missing_pass_with_refusal(self):
         self.assert_published_once()
         key = state._shown(self.db, 1)[1]["quality_audit_key"]
         meta = json.loads(self.db.execute("SELECT meta FROM artifacts WHERE project_id=1 AND kind=? "
@@ -192,6 +195,10 @@ class PendingPublication(unittest.TestCase):
         self.remove_pass()
         failure = self.ledger.artifact_add(state.QUALITY_FAIL, "{}", project_id=1,
                                            meta={**meta, "failure_key": "a" * 64})
+        return key, failure
+
+    def test_missing_pass_does_not_reverse_a_prior_refusal(self):
+        key, failure = self.missing_pass_with_refusal()
         before = self.accounting()
         result = self.step()
         self.assertEqual(result.get("lane"), "A")
@@ -202,6 +209,77 @@ class PendingPublication(unittest.TestCase):
         self.assertEqual(self.coverage()["quality"]["summary"], "failed")
         with self.db:
             self.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (failure,))
+        self.assertEqual(self.step()["done"], 1)
+        self.assertTrue(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+
+    def test_repaired_pass_is_not_blocked_by_the_rejected_selection(self):
+        self.require_repair = True
+
+        def repair(sender, method, body, timeout, **kwargs):
+            payload = json.loads(body["input"])
+            self.assertTrue(payload["findings"])
+            self.fixture.reply = json.dumps({"fact_ids": [row["id"] for row in payload["reports"]]})
+            return settlement.CloudSwitchSettlement.post(self.fixture, sender, method, body, timeout, **kwargs)
+
+        with patch.object(self.fixture, "post", repair):
+            for _ in range(8):
+                result = self.step()
+                if self.coverage()["complete"]:
+                    break
+            self.assertTrue(self.coverage()["complete"], result)
+        doc, meta = state._shown(self.db, 1)
+        self.assertEqual(len(doc["summary"]), 2)
+        self.assertIn("quality_repair_ref", meta)
+        failures = self.ledger.artifacts(state.QUALITY_FAIL)
+        self.assertEqual(len(failures), 1)
+        self.remove_pass()
+        before = self.accounting()
+        with (patch.object(self.fixture, "post", side_effect=AssertionError("unexpected dispatch")),
+              patch.object(self, "judge", side_effect=AssertionError("unexpected recheck"))):
+            result = self.step()
+            self.assertEqual((result.get("lane"), result["done"]), ("A", 1), result)
+            self.assertEqual(self.step()["done"], 0)
+        view, coverage = readiness.context_view_read(self.db, 1, cfg=self.fixture.cfg)
+        self.assertTrue(coverage["complete"])
+        self.assertEqual(view["summary"], doc["summary"])
+        self.assertEqual(self.ledger.artifacts(state.QUALITY_FAIL), failures)
+        self.assertEqual(self.accounting(), before)
+
+    def test_stopped_sender_keeps_the_failed_candidate_on_hold(self):
+        _, failure = self.missing_pass_with_refusal()
+        before = self.accounting()
+        settings = settlement.cloud_inference.resolve_cloud_settings(self.fixture.cfg)
+        with (patch.object(settlement.cloud_inference, "resolve_cloud_settings", return_value={**settings, "mode": "off"}),
+              patch.object(extract_llm, "cloud_route_mode", return_value=("off", None))):
+            results = [self.step() for _ in range(3)]
+            self.assertEqual([r.get("lane") for r in results], ["A", None, None], results)
+            self.assertEqual(results[0]["reason"], "summary_quality_failed")
+            self.assertFalse(self.coverage()["complete"])
+            with self.db:
+                self.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (failure,))
+            self.assertEqual(self.step()["done"], 1)
+            self.assertTrue(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+
+    def test_invalid_pass_is_held_without_appending_or_replacing_it(self):
+        self.assert_published_once()
+        key = state._shown(self.db, 1)[1]["quality_audit_key"]
+        with self.db:
+            row, = self.db.execute("UPDATE artifacts SET content='{}' WHERE project_id=1 AND kind=? "
+                "AND json_extract(meta,'$.audit_key')=? RETURNING artifact_id", (state.QUALITY_PASS, key)).fetchone()
+        before = self.accounting()
+        self.assertFalse(self.coverage()["complete"])
+        result = self.step()
+        self.assertEqual((result.get("lane"), result.get("reason"), result.get("quality_detail")),
+                         ("A", "summary_quality_held", "save_receipt_invalid"), result)
+        self.assertEqual([tuple(r) for r in self.db.execute("SELECT artifact_id,content FROM artifacts "
+            "WHERE project_id=1 AND kind=? AND json_extract(meta,'$.audit_key')=?", (state.QUALITY_PASS, key))],
+            [(row, "{}")])
+        self.assertFalse(self.coverage()["complete"])
+        self.assertEqual([self.step().get("lane") for _ in range(2)], ["A", None])
+        with self.db:
+            self.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (row,))
         self.assertEqual(self.step()["done"], 1)
         self.assertTrue(self.coverage()["complete"])
         self.assertEqual(self.accounting(), before)

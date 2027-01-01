@@ -125,7 +125,8 @@ def _work_overview(u):
         finally:
             if not borrowed:
                 ledger.db.rollback()
-    if (same and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
+    restore_pass = generation_plan.get("restore_pass")
+    if (same and restore_pass is None and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
             and reused_input_key is not None
             and patient_context_quality_receipts._summary_prior_quality_failure(
                 ledger.db, pid, reused_input_key)):
@@ -148,7 +149,6 @@ def _work_overview(u):
         for key in ("quality_repair_ref", "cloud_receipts"):
             if key in old_meta:
                 meta[key] = old_meta[key]
-    restore_pass = generation_plan.get("restore_pass")
     if restore_pass is not None:
         # A receipt-only claim cannot turn into generation or a fresh question.
         if not same or not quality_required or old_meta.get("quality_audit_key") != restore_pass:

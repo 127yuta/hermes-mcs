@@ -1075,12 +1075,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                 for policy in policies
             }
         quality_changed = meta.get("quality_schedule_key") not in valid_schedule_keys
-        # An audit key names a check, not its PASS. Only probe the marker on an
-        # otherwise settled overview. The claimed step re-proves every answer.
+        # Probe the PASS and its answer count only for a settled overview.
+        # The claimed step re-proves every answer before restoring anything.
         if (reuse_candidate and not quality_changed and not summary_skipped
                 and valid_hash(meta["quality_audit_key"])
-                and not patient_context_quality_receipts._quality_pass_present(
-                    db, pid, {"audit_key": meta["quality_audit_key"]})):
+                and not patient_context_quality_receipts._summary_pass_recorded(db, pid, meta["quality_audit_key"])):
             snapshot["_restore_summary_pass"] = meta["quality_audit_key"]
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
