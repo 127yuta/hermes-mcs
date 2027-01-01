@@ -1809,7 +1809,20 @@ def _incomplete_response_error(response, scan_err):
 
 
 def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None, schema=None, schema_name="patient_context_scan", call_metrics=None, split=0, before_send=None):
-    if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
+    def _admitted(guard=None):
+        # Treat an unreadable local admission check like a refusal at each
+        # stage. The caller still accounts for a prior probe or downgrade.
+        try:
+            if guard is not None:
+                guard()
+            return admit()
+        except (OSError, sqlite3.Error, ProviderSettingsUnreadable):
+            if provider is not None:
+                raise
+            return False
+
+    if (not _admitted() or patient_context_refresh_state.time.monotonic()
+            + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline):
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
     prompt = json.dumps(payload, ensure_ascii=False)
     system, user = None, prompt
@@ -1891,16 +1904,14 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
             # A retained revision also has its own expiry and binding. Its
             # content may no longer be readable when the GPU becomes free.
             try:
-                if before_send is not None:
-                    before_send()
-                return admit()
-            except (patient_context_refresh_state.Deferred, sqlite3.Error, OSError, ProviderSettingsUnreadable):
+                return _admitted(before_send)
+            except patient_context_refresh_state.Deferred:
                 return False
 
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
             if before_send is not None:
                 before_send()
-            if schema_name == "patient_context_summary" and not admit():
+            if schema_name == "patient_context_summary" and not _admitted():
                 # A format downgrade already received a response. The first
                 # send, like a sent probe, keeps its generation slot.
                 if _sends:

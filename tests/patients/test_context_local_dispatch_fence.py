@@ -150,6 +150,39 @@ class LocalDispatchFence(unittest.TestCase):
         self.f.post(1, 0)
         self.wire_attempt(invalidate=self.revoke)
 
+    def reject_settings(self, owner, method, *, probe_sent=False):
+        self.overview()
+        real = getattr(owner, method)
+
+        def deny(*args, **kwargs):
+            with patch.object(resident, "load_config", side_effect=ProviderSettingsUnreadable("missing")) as read:
+                outcome = real(*args, **kwargs)
+            read.assert_called()
+            return outcome
+
+        def probe(*args, **kwargs):
+            kwargs["error_out"]["sent"] = True
+            return "schema"
+
+        with (patch.object(owner, method, side_effect=deny) as hook,
+              patch.object(local_llm, "cached_format", return_value=None if probe_sent else "schema"),
+              patch.object(local_llm, "probe_format_cached", side_effect=probe) as probe_call):
+            result = self.f.step()
+        hook.assert_called_once()
+        self.assertEqual(probe_call.call_count, int(probe_sent))
+        self.assertEqual(self.f.calls, [])
+        self.assertEqual(result["done"], 0)
+        self.assertEqual(self.slot()["state"] == "released", not probe_sent)
+
+    def test_unreadable_settings_before_local_overview_admission_release_new_slot(self):
+        self.reject_settings(controller, "_summary")
+
+    def test_unreadable_settings_at_cached_format_preparation_release_new_slot(self):
+        self.reject_settings(local_llm, "formatted_chat")
+
+    def test_unreadable_settings_after_a_sent_probe_preserve_the_slot(self):
+        self.reject_settings(local_llm, "formatted_chat", probe_sent=True)
+
     def test_unreadable_before_dispatch_does_not_strand_a_permit(self):
         self.fail_read_before_dispatch(OSError)
 
