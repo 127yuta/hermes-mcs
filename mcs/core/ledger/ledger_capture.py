@@ -757,6 +757,8 @@ class LedgerCaptureMixin:
         if existing is not None and (changes.body_edited or (
                 m.body_state in TERMINAL_BODY_STATES and existing["body_state"] != m.body_state)):
             initial_import_state.dirty_source_tx(self.db, m.project_id, m.message_id, now)
+        if m.body_state == "full":
+            chat_revision_evidence.observed_full_tx(self.db, m.project_id, m.message_id, now)
         attachment_ocr.record_dependencies_tx(self.db, ocr_dependencies)
         for witness in witnesses:
             inference_baseline.verify_tx(self.db, witness)

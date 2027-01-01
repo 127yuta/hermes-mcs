@@ -1,4 +1,5 @@
 """Private, short-lived originals for auditing displaced, unevaluated chat revisions."""
+from contextlib import contextmanager
 import math
 import sqlite3
 
@@ -15,6 +16,13 @@ _FIELDS = ('project_id', 'message_id', 'content_hash', 'body_html', 'body_text',
 
 def initialize_tx(db, now):
     """Open a new or restored ledger. Never backfill originals from the current message."""
+    # Only databases created with scrubbing enabled from the first private
+    # write can rule out fragments on reused pages in a pre-fix backup.
+    if not db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='table' "
+                      "AND name IN ('chat_revision_storage','chat_revision_evidence')").fetchone():
+        db.execute("""CREATE TABLE IF NOT EXISTS main.chat_revision_storage(
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), secure_from_start INTEGER NOT NULL)""")
+        db.execute("INSERT INTO main.chat_revision_storage VALUES(1,1)")
     db.execute("""CREATE TABLE IF NOT EXISTS main.chat_revision_evidence(
         project_id INTEGER NOT NULL, message_id INTEGER NOT NULL, revision INTEGER NOT NULL,
         content_hash TEXT NOT NULL, binding TEXT NOT NULL, karte_id INTEGER,
@@ -24,20 +32,51 @@ def initialize_tx(db, now):
     # A relink can be learned on a listing, long before the next body is fetched.
     db.execute("""CREATE TABLE IF NOT EXISTS main.chat_revision_boundary(
         project_id INTEGER PRIMARY KEY, changed_at REAL NOT NULL)""")
+    # Only post-boundary full acquisitions establish an association. Never
+    # backfill this proof from updated_seen, which includes partial responses.
+    db.execute("""CREATE TABLE IF NOT EXISTS main.chat_revision_full(
+        project_id INTEGER NOT NULL, message_id INTEGER NOT NULL, observed_at REAL NOT NULL,
+        PRIMARY KEY(project_id,message_id))""")
     prune_tx(db, now)
+
+
+@contextmanager
+def _scrubbing(db):
+    """Clear freed cells and overflow pages on this write, restoring the borrowed connection."""
+    original = db.execute("PRAGMA main.secure_delete").fetchone()[0]
+    if original == 1:
+        yield
+        return
+    try:
+        if db.execute("PRAGMA main.secure_delete=ON").fetchone()[0] != 1:
+            raise sqlite3.DatabaseError('chat_revision_secure_delete_unavailable')
+        yield
+    finally:
+        setting = 'FAST' if original == 2 else 'OFF'
+        if db.execute(f"PRAGMA main.secure_delete={setting}").fetchone()[0] != original:
+            raise sqlite3.DatabaseError('chat_revision_secure_delete_restore_failed')
+
+
+def next_expiry(db):
+    """Only read the oldest timestamp; no checkpoint or patient selection is needed."""
+    row = db.execute("SELECT captured_at FROM main.chat_revision_evidence ORDER BY captured_at LIMIT 1").fetchone()
+    return row[0] + _KEEP if row else None
 
 
 def prune_tx(db, now):
     """Expiry is measured from displacement, never from the last audit attempt."""
     expired = " FROM main.chat_revision_evidence WHERE captured_at<=? OR captured_at>?"
-    db.execute("DELETE" + expired, (now - _KEEP, now))
+    with _scrubbing(db):
+        db.execute("DELETE" + expired, (now - _KEEP, now))
     if db.execute("SELECT 1" + expired + " LIMIT 1", (now - _KEEP, now)).fetchone():
         raise sqlite3.DatabaseError('chat_revision_expiry_unverified')
 
 
 def clear_tx(db, pid, mid):
     """A deleted post discards all its outstanding revisions, even on a replay."""
-    db.execute("DELETE FROM main.chat_revision_evidence WHERE project_id=? AND message_id=?", (pid, mid))
+    with _scrubbing(db):
+        db.execute("DELETE FROM main.chat_revision_evidence WHERE project_id=? AND message_id=?", (pid, mid))
+    db.execute("DELETE FROM main.chat_revision_full WHERE project_id=? AND message_id=?", (pid, mid))
     if db.execute("SELECT 1 FROM main.chat_revision_evidence WHERE project_id=? AND message_id=?",
                   (pid, mid)).fetchone():
         raise sqlite3.DatabaseError('chat_revision_delete_unverified')
@@ -49,6 +88,7 @@ def restricted(state, reason):
 
 def boundary_tx(db, pid, now):
     """Do not adopt originals from an earlier permission or patient assignment, even after ABA."""
+    db.execute("DELETE FROM main.chat_revision_full WHERE project_id=?", (pid,))
     cur = db.execute("""INSERT INTO main.chat_revision_boundary(project_id,changed_at) VALUES(?,?)
                   ON CONFLICT(project_id) DO UPDATE SET changed_at=MAX(changed_at,excluded.changed_at)""", (pid, now))
     if cur.rowcount != 1:
@@ -56,7 +96,8 @@ def boundary_tx(db, pid, now):
 
 
 def _present(db):
-    return db.execute("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='chat_revision_evidence'").fetchone()
+    return db.execute("SELECT COUNT(*) FROM main.sqlite_schema WHERE type='table' AND name IN "
+                      "('chat_revision_evidence','chat_revision_boundary','chat_revision_full')").fetchone()[0] == 3
 
 
 def _time(value):
@@ -67,12 +108,29 @@ def _time(value):
 _SCOPE = f"""SELECT project_id,karte_id FROM main.patients WHERE project_id=? AND project_type='medical'
             AND (karte_id IS NULL OR (typeof(karte_id)='integer' AND karte_id>0))
             AND ({patient_scope_value_sql()})=1"""
+
+
+def observed_full_tx(db, pid, mid, now):
+    """Remember the first full observation in this assignment, after displacing any prior body."""
+    db.execute("""INSERT INTO main.chat_revision_full(project_id,message_id,observed_at)
+        SELECT b.project_id,?,? FROM main.chat_revision_boundary b
+        WHERE b.project_id=? AND EXISTS (""" + _SCOPE + """)
+        ON CONFLICT(project_id,message_id) DO NOTHING""", (mid, now, pid, pid))
+
+
+def _in_scope(message, captured):
+    """A full observation must precede displacement in the same assignment."""
+    return f"""NOT EXISTS (SELECT 1 FROM main.chat_revision_boundary b
+        WHERE b.project_id=p.project_id AND (b.changed_at>={captured} OR NOT EXISTS (
+            SELECT 1 FROM main.chat_revision_full f WHERE f.project_id=b.project_id
+            AND f.message_id={message} AND f.observed_at>=b.changed_at AND f.observed_at<={captured})))"""
+
+
 _LIVE = f"""FROM main.chat_revision_evidence e
             JOIN ({_SCOPE}) p ON p.project_id=e.project_id AND p.karte_id IS e.karte_id
             JOIN main.messages m ON m.project_id=e.project_id AND m.message_id=e.message_id
             WHERE e.captured_at>? AND e.captured_at<=? AND m.body_state='full'
-            AND NOT EXISTS (SELECT 1 FROM main.chat_revision_boundary b
-                WHERE b.project_id=e.project_id AND b.changed_at>=e.captured_at)"""
+            AND {_in_scope('e.message_id', 'e.captured_at')}"""
 
 
 def pending(db, pid, *, now):
@@ -155,9 +213,8 @@ def retain_tx(db, previous, origin, now):
     if previous['body_state'] not in (None, 'full') or not previous['body_text']:
         return
     pid = previous['project_id']
-    scope = db.execute(_SCOPE + """ AND NOT EXISTS (SELECT 1 FROM main.chat_revision_boundary b
-            WHERE b.project_id=patients.project_id AND (? IS NULL OR b.changed_at>=?))""",
-            (pid, previous['updated_seen'], previous['updated_seen'])).fetchone()
+    scope = db.execute(f"SELECT * FROM ({_SCOPE}) p WHERE {_in_scope('?', '?')}",
+                       (pid, now, previous['message_id'], now)).fetchone()
     if not scope:
         return
     key = _key(pid, origin)
@@ -175,9 +232,10 @@ def retain_tx(db, previous, origin, now):
     raw = canonical({field: previous[field] for field in _FIELDS}).decode()
     checksum = payload_hash([key, scope[1], float(now), raw, '{}'])
     before = db.total_changes
-    cur = db.execute("""INSERT INTO main.chat_revision_evidence
-        (project_id,message_id,revision,content_hash,binding,karte_id,captured_at,source,progress,checksum)
-        VALUES(?,?,?,?,?,?,?,?,'{}',?)""", (*key, scope[1], now, raw, checksum))
+    with _scrubbing(db):
+        cur = db.execute("""INSERT INTO main.chat_revision_evidence
+            (project_id,message_id,revision,content_hash,binding,karte_id,captured_at,source,progress,checksum)
+            VALUES(?,?,?,?,?,?,?,?,'{}',?)""", (*key, scope[1], now, raw, checksum))
     if cur.rowcount != 1 or db.total_changes != before + 1 or read(db, pid, origin, now=now) is None:
         raise sqlite3.DatabaseError('chat_revision_write_unverified')
 
@@ -206,14 +264,16 @@ def update_tx(db, pid, origin, *, now, previous, progress):
     where = " WHERE project_id=? AND message_id=? AND revision=? AND checksum=?"
     before = db.total_changes
     if progress is None:
-        cur = db.execute("DELETE FROM main.chat_revision_evidence" + where, (*key[:3], checksum))
+        with _scrubbing(db):
+            cur = db.execute("DELETE FROM main.chat_revision_evidence" + where, (*key[:3], checksum))
     else:
         encoded = _checkpoint(progress)
         if encoded is None:
             return False
         updated = payload_hash([key, karte, captured, raw, encoded])
-        cur = db.execute("UPDATE main.chat_revision_evidence SET progress=?,checksum=?" + where,
-                         (encoded, updated, *key[:3], checksum))
+        with _scrubbing(db):
+            cur = db.execute("UPDATE main.chat_revision_evidence SET progress=?,checksum=?" + where,
+                             (encoded, updated, *key[:3], checksum))
     if cur.rowcount != 1 or db.total_changes != before + 1:
         raise sqlite3.DatabaseError('chat_revision_update_unverified')
     return True

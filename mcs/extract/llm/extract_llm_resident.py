@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import chat_revision_evidence
 import extract_llm_call_context
 import hashlib
 import json
@@ -1121,10 +1122,30 @@ class _LaneSchedule:
         print(json.dumps(record, ensure_ascii=False), flush=True)
 
 
+def _revision_expiry(led, initial_state, stop):
+    """Wake a quiet resident at expiry. Never take over a caller's transaction or wait on the tick."""
+    db = getattr(led, "db", None)
+    if db is None or db.in_transaction:
+        return None
+    expires = chat_revision_evidence.next_expiry(db)
+    if expires is None or expires > time.time():
+        return expires
+    with _write_lock(True, wait_s=0, deadline=stop) as locked:
+        if not locked or initial_state[0] or writer_lock.updater_state() != initial_state:
+            return None
+        with db:
+            chat_revision_evidence.prune_tx(db, time.time())
+    return chat_revision_evidence.next_expiry(db)
+
+
 def _run_resident(led, args, stop, shard, cloud_pool, role):
     # Backlog drainer: per-write locking only — holding the run
     # lock across the whole backlog would starve the 10-min tick
+    expires = None
+
     def pause(seconds):
+        if expires is not None:
+            seconds = min(seconds, max(0, expires - time.time()))
         remaining = seconds if stop is None else min(seconds, stop - time.monotonic())
         if remaining > 0:
             time.sleep(remaining)
@@ -1199,6 +1220,8 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
             total["stopped"] = "stop_after"
             break
         try:
+            expires = None
+            expires = _revision_expiry(led, context_state, stop)
             scan_now = schedule.context.select(led, shard)
             role.update(schedule.context.active)
             sem, ran_semantic, context_done = None, False, 0

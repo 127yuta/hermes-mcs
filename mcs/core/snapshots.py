@@ -217,6 +217,47 @@ class _SnapshotDeadline(Exception):
     pass
 
 
+def _discard_private_revisions(dst, check_deadline):
+    """Remove private tables and scrub the candidate before any materialization.
+
+    DROP with secure_delete cannot clear pre-existing free pages. Reuse them
+    for zeroes in bounded increments, leaving the live ledger untouched.
+    """
+    tables = {row[0] for row in dst.execute("SELECT name FROM main.sqlite_schema WHERE type='table' "
+                                           "AND name GLOB 'chat_revision_*'")}
+    if not tables:
+        return
+    if dst.execute("PRAGMA main.secure_delete=ON").fetchone()[0] != 1:
+        raise sqlite3.DatabaseError("snapshot_secure_delete_unavailable")
+    protected = 'chat_revision_storage' in tables and dst.execute(
+        "SELECT 1 FROM main.chat_revision_storage WHERE singleton=1 AND secure_from_start=1").fetchone()
+    free = dst.execute("PRAGMA main.freelist_count").fetchone()[0] if protected else 0
+    if free:
+        page_size = dst.execute("PRAGMA main.page_size").fetchone()[0]
+        dst.execute("CREATE TABLE main.snapshot_private_scrub(padding BLOB)")
+        free = dst.execute("PRAGMA main.freelist_count").fetchone()[0]
+        while free:
+            check_deadline()
+            # The root and the last payload can consume the final partial batch.
+            size = min(1024 * 1024, free * (page_size - 4))
+            dst.execute("INSERT INTO main.snapshot_private_scrub VALUES(zeroblob(?))", (size,))
+            remaining = dst.execute("PRAGMA main.freelist_count").fetchone()[0]
+            if remaining >= free:
+                raise sqlite3.DatabaseError("snapshot_freelist_unverified")
+            free = remaining
+        dst.execute("DROP TABLE main.snapshot_private_scrub")
+    dst.execute("DROP TABLE IF EXISTS main.chat_revision_evidence")
+    dst.execute("DROP TABLE IF EXISTS main.chat_revision_boundary")
+    dst.execute("DROP TABLE IF EXISTS main.chat_revision_full")
+    dst.execute("DROP TABLE IF EXISTS main.chat_revision_storage")
+    if not protected:
+        # An earlier writer may already have reused a page with an old
+        # checkpoint in its slack. Compact only this legacy, private candidate.
+        check_deadline()
+        dst.execute("VACUUM main")
+        check_deadline()
+
+
 def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializers=()) -> None:
     def check_deadline(*_):
         if deadline is not None and monotonic() >= deadline:
@@ -227,6 +268,13 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
     src = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro",
                           uri=True, timeout=timeout)
     try:
+        # Production supplies a private mkstemp. Keep direct calls equally
+        # private before SQLite writes any pages or opens journal sidecars.
+        fd = os.open(tmp, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            _lock_identity(os.fstat(fd))
+        finally:
+            os.close(fd)
         dst = sqlite3.connect(tmp, timeout=timeout)
         try:
             src.execute("BEGIN")
@@ -237,10 +285,16 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
             src.rollback()
             check_deadline()
             # Audit inputs belong to the private ledger, never the published reader copy.
-            dst.execute("PRAGMA secure_delete=ON")
             with dst:
-                dst.execute("DROP TABLE IF EXISTS main.chat_revision_evidence")
-                dst.execute("DROP TABLE IF EXISTS main.chat_revision_boundary")
+                if deadline is not None:
+                    dst.set_progress_handler(check_deadline, 1000)
+                try:
+                    _discard_private_revisions(dst, check_deadline)
+                except sqlite3.OperationalError:
+                    check_deadline()
+                    raise
+                finally:
+                    dst.set_progress_handler(None, 0)
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("
                             "singleton,generation_id,generated_at) VALUES(1,?,?)",
                             (str(uuid.uuid4()), time.time()))
@@ -268,6 +322,8 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
                 raise sqlite3.DatabaseError("snapshot_journal_mode")
         finally:
             dst.close()
+        if any(os.path.lexists(os.fspath(tmp) + suffix) for suffix in ('-wal', '-shm', '-journal')):
+            raise sqlite3.DatabaseError("snapshot_sidecar_remaining")
     finally:
         src.close()
 

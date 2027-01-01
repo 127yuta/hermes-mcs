@@ -241,3 +241,163 @@ def test_unverified_audit_gap_and_ignored_writes(tmp_path):
         else:
             raise AssertionError('ignored deletion was accepted')
         assert _count(db) == 1 and db.execute('SELECT body_text FROM messages').fetchone()[0] == 'B'
+
+
+def test_full_acquisition_after_relink_revoke_and_return(tmp_path):
+    for transition in ('relink', 'return', 'revoked', 'refetch'):
+        folder = tmp_path / transition
+        folder.mkdir()
+        with _store(folder, _message()) as led:
+            db = led.db
+            other = _message(project_id=2, message_id=2)
+            led.save_patient(_patient(other, project_id=2, karte_id=27))
+            if transition == 'revoked':
+                led.patient_fetch_failed(1, 'permission_denied')
+                led.save_patient(_patient())
+            else:
+                led.upsert_patient_info(_patient(karte_id=18))
+                if transition == 'return':
+                    led.save_messages([_message()])
+                    led.upsert_patient_info(_patient())
+                elif transition == 'refetch':
+                    led.save_messages([_message()])
+            led.save_thread_replies([_message('part', body_state='snippet')], project_id=1)
+            led.save_messages([_message('B')], project_id=1)
+            origin, = _gaps(db)
+            before = evidence.read(db, 1, origin, now=time.time())
+            assert bool(before) == (transition == 'refetch')
+            assert len(_pending(db)) == _count(db) == int(bool(before))
+            led.save_messages([_message()], project_id=1)
+            assert evidence.read(db, 1, _gaps(db)[-1], now=time.time())['source']['body_text'] == 'B'
+            assert evidence.read(db, 1, origin, now=time.time()) == before
+            led.save_messages([replace(other, body_html='<p>other</p>')], project_id=2)
+            assert len(_pending(db, 2)) == 1
+            assert evidence.read(db, 2, origin, now=time.time()) is None
+
+
+def test_private_checkpoint_erased_on_completion_expiry_delete_and_replacement(tmp_path):
+    marker = 'SYNTHETIC-PRIVATE-CHECKPOINT-38701'
+    saved = {'proof': marker * 4096}
+    for operation in ('complete', 'expiry', 'delete', 'replace', 'free', 'legacy', 'active'):
+        folder = tmp_path / operation
+        folder.mkdir()
+        with _store(folder, _message(), _message('B')) as led:
+            db = led.db
+            db.execute('PRAGMA main.secure_delete=OFF')
+            origin, = _gaps(db)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                assert evidence.update_tx(db, 1, origin, now=time.time(), previous={}, progress=saved)
+            assert db.execute('PRAGMA main.secure_delete').fetchone()[0] == 0
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                if operation == 'expiry':
+                    evidence.prune_tx(db, time.time() + 86400)
+                elif operation == 'delete':
+                    led.save_messages([_message(body_state='deleted', body_html='')])
+                elif operation in ('free', 'legacy'):
+                    # Old writer left overflow pages intact. Some may already be in another table.
+                    db.execute('DELETE FROM chat_revision_evidence')
+                    if operation == 'legacy':
+                        db.execute('DROP TABLE chat_revision_storage')
+                        db.execute('CREATE TABLE reused(i INTEGER PRIMARY KEY, value TEXT)')
+                        db.execute("INSERT INTO reused VALUES(1,'keep')")
+                        evidence.initialize_tx(db, time.time())
+                elif operation != 'active':
+                    assert evidence.update_tx(db, 1, origin, now=time.time(), previous=saved,
+                                              progress=None if operation == 'complete' else {})
+            assert db.execute('PRAGMA main.secure_delete').fetchone()[0] == 0
+            assert _count(db) == int(operation in ('replace', 'active'))
+            source, out = folder / 'test.db', folder / 'published.db'
+            # Copy before checkpointing; the live WAL can still contain the previous progress.
+            snapshots._prepare_snapshot(str(source), str(out), None)
+            assert out.stat().st_mode & 0o777 == 0o600
+            assert marker.encode() not in out.read_bytes()
+            assert not list(folder.glob('published.db-*'))
+            assert db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0
+            assert (marker.encode() in source.read_bytes()) == (operation in ('active', 'free', 'legacy'))
+            with closing(sqlite3.connect(out)) as reader:
+                assert not reader.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'chat_revision_*'").fetchone()
+                if operation == 'legacy':
+                    assert reader.execute('SELECT value FROM reused').fetchone() == ('keep',)
+            if operation == 'active':
+                assert evidence.read(db, 1, origin, now=time.time())['progress'] == saved
+
+
+def test_resident_expires_while_waiting_without_collection(tmp_path):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    import extract_llm_resident as resident
+    import llm_slot_schedule
+
+    with _store(tmp_path, _message(), _message('B')) as led:
+        db = led.db
+        origin, = _gaps(db)
+        expires = evidence.read(db, 1, origin, now=time.time())['expires_at']
+        elapsed = [0.]
+        sleeps = []
+
+        def sleep(seconds):
+            sleeps.append((seconds, _count(db)))
+            elapsed[0] += seconds
+
+        clock = SimpleNamespace(monotonic=lambda: elapsed[0], time=lambda: expires - 1 + elapsed[0], sleep=sleep)
+        with (patch.object(resident, 'time', clock), patch.object(resident, '_writer_current', return_value=True),
+              patch.object(resident.writer_lock, 'updater_state', return_value=(False, 1)),
+              patch.object(resident, '_write_lock', return_value=nullcontext(True)) as lock,
+              patch.object(resident, '_settle_carry'), patch.object(resident, '_LaneSchedule'),
+              patch.object(llm_slot_schedule, 'night', return_value=False)):
+            assert not resident._run_resident(led, SimpleNamespace(lane=1, semantic=False), 2, None, None, Mock())
+            assert sleeps == [(1, 1), (1, 0)]
+            lock.assert_called_once_with(True, wait_s=0, deadline=2)
+            assert not _count(db) and _gaps(db) == [origin]
+
+
+def test_resident_retries_with_writer_fences_and_restores_secure_delete_on_failure(tmp_path):
+    from contextlib import nullcontext
+    import extract_llm_resident as resident
+
+    with _store(tmp_path, _message(), _message('B')) as led:
+        db = led.db
+        origin, = _gaps(db)
+        expires = evidence.next_expiry(db)
+        state = (False, 1)
+        db.execute('PRAGMA main.secure_delete=FAST')
+        with (patch.object(resident.time, 'time', return_value=expires),
+              patch.object(resident, '_write_lock', side_effect=lambda *a, **kw: nullcontext(next(locks))),
+              patch.object(resident.writer_lock, 'updater_state', side_effect=[(False, 2), state, state])):
+            locks = iter([False, True, True, True])
+            for _ in range(2):
+                assert resident._revision_expiry(led, state, None) is None
+                assert _count(db) == 1 and evidence.read(db, 1, origin, now=expires) is None
+            db.execute("CREATE TRIGGER fail BEFORE DELETE ON chat_revision_evidence "
+                       "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            try:
+                resident._revision_expiry(led, state, None)
+            except sqlite3.IntegrityError:
+                assert not db.in_transaction and _count(db) == 1
+                assert db.execute('PRAGMA main.secure_delete').fetchone()[0] == 2
+            else:
+                raise AssertionError('cleanup failure went unnoticed')
+            db.execute('DROP TRIGGER fail')
+            assert resident._revision_expiry(led, state, None) is None
+            assert not _count(db) and db.execute('PRAGMA main.secure_delete').fetchone()[0] == 2
+
+
+def test_failed_scrub_does_not_replace_published_copy(tmp_path):
+    with _store(tmp_path, _message(), _message('B')) as led:
+        out = tmp_path / 'snapshots'
+        out.mkdir()
+        previous = out / 'ledger-snapshot.db'
+        previous.write_bytes(b'prior synthetic snapshot')
+        # Make the private scrub fail after backup, before any optional materializer.
+        with led.db:
+            led.db.execute("CREATE TABLE snapshot_private_scrub(i)")
+            led.db.execute("CREATE TABLE freed AS SELECT zeroblob(32768) AS x")
+            led.db.execute("DROP TABLE freed")
+        assert led.db.execute("PRAGMA freelist_count").fetchone()[0] > 0
+        assert snapshots.publish_snapshot(str(tmp_path / 'test.db'), str(out)) is None
+        assert snapshots.last_failure()['reason'] == 'copy_exception'
+        assert previous.read_bytes() == b'prior synthetic snapshot' and _count(led.db) == 1
+        assert sorted(p.name for p in out.iterdir()) == ['.snapshot.lock', previous.name]
