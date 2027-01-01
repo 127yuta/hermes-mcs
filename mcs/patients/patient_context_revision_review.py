@@ -43,9 +43,14 @@ def _ready_fronts(db, pid, cfg, dependencies, now):
         if progress:
             if not valid_hash(progress.get("contract")):
                 continue
-            if progress["contract"] == _contract(cfg) and (
-                    progress.get("held") or progress.get("next_try", 0) > now):
-                continue
+            if progress["contract"] == _contract(cfg):
+                if progress.get("next_try", 0) > now:
+                    continue
+                if progress.get("held"):
+                    previous = progress.get("target_signature")
+                    if (not valid_hash(previous) or not origin.get("review_targets")
+                            or previous == dependency.target_signature(db, pid, origin["review_targets"])):
+                        continue
         yield origin, gaps
 
 
@@ -106,6 +111,12 @@ def work(u, scan):
     saved = u.review_previous if u.review_previous.get("contract") == u.review_contract else {}
     u.review_base = saved
     source = _source(record)
+    if saved.get("complete") is True:
+        # Only a verified prefix that reached the end can be reused after a late target arrives.
+        if plan.validated_source_facts(source, saved["facts"]) != saved["facts"]:
+            raise ValueError("patient_context_invalid_items")
+        u.result = saved
+        return None
 
     def guard(_prompt=None):
         if (not u.current() or not u.local_admit() or not _live_contract(u.cfg, u.review_contract)
@@ -164,11 +175,15 @@ def save_tx(u):
     else:
         body = record["source"]["body_text"]
         facts = list(_dependency_facts(u.result["facts"], body))
-        if projection.displaced_actions_covered(body, facts):
-            barriers = dependency.review_barriers_tx(db, pid, origin, facts)
+        barriers = dependency.review_barriers_tx(db, pid, origin, facts, body)
         progress = None
         if barriers is None:
             progress = {"contract": u.review_contract, "held": True, "reason": "chat_revision_target_unverified"}
+            targets = origin.get("review_targets")
+            if targets and any(ref["affirmed"] and ref["message_id"] in targets
+                               for fact in facts for ref in fact["temporal"]["corrections"]):
+                progress.update({key: u.result[key] for key in ("cursor", "split", "facts", "complete")})
+                progress["target_signature"] = dependency.target_signature(db, pid, targets)
     if not evidence.update_tx(db, pid, origin, now=now, previous=u.review_previous, progress=progress):
         db.rollback()
         return {"status": "source_changed", "done": 0}

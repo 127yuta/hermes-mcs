@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "訂正の途中で撤回された投稿と中止薬の照合",
+  "summary": "上書き前の投稿が薬の中止や別の投稿の撤回に触れていた場合は、対象を照合できるまで影響する内容の反映を保留します。",
+  "upgrade": "照合できない投稿は、保全期限が過ぎても自動的に公開しません。",
+  "details": [
+    "中止を確認するには、薬の名前と中止の記述が対応し、対象の日を含む照合記録が残る必要があります。",
+    "撤回対象が後から届いたときは、保全期限内に端末内で確認した引用を使って照合を再開します。旧本文は再送しません。"
+  ],
+  "refs": [
+    "mcs/core/inference_dependency_loss.py",
+    "mcs/patients/patient_context_projection.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/patients/patient_context_revision_review.py",
+    "tests/patients/test_context_chat_revision_review.py"
+  ]
+}

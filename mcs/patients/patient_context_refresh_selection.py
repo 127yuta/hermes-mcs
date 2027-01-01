@@ -647,7 +647,11 @@ def _summary_keys(snapshot, observed):
         return []
     pending_parents = observed["pending_parents"]
     scans = observed["scans"]
-    reviewing = {origin["message_id"] for origin, _ in snapshot["dependencies"].get("chat_reviews", ())}
+    dependencies = snapshot["dependencies"]
+    if dependencies.get("review_unscoped"):
+        return []
+    reviewing = {origin["message_id"] for origin, _ in dependencies.get("chat_reviews", ())}
+    reviewing.update(dependencies.get("review_excluded", ()))
     if not snapshot['attachment_coverage']['complete'] and not pending_parents:
         return []  # Invalid OCR settings cannot establish a complete parent.
     keys = []

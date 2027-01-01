@@ -391,19 +391,26 @@ def _verified_cloud_context(db, pid, key, scan):
 
 def _collect_barriers(facts, origin, bound_facts, records):
     import patient_context_projection as state
+    recorded = set()
     for fact in facts:
         bound_facts[fact['id']] = (fact, origin)
         temporal = fact.get('temporal') or {}
         entity = state.dependency_entity(fact)
         axes = state.dependency_axes(fact)
+        dated_stop = (origin.get('kind') == reviews.KIND and temporal.get('event_day')
+                      and temporal.get('use_state') in ('stopped', 'held'))
         if (entity is None or not axes or temporal.get('unknown')
-                or temporal.get('period') in ('past', 'planned', 'conditional')):
+                or temporal.get('period') in ('planned', 'conditional')
+                or temporal.get('period') == 'past' and not dated_stop):
             continue
         day = temporal.get('as_of_day') or temporal.get('event_day')
         for axis in axes:
             record = {'entity': entity, 'axis': axis, 'origin': origin, 'day': day,
                       'support': _digest([state.dependency_values(fact), temporal])}
             records.append(record)
+            if axis == 'use_state':
+                recorded.add(fact['id'])
+    return recorded
 
 
 def _correction_targets(db, pid, bound_facts, records, gaps, *, verified=None):
@@ -605,6 +612,12 @@ def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
     if artifact_ids is None and not analysed and source.get('body_state') in (None, 'full') and source.get('body_text'):
         gaps.append({'message_id': mid, 'content_hash': source['content_hash'], 'revision': revision,
                      'binding': binding, 'source_key': source_key if source_key is not None else mid, 'kind': 'unanalysed', 'artifact_id': None})
+    if source_key is None and gaps and isinstance(source.get('body_text'), str):
+        import patient_context_projection as state
+        scope = state.displaced_scope(source['body_text'])
+        for gap in gaps:
+            if gap.get('kind') in reviews.REVIEWABLE:
+                gap.update(scope)
     return {'project_id': pid, 'message_id': mid, 'records': records, 'gaps': gaps, 'observed': observed, 'source_key': source_key, 'audited': audited, 'quality_required': quality_required,
             'fence_targets': sorted(set(referenced_targets))}
 
@@ -700,7 +713,29 @@ def _loss_document(pid, item, gap):
     return content
 
 
-def review_barriers_tx(db, pid, origin, facts):
+def target_signature(db, pid, targets):
+    """Wake only on the named posts or their evidence. The writer still resolves the exact relations."""
+    h = hashlib.sha256()
+    kinds = (*_SOURCE_KINDS, *_CONTEXT_KINDS, context_artifacts.SCAN_KIND, context_artifacts.REPAIR_KIND)
+    for mid in targets:
+        _fence_feed(h, mid)
+        _fence_feed(h, source_binding(db, pid, mid))
+        for row in db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE (project_id=? OR project_id IS NULL) '
+                              'AND message_id=? AND kind IN (' + ','.join('?' for _ in kinds) + ') ORDER BY artifact_id',
+                              (pid, mid, *kinds)):
+            for value in row:
+                _fence_feed(h, value)
+        # A source-quality receipt may be repaired without rewriting the scan.
+        try:
+            scan = context_artifacts.selected_scan(db, pid, mid)
+        except ValueError:
+            scan = None
+        if scan and (loads_dict(scan['content']) or {}).get('source_quality_audit_key'):
+            _fence_feed(h, int(_verified_cloud_context(db, pid, mid, scan)))
+    return h.hexdigest()
+
+
+def review_barriers_tx(db, pid, origin, facts, body):
     """Resolve each historical correction on its own. Unrelated evidence cannot clear a missing target."""
     _active(db)
     key = reviews.ticket(pid, origin)
@@ -708,7 +743,10 @@ def review_barriers_tx(db, pid, origin, facts):
         raise ValueError('chat_revision_review_invalid')
     checked = {**origin, 'kind': reviews.KIND, 'artifact_id': None}
     records, gaps, by_id = [], [], {}
-    _collect_barriers(facts, checked, by_id, records)
+    import patient_context_projection as state
+    recorded = _collect_barriers(facts, checked, by_id, records)
+    if not state.displaced_actions_covered(body, facts, recorded):
+        return None
     verified = set()
     _correction_targets(db, pid, by_id, records, gaps, verified=verified)
     required = {(f['evidence_span'][0], ref['message_id'], ref['kind'], ref['quote'])
@@ -783,6 +821,10 @@ def _valid_loss(doc):
             or origin['message_id'] == 0 and not original_source_keys.valid(origin.get('source_key'))
             or type(origin.get('revision')) is not int or not 0 < origin['revision'] < 2**63
             or not isinstance(origin.get('binding'), str) or re.fullmatch('[0-9a-f]{64}', origin['binding']) is None):
+        return False
+    targets = origin.get('review_targets', [])
+    if (not isinstance(targets, list) or any(type(key) is not int or not 0 < key < 2**63 for key in targets)
+            or type(origin.get('review_unscoped', False)) is not bool):
         return False
     if doc.get('gap') or doc.get('coverage') is True:
         return True
@@ -862,12 +904,14 @@ def read(db, pid, *, source_keys=None, retained_chat=None, review_check=False):
             mark('invalid_dependency_proof')
             identities.append(_digest(list(row)))
             continue
-        if (selected is not None and doc['origin'].get('source_key', doc['origin'].get('message_id')) not in selected
-                and (doc['gap'] or doc.get('coverage') is True)):
+        origin = doc['origin']
+        if (selected is not None and origin.get('source_key', origin.get('message_id')) not in selected
+                and (doc['gap'] or doc.get('coverage') is True)
+                and not (doc['gap'] and (origin.get('review_unscoped')
+                                         or not selected.isdisjoint(origin.get('review_targets', ()))))):
             continue
         # Lost stop/correction evidence can constrain facts from a different included source.
         identities.append(meta.get('identity'))
-        origin = doc['origin']
         if type(origin.get('message_id')) is int and type(origin.get('revision')) is int:
             captured.add((origin['message_id'], origin['revision']))
             covered_sources.add(origin.get('source_key', origin['message_id']))
@@ -900,7 +944,7 @@ def read(db, pid, *, source_keys=None, retained_chat=None, review_check=False):
                   if index not in audit_proofs or audit_proofs[index] in pending_gaps]
     checked = reviews.verified(db, pid, pending_gaps, chat_gaps, barriers) if chat_gaps else {}
     available = (retained_chat(db, pid) if retained_chat and chat_gaps.keys() - checked.keys() else {})
-    queue = []
+    queue, excluded, unscoped = [], set(), False
     for occurrence, origin in pending_gaps.items():
         if occurrence in resolved:
             continue
@@ -908,8 +952,11 @@ def read(db, pid, *, source_keys=None, retained_chat=None, review_check=False):
             if occurrence in checked:
                 identities.append(checked[occurrence])
                 continue
+            excluded.update(origin.get('review_targets', ()))
+            unscoped |= origin.get('review_unscoped', False)
             if occurrence in available:
-                queue.append((origin, chat_gaps[occurrence]))
+                if selected is None or origin['message_id'] in selected:
+                    queue.append((origin, chat_gaps[occurrence]))
                 mark('retained_chat_requires_audit', terminal=False, source_key=origin['message_id'])
                 continue
         if retained_originals.get(origin.get('source_key')) == occurrence:
@@ -959,4 +1006,6 @@ def read(db, pid, *, source_keys=None, retained_chat=None, review_check=False):
     return {'losses': losses, 'complete': gaps == 0, 'gaps': gaps, 'signature': _digest(identities), 'coverage': coverage,
             'blocked_sources': sorted(blocked_sources, key=str), 'unscoped_gap': unscoped_gap,
             **({'chat_reviews': queue} if queue else {}),
+            **({'review_excluded': sorted(excluded)} if excluded else {}),
+            **({'review_unscoped': True} if unscoped else {}),
             **({'verified_reviews': checked} if review_check else {})}

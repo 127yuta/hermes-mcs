@@ -266,12 +266,21 @@ class ChatRevisionReview(unittest.TestCase):
         f = self.f
         self.displace("本人は投稿#2の「本人は本日、合成薬Aを服用しています。」を撤回しました。")
         f.post(2, 10902, "本人は本日、合成薬Aを服用しています。")
+        source, item = self.prove_target()
+        self.review_medication(named=False)
+        self.assert_withdrawn(source, item)
+
+    def prove_target(self):
+        f = self.f
         source = dict(f.db.execute("SELECT * FROM messages WHERE message_id=2").fetchone())
         item = {"name": "合成薬A", "subject": "patient", "evidence": source["body_text"]}
         f.ledger.artifact_add("extract_llm", json.dumps({"meds": [item]}, ensure_ascii=False),
                               project_id=1, message_id=2, meta={VERSION_KEY: CURRENT_VERSION,
                               "hash": source["content_hash"], "source_binding": loss.source_binding(f.db, 1, 2)})
-        self.review_medication(named=False)
+        return source, item
+
+    def assert_withdrawn(self, source, item):
+        f = self.f
         proof = loss.read(f.db, 1)
         self.assertTrue(proof["complete"])
         self.assertTrue(proof["losses"])
@@ -313,3 +322,91 @@ class ChatRevisionReview(unittest.TestCase):
         f.step()
         self.assertFalse(f.calls)
         self.assertEqual(self.gap_witnesses(), 1)
+
+    def test_previous_day_stop_preserves_the_actual_event_day_and_does_not_cancel_a_later_dose(self):
+        self.displace("本人は昨日、合成薬Aを中止しました。")
+        self.review_medication(named=True)
+        proof = loss.read(self.f.db, 1)
+        self.assertTrue(proof["complete"])
+        self.assertEqual({x["day"] for x in proof["losses"] if x["axis"] == "use_state"}, {"2026-10-16"})
+        f = self.f
+        f.post(2, 10903, "本人は本日、合成薬Aを服用しています。")
+        source = dict(f.db.execute("SELECT * FROM messages WHERE message_id=2").fetchone())
+        item = {"name": "合成薬A", "subject": "patient", "evidence": source["body_text"]}
+        fact = projection.clinical_state_fact(source, item, "medications")
+        groups = projection.project([fact], dependency_losses=proof["losses"])["groups"]
+        self.assertEqual(groups["current"], [fact["id"]])
+
+    def test_a_different_drug_in_the_same_quote_does_not_prove_the_stop(self):
+        self.displace("本人は本日、合成薬Aを服用し、合成薬Bを中止しました。")
+        self.review_medication(named=True)
+        proof = loss.read(self.f.db, 1)
+        self.assertFalse(proof["complete"])
+        self.assertFalse(proof["losses"])
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+
+    def test_unquoted_reference_cannot_release_the_gap_or_the_other_post(self):
+        f = self.f
+        self.displace("本人は投稿#2を撤回しました。")
+        with patch.object(fixture.state.local_llm, "admitted_chat",
+                          return_value=fixture.wire.reply({"new": []})):
+            f.step()
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(f.db, 1, source_keys=(2,))["complete"])
+        self.assertTrue(loss.read(f.db, 1, source_keys=(3,))["complete"])
+        f.post(2, 10902, "本人は本日、合成薬Aを服用しています。")
+        f.post(3, 10903)
+        self.prove_target()
+        f.open_ledger()
+        for _ in range(12):
+            f.step()
+        view, status = readiness.context_view_read(f.db, 1, cfg=f.cfg)
+        self.assertFalse(status["complete"])
+        self.assertEqual([fact["message_id"] for fact in view["facts"]], [3])
+        self.assertEqual(self.originals(), 1)
+        f.now += 86400
+        f.open_ledger()
+        self.assertEqual(self.originals(), 0)
+        self.assertFalse(loss.read(f.db, 1, source_keys=(2,))["complete"])
+
+    def test_late_target_rechecks_verified_quotes_without_resending_history(self):
+        f = self.f
+        self.displace("本人は投稿#2の「本人は本日、合成薬Aを服用しています。」を撤回しました。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(f.db, 1, source_keys=(2,))["complete"])
+        f.open_ledger()
+        f.post(2, 10902, "本人は本日、合成薬Aを服用しています。")
+        for _ in range(4):
+            f.step()
+        view, status = readiness.context_view_read(f.db, 1, cfg=f.cfg)
+        self.assertFalse(status["complete"])
+        self.assertFalse(any(fact["message_id"] == 2 for fact in (view or {}).get("facts", ())))
+        source, item = self.prove_target()
+        f.open_ledger()
+        with patch.object(controller, "_scan", side_effect=AssertionError("unexpected new scan")):
+            self.assertEqual(f.step().get("revision_checked"), 1)
+        self.assert_withdrawn(source, item)
+        self.assertEqual(f.slots(), 1)
+
+    def test_late_wrong_target_is_not_replaced_by_equal_text_from_another_patient_or_post(self):
+        f = self.f
+        self.displace("本人は投稿#2の「本人は本日、合成薬Aを服用しています。」を撤回しました。")
+        self.review_medication(named=False)
+        f.post(2, 10902, "本人は本日、合成薬Bを服用しています。")
+        f.post(3, 10903, "本人は本日、合成薬Aを服用しています。")
+        f.post(4, 10904, "本人は本日、合成薬Aを服用しています。", pid=2)
+        for _ in range(16):
+            f.step()
+        progress = json.loads(f.db.execute("SELECT progress FROM chat_revision_evidence").fetchone()[0])
+        self.assertTrue(progress["held"])
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(f.db, 1, source_keys=(2,))["complete"])
+        self.assertTrue(loss.read(f.db, 1, source_keys=(3,))["complete"])
+        self.assertTrue(loss.read(f.db, 2)["complete"])
+        self.assertFalse(loss.read(f.db, 1)["losses"])
+        with patch.object(controller, "_scan", side_effect=AssertionError("unexpected rescan")):
+            f.step()
+        self.assertEqual(json.loads(f.db.execute("SELECT progress FROM chat_revision_evidence").fetchone()[0]),
+                         progress)

@@ -104,7 +104,9 @@ REVIEWED = {
     # Only unbound or ambiguous karte dependencies are excluded. Valid capture and audit are unchanged.
     # Same categories and projection. Only displaced originals with a separate, local
     # review may resolve their own previously unverified dependency gaps.
-    'summary': {1: 'c4cb64b00b7c5b73fe7ca3bd0899f5f2443b9f273d8676c1dbef13f18d4ef2bd'},
+    # A displaced stop needs a recorded barrier for that drug and day. An
+    # unresolved retraction also blocks its target, with no new positive input.
+    'summary': {1: '44a408780142cfd257ced3dda458ea3ef07ab994775d4ab1a8613b393e3d804f'},
 }
 
 

@@ -396,35 +396,58 @@ def dependency_values(fact):
     return _values(fact)
 
 
-def displaced_actions_covered(body, facts):
-    """A scan with no matching quote cannot certify an explicit retraction or a drug stop.
-
-    This covers only displaced originals. Target resolution and the actual
-    negative-use barriers are checked separately against the live records.
-    """
-    relations = set()
+def _displaced_mentions(body):
+    """Locate possible invalidations independently of the model's selected facts."""
+    references = [m for pattern in (_CORRECTION, _PRIOR_CORRECTION) for m in pattern.finditer(body)]
+    targets = set()
+    if _CORRECTION_CUE.search(body):
+        for hit in re.finditer(r"(?:投稿|記録)#([1-9][0-9]{0,18})(?![0-9])", body):
+            if int(hit[1]) < 2**63:
+                targets.add(int(hit[1]))
+    # A direct reference without an exact quote can block a target, never resolve it.
+    unmatched = any(not any(m.start() <= cue.start() < m.end() for m in references)
+                    for cue in _CORRECTION_CUE.finditer(body) if targets or cue.group() == "撤回")
     stops = set()
+    for clause in re.finditer(r"[^。．！!?？;；\n、，,]+", body):
+        for hit in _ACTION.finditer(body, *clause.span()):
+            if (hit.group() in ("中止", "保留")
+                    and not any(m.start("quote") <= hit.start() < m.end("quote") for m in references)
+                    and not patient_medication_reports.service_actions_only(clause.group(), _ACTION)
+                    and source_polarity(body, clause.start(), clause.end(), target_end=hit.end()) is not True):
+                stops.add(hit.start())
+    return references, targets, unmatched, stops
+
+
+def displaced_scope(body):
+    """Save only the possible target ids. An unbound stop can affect any other post."""
+    refs, targets, unmatched, stops = _displaced_mentions(body)
+    if stops or any(ref.re is _PRIOR_CORRECTION for ref in refs) or (unmatched and not targets):
+        return {"review_unscoped": True}
+    return {"review_targets": sorted(targets)} if targets else {}
+
+
+def displaced_actions_covered(body, facts, recorded):
+    """Require both the quoted relation and a stored barrier for each affirmative drug stop."""
+    refs, _, unmatched, stops = _displaced_mentions(body)
+    relations = {tuple(ref["span"]) for fact in facts for ref in fact["temporal"].get("corrections", ())}
+    if unmatched or any(ref.span() not in relations for ref in refs):
+        return False
     for fact in facts:
         t = fact["temporal"]
-        relations.update(tuple(ref["span"]) for ref in t.get("corrections", ()))
-        if (t.get("action") not in ("中止", "保留") or t.get("unknown")
-                or t.get("use_state") not in ("stopped", "held") or dependency_entity(fact) is None):
+        if (fact["id"] not in recorded or fact["category"] != "medications"
+                or t["use_state"] not in ("stopped", "held")):
             continue
+        name = next(d["value"] for d in fact["details"] if d["key"] == "drug_name")
         start, end = fact["evidence_span"]
-        stops.update(m.start() for m in _ACTION.finditer(body, start, end))
-    for pattern in (_CORRECTION, _PRIOR_CORRECTION):
-        for ref in pattern.finditer(body):
-            if ref.span() not in relations:
-                return False
-            # A stop inside the target quote is not a separate, newly asserted stop.
-            stops.update(m.start() for m in _ACTION.finditer(body, *ref.span("quote")))
-    for clause in re.finditer(r"[^。．！!?？;；\n、，,]+", body):
-        for match in _ACTION.finditer(body, *clause.span()):
-            if (match.group() in ("中止", "保留") and match.start() not in stops
-                    and not patient_medication_reports.service_actions_only(clause.group(), _ACTION)
-                    and source_polarity(body, clause.start(), clause.end(), target_end=match.end()) is not True):
-                return False
-    return True
+        # A name earlier in the same quote need not be the object of this stop.
+        if body.count(name, start, end) != 1:
+            continue
+        after = body.index(name, start, end) + len(name)
+        for hit in _ACTION.finditer(body, after, end):
+            if re.fullmatch(r"\s*(?:[をは]|の(?:服用|内服|使用|投与)を)?\s*(?:一時|一旦)?\s*",
+                            body[after:hit.start()]):
+                stops.discard(hit.start())
+    return not stops
 
 
 def _dependency_barriers(losses):
