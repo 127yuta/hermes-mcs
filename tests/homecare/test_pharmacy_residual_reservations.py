@@ -153,6 +153,9 @@ class ResidualReservations(TestCase):
             self.assertEqual((status["required_quantity"], status["used_quantity"], status["outstanding_quantity"]),
                              (14, used, 14 - used))
             self.assertEqual(self.remaining(b)[0], 1)
+            shown = self.course()
+            self.assertEqual((shown["reserved_elsewhere"], shown["used_quantity"], shown["available_quantity"]),
+                             (14 - used, used, 1))
             self.stock = self.ok("薬剤師", "residual.cancel-use", {
                 "item_key": record["item_key"], "expected_version": record["version"],
                 "prescription": saved["prescription_id"], "reason": "合成の訂正"})["record"]

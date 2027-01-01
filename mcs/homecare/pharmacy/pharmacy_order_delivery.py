@@ -9,7 +9,7 @@ import pharmacy_residual_reconciliation as reconciliation
 
 
 def _record(book):
-    row = {key: book[key] for key in ("read_source_id", "version", "linked_version", "prescription_version",
+    row = {key: book[key] for key in ("read_source_id", "read_at", "version", "linked_version", "prescription_version",
                                      "dispensed_on", "source_position", "unmatched_reason", "recheck_required")}
     row["days"] = None if book["recheck_required"] else book["days"]
     return row
@@ -23,6 +23,8 @@ def _delivery(line, effective, records):
                   conflict=line["delivery_conflict"], inquiry_id=effective["applied_inquiry_id"],
                   effective_prescription_id=effective["effective_prescription_id"],
                   allocation_reasons=sorted(reconciliation._ALLOCATION_BLOCKERS.intersection(line["reasons"])))
+    if records_zero := line.get("non_delivery_records"):
+        result["non_delivery_records"] = records_zero
     if choice := line.get("course_decision"):
         result["course"] = {key: choice[key] for key in ("status", "action", "course", "supply")}
     if allocation := line.get("allocation"):
@@ -106,7 +108,11 @@ def attach(db, order, evidence, *, ctx):
         points = target["recheck_points"]
         if use:
             _attach_use(evidence, target, use)
-        if delivery["state"] in ("unverified", "unlinked"):
+        if delivery.get("non_delivery_records"):
+            target["non_dispensed"] = not delivery["conflict"]
+            if target["non_dispensed"]:
+                points.append("zero_delivery")
+        if delivery["state"] == "unverified":
             if "dispensing_records" not in unavailable:
                 unavailable.append("dispensing_records")
         if delivery["conflict"]:

@@ -50,6 +50,27 @@ async function checkDeliveryReview(flags, expected, absent, inspect, prepare) {
     h.restore();
   }
 }
+async function checkReflectedStock() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const rx = rxPreviousRecord(), data = evidence(rx), rec = data.reconciliation;
+    const source = rec.basis.original_prescription.lines[0];
+    const use = Object.assign(rec.uses[0], {version: 2, prescription_id: 19, prescription_version: 4,
+      current_version: 4, line_no: 3, inquiry_id: 9});
+    rec.basis.inquiries = {items: [{inquiry_id: 9, status: "partial", prescription_id: data.prescription_id,
+      sent_prescription_version: data.version, reflected_prescription_id: 19, reflected_version: 4}]};
+    data.counts[0].uses = [{...use}];
+    const read = () => h.run("residualCorrectionFacts")(data, source, null, {fromOrder: true});
+    const facts = read();
+    assert.match(facts.items.map(content).join(" "), /使用先.*処方19・第4版 3行目.*使用記録31/s);
+    assert.ok(!facts.canEstimate && !facts.change);
+    data.counts[0].uses[0].cancelled_at = 123;
+    assert.throws(read);
+    data.counts[0].uses[0].cancelled_at = null;
+    rec.basis.inquiries.items[0].reflected_prescription_id++;
+    assert.throws(read);
+  } finally {h.restore();}
+}
 async function checkResidualReferences() {
   const route = "hc/pharmacy/inquiries.of-prescription";
   const open = async (area, label) => {
@@ -62,8 +83,8 @@ async function checkResidualReferences() {
   };
   const inquiry = {kind: "inquiry", category: "residual", inquiry_id: 9, patient_id: 1, prescription_id: 7, version: 3,
     content: "合成の照会本文", target_drug: "合成薬A", status: "sent", answer: "合成の回答", answered_at: "2026-12-10T09:00"};
-  await checkDeliveryReview({delivery_conflict: true, reasons: ["delivery_conflict"]},
-    /交付と非交付の記録が一致しません.*調剤資料2・第3版.*非交付の記録.*調剤資料4・第1版.*合成錠.*未確認（用法・用量区分・その他の項目）/s,
+  await checkDeliveryReview({delivery_conflict: true, reasons: ["delivery_conflict"], delivery_reasons: ["zero_and_delivery"]},
+    /交付と非交付の記録が一致しません.*調剤資料2・第3版.*手帳に明細なし.*調剤資料4・第1版.*合成錠.*未確認（用法・用量区分・その他の項目）/s,
     /調剤資料5|別の薬|usage|amount_basis|unrecognized/, async (h, area) => {
       const count = h.reads.length;
       const record = await open(area, /調剤資料4/);
@@ -72,7 +93,7 @@ async function checkResidualReferences() {
     }, basis => {
       const {position, line_key} = basis.original_prescription.lines[0];
       basis.dispensing_records = [
-        {position, line_key, read_source_id: 2, version: 3, not_dispensed: true},
+        {position, line_key, read_source_id: 2, version: 3, not_dispensed: true, unmatched_reason: "missing"},
         {position, line_key, read_source_id: 4, version: 1, source_position: 1,
           source: {drug_name: "合成錠", unknown_reasons: ["usage", "amount_basis", "unrecognized"]}},
         {position: 2, line_key, read_source_id: 5, version: 1, source: {drug_name: "別の薬"}},
@@ -171,6 +192,7 @@ async function checkEvidence() {
     assert.equal(load.scrollOptions?.block, "nearest", "keep the focused button, not the whole long breakdown, visible");
     assert.equal(load.closest(".actor-restricted").scrollOptions, undefined);
     rec.lines[0].delivery_conflict = true;
+    rec.lines[0].delivery_reasons = ["zero_and_delivery"];
     await load.onclick();
     const warning = () => [...area.querySelectorAll(".hc-caution")].find(p => content(p).includes("交付と非交付"));
     assert.equal(warning().scrollOptions?.block, "nearest");
@@ -2264,15 +2286,22 @@ async function checkScheduleEvidence() {
 
 module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照会後の日数の試算を区別", checkScheduleEvidence)),
   whenPharmacy(collected("N02 訂正元の保存行を確認後に継続を照合し、権限・患者・版・薬の変更で破棄", checkCorrectionContinuation)),
+  whenPharmacy(collected("1819 照会の反映先での使用は元の処方版と使用を突合して一度だけ表示", checkReflectedStock)),
   whenPharmacy(collected("残薬の照会と訪問記録を必要なときだけ版を照合して読む", checkResidualReferences)),
   whenPharmacy(collected("残薬の非交付と未知の理由をそれぞれ残す", () =>
-    checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery", "new_reason"], not_dispensed: true},
-      /非交付の記録.*残薬の記録と処方を照合/s, /見つかりません|new_reason|交付ゼロの可能性/))),
+    checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery", "new_reason"], not_dispensed: true,
+      non_delivery_records: [{adjustment_id: 12, version: 1, source_prescription_id: 4, source_prescription_version: 2, source_position: 3}]},
+      /非交付の記録.*残薬の記録と処方を照合.*非交付の調整12・第1版.*元の処方4・第2版 3行目/s, /見つかりません|new_reason|交付ゼロの可能性/))),
+  whenPharmacy(collected("2035 互換フラグと欠落だけで非交付や中止を断定しない", () =>
+    checkDeliveryReview({not_dispensed: true}, /手帳に明細なし/, /非交付の記録|中止|日数を試算/, null, basis => {
+      const {position, line_key} = basis.original_prescription.lines[0];
+      basis.dispensing_records = [{position, line_key, read_source_id: 2, version: 1, not_dispensed: true, unmatched_reason: "missing"}];
+    }))),
   whenPharmacy(collected("残薬の交付ゼロの疑いから照会を確認し、非交付と断定しない", () =>
     checkDeliveryReview({route: "prior_inquiry", reasons: ["zero_delivery"], zero_delivery_check: true, double_reduction_guard: true},
       /交付ゼロの可能性.*照会/s, /非交付の記録|見つかりません|日数を試算/))),
   whenPharmacy(collected("交付案が変わらなくても交付・非交付の競合を区別する", () =>
-    checkDeliveryReview({reasons: ["delivery_conflict"], delivery_conflict: true, double_reduction_guard: true},
+    checkDeliveryReview({reasons: ["delivery_conflict"], delivery_conflict: true, delivery_reasons: ["zero_and_delivery"], double_reduction_guard: true},
       /交付と非交付の記録が一致しません/, /交付ゼロの可能性|見つかりません|日数を試算/))),
   whenPharmacy(collected("2029・2035 交付数量の過不足や資料の不備を非交付の矛盾と区別する", async () => {
     for (const [reason, expected, conflict] of [

@@ -46,6 +46,7 @@ class Delivery(TestCase):
         self.assertNotEqual(a["delivery"]["revision"], first[0]["delivery"]["revision"])
         self.assertEqual([a["delivery"]["state"], b["delivery"]["state"]], ["recorded", "missing"])
         row, = a["delivery"]["records"]
+        self.assertGreater(row["read_at"], 0)
         self.assertEqual((row["read_source_id"], row["version"], row["days"]), (key, 2, 19))
         self.assertEqual((a["effective_instruction"]["days"], a["delivery"]["planned_days"]), (28, 28))
         self.assertIn("delivery_missing", b["recheck_points"])

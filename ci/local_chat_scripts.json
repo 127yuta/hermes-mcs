@@ -9339,6 +9339,7 @@
     "RESIDUAL_STATES",
     "pharmacyResiduals",
     "residualActions",
+    "residualAllocationText",
     "residualAvailable",
     "residualBalance",
     "residualBase",
@@ -12906,6 +12907,7 @@
      "INQUIRY_KIND"
     ],
     "pharmacy_residuals.js": [
+     "residualAllocationText",
      "residualCorrectionFacts",
      "residualDescription"
     ],

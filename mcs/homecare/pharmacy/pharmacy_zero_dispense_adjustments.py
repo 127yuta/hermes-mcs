@@ -293,6 +293,52 @@ def save_many_tx(db, items, *, patient_id, prescription, actor, registry, allowe
     return saved
 
 
+def _adjustment_rows(db, where, args, limit, offset):
+    return [dict(row, valid=bool(row["valid"])) for row in db.execute(f"""
+        SELECT a.*, a.cancelled_at IS NULL AND p.version=a.prescription_version AND p.voided_at IS NULL
+               AND s.version=a.source_prescription_version AND s.voided_at IS NULL
+               AND (a.inquiry_id IS NULL OR (i.version=a.inquiry_version AND i.status IN ('reflected','partial')
+                   AND i.prescription_id=s.prescription_id AND i.sent_prescription_version=s.version
+                   AND i.reflected_prescription_id=p.prescription_id AND i.reflected_version=p.version
+                   AND i.reflected_scope=a.inquiry_scope)) AS valid
+        FROM pharmacy_zero_dispense_adjustments a
+        JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
+        JOIN pharmacy_prescriptions s ON s.patient_id=a.patient_id AND s.prescription_id=a.source_prescription_id
+        LEFT JOIN pharmacy_inquiries i ON i.patient_id=a.patient_id AND i.inquiry_id=a.inquiry_id
+        WHERE {where} ORDER BY a.adjustment_id DESC LIMIT ? OFFSET ?""", (*args, limit, offset))]
+
+
+def saved_non_deliveries(db, rx, lines):
+    """明示した非交付だけを、元版の監査と今回版で一意な製品の組に結ぶ。"""
+    rows = _adjustment_rows(db, """a.patient_id=? AND a.prescription_id=? AND a.prescription_version=?
+        AND a.cancelled_at IS NULL AND a.outcome='not_dispensed' AND a.scope='linked'
+        AND p.void_kind IS NOT 'wrong_patient' AND s.void_kind IS NOT 'wrong_patient'""",
+                            (rx["patient_id"], rx["prescription_id"], rx["version"]), -1, 0)
+    history = audit_batch(db, rx["patient_id"], {r["source_prescription_id"]: r["source_prescription_version"]
+                                               for r in rows if r["valid"]})
+    result = defaultdict(list)
+    if not history:
+        return result
+    targets = defaultdict(list)
+    for line in lines:
+        targets[product_key(line["code_system"], line["drug_code"])].append(line)
+    for row in rows:
+        if not row["valid"]:
+            continue
+        source = history.get(row["source_prescription_id"], {}).get(row["source_prescription_version"])
+        pos = row["source_position"]
+        if not source or not positive(pos) or pos > len(source["lines"]):
+            continue
+        old = {k: v for k, v in source["lines"][pos - 1].items() if k != "position"}
+        product = product_key(old.get("code_system"), old.get("drug_code"))
+        if (not product or len(targets[product]) != 1 or dispensing_sources.line_digest(old) != row["source_digest"]
+                or search_fold(old["drug_name"]) != search_fold(targets[product][0]["drug_name"])):
+            continue
+        result[targets[product][0]["line_key"]].append({k: row[k] for k in (
+            "adjustment_id", "version", "source_prescription_id", "source_prescription_version", "source_position")})
+    return result
+
+
 def listing(db, patient, params):
     """保存済みの明示記録を取消履歴ごと返す。権限範囲の絞り込みは呼び出し元で済んでいる。"""
     where = "a.patient_id=? AND p.void_kind IS NOT 'wrong_patient' AND s.void_kind IS NOT 'wrong_patient'"
@@ -306,18 +352,7 @@ def listing(db, patient, params):
         args.extend((rx, rx, rx, rx))
 
     def fetch(limit, offset):
-        return [dict(row, valid=bool(row["valid"])) for row in db.execute(f"""
-            SELECT a.*, a.cancelled_at IS NULL AND p.version=a.prescription_version AND p.voided_at IS NULL
-                   AND s.version=a.source_prescription_version AND s.voided_at IS NULL
-                   AND (a.inquiry_id IS NULL OR (i.version=a.inquiry_version AND i.status IN ('reflected','partial')
-                       AND i.prescription_id=s.prescription_id AND i.sent_prescription_version=s.version
-                       AND i.reflected_prescription_id=p.prescription_id AND i.reflected_version=p.version
-                       AND i.reflected_scope=a.inquiry_scope)) AS valid
-            FROM pharmacy_zero_dispense_adjustments a
-            JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
-            JOIN pharmacy_prescriptions s ON s.patient_id=a.patient_id AND s.prescription_id=a.source_prescription_id
-            LEFT JOIN pharmacy_inquiries i ON i.patient_id=a.patient_id AND i.inquiry_id=a.inquiry_id
-            WHERE {where} ORDER BY a.adjustment_id DESC LIMIT ? OFFSET ?""", (*args, limit, offset))]
+        return _adjustment_rows(db, where, args, limit, offset)
 
     return dict(page(fetch, params, size=50), patient_id=patient)
 

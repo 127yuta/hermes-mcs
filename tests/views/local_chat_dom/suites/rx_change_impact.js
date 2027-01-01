@@ -886,6 +886,11 @@ async function orderPacketDestinations() {
   const projected = {drug_name: "合成薬C", rp_no: 1};
   const deliveryReview = timings => sandbox.rxOrderReview(order, {...rx, lines: [{...projected, timings}]},
     {...diff, targets: [{target_key, effective_instruction: projected, delivery}]}, work, () => true, [], true);
+  delivery.delivery_unit = "錠";
+  delivery.allocation = {required_quantity: 7, outstanding_quantity: 7, used_quantity: 0, reserved_elsewhere: 14,
+    available_quantity: 1, reason: "residual_reserved"};
+  assert.match(content(deliveryReview([])), /ほかの処方で14錠を予定.*今回使えるのは1錠.*手持ちが不足.*手持ちを確認/s);
+  delete delivery.allocation;
   assert.match(content(deliveryReview([])), /合成薬C.*使用記録を見る/s);
   assert.doesNotMatch(content(deliveryReview(["morning"])), /使用記録を見る/);
   const panel = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);

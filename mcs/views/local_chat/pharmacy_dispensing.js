@@ -180,16 +180,20 @@ function rxOrderDeliveryLabel(delivery) {
     unavailable: "交付記録を取得できません"}[delivery.state];
   const entries = delivery.state === "recorded" ? (delivery.records || []).filter(r => !r.recheck_required && !r.unmatched_reason)
     .map(r => days("手帳", r.days)) : [];
-  const stock = rxOrderPositive(delivery.use_id) ? "活用済み" :
-    delivery.course?.status === "selected" && delivery.course.action === "residual_first" ? "手持ちを使用予定" : "";
-  return [days("有効", delivery.effective_days), book, ...entries, stock, delivery.conflict && "交付記録が一致しません"]
+  const allocation = residualAllocationText(delivery.allocation, delivery.delivery_unit);
+  const stock = allocation || (delivery.full_stock ? "全量を手持ちから充当" : rxOrderPositive(delivery.use_id) ? "活用済み" :
+    delivery.course?.status === "selected" && delivery.course.action === "residual_first" ? "手持ちを使用予定" : "");
+  return [days("有効", delivery.effective_days), book, ...entries,
+    delivery.non_delivery_records?.length && "非交付の記録あり", stock, delivery.conflict && "交付記録が一致しません"]
     .filter(Boolean).join("　");
 }
 
 function rxOrderDeliveryPanel(order, number, line, delivery, current) {
   const patient = order.patient_id, prescription = order.prescription_id;
-  const label = [line.drug_name, rxTimings(line.timings), rxOrderDeliveryLabel(delivery),
-    delivery.use_id ? "使用記録を見る" : "手持ちを確認"].filter(Boolean).join("　");
+  const action = delivery.allocation?.reason ? "手持ちを確認" : delivery.use_id ? "使用記録を見る" :
+    delivery.conflict || delivery.records?.length || delivery.non_delivery_records?.length || delivery.state === "missing"
+      ? "交付の内訳を確認" : "手持ちを確認";
+  const label = [line.drug_name, rxTimings(line.timings), rxOrderDeliveryLabel(delivery), action].filter(Boolean).join("　");
   const panel = pharmacyReadPanel(patient, label, async (reload, valid, summary) => {
     const live = await rxOrderReadEvidence(order);
     if (!valid()) return null;
@@ -212,10 +216,12 @@ function rxOrderDeliveryPanel(order, number, line, delivery, current) {
         source.line_key !== `rx:${prescription}:pos:${source.position}` ||
         !["drug_name", "drug_code", "code_system", "rp_no"].every(k => source[k] === line[k]) ||
         !review.lines.some(row => row.line_key === source.line_key && (row.use_id ?? null) === (latest.use_id ?? null) &&
-          row.effective_days === latest.effective_days && !row.delivery_preview)) return changed();
+          row.effective_days === latest.effective_days && !row.delivery_preview &&
+          row.allocation?.revision === latest.allocation?.revision &&
+          rxEqual(row.non_delivery_records || [], latest.non_delivery_records || []))) return changed();
     const books = review.basis.dispensing_records.filter(row => row.line_key === source.line_key);
     if (books.length !== latest.records.length || !latest.records.every(ref => books.some(row =>
-      ["read_source_id", "version", "dispensed_on", "source_position", "recheck_required", "unmatched_reason"]
+      ["read_source_id", "version", "read_at", "linked_version", "prescription_version", "dispensed_on", "source_position", "recheck_required", "unmatched_reason"]
         .every(k => (row[k] ?? null) === (ref[k] ?? null)) && (ref.recheck_required || (row.days ?? null) === (ref.days ?? null))))) return changed();
     const facts = residualCorrectionFacts(data, source, null, {current: valid, reload, fromOrder: true, onDenied: reload.onDenied});
     return el("div", null, "", ...facts.items);
@@ -335,7 +341,7 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     const number = typeof key === "string" && /^line:[1-9][0-9]*$/.test(key) && Number(key.slice(5));
     const match = number && matchingLine(number, key), delivery = target.delivery;
     if (match && delivery && (!["recorded", "unlinked"].includes(delivery.state) || delivery.conflict ||
-        delivery.use_id || delivery.course || delivery.allocation || delivery.records?.length)) {
+        delivery.use_id || delivery.course || delivery.allocation || delivery.records?.length || delivery.non_delivery_records?.length)) {
       deliveryKeys.add(key);
       if (delivery.state === "unavailable" || !delivery.revision) rows.push([match.line.drug_name, "交付記録を取得できません"]);
       else addPanel(rxOrderDeliveryPanel(order, number, match.line, delivery, current));
