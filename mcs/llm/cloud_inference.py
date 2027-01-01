@@ -85,6 +85,9 @@ def _history_read_error(phase, error, *, observation=None):
             (TypeError, "type_error"), (KeyError, "key_error"),
             (cloud_client.CloudError, "cloud_error")) if isinstance(error, cls)), "read_error")
         values = {"phase": phase, "error_category": category}
+        if phase == "request_send_block_reason" and getattr(error, "shared_accounting", False) is True:
+            # This unit's own history verified before the shared accounting check failed.
+            values["history_scope"] = "shared_accounting"
         if isinstance(error, cloud_client.CloudError):
             for field, value, allowed in (
                     ("error_kind", error.kind, _HISTORY_CLOUD_KINDS),
@@ -702,6 +705,7 @@ class CloudInferenceUnit:
         # repeat refusal, and whether any effectful step (recovered answer used,
         # request slot / reservation / HTTP entered) ever began. Never reset.
         self._verified_repeat = False
+        self._shared_accounting_refused = False   # the last call met unverifiable shared totals
         self._effect_started = False
         self.discard_reason = discard_reason
         self.deadline = deadline
@@ -1200,6 +1204,7 @@ class CloudInferenceUnit:
                 # Only the guard's own classification names the stop; any other
                 # error (a locked database, say) may be gone by the next pass.
                 refusal = getattr(error, "history_refusal", None)
+                self._shared_accounting_refused = getattr(error, "shared_accounting", False) is True
                 blocked_error = self._history_denial(refusal)
                 if getattr(error, "verified_repeat", False) is True:
                     self._verified_repeat = True
@@ -1235,6 +1240,7 @@ class CloudInferenceUnit:
         observation = ({'recovery_path': 'unknown'}
                        if self.route == 'reextract' and self.message_id is not None else None)
         self.refusal = self.provider_stop = None
+        self._shared_accounting_refused = False
         try:
             http_deadline = min(self.deadline, deadline) - COMMIT_MARGIN
             if time.monotonic() >= http_deadline:
@@ -1323,7 +1329,11 @@ def supersede_refused(unit, local_admits=None, restart_member=False, guard_previ
     :meth:`CloudInferenceUnit.supersede_local`, which applies the
     account stop only where ``local_admits`` confirms local work takes the member over and,
     with ``restart_member``, ends the member's other facts requests too. Any
-    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
+    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates.
+    Unverifiable shared totals refuse every replacement, so a call they refused is not judged
+    again here: that would only re-read the period's history while holding the write lock."""
+    if getattr(unit, "_shared_accounting_refused", False) is True:
+        return False
     refusal = getattr(unit, "refusal", None)
     terminal_loss = _terminal_loss(unit)
     if not (type(refusal) is tuple and len(refusal) == 2
