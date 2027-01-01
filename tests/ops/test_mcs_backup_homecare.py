@@ -467,8 +467,10 @@ PHARMACY_TABLES_AFTER_0077 = {
     "pharmacy_transcript_next_questions": 84,
     "pharmacy_transcript_candidate_decisions": 85,
     "pharmacy_zero_dispense_adjustments": 89,
+    "pharmacy_zero_dispense_reviews": 90,
 }
-CURRENT_INVENTORY_SIZE = 119
+# Pharmacy 0091 adds residual measurement fields to existing tables.
+CURRENT_INVENTORY_SIZE = 120
 
 # Counted tables newer than the oldest shapes restored below: core 0059 and pharmacy 0030.
 LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_tables.TABLES.items()
@@ -984,7 +986,7 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
             assert restored.execute("PRAGMA freelist_count").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize(("version", "size"), [(77, 104), (88, 118)])
+@pytest.mark.parametrize(("version", "size"), [(77, 104), (88, 118), (89, 119), (90, 120)])
 def test_grouped_pharmacy_backup_restores_without_later_counts(world, monkeypatch, tmp_path, version, size):
     from contextlib import closing
 
@@ -1036,7 +1038,7 @@ def test_an_instruction_table_before_0078_is_rejected(tmp_path, table):
         assert homecare_store.verified_backup_versions(db) is None
 
 
-@pytest.mark.parametrize("version", range(51, 90))
+@pytest.mark.parametrize("version", range(51, 92))
 def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
     """An older inventory omits future tables. Once introduced, even an empty table must be counted."""
     path = tmp_path / "synthetic.db"
@@ -1077,7 +1079,7 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
 @pytest.mark.parametrize(("core", "pharmacy"), [
     (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
     (84, 70), (84, 71), (84, 72), (84, 73), (84, 74), (84, 75), (84, 76), (84, 77), (84, 78), (84, 79), (84, 80),
-    (90, 82), (90, 83), (90, 84), (90, 85), (90, 86), (90, 87), (90, 88), (93, 88),
+    (90, 82), (90, 83), (90, 84), (90, 85), (90, 86), (90, 87), (90, 88), (93, 88), (93, 89), (93, 90),
 ])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
@@ -1096,16 +1098,19 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
                                   ("pharmacy_life_rules", "external_pattern"),
                                   ("pharmacy_home_observations", "recorded_visit_date"),
                                   ("pharmacy_home_observations", "packet"),
-                                  ("pharmacy_prescriptions", "medication_changes")):
+                                  ("pharmacy_prescriptions", "medication_changes"),
+                                  ("pharmacy_residual_items", "counted_at"),
+                                  ("pharmacy_residual_items", "stock_ref"),
+                                  ("pharmacy_residual_uses", "used_at")):
                 assert column in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 93, "pharmacy": 89}
+    assert current["migrations"] == {"core": 93, "pharmacy": 91}
     assert len(current["counts"]) == CURRENT_INVENTORY_SIZE
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 93 + 89, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 93 + 91, "pharmacy_hearing_facts": 0,
                                      "meeting_audio_refusals": 0,
                                      "visit_transcript_meeting_summaries": 0,
                                      "audio_diarization_consents": 0,
