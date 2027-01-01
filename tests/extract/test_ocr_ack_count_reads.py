@@ -38,6 +38,33 @@ def _counts(db, **kwargs):
     return counts, sum('FROM patients WHERE project_id=' in sql for sql in statements)
 
 
+def test_individual_source_reads_check_current_scope_in_one_statement(tmp_path):
+    with closing(sqlite3.connect(tmp_path / 'synthetic.db')) as db:
+        _seed(db, [1, 2])
+        statements = []
+        db.set_trace_callback(statements.append)
+        try:
+            source = ocr._source(db, 1, 1)
+        finally:
+            db.set_trace_callback(None)
+        assert len(statements) == 1
+        assert source['project_id'] == source['attachment_id'] == 1
+        assert ocr._source(db, 1, 2) is None
+        for archived, state, reason in [(1, None, None), (0, 'forbidden', None),
+                                        (0, None, 'access_revoked'), (0, 'あ' * 342, None), (0, None, b'bad')]:
+            with db:
+                db.execute('UPDATE patients SET is_archived=?,fetch_state=?,fetch_reason=? WHERE project_id=1',
+                           (archived, state, reason))
+            assert ocr._source(db, 1, _scope_by_project={1: True}) is None
+            assert ocr._source(db, 2)['project_id'] == 2
+        with db:
+            db.execute('UPDATE patients SET is_archived=0,fetch_state=NULL,fetch_reason=NULL WHERE project_id=1')
+        assert ocr._source(db, 1) == source
+        with db:
+            db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
+        assert ocr._source(db, 1) is None
+
+
 def test_counts_share_only_availability_and_keep_attachment_order(tmp_path):
     with closing(sqlite3.connect(tmp_path / 'synthetic.db')) as db:
         _seed(db, [1, 2, 1, 2, 1, 1])

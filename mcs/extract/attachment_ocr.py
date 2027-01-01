@@ -19,7 +19,7 @@ import writer_lock
 import patient_priority
 from safe_io import atomic_write, read_json_nofollow
 from mcs_util import ProviderSettingsUnreadable, load_config, valid_hash, strict_json
-from patient_read_scope import patient_scope_valid
+from patient_read_scope import PATIENT_SCOPE_VALUE_SQL, patient_scope_valid
 from worker_process import reap_worker
 
 KIND = "attachment_ocr_v1"
@@ -170,26 +170,33 @@ def _nonnegative_number(value):
                 or type(value) is float and not math.isfinite(value))
 
 
+_SOURCE_SQL = ("SELECT a.*,m.project_id,m.body_state,m.parent_id FROM attachments a "
+               "JOIN messages m ON m.message_id=a.message_id WHERE a.attachment_id=?")
+_VISIBLE_SOURCE_SQL = _SOURCE_SQL + (
+    f" AND (SELECT {PATIENT_SCOPE_VALUE_SQL} FROM patients WHERE project_id=m.project_id)=1"
+)
+
+
 def _source(db, attachment_id, project_id=None, *, _scope_by_project=None):
     if (type(attachment_id) is not int or attachment_id <= 0
             or project_id is not None and (type(project_id) is not int or project_id <= 0)):
         return None
-    row = db.execute("SELECT a.*,m.project_id,m.body_state,m.parent_id FROM attachments a "
-                     "JOIN messages m ON m.message_id=a.message_id WHERE a.attachment_id=?",
-                     (attachment_id,)).fetchone()
+    # Only the failure counter can share scope checks inside its read snapshot.
+    shared = _scope_by_project is not None and db.in_transaction
+    row = db.execute(_SOURCE_SQL if shared else _VISIBLE_SOURCE_SQL, (attachment_id,)).fetchone()
     if row is None:
         return None
     row = dict(row)
     pid = row["project_id"]
-    if project_id is not None and pid != project_id:
+    if row["body_state"] == "deleted" or (project_id is not None and pid != project_id):
         return None
-    if _scope_by_project is None or type(pid) is not int or not db.in_transaction:
-        available = patient_scope_valid(db, pid)
-    else:
-        if pid not in _scope_by_project:
-            _scope_by_project[pid] = patient_scope_valid(db, pid)
-        available = _scope_by_project[pid]
-    return row if available and row["body_state"] != "deleted" else None
+    if not shared:
+        return row
+    if type(pid) is not int:
+        return row if patient_scope_valid(db, pid) else None
+    if pid not in _scope_by_project:
+        _scope_by_project[pid] = patient_scope_valid(db, pid)
+    return row if _scope_by_project[pid] else None
 
 
 
