@@ -623,10 +623,10 @@ _CURSOR_KEY = secrets.token_bytes(32)
 _CURSOR_CHANGED = "cursor_scope_or_generation_changed"
 
 
-def _read_all_context(handler, view, status, assignee, limit):
+def _read_all_context(handler, view, status, assignee, mine, limit):
     """Bind a continuation to the resolved filters, visible scope, staff identity and immutable snapshot."""
     allowed = handler.server.allowed
-    return {"kind": "requests-all", "status": status or "", "assignee": assignee,
+    return {"kind": "requests-all", "status": status or "", "assignee": assignee, "mine": mine == "1",
             "staff_id": handler.user.get("staff_id"), "scope": None if allowed is None else sorted(allowed),
             "generation_id": view.meta.get("generation_id"), "generated_at": view.meta.get("generated_at"),
             "limit": limit}
@@ -679,7 +679,7 @@ def read_all(handler, query):
         # More fields than the ceiling aborts parsing before any answer was sent.
         handler._error(400, "bad_request")
         return
-    if set(parts) - _READ_ALL_KEYS:
+    if set(parts) - _READ_ALL_KEYS or ("cursor" in parts and any(len(values) != 1 for values in parts.values())):
         handler._error(400, "bad_request")
         return
     status = (parts.get("status") or [""])[0].strip() or None
@@ -701,7 +701,12 @@ def read_all(handler, query):
         handler._error(400, "bad_request")
         return
     limit = int(limit_raw)
+    cursor = (parts.get("cursor") or [""])[0].strip()
     if handler.server.allowed is not None and not handler.server.allowed:
+        # An empty scope cannot have issued a continuation. Keep the first-page empty response only.
+        if cursor:
+            handler._error(400, _CURSOR_CHANGED)
+            return
         if not handler._audit("view", "requests_all", project_id=None, patients=[], outcome="ok"):
             handler._error(503, "access_log_unavailable")
             return
@@ -711,8 +716,7 @@ def read_all(handler, query):
         from notify_task_views import assignee_matches
         local_chat_homecare.refresh_import(handler.server)
         with handler._view() as view:
-            context = _read_all_context(handler, view, status, assignee, limit)
-            cursor = (parts.get("cursor") or [""])[0].strip()
+            context = _read_all_context(handler, view, status, assignee, mine, limit)
             try:
                 position = _read_all_position(cursor, context) if cursor else None
             except ValueError as exc:

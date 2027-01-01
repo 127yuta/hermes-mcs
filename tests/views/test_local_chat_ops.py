@@ -374,9 +374,19 @@ def test_requests_all_continuation_is_bound_to_filters_scope_and_snapshot(env, t
     for changed in ("status=open&limit=100", "status=active&mine=1&limit=100", "status=active&limit=50"):
         status, result = _request_page(env, changed + "&cursor=" + cursor)
         assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
-    env.server.allowed = {1}
-    status, result = _request_page(env, "status=active&limit=100&cursor=" + cursor)
+    for repeated in ("cursor=", "status=open"):
+        status, result = _request_page(env, "status=active&limit=100&cursor=" + cursor + "&" + repeated)
+        assert (status, result) == (400, {"error": "bad_request"})
+    status, mine = _request_page(env, "status=active&mine=1&limit=10")
+    assert status == 200 and mine["next_cursor"]
+    status, result = _request_page(env, "status=active&assignee=" + quote("合成 薬剤師") +
+                                  "&limit=10&cursor=" + quote(mine["next_cursor"], safe=""))
     assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
+    for scope in ({1}, set()):
+        env.server.allowed = scope
+        status, result = _request_page(env, "status=active&limit=100&cursor=" + cursor)
+        assert (status, result) == (400, {"error": "cursor_scope_or_generation_changed"})
+    assert _request_page(env, "status=active&limit=100") == (200, {"items": [], "truncated": False, "next_cursor": None})
     env.server.allowed = None
     store = ledger.Ledger(str(env.live))
     with store.db:
