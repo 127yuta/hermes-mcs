@@ -424,7 +424,9 @@ def gate_plugin_sandbox() -> list[str]:
 # The exemption is file-wide, so any new RW connect added there needs the same lock.
 # llm_admission.py's broker owns a dedicated admission store
 # (admission.db), not the ledger/snapshot surface.
-_SQLITE_RW_OK = {"local_backup.py", "maintenance.py", "llm_admission.py"}
+# patient_disclosure.py: the erase path writes the homecare ledger under
+# human approval (#1195); its read paths open mode=ro explicitly.
+_SQLITE_RW_OK = {"local_backup.py", "maintenance.py", "llm_admission.py", "patient_disclosure.py"}
 
 
 # The former entrypoints retained these exact writer responsibilities after splitting.
