@@ -42,6 +42,8 @@ function patientEvidenceSection(patient, current, close) {
   for (const mod of activeModules) {
     if (mod.evidenceSources) Object.assign(sources, mod.evidenceSources);
   }
+  // The registry's declarations are authoritative; module scripts may still supply them in synthetic/test pages.
+  Object.assign(sources, hc.meta?.evidence_sources || {});
   sources.chat = "MCS投稿";
   const providers = activeModules.filter(mod => mod.evidenceSources || mod.evidenceSearch);
   const searchSpec = providers.length === 1 && providers[0].evidenceSearch || {};

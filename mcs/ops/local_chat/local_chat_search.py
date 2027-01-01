@@ -28,6 +28,13 @@ def _request(query, headers, user, *, resident):
     limit = hc.one_param(params, "limit", str(care_search.GROUP_LIMIT))
     actor = hc.one_param(params, "actor")
     scope = hc.one_param(params, "scope", "all")
+    if evidence is not None:
+        provider_params = {}
+        for key in list(params):
+            if not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", key):
+                raise ValueError("bad_arguments")
+            provider_params[key] = hc.one_param(params, key)
+        evidence["provider_params"] = provider_params
     if (params or not group or not re.fullmatch(r"[a-z_]{1,32}", group) or order not in ("relevance", "latest")
             or not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or not scope):
         raise ValueError("bad_arguments")

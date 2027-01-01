@@ -106,6 +106,27 @@ def test_describe_exposes_only_enabled_visit_cause_targets_and_keeps_disabled_la
     assert disabled["known_visit_cause_targets"]["pharmacy/prescription"]["label"] == "処方"
 
 
+def test_describe_exposes_only_enabled_evidence_source_labels():
+    enabled = homecare_catalog.registry(["pharmacy"]).describe()
+    assert enabled["evidence_sources"] == {"records": "訪問記録", "prescriptions": "処方行"}
+    disabled = homecare_modules.Registry([], bundled=[homecare_catalog.AVAILABLE["pharmacy"]]).describe()
+    assert "evidence_sources" not in disabled
+
+
+def test_evidence_source_name_collisions_and_reserved_names_are_refused():
+    def rows(*args, **kwargs):
+        return iter(())
+
+    source = homecare_modules.EvidenceSource("合成根拠", rows)
+    first = homecare_modules.Module("clinic", "合成診療", evidence_sources={"records": source})
+    second = homecare_modules.Module("nursing", "合成看護", evidence_sources={"records": source})
+    with pytest.raises(ValueError, match="two modules"):
+        homecare_modules.Registry([first], bundled=[first, second])
+    for key in ("chat", "orders", "other.orders", "clinic.orders.extra", "Orders"):
+        with pytest.raises(ValueError, match="malformed evidence source"):
+            homecare_modules.Module("clinic", "合成診療", evidence_sources={key: source})
+
+
 def _cause_target(**changes):
     def validate(db, patient_id, target_id, version, *, self_id=None):
         return True

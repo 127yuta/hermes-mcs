@@ -7,17 +7,27 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from evidence_search_kit import TERM, TEXT, read, seed
+from evidence_search_kit import AT, TERM, TEXT, read, seed
 import homecare_api
 import homecare_links
+import homecare_modules
 import homecare_store
 import homecare_testkit as kit
 import local_chat_evidence
 import local_chat_homecare
+import local_chat_module_http
 import local_chat_search
 import mcs_local_chat
 import pharmacy_evidence
 import pharmacy_prescriptions
+
+
+def clinic_rows(db, patient, source, start, end, position, *, detail):
+    """One synthetic instruction row exposed by a second occupation, with no pharmacy tables read."""
+    key = ("2026-12-12", 42, 0)
+    if position and (key != position if detail else key >= position):
+        return
+    yield key, {"version": "1", "recorded_at": AT}, [("指示", TEXT)]
 
 
 class EvidenceSearch(unittest.TestCase):
@@ -25,6 +35,44 @@ class EvidenceSearch(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.server = seed(root)
         self.db = self.enterContext(closing(kit.connect(self.server.homecare)))
+
+    def test_clinic_only_registry_searches_chat_and_declared_sources_without_pharmacy(self):
+        received = []
+
+        def rows(db, patient, source, start, end, position, *, detail, kind=None):
+            received.append(kind)
+            return clinic_rows(db, patient, source, start, end, position, detail=detail)
+
+        clinic = homecare_modules.Module(
+            "clinic", "合成診療",
+            evidence_sources={"clinic.orders": homecare_modules.EvidenceSource("診療指示", rows, ("kind",))})
+        registry = homecare_modules.Registry([clinic], bundled=[clinic])
+        self.server.homecare_registry = registry
+
+        chat = read(self.server, "chat")
+        self.assertEqual([row["id"] for row in chat["items"]], [8, 7])
+        orders = read(self.server, "clinic.orders")
+        self.assertEqual(orders["state"], "ok")
+        item, = orders["items"]
+        self.assertEqual((item["id"], item["field"]), (42, "指示"))
+        detail, = read(self.server, "clinic.orders", detail=item["detail"])["items"]
+        self.assertEqual(detail["original"], [{"label": "指示", "text": TEXT}])
+        read(self.server, "clinic.orders", kind="instruction")
+        self.assertEqual(received, [None, None, "instruction"])
+        with self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+            read(self.server, "clinic.orders", unknown="x")
+        with self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+            read(self.server, "chat", kind="instruction")
+
+        with patch.object(local_chat_homecare, "directory_snapshot", side_effect=AssertionError):
+            for source in ("records", "prescriptions"):
+                with self.subTest(source=source), self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+                    read(self.server, source)
+        disabled = homecare_modules.Registry([], bundled=[kit.REGISTRY.bundled[1]])
+        with patch.object(local_chat_module_http, "import_module", side_effect=AssertionError):
+            self.assertIsNone(local_chat_module_http.raw_post("api/hc/pharmacy/prescription.scan", registry))
+            self.assertIsNone(local_chat_module_http.raw_post("api/hc/pharmacy/prescription.scan", disabled))
+            local_chat_module_http.signed_out(registry, self.server.actor)
 
     def test_invalid_filters_reach_the_search_route_as_a_fixed_code(self):
         self.assertIn("bad_search_filter", mcs_local_chat.MCS_ERRORS)

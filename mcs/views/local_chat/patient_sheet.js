@@ -407,7 +407,8 @@ function sheetOverview(data, current) {
     jumps.append(button);
   };
   toolbar.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
-  if (hc.enabledModules().some(mod => mod.evidenceSearch || mod.evidenceSources))
+  const declaredSources = Object.keys(hc.meta?.evidence_sources || {}).length > 0;
+  if (declaredSources || hc.enabledModules().some(mod => mod.evidenceSearch || mod.evidenceSources))
     toolbar.append(patientEvidenceSearch(patient, patientReader(patient.patient_id, current), current.signal));
   grid.append(toolbar);
   grid.append(...patientProfileSections(patient, sections, reported));

@@ -1732,7 +1732,7 @@ class ChatHandler(BaseHTTPRequestHandler):
         if route == "api/hc/file.upload":
             local_chat_files.upload(self, _query)
             return
-        if raw := module_http.raw_post(route):
+        if raw := module_http.raw_post(route, getattr(self.server, "homecare_registry", None)):
             raw(self)
             return
         body = self._read_json(hc.module_json_limit(route, MAX_BODY))
@@ -1768,7 +1768,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     # the token being revoked is the one this request was authenticated with,
                     # never one the page supplies — the cookie is HttpOnly for a reason
                     body["session"] = hc.session_cookie(self._cookie_header())
-                    module_http.signed_out(self.user and self.user["staff_id"])
+                    module_http.signed_out(getattr(self.server, "homecare_registry", None), self.user and self.user["staff_id"])
             hc.handle(self, "POST", route[7:], body=body)
 
 

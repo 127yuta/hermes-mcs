@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 import care_search
+import homecare_evidence
 import homecare_links
 import homecare_records
 import homecare_scope
@@ -103,10 +104,10 @@ def _posts(view, rooms, start, end, position, detail, candidates):
         }, [("投稿", row["body_text"])]
 
 
-def _chat(view, rooms, *, cfg, results, params, context, window, evidence):
+def _chat(view, rooms, *, cfg, results, params, context, window):
     context = _tag((context, rooms, view.meta["generation_id"]))
     position, detail = _position(context, params)
-    start, end = evidence.timestamps(*window)
+    start, end = homecare_evidence.timestamps(*window)
     with _bounded(view.db, local_chat_view.SEARCH_ALL_SECONDS) as deadline:
         candidates = None if detail else search_text_index.candidate_ids(view.db, results.query.terms)
         rows = _posts(view, rooms, start, end, position, detail, candidates)
@@ -140,24 +141,34 @@ def _revision(db, patient, scope, actor, allowed):
 
 def search(server, results, params, *, actor, scope, projects, patients):
     """Each source is a separate request; a failed publication never blocks a ledger read."""
-    evidence = local_chat_module_http.evidence(server.homecare_registry)
+    sources = local_chat_module_http.evidence(server.homecare_registry)
     patient = homecare_records.record_id(params.get("patient"))
     if patients is not None and patient not in patients:
         raise ValueError("bad_scope")
     source = params.get("source")
-    # Check the public search scope before opening a ledger or interpreting a continuation.
-    if source not in ("records", "prescriptions", "chat"):
+    provider_params = params.pop("provider_params", {})
+    # Check the public search scope and the source's own filters before opening a ledger or a continuation.
+    if source != "chat" and source not in sources:
         raise ValueError("bad_search_filter")
-    window = evidence.window(params)
+    if source == "chat":
+        if provider_params:
+            raise ValueError("bad_search_filter")
+        filters = {}
+    else:
+        declared = sources[source]
+        if set(provider_params) - set(declared.params):
+            raise ValueError("bad_search_filter")
+        filters = {key: provider_params[key] for key in declared.params if key in provider_params}
+    window = homecare_evidence.window(params)
     with hc.directory_snapshot(server.homecare) as db:
         revision = _revision(db, patient, scope, actor, server.allowed)
-        context = _tag((revision, source, window, results.query.terms))
+        context = _tag((revision, source, window, results.query.terms, sorted(filters.items())))
         if source == "chat":
             allowed = homecare_links.compose_scope(server.allowed, projects)
             reader = hc.care_event_reader(db, server.snapshot, allowed)
             try:
                 page = (reader.patient_read(patient, _chat, with_config=False, results=results, params=params,
-                                            context=context, window=window, evidence=evidence)
+                                            context=context, window=window)
                         if server.snapshot is not None else None)
             except homecare_store.Conflict as exc:
                 raise ValueError(_CHANGED) from exc
@@ -168,7 +179,7 @@ def search(server, results, params, *, actor, scope, projects, patients):
         else:
             position, detail = _position(context, params)
             with _bounded(db, homecare_search.LEDGER_SECONDS) as deadline:
-                rows = evidence.rows(db, patient, source, *window, position, detail=detail)
+                rows = sources[source].rows(db, patient, source, *window, position, detail=detail, **filters)
                 page = {**_page(rows, results, context, detail, deadline), "state": "ok"}
     # Check the authority on a fresh connection before returning an excerpt or an original.
     with hc.directory_snapshot(server.homecare) as db:

@@ -25,6 +25,8 @@
 | `visit_kinds` / `done_requires` | 訪問の種類と、実績を記録できる資格。登録で選べる種類は、core と有効なモジュールの宣言だけ。記録済みの訪問の表示名は `Registry.visit_kind_label(種類)` が同梱の全モジュールの宣言から引き、どこにも宣言がない種類は「訪問」と出す。`meta.visit_kind_labels` は、無効にしたモジュールに訪問の種類があるときだけ付く |
 | `companion_requires` | 実施済みの訪問で、同行の職員にも求める資格（訪問の種類ごと）。既定は空で、宣言のない種類では求めない |
 | `visit_cause_targets` | 訪問のきっかけにできる台帳の種類（`VisitCauseTarget`）。表示名・種別・使えるきっかけ・照合関数を持ち、所有元は宣言したモジュールである。照合関数は患者・番号・版（旧形式だけ `None`）を受け、その版が今も選べる記録かを答える。同じ種類を1つのモジュールが2回宣言したり、形や照合関数の署名が合わなければ登録時に拒む |
+| `evidence_sources` | 患者内の根拠検索に出す台帳の検索元（key → `EvidenceSource`）。表示名・`rows`・その検索元だけへ渡す照合項目 `params` を持ち、所有元は宣言したモジュールである。`chat` は core の検索元なので宣言できない。点を含む key は `<module>.<name>` の形で自分の名前空間に置き、点を含まない key は薬局の既存名（`records`・`prescriptions`）のような互換名だけに使う。同じ key を2つのモジュールが宣言した構成は登録時に拒む |
+| `local_chat_adapter` | 常駐画面の HTTP 境界に置く職種固有アダプターのモジュール名。core は import せず名前だけを持ち、常駐サーバーはその職種が有効なときだけ import する。バイナリの写真受付のような JSON 経路に載せられない処理だけを置き、写真そのものは保存しない |
 | `urgent_kinds` / `regular_kinds` / `record_kinds` | `visit_kinds` のうち、緊急の訪問、定期の訪問、訪問記録を伴う訪問。事業所レポートと台帳の統計はこの宣言で数え、種類の名前では判定しない。宣言していない種類や、定期と緊急の両方に入る種類は登録時に拒む。どちらにもない種類は、どちらの件数にも入らない。`record_kinds` は資格の条件（`done_requires`）とは別の宣言で、事業所レポートの `documents` のフックには自分のモジュールの `record_kinds` に当たる実施済みの訪問だけを渡す |
 | `report_words` | 部屋の投稿を自分の訪問の報告と読む語。`Registry.report_words_for(種類)` が、訪問の種類を宣言したモジュールの語だけを返す。語のないモジュールや無効なモジュールの訪問には候補を作らない。core の種類（`core.other`）には有効な全モジュールの語を使い、どのモジュールにも語がなければ語では絞らない |
 | `visit_counting` / `week_first_day` | 月・週の回数に数える訪問の種類と、週の回数を数える週の始まりの曜日（`date.weekday()` の番号。既定は月曜の0、薬局は日曜の6）。週の始まりは `homecare_records.week_start` で求める。職員ごとの週の確認では、集まりの名前だけで対象を推測せず、適用日つき規則の `group` が指す集まりを使う |
@@ -93,6 +95,10 @@
 - 職種の API に `ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)` を宣言する。引数には、その API が公開する `READS` と `WRITES` の表をそのまま渡す。書込みで患者の番号を別のキーでも受け取る場合は、`patient_keys` にそのキーを並べる。
 - core は患者の範囲を検査してから、表に登録した各経路の関数を直接呼ぶ。職員の認証状況は `ctx.actor_context` に渡す。`ROUTES` を持たない従来の職種では、同じ範囲検査の後に `api.read` または `api.write` を呼ぶ。`api.write` には `actor_context` を受け取れる場合だけ渡す。
 - HTTP で受け付ける引数や本文の上限などを指定する場合は、[HttpRoutes](../../mcs/homecare/core/homecare_http.py) を職種の `Module` の `http` に渡す。経路名には `api/hc/<module>/` の後の部分だけを書く。ここに指定できるのは API に登録済みの経路に限る。[薬局の宣言例](../../mcs/homecare/pharmacy/pharmacy_http.py)も参照する。
+
+患者内の根拠検索（#1996）では、患者・職員・閲覧範囲・期間・ページ継続・詳細表示の再照合を core が受け持つ。`chat` は core の検索元で、職種モジュールがなくても本人の部屋の公開済み投稿を期間と範囲で検索する。職種の検索元は、有効なモジュールの `evidence_sources` に登録された key だけが使え、未登録の key は台帳を開く前に `bad_search_filter` で拒む。`describe` の `evidence_sources` は同じ有効な key と表示名を画面へ返し、画面の一覧とサービスの両方がサーバーの返す登録を正として使う。`rows` は自分の表だけを読み、`(日付または時刻, 文書番号, 行番号)` の総順序、版と記録時刻の metadata、表示項目 `(表示名, 本文)` を返す。core は職種固有の項目名や照合条件を解釈せず、`params` に挙げた項目だけをその提供元の `rows` へ渡し、ほかの検索元や `chat` には渡さない。検索語の一致・件数・期限・continuation token・詳細 token は共通に処理する。薬局の `records`・`prescriptions` は既存の key と結果を保ち、新しい職種は `clinic.orders` のような名前空間付きの key を登録する。検索できない検索元はほかの検索元や手入力を止めない。
+
+`local_chat_adapter` のアダプターは `RAW_POSTS`（完全な経路 → handler）と、必要なら `signed_out(staff_id)` を公開する。常駐サーバーは有効なモジュールのアダプターだけから完全一致の経路を引き、宣言のない経路は実行しない。職員のログアウトでは、有効・無効に関係なく同梱モジュールのアダプターへ破棄を通知し、職員に結ぶ読取り状態を次の職員へ渡さない。薬局の写真読取りだけがこの宣言を使い、ほかの職種へ写真読取りを自動で広げない。
 
 core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecare/core/homecare_module_hooks.py) に定める。`Registry` は同梱する職種ごとに、実装した関数がキーワード引数も含めて呼出しを受けられるかを確かめる。職種の API ファイルで定義した公開関数の名前が契約にない場合も、起動時に拒む。内部だけで使う関数の名前は `_` で始める。
 

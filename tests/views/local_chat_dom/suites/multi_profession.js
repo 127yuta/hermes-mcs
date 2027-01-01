@@ -495,6 +495,12 @@ async function checkActiveEntries() {
       assert.equal(groups.includes("prescriptions"), active.includes(pharmacy));
       assert.equal(groups.includes("nursing_notes"), active.includes(nursing));
     }
+    hc.meta.modules = [];
+    hc.meta.evidence_sources = {"clinic.orders": "診療指示"};
+    const declared = content(sandbox.patientEvidenceSection(patient, () => true, () => {}).box.querySelector("select"));
+    assert.ok(declared.includes("診療指示"));
+    assert.ok(declared.includes("MCS投稿"));
+    delete hc.meta.evidence_sources;
   });
 }
 

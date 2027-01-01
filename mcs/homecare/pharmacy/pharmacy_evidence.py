@@ -1,25 +1,12 @@
 """Read searchable originals from the current pharmacy ledger, one patient and source at a time."""
-from datetime import datetime
-
-from homecare_records import calendar_date
 import pharmacy_copy
-import pharmacy_drug_timeline
 import pharmacy_prescriptions
 from pharmacy_record_fields import LABELS, TEXT_LIMITS
-from site_time import JST
 
 
-def window(params):
-    """Require two explicit dates and apply the drug timeline's inclusive two-year limit."""
-    if not all(calendar_date(params.get(key)) for key in ("from", "to")):
-        raise ValueError("bad_search_filter")
-    return pharmacy_drug_timeline.window(params, None)
-
-
-def timestamps(start, end):
-    """Half-open JST bounds, including the last calendar day."""
-    return tuple(datetime.fromisoformat(day).replace(tzinfo=JST).timestamp() + offset
-                 for day, offset in ((start, 0), (end, 86400)))
+def declared_rows(db, patient, source, start, end, position, *, detail):
+    """The module declaration's entry point; resolve the current reader at call time."""
+    return rows(db, patient, source, start, end, position, detail=detail)
 
 
 def rows(db, patient, source, start, end, position, *, detail):

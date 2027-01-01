@@ -103,10 +103,23 @@ def test_raw_and_large_posts_match_the_exact_module_path(op, expected):
         calls.append(limit)
         return chat._NO_BODY
 
-    handler = SimpleNamespace(server=SimpleNamespace(tailnet_host=None), _send=calls.append,
+    server = SimpleNamespace(tailnet_host=None, homecare=None,
+                             homecare_registry=homecare_catalog.registry(["pharmacy"]))
+    handler = SimpleNamespace(server=server, _send=calls.append,
                               _route=lambda *, write: ("api/hc/" + op, ""), _read_json=read)
     chat.ChatHandler.do_POST(handler)
     assert calls == [expected]
+
+
+def test_a_missing_adapter_leaves_its_binary_route_unexecuted(monkeypatch):
+    import local_chat_module_http as module_http
+
+    def missing(name):
+        raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+    monkeypatch.setattr(module_http, "import_module", missing)
+    registry = homecare_catalog.registry(["pharmacy"])
+    assert module_http.raw_post("api/hc/pharmacy/prescription.scan", registry) is None
 
 
 def test_signed_out_disposes_only_the_authenticated_staffs_pending_reads(monkeypatch):
@@ -114,17 +127,20 @@ def test_signed_out_disposes_only_the_authenticated_staffs_pending_reads(monkeyp
     monkeypatch.setattr(pharmacy_read_session, "STORE", SimpleNamespace(discard_staff=dropped.append))
     monkeypatch.setattr(pharmacy_evidence_resume, "STORE", SimpleNamespace(discard_staff=evidence.append))
     monkeypatch.setattr(hc, "handle", lambda *args, **kwargs: None)
-    handler = SimpleNamespace(server=SimpleNamespace(tailnet_host="synthetic"), user={"staff_id": 7},
+    server = SimpleNamespace(tailnet_host="synthetic", homecare_registry=homecare_catalog.registry(["pharmacy"]))
+    handler = SimpleNamespace(server=server, user={"staff_id": 7},
                               _route=lambda *, write: ("api/hc/session.signout", ""), _csrf_ok=lambda: True,
                               _cookie_header=lambda: "", _read_json=lambda limit: {})
     chat.ChatHandler.do_POST(handler)
     assert dropped == evidence == [7]
 
 
-def test_disabled_provider_cannot_read_evidence():
+def test_disabled_provider_sources_are_not_registered():
     registry = Registry([], bundled=homecare_catalog.AVAILABLE.values())
-    with pytest.raises(ValueError, match="^bad_request$"):
-        local_chat_evidence.search(SimpleNamespace(homecare_registry=registry), None, {}, actor=None,
+    assert registry.evidence_sources == {}
+    params = {"patient": "1", "source": "records", "from": "2026-12-01", "to": "2026-12-31"}
+    with pytest.raises(ValueError, match="^bad_search_filter$"):
+        local_chat_evidence.search(SimpleNamespace(homecare_registry=registry), None, params, actor=None,
                                    scope="all", projects=None, patients=None)
 
 
