@@ -6,6 +6,7 @@ import time
 import pytest
 
 import collection_stages
+import semantic_intake_unstored
 import session_recovery
 import ledger
 import mcs_contract
@@ -195,17 +196,36 @@ def test_relogin_keeps_exclusion_after_successful_replay_without_result_field(tm
         db.close()
 
 
-def test_failure_reporting_error_still_records_same_tick_exclusion(tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["hold", "patient"])
+def test_failure_reporting_error_still_records_same_tick_exclusion(tmp_path, monkeypatch, failure):
     db, adapter = _world(tmp_path, True)
     excluded = set()
     try:
-        def fail_reporting(*args):
+        def fail_reporting(*args, **kwargs):
+            assert excluded == {1}
+            assert not db.db.in_transaction
+            if failure == "hold":
+                assert getattr(args[3], "semantic_intake_hold_write_failed", False)
+            else:
+                assert args == (1, "IntegrityError")
             raise OSError('synthetic reporting failure')
 
-        monkeypatch.setattr(db, 'patient_fetch_failed', fail_reporting)
+        if failure == "hold":
+            # A failed semantic hold has its own diagnostic path.
+            monkeypatch.setattr(semantic_intake_unstored, 'report_write_failure', fail_reporting)
+        else:
+            # Fail the patient write before the transaction touches the hold.
+            db.db.executescript("""
+                CREATE TRIGGER synthetic_patient_update BEFORE UPDATE OF last_complete_fetch ON patients
+                WHEN OLD.project_id=1
+                BEGIN SELECT RAISE(ABORT, 'synthetic patient'); END;
+            """)
+            monkeypatch.setattr(db, 'patient_fetch_failed', fail_reporting)
         with pytest.raises(OSError, match='synthetic reporting failure'):
             _unread(db, adapter, excluded)
         assert excluded == {1}
+        assert 'patient_ack' not in adapter.calls
+        assert db.db.execute('SELECT body_text FROM messages WHERE message_id=11').fetchone()[0] == 'synthetic old reply'
         result = _result()
         collection_stages.stage_thread_read(adapter, db, result, time.monotonic() + 180,
                                             exclude_projects=excluded)
