@@ -158,7 +158,7 @@ def test_protocol_snapshot_freezes_without_dictionary_access():
     assert not references.valid(value, body + "変更")
 
 
-def frozen_attempt(store, *, attempt=None):
+def frozen_attempt(store, *, attempt=None, enabled=False, patient_state_modules=None):
     if store.db.execute("SELECT 1 FROM messages WHERE message_id=1").fetchone() is None:
         store.save_messages([_message(mid=1, project_id=1, body="完全合成の対象本文")])
     row = dict(store.db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
@@ -167,7 +167,8 @@ def frozen_attempt(store, *, attempt=None):
     attempt = {"auto_retry": 0} if attempt is None else attempt
     frame = extraction_context.prepare(store, row, model="fictional-model",
         contract=extract_llm._context_contract(source_digest=extract_llm._PRIOR_CONTEXT_SOURCE),
-        attempt=attempt, enabled=False, base_context=None, version=extract_llm.EXTRACT_VERSION)
+        attempt=attempt, enabled=enabled, base_context=None, version=extract_llm.EXTRACT_VERSION,
+        patient_state_modules=patient_state_modules)
     return row, frame
 
 
@@ -184,6 +185,18 @@ def test_old_unfinished_attempt_is_selected_before_adding_new_dictionary_inputs(
     checkpoint(store, row, frame)
     picked = extract_llm._pending_context_frame(store.db, row, attempt={"auto_retry": 0}, enabled=False)
     assert picked["artifact_id"] == frame["artifact_id"] and "medication_hints" not in picked
+
+
+def test_patient_state_frame_is_selected_before_adding_new_inputs(store):
+    from patient_state_contract import PatientStateItem, PatientStateModule
+
+    nursing = PatientStateModule("nursing", "合成看護", (PatientStateItem("residual_quantity", "残薬"),))
+    row, frame = frozen_attempt(store, enabled=True, patient_state_modules=(nursing,))
+    assert "patient_state_modules" in frame
+    checkpoint(store, row, frame)
+    picked = extract_llm._pending_context_frame(store.db, row, attempt={"auto_retry": 0}, enabled=True,
+                                                patient_state_signature=frame["patient_state_modules"])
+    assert picked["artifact_id"] == frame["artifact_id"]
 
 
 def test_other_retry_checkpoint_does_not_block_the_current_attempt(store):
