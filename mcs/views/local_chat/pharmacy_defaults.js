@@ -685,6 +685,17 @@ function rxDefaultsSection(patientId, current, readPart, patient = null) {
   return section;
 }
 
+// 日付の再照合と登録失敗後の案内では、採用した期間だけを空欄に戻して問い合わせる。
+function rxPeriodProbe(submission, original = submission.input) {
+  const {carryover, read_carryover, ...periods} = submission.periods;
+  const automatic = new Map(carryover?.targets.map(item => [item.target.number, item.source.number]));
+  const lines = original.lines.map((line, i) => automatic.has(i + 1) ? {...line, started_on: null, ended_on: null} : line);
+  periods.period_origins = periods.period_origins.map((origin, i) => automatic.has(i + 1) ? {origin: "unknown_draft"} : origin);
+  const {candidate_digest, adopted, ...basis} = read_carryover || {};
+  const options = read_carryover ? {read_carryover: {...basis, preview: true}} : {};
+  return {probe: {...submission, input: {...original, lines}, periods}, automatic, adopted, basis, options};
+}
+
 // A read or manual entry stays independent of a previous Do. Only a proposal
 // verified for this draft can modify empty preparation cells.
 function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
@@ -980,22 +991,17 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
       throw new Error("前回の調剤方法が変わりました。調剤の自動分を外して確認してください。");
     }
   }
+  const periodProbe = submission => rxPeriodProbe(submission, withoutAutomaticExclusions(submission, applied));
   async function renew(submission, inspect, active) {
-    const {input, periods: evidence} = submission;
+    const evidence = submission.periods;
     if (!evidence?.read_carryover) return;
     const used = applied || dates;
     if (!used) return;
     if (paused()) throw new Error(stop());
-    const {carryover, read_carryover, ...periods} = evidence;
-    const automatic = new Map(carryover?.targets.map(item => [item.target.number, item.source.number]));
-    const original = withoutAutomaticExclusions(submission, applied);
-    const probe = {...original, lines: original.lines.map((line, i) => automatic.has(i + 1) ?
-      {...line, started_on: null, ended_on: null} : line)};
-    const key = comparisonKey(probe);
+    const {probe, automatic, adopted, basis, options} = periodProbe(submission);
+    const key = comparisonKey(probe.input);
     if (used.key === key) return;
-    periods.period_origins = periods.period_origins.map((origin, i) => automatic.has(i + 1) ? {origin: "unknown_draft"} : origin);
-    const {candidate_digest, adopted, ...basis} = read_carryover;
-    const data = await inspect({...submission, input: probe, periods}, {read_carryover: {...basis, preview: true}});
+    const data = await inspect(probe, options);
     const result = data?.read_carryover;
     if (!active() || !submission.matches() || used !== (applied || dates)) throw new Error("入力が変わりました。もう一度確認してください。");
     if (result?.disabled || paused()) throw new Error(stop());
@@ -1071,11 +1077,13 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     // Only the subsequent paired review can supply the registration digest.
     const unpaired = request.entry_route === "techo_qr" && checked.dispensing_link &&
       checked.digest === null && !checked.period_review;
-    if (applyStarts && checked.regular_starts?.carryover && (unpaired || checked.period_review?.can_register === true)) {
+    const starts = checked.regular_starts;
+    const reference = request.entry_route === "manual" && starts?.lines?.some(row => row.before_issued_diff > 0);
+    if (applyStarts && (starts?.carryover || reference) && (unpaired || checked.period_review?.can_register === true)) {
       const positions = new Map(result.continuation.filter(row => row.eligible === true)
         .map(row => [row.position, row.previous_position]));
       dates = {key: comparisonKey(probe.input), request: {...request, adopted: {}, candidate_digest: result.candidate_digest}};
-      if (applyStarts(submission, checked.regular_starts, {...request.previous, positions})) {
+      if (applyStarts(submission, starts, {...request.previous, positions, manual: request.entry_route === "manual"})) {
         if (unpaired) note.textContent = "登録前に手帳と処方の対応を確認してください。";
         return true;
       }
@@ -1102,7 +1110,7 @@ function rxReadCarry(grid, {kind, note, route, available, resetStarts}) {
     };
   };
   const restoreDates = () => {if (selected) selected.restore = true;};
-  return {bar, refresh, compare, draft, retained, reset, renew, beforeEdit, captureUndo, restoreDates, removed, stop, withdrawOffer: hide,
+  return {bar, refresh, compare, draft, retained, reset, renew, periodProbe, beforeEdit, captureUndo, restoreDates, removed, stop, withdrawOffer: hide,
     undoTarget: () => available() && applied && undoControl?.isConnected ? undoControl : null,
     request: auto => applied?.request || (auto ? dates?.request : null)};
 }

@@ -608,6 +608,24 @@ class ReadCarryoverApi(TestCase):
         self.assertEqual(self.db.total_changes, before)
         store.consume.assert_not_called()
 
+    def test_late_delivery_conflict_stops_every_read_route_without_consuming_a_scan(self):
+        # 交付記録自体の結合と解除は PeriodDeliveryReview で確認する。ここでは同じ判定を各受付経路に渡す。
+        for kind in ("rx", "techo", None):
+            with self.subTest(kind=kind):
+                case = ReadCarryoverApi()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                body, store = case.combined(kind, True)
+                before = list(case.db.iterdump())
+                conflict = [(1, ("synthetic-late-delivery", ["delivery_conflict"]))]
+                with patch("pharmacy_carryover_evidence._dispensing", return_value=conflict):
+                    with self.assertRaises(InvalidFields) as error:
+                        case.w.write("prescription.create", body)
+                    self.assertIn("carryover", error.exception.fields)
+                self.assertEqual(list(case.db.iterdump()), before)
+                if store:
+                    store.consume.assert_not_called()
+
     def test_manual_edited_or_stale_basis_is_not_an_auto_period(self):
         request, _ = self.combined(None, False)
         for origin in ("manual", "cleared", "manual_retype_auto"):

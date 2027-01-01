@@ -3067,6 +3067,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   }
   .rx-shortcuts > .rx-starts > .button { flex-grow: 1; }
   .rx-shortcuts > .rx-starts > :is(span:not(:empty), .rx-bulk-days) { flex-basis: 100%; grid-column: 1 / -1; }
+  .rx-shortcuts > .rx-starts > .rx-starts:has([role="status"]) { grid-column: 1 / -1; }
   .rx-shortcuts .rx-start-manual { text-wrap: balance; }
   .rx-shortcuts > .rx-starts > button:focus-visible { outline-offset: 0; }
   /* Keep each continuation proposal beside its own undo. */

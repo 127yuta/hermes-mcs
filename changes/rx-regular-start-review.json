@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "前回からの開始日を見直す薬と服用時点を表示",
+  "summary": "前回の交付記録が変わったとき、入力した日付を残して該当する薬の服用期間を確認できます。手入力で前回の続きにするときは、処方日より前の参考日から開始日欄へ移れます。",
+  "upgrade": "追加操作は不要です。期間確定の条件と初期選択は変わりません。",
+  "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_defaults.js"]
+}

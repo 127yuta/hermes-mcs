@@ -1,14 +1,15 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {button, content, listeners, settle} = require("./runtime");
+const {button, content, document, listeners, settle} = require("./runtime");
 const {rxChecked, rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness, RX_TEST_AM} = require("./rx_support");
 
 async function checkCarryover(mode) {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
-    const previous = rxPreviousRecord(), day = "2026-12-18";
+    const reference = mode.startsWith("reference-"), mixed = mode === "reference-mixed";
+    const previous = rxPreviousRecord(), day = reference ? "2027-01-07" : "2026-12-18";
     const lines = [1, 2].map(n => rxElectronicLine("合成錠" + n, {drug_code: String(690000000 + n),
-      selection_digest: "f".repeat(64), timings: ["morning"]}));
+      rp_no: mixed ? n : 1, selection_digest: "f".repeat(64), timings: ["morning"]}));
     const record = {issued_on: day, institution: previous.institution, department: previous.department,
       prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
@@ -36,7 +37,7 @@ async function checkCarryover(mode) {
     const book = ["same", "foreign", "book-dates", "paused-book"].includes(mode);
     const read = {record, read_id: "scan-A", source_kind: book ? "techo" : "rx", source_version: book ? "08" : "11",
       date_basis: book ? "dispensed" : "issued", dispensed_on: book ? day : null, checks: []};
-    const options = ["manual", "paused-manual"].includes(mode) ? {} : {read, canEnterRead: () => true,
+    const options = reference || ["manual", "paused-manual"].includes(mode) ? {} : {read, canEnterRead: () => true,
       ...(book && {dispensingLink: {read_id: mode === "foreign" ? "scan-B" : read.read_id}})};
     const calls = [];
     const item = {kind: "one_pack", positions: [1, 2], timings: ["morning"], previous_group_no: 1};
@@ -63,6 +64,22 @@ async function checkCarryover(mode) {
         ...(book && {digest: null, dispensing_link: {source: {read_source_id: null, version: null, state: "preview",
           read_source_kind: "techo", dispensed_on: day, lines: lines.map((v, i) => ({...v, position: i + 1}))},
           pairs: [], unmatched: [], comparisons: [], proposals: []}})});
+      if (reference && body.regular_starts) {
+        if (mode === "reference-late" && !release) await new Promise(resolve => {release = resolve;});
+        const diff = {"reference-same": 0, "reference-after": -1, "reference-invalid": 2}[mode] ?? 3;
+        const same = mode === "reference-same", after = mode === "reference-after";
+        reply.data.regular_starts = {carryover: null, lines: lines.map(({rp_no}, i) => ({
+          position: i + 1, rp_no, previous_ended_on: same ? "2027-01-06" : after ? "2027-01-07" : "2027-01-03",
+          reference_started_on: same ? day : after ? "2027-01-08" : "2027-01-04",
+          decision: "reference_only", reasons: ["issued_on_after_next_day"], before_issued_diff: diff}))};
+        if (mixed) {
+          const plan = reply.data.regular_starts;
+          plan.lines[1] = {position: 2, rp_no: 2, previous_ended_on: "2027-01-06", decision: "auto_initial", reasons: []};
+          plan.carryover = {patient_id: 1, source_key: "source:1", prescription_id: previous.prescription_id, version: previous.version,
+            targets: [{target: {scope: "line", number: 2}, source: {scope: "line", number: 2},
+              on: day, through: "2027-01-13", fields: ["started_on", "ended_on"], manual: []}]};
+        }
+      }
       if (withDates && body.regular_starts) {
         if (book) delete reply.data.period_review;
         reply.data.regular_starts = {
@@ -139,7 +156,7 @@ async function checkCarryover(mode) {
     }
     assert.ok(offered(), mode);
     assert.deepEqual([...kind.children].map(item => item.value), choices, "the draft select stays stable");
-    assert.equal(calls[0].entry_route, book ? "techo_qr" : mode === "manual" ? "manual" : "paper_qr");
+    assert.equal(calls[0].entry_route, book ? "techo_qr" : reference || mode === "manual" ? "manual" : "paper_qr");
     assert.equal(grid.prep.groups.length, 0);
     if (mode === "cleared") {
       const group = {kind: item.kind, keys: grid.rows().map(row => row.dataset.key), timings: ["morning"]};
@@ -155,6 +172,38 @@ async function checkCarryover(mode) {
     else button(form, "定期（前回の続き）").click();
     await tick();
     assert.equal(kind.value, "regular");
+    if (reference) {
+      const rp = grid.rps()[0], field = rp.inputs.started_on;
+      assert.equal(field.value, "");
+      if (mode === "reference-late") {
+        h.type(form, day, field);
+        release();
+        await tick();
+        assert.equal(field.value, day);
+      }
+      if (mode === "reference-gap" || mixed) {
+        if (mixed) assert.equal(grid.rps()[1].inputs.started_on.value, day);
+        assert.match(content(form), /前回終了の翌日 2027-01-04 は処方日 2027-01-07 の3日前/);
+        assert.equal(content(form).split("の3日前").length, 2);
+        assert.doesNotMatch(content(form), /前回終了翌日から/);
+        button(form, "開始日欄へ").click();
+        assert.equal(document.activeElement, field);
+        assert.equal(field.value, "");
+        h.type(form, day, field);
+        assert.equal(rp.periodOrigin, "manual");
+        if (mixed) {
+          assert.equal(grid.rps()[1].inputs.started_on.value, day);
+          await tick();
+          const request = h.posts.at(-1)[1];
+          assert.deepEqual(request.period_origins.map(item => item.origin), ["manual", "auto"]);
+          assert.deepEqual(request.carryover.targets.map(item => item.target.number), [2]);
+          assert.equal(grid.prep.groups.length, 1);
+        }
+      }
+      assert.doesNotMatch(content(form), /前回終了の翌日|開始日欄へ/);
+      assert.equal(h.created().length, 0);
+      return;
+    }
     if (mode === "unavailable") {
       assert.match(content(grid.readCarry.bar), /前回と照合できません/);
       assert.equal(grid.prep.groups.length, 0);
