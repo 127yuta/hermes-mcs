@@ -1416,7 +1416,7 @@ async function checkMissingInquiry() {
   h.answers["hc/pharmacy/zero-dispense-followups"] = list;
   const inquiry = {patient_id: 1, prescription_id: 5, sent_prescription_version: 3, target_current_version: 3,
     inquiry_id: 12, version: 7, kind: "inquiry", status: "sent", category: "residual", target_drug: "合成錠Ｆ",
-    sent_at: "2026-10-25T10:00", content: "合成の照会内容"};
+    sent_at: "2026-10-25T10:00", content: "合成の照会内容", zero_dispense_reviewed: false};
   h.answers["hc/pharmacy/inquiries.of-prescription"] = ({prescription}) => ({items: prescription === 5 ? [
     inquiry, {...inquiry, inquiry_id: 13, target_drug: "合成錠G"}, {...inquiry, inquiry_id: 14, sent_prescription_version: 2},
     {...inquiry, inquiry_id: 15, category: "other"}, {...inquiry, inquiry_id: 16, patient_id: 5}] : []});
@@ -1471,6 +1471,22 @@ async function checkMissingInquiry() {
     await withdraw.onclick();
     assert.equal(h.posts.length, 2);
     assert.ok(button(card, "画面を更新する"));
+    // The read-back after a lost reply shows the withdrawal committed. The old inquiry stays spent.
+    list.candidates[0] = {...item, revision: "c".repeat(64), review: {review_id: 9, action: "withdraw"}};
+    const spent = {...inquiry, zero_dispense_reviewed: true};
+    const rows = [spent];
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = ({prescription}) => ({items: prescription === 5 ? rows : []});
+    await button(card, "画面を更新する").onclick();
+    await settle();
+    const again = all.querySelector(".review-evidence");
+    again.open = true;
+    await again.ontoggle();
+    assert.match(content(again), /取り消した後も再選択できません/);
+    rows.push({...inquiry, inquiry_id: 17}, {...inquiry, inquiry_id: 18, zero_dispense_reviewed: null});
+    await again.ontoggle();
+    assert.match(content(again), /照会17に結ぶ.*関連付け履歴を確認できません/s);
+    assert.doesNotMatch(content(again), /照会1[28]に結ぶ/);
+    assert.equal(h.posts.length, 2);
     h.model.staff = [];
     await button(all, "確認結果を記録").onclick();
     assert.equal(h.posts.length, 2);
