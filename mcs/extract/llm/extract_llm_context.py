@@ -392,12 +392,13 @@ def _pending_frames(db, r, model):
                 or not isinstance(doc.get("text"), (str, type(None)))
                 or not isinstance(doc.get("refs"), dict) or type(doc.get("enabled")) is not bool):
             continue
-        payload = {key: doc[key] for key in ("binding", "source", "text", "refs", "enabled")}
-        if "medication_hints" in doc:
-            if not extraction_medications.valid(doc["medication_hints"], r["body_text"]):
-                continue
-            payload["medication_hints"] = doc["medication_hints"]
-        if mcs_util.payload_hash(payload) != doc.get("digest"):
+        if "medication_hints" in doc and not extraction_medications.valid(doc["medication_hints"], r["body_text"]):
+            continue
+        try:
+            intact = mcs_util.payload_hash(extraction_context._frame_payload(doc)) == doc.get("digest")
+        except (TypeError, ValueError, RecursionError):
+            intact = False
+        if not intact:
             continue
         frame = {**doc, "artifact_id": row[0]}
         old_target = {**r, **doc["source"], "_source_binding": meta["source_binding"]}
