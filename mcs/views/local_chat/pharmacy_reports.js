@@ -299,6 +299,7 @@ function residualReportReferences(row, patient, reference) {
           [event.recipient?.organization, event.recipient?.contact].filter(Boolean).join(" ").trim() !== p.recipient) return stale();
       return documentPaper(record);
     }, {current, loading: "提供記録と確定版を照合しています…", failure: "提供記録と確定版を読み込めませんでした。"});
+    panel.onReferenceInvalid = reference.onDenied;
     bindDisclosureEscape(panel);
     items.push(panel);
   }
