@@ -682,9 +682,9 @@ def expectation_periods_many(db, patient_ids):
     Every returned entry is one effective, non-temporary prescription of the patient's latest issue day.
     ``end_date`` is the inclusive last dosing day of that document; ``patient_end_date`` is the one day the
     patient's reading uses (the longest counted end of the whole issue day). Old versions, temporary issues and
-    voided rows are not entries. A latest issue day one of whose prescriptions cannot be read is listed under
-    ``uncomputable`` instead of being silently measured as zero; a prescription with only uncounted kinds is
-    simply no current expectation.
+    voided rows are not entries. A latest issue day one of whose prescriptions cannot be read, or whose counted
+    lines are all without a computable end, is listed under ``uncomputable`` instead of being silently measured
+    as zero; a prescription with only uncounted kinds is simply no current expectation.
     """
     histories = _effective_many(db, patient_ids)
     answer = {"entries": [], "uncomputable": []}
@@ -697,11 +697,16 @@ def expectation_periods_many(db, patient_ids):
         documents = []
         unreadable_rows = []
         for row in latest_rows:
-            counted = _counted_ends(row["lines"], row["issued_on"])
+            skipped = Counter()
+            counted = _counted_ends(row["lines"], row["issued_on"], skipped=skipped)
             if counted is None:
                 unreadable_rows.append(row)
                 continue
             if not counted:
+                # A counted kind whose end is only unclear is a current target the report cannot measure;
+                # a prescription of points alone simply has no current expectation.
+                if any(skipped.values()):
+                    unreadable_rows.append(row)
                 continue
             end = max(item["end"] for item in counted).isoformat()
             documents.append({"patient_id": patient_id, "target_id": row["prescription_id"],
@@ -709,7 +714,7 @@ def expectation_periods_many(db, patient_ids):
                               "patient_end_date": basis["end"] if basis else end})
         if expected is not None and documents:
             answer["entries"].extend(documents)
-        elif unreadable_rows:
+        if unreadable_rows:
             answer["uncomputable"].extend(
                 {"patient_id": patient_id, "target_id": row["prescription_id"],
                  "version": row["version"], "base_date": row["issued_on"]}

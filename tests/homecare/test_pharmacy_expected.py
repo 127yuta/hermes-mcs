@@ -120,6 +120,21 @@ def test_report_periods_keep_each_same_day_document_and_the_patient_day(world):
     assert periods["uncomputable"] == []
 
 
+def test_report_periods_name_an_interval_without_end_instead_of_measuring_zero(world):
+    """終了日のない隔日内服は対象外ではなく計算不能。同日に読める処方があっても文書ごとに分ける。"""
+    db, actor, pid = world
+    spacing = _rx_lines(db, actor, pid, "2026-01-01",
+                        [line("合成薬", days=7, started_on="2026-01-01", interval_days=2)])
+    periods = expected.expectation_periods_many(db, [pid])
+    assert periods["entries"] == []
+    assert [(row["target_id"], row["version"]) for row in periods["uncomputable"]] == [(spacing["prescription_id"], 1)]
+
+    countable = _prescription(db, actor, pid, "2026-01-01", 7, create=create_separate)
+    periods = expected.expectation_periods_many(db, [pid])
+    assert [(row["target_id"], row["end_date"]) for row in periods["entries"]] == [(countable["prescription_id"], "2026-01-07")]
+    assert [(row["target_id"], row["version"]) for row in periods["uncomputable"]] == [(spacing["prescription_id"], 1)]
+
+
 def test_report_periods_name_the_unreadable_same_day_document(world):
     """同日に読める処方があっても、読めない1件がある日は全体を計算不能にし、その文書を特定する。"""
     db, actor, pid = world
