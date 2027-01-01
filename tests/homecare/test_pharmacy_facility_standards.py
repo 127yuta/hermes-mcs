@@ -21,8 +21,10 @@ import pharmacy_records_reports as records_reports
 import pharmacy_requirements as requirements
 import pharmacy_statistics
 import pharmacy_visit_report as visit_report
+import test_pharmacy_visit_report as report_tests
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+report_world = report_tests.world
 
 
 @pytest.fixture
@@ -45,7 +47,8 @@ def _visit(db, actor, pid, day, kind="pharmacy.home_visit", *, status="done"):
     return row["visit_id"]
 
 
-def test_annual_counts_exclusions_same_day_and_untracked_items(world):
+def test_annual_counts_exclusions_same_day_and_untracked_items(world, monkeypatch):
+    monkeypatch.setattr(visits, "site_today", lambda: "2027-04-01")
     db, actor, p_home, p_fac = world
     # 対象期間: 2026-04-01 〜 2027-03-31（12か月）
     # 境界外（除外）
@@ -64,10 +67,14 @@ def test_annual_counts_exclusions_same_day_and_untracked_items(world):
 
     # 報告書（確定＋提供済み1件、下書き1件は除外）
     with homecare_store.transaction(db):
-        rec = records_reports.create_tx(db, {"visit_id": v1, "patient_id": p_home, "guidance": "合成指導"}, actor=actor)
-        db.execute("UPDATE pharmacy_visit_records SET status='confirmed' WHERE record_id=?", (rec["record_id"],))
+        rec = records_reports.create_tx(db, {"visit_id": v1, "patient_id": p_home, "guidance": "合成指導",
+                                            "patient_specific": "合成所見"}, actor=actor)
+        records_reports.confirm_tx(db, REGISTRY, rec["record_id"], expected_version=rec["version"], actor=actor)
         rep1 = records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "physician", recipient="合成医師", actor=actor)
-        db.execute("UPDATE pharmacy_reports SET status='confirmed', provided_on='2026-04-02' WHERE report_id=?", (rep1["report_id"],))
+        confirmed = records_reports.confirm_report_tx(db, REGISTRY, rep1["report_id"], expected_version=rep1["version"],
+                                                      actor=actor)
+        records_reports.record_provided_tx(db, rep1["report_id"], {"provided_method": "hand", "provided_on": "2026-04-02"},
+                                           expected_version=confirmed["version"], actor=actor)
         records_reports.draft_report_tx(db, REGISTRY, rec["record_id"], "caremanager", recipient="合成CM", actor=actor)
         # 地域包括ケア会議（期間内2件、期間外1件）
         meetings.create_tx(db, REGISTRY, p_home, {"meeting_date": "2026-06-10", "kind": "core.care_team_meeting",
@@ -285,37 +292,44 @@ def test_calendar_boundaries_and_incomplete_periods(db):
             standards.evaluate(db, start_date=start, end_date=end)
 
 
-def test_reports_count_each_visit_report_once_on_its_first_uncancelled_provision(world):
-    db, actor, patient, _ = world
-    visit = _visit(db, actor, patient, "2026-05-01")
+def test_reports_count_each_visit_report_once_on_its_first_uncancelled_provision(report_world):
+    db, actor = report_world.db, report_world.pharmacist
+    visit = report_world.visit("2026-05-01")
+    report_world.record(visit)
+    draft = report_world.generate(report_world.open(visit))
+    doc = report_world.confirm(draft)["document_id"]
 
     def provide(doc, day, reverses=None):
         return db.execute(
             "INSERT INTO document_provisions(document_id,confirmed_version,method,provided_on,actor,created_at,reverses) "
             "VALUES(?,1,'hand',?,?,1,?)", (doc, day, actor, reverses)).lastrowid
 
-    def count():
-        result = standards.evaluate(db, start_date="2026-05-01", end_date="2026-05-31")
+    def count(start="2026-05-01", end="2026-05-31"):
+        result = standards.evaluate(db, start_date=start, end_date=end)
         return next(r["counted"] for r in result["ledger_rows"] if r["code"] == "reports_and_contacts")
 
     with homecare_store.transaction(db):
-        records_reports.create_tx(db, {"visit_id": visit, "patient_id": patient, "guidance": "合成指導"}, actor=actor)
-        organization = kit.old_row(db, "organizations", name="合成病院", kind="medical")
-        for kind in ("pharmacy.care_plan", "pharmacy.visit_report"):
-            doc = kit.old_row(db, "documents", patient_id=patient, kind=kind, schema_version=1, visit_id=visit,
-                              recipient_organization_id=organization, recipient_relation="physician",
-                              status="confirmed", confirmed_version=1, created_by=actor)
-            db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,"
-                       "header_json,digest,draft_version,confirmed_by,confirmed_at) VALUES(?,1,1,'{}','{}',?,1,?,1)",
-                       (doc, "a" * 64, actor))
-            first = provide(doc, "2026-05-01")
-            last = provide(doc, "2026-05-31")
-            provide(doc, "2026-06-01")
+        plan = kit.old_row(db, "documents", patient_id=report_world.pid, kind="pharmacy.care_plan", schema_version=1,
+                           visit_id=visit["visit_id"], recipient_organization_id=report_world.physician,
+                           recipient_relation="physician", status="confirmed", confirmed_version=1, created_by=actor)
+        db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,"
+                   "header_json,digest,draft_version,confirmed_by,confirmed_at) VALUES(?,1,1,'{}','{}',?,1,?,1)",
+                   (plan, "a" * 64, actor))
+        provide(plan, "2026-05-01")
+        assert [r[0] for r in db.execute(f"SELECT document_id FROM {visit_report.report_rows(db)}")] == [doc]
+        # 既存の訪問前の提供日は、最初の有効な提供日を隠さない。
+        provide(doc, "2026-04-30")
+        assert count("2026-04-01", "2026-04-30") == 0
+        first = provide(doc, "2026-05-01")
+        last = provide(doc, "2026-05-31")
+        provide(doc, "2026-06-01")
         assert count() == 1
+        assert count("2026-06-01", "2026-06-30") == 0
         provide(doc, "2026-05-01", first)
         assert count() == 1
         provide(doc, "2026-05-31", last)
         assert count() == 0
+        assert count("2026-06-01", "2026-06-30") == 1
 
 
 @pytest.mark.parametrize("end", ["2024-05-31", "2026-05-31", "2026-12-28", "2027-05-20"])
@@ -354,10 +368,15 @@ def test_legacy_report_is_visible_across_the_two_document_migrations(tmp_path, g
         patient = kit.old_row(db, "patients", name="合成患者")
         visit = kit.old_row(db, "visits", staff_id=actor, patient_id=patient, visit_date="2026-12-01",
                             kind="pharmacy.home_visit", status="done")
+        homecare_store.audit(db, actor, "visit.create", visit, None, {"patient_id": patient, "visit_date": "2026-12-01"})
         record = kit.old_row(db, "pharmacy_visit_records", patient_id=patient, visit_id=visit, status="confirmed",
                              confirmed_by=actor, confirmed_at=1)
         report = kit.old_row(db, "pharmacy_reports", record_id=record, patient_id=patient, recipient_kind="physician",
                              status="confirmed", snapshot_json="{}", provided_on="2026-12-02", created_by=actor)
+        # 確定時の訪問日をまだ復元できない報告は、提供日が記録されていても集計しない。
+        unknown = standards.evaluate(db, end_date="2026-12-28")
+        assert next(r["counted"] for r in unknown["ledger_rows"] if r["code"] == "reports_and_contacts") == 0
+        homecare_store.audit(db, actor, "report.confirm", report, {"status": "draft"}, {"status": "confirmed"})
         for search in (False, True):
             items = db.execute(f"SELECT report_id FROM {visit_report.report_rows(db, search=search)}").fetchall()
             assert [item[0] for item in items] == [report]
