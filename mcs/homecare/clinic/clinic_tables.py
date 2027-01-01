@@ -1,7 +1,13 @@
-"""The visiting-clinic module's table declarations. Stage 1 (#2007) has no tables of its own yet."""
+"""The visiting-clinic module's table declarations: the house-call requests of #2009."""
 from __future__ import annotations
 
-TABLES = {}
+from homecare_schema_contract import MUTABLE_ROOT, Table
 
-# The tables a backup inventory counts (homecare_backup_tables): none yet.
-BACKUP_TABLES = {}
+TABLES = {
+    "clinic_requests": Table(MUTABLE_ROOT, audit="audited as clinic.request.* through the writing staff member"),
+}
+
+# The tables a backup inventory counts (homecare_backup_tables), with the introducing migration.
+BACKUP_TABLES = {
+    "clinic_requests": 1,
+}

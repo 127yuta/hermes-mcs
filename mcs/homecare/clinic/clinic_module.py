@@ -6,7 +6,10 @@ issues (#2008, #2009, #2013, #2014); nothing here names another occupation, and 
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 import clinic_api
+import clinic_tables
 from homecare_modules import Module, Role
 
 # The design table of docs/roadmap/occupation-module-designs.md fixed by the owner on 12/20: the attending and
@@ -29,4 +32,15 @@ MODULE = Module(
     visit_counting={"clinic.monthly": ("clinic.regular",)},
     event_kinds={"clinic.oncall": "オンコール当番"},
     check_rules={"clinic_monthly_visits": "月の診療回数の確認"},
+    # #2009: the house-call request is the module's first table, a mutable root audited per write.
+    tables=clinic_tables.TABLES,
+    migrations=Path(__file__).resolve().parent / "migrations",
+    transitions={"clinic.request": {"matching": frozenset({"triage", "withdrawn"}),
+                                    "triage": frozenset({"callback", "phone_done", "dispatch", "withdrawn"}),
+                                    "callback": frozenset({"phone_done", "dispatch", "withdrawn"}),
+                                    "phone_done": frozenset(), "dispatch": frozenset(), "withdrawn": frozenset()}},
+    audit_nouns={"clinic.request": "往診の要請"},
+    errors=frozenset({"state_conflict"}),
+    code_labels={"clinic.request.state": {"matching": "照合待ち", "triage": "医師確認待ち", "callback": "折り返し待ち",
+                                          "phone_done": "電話完結", "dispatch": "往診へ", "withdrawn": "取下げ"}},
     api=clinic_api)
