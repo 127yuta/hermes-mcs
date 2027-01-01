@@ -1,4 +1,5 @@
 """Patient context quality claims, original answers and publication receipts."""
+from itertools import groupby
 import json
 import math
 import os
@@ -483,17 +484,26 @@ def _stored_quality_answers(db, pid, audit_key, fact_ids, *, purpose="summary"):
     """Read at most one immutable judgement for each requested fact."""
     if len(fact_ids) > 12 or len(set(fact_ids)) != len(fact_ids):
         raise ValueError("patient_summary_quality_answers_invalid")
+    if not fact_ids:
+        return {}
+    kind = patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY, {"purpose": purpose})
+    fact = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.fact_id') END"
+    # Keep the first error in question order, even if a later question has
+    # thousands of copies. At page size + 1 a duplicate is guaranteed.
+    slots = ",".join("?" for _ in fact_ids)
+    order = " ".join(f"WHEN ? THEN {i}" for i in range(len(fact_ids)))
+    rows = db.execute(
+        f"SELECT {fact},content FROM artifacts WHERE kind=? AND project_id=? AND "
+        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=? "
+        + f"AND {fact} IN ({slots}) ORDER BY CASE {fact} {order} END LIMIT ?",
+        (kind, pid, audit_key, *fact_ids, *fact_ids, len(fact_ids) + 1))
     answers = {}
-    for fact_id in fact_ids:
-        rows = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=? AND "
-                          + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
-                          + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=? "
-                          "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.fact_id') END=?",
-                          (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY, {"purpose": purpose}), pid, audit_key, fact_id)).fetchall()
-        if len(rows) > 1:
+    for fact_id, matches in groupby(rows, key=lambda row: row[0]):
+        raw = next(matches)[1]
+        if next(matches, None) is not None:
             raise ValueError("patient_summary_quality_answers_ambiguous")
-        if rows:
-            answers[fact_id] = _stored_quality_answer(rows[0][0], purpose)
+        answers[fact_id] = _stored_quality_answer(raw, purpose)
     return answers
 
 
