@@ -418,6 +418,7 @@ class _DrainJudge:
         self._llm_fn = llm_fn
         self._cloud_only = cloud_only
         self._qc_ledger = qc_ledger
+        self._qc_project_id = None  # No patient is selected during preflight.
         self._read_qc_config = read_qc_config
         self.qc_authorized = None
         self._injected = client is not None
@@ -443,7 +444,8 @@ class _DrainJudge:
         if ledger is not None:
             key = jev.quality_api_key()
             current = self.qc_authorized = partial(
-                semantic_qc.send_authorized, ledger, key, self._read_qc_config, self._generation)
+                semantic_qc.send_authorized, ledger, key, self._read_qc_config, self._generation,
+                project_id=self._qc_project_id)
         else:
             key = jev.api_key()
 
@@ -451,18 +453,20 @@ class _DrainJudge:
                 return bool(key) and jev.api_key() == key
         return jev.JevClient(api_key=key, key_current=current, model=scfg["model"], **limits)
 
-    def for_job(self, scfg, generation, *, qc_ledger=None):
+    def for_job(self, scfg, generation, *, ledger, job):
         """Refresh a managed client. A mismatched injected client stays unavailable."""
         client = self.client
         local = client is not None and getattr(client, "uses_jev_window", True) is False
         mismatch = client is not None and local != local_judge(scfg)
         if self._injected:
             return client, mismatch
-        # A semantic job and extraction QC can alternate within the same drain.
-        # Never borrow a semantic job's legacy send permission for QC.
+        # Bind the same patient to reservation and dispatch. A later job
+        # may check another patient or use the ordinary semantic policy.
+        qc_ledger, pid = (ledger, job["project_id"]) if job["kind"] == QC_JOB_KIND else (None, None)
         if mismatch or client is None or self._generation != generation or (
-                not local_judge(scfg) and self._qc_ledger is not qc_ledger):
+                not local_judge(scfg) and (self._qc_ledger is not qc_ledger or self._qc_project_id != pid)):
             self._qc_ledger = qc_ledger
+            self._qc_project_id = pid
             self._generation = generation
             self.client = self._create(scfg)
         return self.client, False
@@ -972,8 +976,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     out["unread_semantic_pending"] = out.get(
                         "pending_by_kind", {}).get(JOB_KIND, 0)
                     continue
-            jev_client, client_mismatch = judge.for_job(
-                scfg, cfg_generation, qc_ledger=ledger if job["kind"] == QC_JOB_KIND else None)
+            jev_client, client_mismatch = judge.for_job(scfg, cfg_generation, ledger=ledger, job=job)
             if client_mismatch:
                 job_skip = "service_unavailable"
             # A semantic job's first call is exempt from the in-call reserve

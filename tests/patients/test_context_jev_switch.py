@@ -19,6 +19,7 @@ if __name__ == "__main__":
 import bounded_http
 import extract_llm
 from inference_version import CURRENT_VERSION, VERSION_KEY
+from mcs_contract import Message, UnreadPatient
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
@@ -153,22 +154,22 @@ class ContextJevSwitch(unittest.TestCase):
         usage, = self.ledger.artifacts("semantic_usage")
         self.assertIn("not_sent", json.loads(usage["meta"])["quality_result"])
 
-    def seed_qc(self):
+    def seed_qc(self, pid=1):
         self.cfg["semantic"].update(extract_qc="annotate", summary_mode="off", loop_mode="off")
-        digest, = self.ledger.db.execute("SELECT content_hash FROM messages").fetchone()
-        self.ledger.artifact_add("extract_llm", '{"urgency":"routine"}', project_id=1, message_id=1,
+        digest, = self.ledger.db.execute("SELECT content_hash FROM messages WHERE message_id=?", (pid,)).fetchone()
+        self.ledger.artifact_add("extract_llm", '{"urgency":"routine"}', project_id=pid, message_id=pid,
             meta={VERSION_KEY: CURRENT_VERSION, "hash": digest, "extract_version": extract_llm.EXTRACT_VERSION})
 
-    def run_qc(self, cfg_path=None):
+    def run_qc(self, cfg_path=None, *, max_jobs=1):
         semantic_drain.run_due(self.ledger, self.cfg, {"errors": []}, time.monotonic() + 300,
-                               max_jobs=1, cfg_path=cfg_path)
+                               max_jobs=max_jobs, cfg_path=cfg_path)
 
-    def test_extract_qc_rechecks_consent_inside_reservation_writer(self):
+    def change_while_waiting_for_reservation(self, change):
         self.seed_qc()
         self.switch("MCS_JEV_ENABLED=on\n")
         reserve = semantic_runtime.reserve_artifact
         path = self.ledger.db.execute("PRAGMA database_list").fetchone()[2]
-        locked, waiting, revoked = threading.Event(), threading.Event(), threading.Event()
+        locked, waiting, changed = threading.Event(), threading.Event(), threading.Event()
 
         def writer():
             other = sqlite3.connect(path)
@@ -176,8 +177,9 @@ class ContextJevSwitch(unittest.TestCase):
                 other.execute("BEGIN IMMEDIATE")
                 locked.set()
                 if waiting.wait(5):
-                    self.switch()
-                    revoked.set()
+                    change(other)
+                    other.commit()
+                    changed.set()
             finally:
                 other.close()
 
@@ -194,9 +196,74 @@ class ContextJevSwitch(unittest.TestCase):
 
         with patch.object(semantic_runtime, "reserve_artifact", contend):
             self.run_qc()
-        self.assertTrue(revoked.is_set())
+        self.assertTrue(changed.is_set())
+
+    def test_extract_qc_rechecks_consent_inside_reservation_writer(self):
+        self.change_while_waiting_for_reservation(lambda db: self.switch())
         self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (0, 0))
         self.assertFalse(self.ledger.artifacts("semantic_usage"))
+
+    def test_pause_while_waiting_for_qc_writer_uses_no_quota(self):
+        self.change_while_waiting_for_reservation(lambda db: db.execute(
+            "INSERT INTO artifacts(kind,project_id,content,created_at) VALUES('semantic_control',1,'paused',?)",
+            (self.now,)))
+        self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (0, 0))
+        self.assertFalse(self.ledger.artifacts("semantic_usage"))
+        self.assertFalse(self.ledger.artifacts("extract_qc"))
+
+    def test_pause_at_qc_transport_only_blocks_that_patient_in_same_drain(self):
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.cfg["semantic"]["project_ids"].append(2)
+        posted, = self.ledger.db.execute("SELECT posted_at FROM messages WHERE message_id=1").fetchone()
+        self.ledger.save_patient(UnreadPatient(2, "medical", "synthetic", "", "", ""))
+        self.ledger.save_messages([Message(2, 2, None, 1, "synthetic", "user", "", "", posted,
+                                           "<p>synthetic second</p>", "full", False, 0)])
+        self.seed_qc()
+        self.seed_qc(2)
+        observe = semantic_jev.JevClient._observe_post
+        order, sent = [], []
+        self.after_post = lambda: sent.append(order[-1])
+
+        def pause_first(client, *args, **kwargs):
+            pid = self.ledger.artifacts("semantic_usage")[-1]["project_id"]
+            if not order:
+                self.ledger.artifact_add("semantic_control", "paused", project_id=pid)
+            order.append(pid)
+            return observe(client, *args, **kwargs)
+
+        with patch.object(semantic_jev.JevClient, "_observe_post", pause_first):
+            self.run_qc(max_jobs=2)
+        self.assertCountEqual(order, [1, 2])
+        self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (1, 2))
+        self.assertEqual(sent, [order[1]])
+        self.assertFalse(self.ledger.artifacts("extract_qc", order[0]))
+        self.assertTrue(self.ledger.artifacts("extract_qc", order[1]))
+
+    def test_switching_from_qc_keeps_ordinary_and_local_judge_rules(self):
+        self.seed_qc()
+        self.switch()
+        policy, errors = semantic_policy.runtime_config(self.cfg)
+        self.assertFalse(errors)
+        generation = semantic_runtime.config_generation(self.cfg)
+        judge = semantic_drain._DrainJudge(policy, generation, None, llm_fn=None, cloud_only=False,
+                                          qc_ledger=self.ledger, read_qc_config=lambda: self.cfg)
+        qc = {"kind": semantic_drain.QC_JOB_KIND, "project_id": 1}
+        judge.for_job(policy, generation, ledger=self.ledger, job=qc)
+        self.assertFalse(judge.qc_authorized())
+        ordinary, mismatch = judge.for_job(policy, generation, ledger=self.ledger,
+                                            job={"kind": semantic_drain.JOB_KIND, "project_id": 1})
+        self.assertFalse(mismatch)
+        self.assertIsNone(judge.qc_authorized)
+        self.assertTrue(ordinary.api_key)
+        ordinary._check_key_current()
+        self.cfg["semantic"]["judge"] = "local"
+        local, errors = semantic_policy.runtime_config(self.cfg)
+        self.assertFalse(errors)
+        client, mismatch = judge.for_job(local, semantic_runtime.config_generation(self.cfg),
+                                         ledger=self.ledger, job=qc)
+        self.assertFalse(mismatch)
+        self.assertFalse(client.uses_jev_window)
+        self.assertIsNone(judge.qc_authorized)
 
     def stop_at_transport(self, path):
         observe = semantic_jev.JevClient._observe_post

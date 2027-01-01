@@ -451,8 +451,9 @@ def qc_work_due(db, scfg, now, due_by, *, checkpoint=None):
     return False
 
 
-def send_authorized(ledger, key, read_config, generation):
-    """Confirm the same external QC policy after writer or transport lock waits."""
+def send_authorized(ledger, key, read_config, generation, *, project_id):
+    """Recheck the external QC policy and this patient's stop after lock waits."""
+    from mcs_queries import paused
     from semantic_policy import external_jev_send_allowed, semantic_config
 
     live = read_config()
@@ -461,7 +462,8 @@ def send_authorized(ledger, key, read_config, generation):
     policy, errors = semantic_config(live, key_present=bool(key))
     return (not errors and policy["extract_qc"] == "annotate" and external_jev_send_allowed(policy, key)
             and (policy["until"] is None or time.time() < mcs_util.until_epoch(policy["until"]))
-            and jev.quality_key_current(ledger, key))
+            and jev.quality_key_current(ledger, key)
+            and project_id is not None and not paused(ledger.db, project_id))
 
 
 def _process_qc_job(ledger, scfg: dict, job, jev_client,
