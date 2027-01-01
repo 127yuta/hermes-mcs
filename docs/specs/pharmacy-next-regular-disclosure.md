@@ -8,8 +8,8 @@
 
 毎回、現在の患者番号 `patient_id`、閲覧権限 `authorized`、版の有効性 `valid`、照会版 `inquiry_revision`、別タブの訂正を反映した版 `tab_revision` を渡す。
 比較結果は `comparison`、履歴や通常の包装などは [#1870 の引数](pharmacy-next-regular-outlook.md)で渡す。
-入力には閲覧できる患者の情報だけを使う。#1856 は未接続で、前回非交付の情報を補完しない。
-合成例では `zero_dispense_inputs` で渡す。`zero_dispense_status` は未接続なら `not_requested`、取得できれば0件でも `ok`、取得失敗なら `failed`、判定前なら `None` とする。取得失敗時は理由を示し、今回の有効な指示を残す。
+入力には閲覧できる患者の情報だけを使う。[次回定期の見通し](../../mcs/homecare/pharmacy/pharmacy_next_regular_preview.py)は、[登録済みの非交付記録（#1856）](pharmacy-zero-dispense-followups.md)を今回の編集案と照合する。比較欄と見通しを同時に求めた場合は、その結果を共有する。登録前の案には保存時の確認を引き継がない。
+合成例では `zero_dispense_inputs` で渡す。`zero_dispense_status` は照合を求めなければ `not_requested`、取得できれば0件でも `ok`、取得失敗なら `failed`、判定前なら `None` とする。取得失敗時は理由を示し、今回の有効な指示を残す。
 
 初回と根拠が変わった直後は折りたたむ。同じ根拠で `expanded=True` を渡すと開き、`False` で閉じる。省略すれば拠点を移っても開閉状態を保つ。
 患者・処方番号・版・今回限りの指定・同包群を含む案と、比較結果・照会版・訂正版・判定の引数がすべて同じ間は算出結果を再利用する。版失効時や閲覧できないときは根拠と表示を破棄する。患者切替時など、次の入力がまだない時点でも `clear()` で直ちに破棄する。

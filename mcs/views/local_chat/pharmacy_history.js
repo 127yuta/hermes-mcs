@@ -1313,6 +1313,7 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
       const selected = list => list.filter(item => item.source_info && (!focusKey || same(item, focusKey)));
       const items = selected(review.items), done = selected(review.confirmed);
       if (focusKey && items.length + done.length !== 1) {
+        summary.textContent = "今回記載のない薬を確認";
         status.textContent = "この薬の確認対象か根拠が変わりました。最新の処方と調整の記録を確認してください。";
         return;
       }
@@ -1381,6 +1382,11 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
   const target = {patient_id, prescription_id, prescription_version, source_prescription_id,
     source_prescription_version, source_position, revision};
   const actions = recordActions("今回の記載を確認", refresh);
+  const changed = decision => {
+    const action = {confirm: "確認済み", inquire: "照会に関連付け済み", withdraw: "確認・関連付けの取消済み"}[decision?.action];
+    const prior = action && decision.created_by ? staffLabel(decision.created_by) + "の記録は「" + action + "」です。" : "";
+    return "確認の根拠が変わりました。" + prior + "最新の記録を確認してください。";
+  };
   const perform = (action, label, inquiry) => el("button", label, "button", {type: "button", onclick: () =>
     actions.submit(async () => {
       const latest = rxUnlistedReview(await read());
@@ -1388,7 +1394,8 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
       if (!live || live.revision !== revision || live.state !== item.state ||
           live.inquiry?.inquiry_id !== item.inquiry?.inquiry_id || live.inquiry?.version !== item.inquiry?.version ||
           live.review?.review_id !== item.review?.review_id) {
-        return {notice: "確認の根拠が変わりました。最新の記録を確認してください。", stale: true};
+        const other = [...latest.items, ...latest.confirmed].find(row => rxUnlistedKey(row) === rxUnlistedKey(item));
+        return {notice: changed(other?.state === "pending" && other.review?.action !== "withdraw" ? null : other?.review), stale: true};
       }
       const key = newRequestKey();
       if (!key) return {notice: "保存に必要な操作番号を作れません。接続環境を確認してください。"};
@@ -1412,7 +1419,7 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
           return problems.show(issues) ? null : result;
         };
       }
-      return {op: "pharmacy/zero-dispense.review", review, onDenied: denied,
+      return {op: "pharmacy/zero-dispense.review", review, onDenied: denied, staleNotice: error => changed(error.priorDecision),
         isStale: error => error.code === "bad_transition" ||
           error.code === "invalid_fields" && error.fields.includes("inquiry_id"),
         body: reason => ({request_key: Date.now() + "-" + key, values: {...values, reason: inquiry ? "" : reason}}),

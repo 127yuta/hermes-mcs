@@ -1522,3 +1522,85 @@ async function checkMissingInquiry() {
 }
 
 module.exports.push(whenPharmacy(collected("2024 同名の照会を選ばせず、指図の1件から既存照会へ戻る", checkMissingInquiry)));
+
+async function checkInquiryAdjustment() {
+  const {document, StubEvent} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
+  const crypto = sandbox.crypto, host = document.createElement("div");
+  sandbox.crypto = {randomUUID: () => "12345678-1234-4123-8123-123456789012"};
+  document.body.append(host);
+  try {
+    const source = {patient_id: 1, prescription_id: 5, version: 3, issued_on: "2026-10-09", institution: "合成医院",
+      lines: [{drug_name: "合成薬A", drug_code: "690000001", code_system: "YJ", usage: "朝食後"}]};
+    const target = {...source, prescription_id: 8, version: 2, issued_on: "2026-11-06", lines: [{drug_name: "合成薬B"}]};
+    const row = {patient_id: 1, prescription_id: 5, sent_prescription_version: 3, target_current_version: 3,
+      inquiry_id: 12, version: 3, category: "residual", target_drug: "合成薬A", answer: "合成の回答", answered_at: "2026-11-06"};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [target, source]};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{...row, sent_prescription: source}]};
+    const form = await sandbox.inquiryResolution(row, () => {}, []);
+    host.append(form);
+    const field = name => form.querySelector('[name="' + name + '"]');
+    assert.match(content(form), /合成薬A.*朝食後/s);
+    assert.ok(!field("outcome_1").value);
+    field("status").value = "partial";
+    field("reflected_scope").value = "pos:1";
+    field("reason_1").value = "別の反映先";
+    field("reflected_prescription_id").value = "8";
+    field("reflected_prescription_id").dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(field("reason_1").value, "");
+    field("outcome_1").value = "removed";
+    field("role_1").value = "continue";
+    field("reason_1").value = "合成の残薬調整";
+    const latest = {...row, version: 4, status: "partial", reflected_prescription_id: 8, reflected_version: 2,
+      current_version: 2, sent_prescription: source};
+    h.writes["pharmacy/inquiry.resolve"] = () => ({ok: false, data: {error: "residual_conflict", batch_index: 1}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.match(content(form), /この薬の処方と交付記録を照合/);
+    assert.equal(document.activeElement === field("outcome_1"), true);
+    assert.equal(field("reason_1").value, "合成の残薬調整");
+    h.posts.length = 0;
+    let saved;
+    h.writes["pharmacy/inquiry.resolve"] = sent => {
+      assert.deepEqual(sent.zero_dispense_adjustments, [{source_prescription_id: 5, source_prescription_version: 3,
+        source_position: 1, scope: "linked", outcome: "removed", role: "continue", reason: "合成の残薬調整"}]);
+      saved = {...sent.zero_dispense_adjustments[0], patient_id: 1, prescription_id: 8, prescription_version: 2,
+        adjustment_id: 4, version: 1, inquiry_id: 12, inquiry_version: 4, valid: true};
+      return {ok: true, data: {record: latest, zero_dispense_adjustments: [saved]}};
+    };
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.posts.length, 1, content(form));
+    assert.equal(saved.source_position, 1);
+    h.answers["hc/pharmacy/inquiries"] = {items: [latest]};
+    h.answers["hc/pharmacy/zero-dispense-adjustments"] = ({offset, inquiry}) => {
+      assert.equal(inquiry, 12);
+      if (!offset) return {patient_id: 1, items: [saved], more: true};
+      assert.equal(offset, 1);
+      return {patient_id: 1, items: [{...saved, adjustment_id: 3, valid: false, cancelled_at: 1,
+        reason: "取消前の合成理由", cancel_reason: "合成の訂正"}], more: false};
+    };
+    for (const readOnly of [true, false]) {
+      const panel = sandbox.inquiryAdjustmentHistory(latest, {open: true, isConnected: true}, () => {}, readOnly);
+      host.replaceChildren(panel);
+      panel.open = true;
+      await panel.ontoggle();
+      assert.match(content(panel), /合成薬A.*処方から外れた.*合成の残薬調整/s);
+      assert.match(content(panel), /取消前の合成理由/);
+      assert.doesNotMatch(content(panel), /訂正した内容を記録/);
+      assert.equal(content(panel).includes("非交付の記録を取り消す"), !readOnly);
+      if (readOnly) continue;
+      button(panel, "非交付の記録を取り消す").onclick();
+      await settle();
+      const cancellation = panel.querySelector("form");
+      cancellation.querySelector('[name="reason"]').value = "合成の取消理由";
+      h.writes["pharmacy/zero-dispense.cancel"] = sent => {
+        assert.deepEqual([sent.id, sent.expected_version, sent.reason], [4, 1, "合成の取消理由"]);
+        return {ok: true, data: {record: {...saved, cancelled_at: 1, version: 2}}};
+      };
+      await cancellation.onsubmit({preventDefault() {}});
+      assert.equal(h.posts.length, 2);
+      assert.match(h.posts[1][0], /zero-dispense.cancel/);
+    }
+  } finally {host.remove(); sandbox.crypto = crypto; h.restore();}
+}
+module.exports.push(whenPharmacy(collected("2010 伝達時の元行だけを反映と同時に保存し、一度だけ表示", checkInquiryAdjustment)));

@@ -111,6 +111,14 @@ def _product(line):
     return product_key(line.get("code_system"), line.get("drug_code"))
 
 
+def _source_info(source, position):
+    """版と行を確認済みの元処方から表示項目だけを取り出す。"""
+    line = source["lines"][position - 1]
+    return dict(drug_name=line.get("drug_name"), strength=line.get("strength"),
+                issued_on=source["issued_on"], usage=line.get("usage"),
+                institution=source["institution"], department=source["department"])
+
+
 def _compare(source, position, papers, decisions, courses, origins):
     """記載の有無と、包装を参照できる行の対応は別に確かめる。"""
     line = source["lines"][position - 1]
@@ -203,6 +211,7 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     checked = {(_key(row), row["revision"]) for row in _visible(confirmations, patient_id)
                if row.get("revision") and row.get("cancelled_at") is None}
     evidence, reasons, closed_on = defaultdict(list), defaultdict(set), {}
+    held = defaultdict(list)
     for record in sorted(records.values(), key=lambda row: row["adjustment_id"]):
         source_id = record.get("source_prescription_id")
         previous = courses.get(record.get("prescription_id"))
@@ -217,6 +226,8 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
             result["excluded" if reason in _CLOSED else "unresolved"].append({"reason": reason})
         elif reason:
             reasons[key].add(reason)
+            if for_display and reason not in _CLOSED:
+                held[key].append({k: record[k] for k in _EVIDENCE if k in record})
             if reason == "not_continuing":
                 closed_on[key] = max(previous["issued_on"], closed_on.get(key, ""))
         else:
@@ -234,12 +245,21 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
             if not evidence[key]:
                 del evidence[key]
         if pending or key not in evidence:
+            if pending and for_display:
+                if pending <= {"delivery_conflict", "delivery_changed"}:
+                    ref["source_info"] = _source_info(courses[key[0]], key[2])
+                ref["evidence"] = held[key] + evidence.get(key, [])
+                ref["revision"] = payload_hash((patient_id, key, ref["evidence"], current_id, day_versions, sorted(pending)))
             result["unresolved" if pending else "excluded"].append(dict(ref, reason=min(pending or reasons[key])))
             continue
         try:
             bucket, detail = _compare(courses[key[0]], key[2], papers, by_line[key], courses, origins)
         except ValueError:  # 製品の除外一覧を読めない場合も途中の結果を返さない。
             return failed
+        if bucket == "unresolved" and for_display:
+            ref["source_info"] = _source_info(courses[key[0]], key[2])
+            ref["evidence"] = evidence[key]
+            ref["revision"] = payload_hash((patient_id, key, evidence[key], current_id, day_versions, detail))
         if bucket == "candidates":
             revision = payload_hash((patient_id, key, evidence[key], current_id, day_versions))
             confirmed = (key, revision) in checked
@@ -252,11 +272,7 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
                 detail = dict(revision=revision, evidence=evidence[key])
                 if for_display:
                     # _basis と _compare を通った元の版の表示順。今回の行や別版の同名薬から補わない。
-                    source = courses[key[0]]
-                    line = source["lines"][key[2] - 1]
-                    detail["source_info"] = dict(drug_name=line.get("drug_name"), strength=line.get("strength"),
-                                                 issued_on=source["issued_on"], usage=line.get("usage"),
-                                                 institution=source["institution"], department=source["department"])
+                    detail["source_info"] = _source_info(courses[key[0]], key[2])
                     detail["evidence"] = [dict(e, issued_on=courses[e["prescription_id"]]["issued_on"],
                                                reason=records[e["adjustment_id"]].get("reason")) for e in evidence[key]]
                     inquiry = records[evidence[key][0]["adjustment_id"]].get("review_inquiry")

@@ -60,6 +60,26 @@ def _match(ctx, ref, *, comparison=False):
         row = found
     return row
 
+def _zero_ref(item):
+    return {k: item.get(k) for k in (*_SOURCE, "revision")}
+
+
+def zero_dispense_destinations(zero, previous_only):
+    """照合済みの編集案を元行ごとに数える。今回の行番号や仮の処方版は付けない。"""
+    ready = zero["status"] == "ok"
+    targets = [_zero_ref(item) for item in zero["candidates"]] if ready else []
+    keys = {(str(r["source_prescription_id"]), r["source_prescription_version"], r["source_position"])
+            for r in targets}
+    prior = previous_only or {}
+    separate = None
+    if ready and prior.get("total_count") is not None:
+        separate = sum((str(src["prescription_id"]), src["version"], src["position"]) not in keys
+                       for src in (item["source"] for item in prior["items"]))
+    return dict(status=zero["status"], revision=zero.get("revision"), targets=targets,
+                count=len(targets) if ready else None, held_count=len(zero["unresolved"]) if ready else None,
+                previous_only_count=separate)
+
+
 def _targets(ctx, item, group=None):
     if not _allowed(ctx, item):
         return
@@ -68,7 +88,7 @@ def _targets(ctx, item, group=None):
         if not all(map(positive, source)):
             return
         base = dict(target_kind="zero_dispense", row_key=None, drug_key=item.get("drug_key"),
-                    drug_name=item.get("drug_name"), explain_ref={k: item.get(k) for k in (*_SOURCE, "revision")})
+                    drug_name=item.get("drug_name"), explain_ref=_zero_ref(item))
         prefix = "zero_dispense:" + ":".join(map(str, source))
     else:
         ref, edition = item.get("after_ref", item), group and group.get("current_edition")

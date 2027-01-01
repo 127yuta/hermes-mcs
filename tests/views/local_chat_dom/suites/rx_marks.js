@@ -725,7 +725,8 @@ async function checkUnlistedTour() {
     const prior = [2, 3].map(version => ({source: {...previous, version, position: 1}, drug_name: "合成錠F", state: "not_in_current"}));
     const data = {previous, comparison_state: "ok", marks: {lines: [], missing: [], groups: [], mixes: []},
       entry_summary: {status: "ready", dispensing: {show_comparison: true, same_count: 4},
-        previous_only: {total_count: 2, items: prior}}, zero_dispense: missing};
+        previous_only: {total_count: 2, items: prior}, change_navigation: {zero_dispense: {
+          status: "ok", revision: "edition", targets: [first, second], count: 2, held_count: 0}}}, zero_dispense: missing};
     h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, data);
     const summary = form.querySelector(".rx-entry-summary");
     const draw = async () => {form.grid.changed(); h.flush(); await settle();};
@@ -746,6 +747,10 @@ async function checkUnlistedTour() {
     assert.ok(document.activeElement === input);
     assert.equal(h.posts.length, posts);
     assert.equal(JSON.stringify(form.grid.collect()), snapshot);
+    data.entry_summary.change_navigation.zero_dispense.targets = [second, first];
+    await draw();
+    assert.equal(summary.querySelector('[data-reason="unlisted"]'), null);
+    delete data.entry_summary.change_navigation.zero_dispense;
     missing.status = "failed";
     await draw();
     tour.click();

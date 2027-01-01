@@ -9251,9 +9251,13 @@
   {
    "name": "pharmacy_inquiries.js",
    "provides": [
+    "INQUIRY_ADJUSTMENT",
     "INQUIRY_CATEGORY",
     "INQUIRY_CHANNEL",
+    "INQUIRY_CONTINUATION",
     "INQUIRY_KIND",
+    "inquiryAdjustmentHistory",
+    "inquiryAdjustmentSource",
     "inquiryDraft",
     "inquiryEntry",
     "inquiryPrescription",
@@ -9277,8 +9281,10 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
      "canWriteNonclinical",
      "hasEditors",
+     "newRequestKey",
      "restrictToActor"
     ],
     "contacts.js": [

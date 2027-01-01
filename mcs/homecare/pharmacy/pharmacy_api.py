@@ -699,6 +699,8 @@ def _read_zero_dispense_adjustments(db, params, ctx):
     if "prescription" in converted:
         _paper_rx(db, params)
         converted["prescription"] = _id(converted.get("prescription"))
+    if "inquiry" in converted:
+        converted["inquiry"] = _id(converted.get("inquiry"))
     return zero_dispense.listing(db, _id(converted.get("patient")), converted)
 
 
@@ -1234,7 +1236,8 @@ READS = {
         _read_zero_dispense_followups, subject="patient", row_refs=_PAPER_RX),
     "zero-dispense-adjustments": homecare_registry.read(
         _read_zero_dispense_adjustments, subject="patient",
-        row_refs=(*_PAPER_RX, ("id", "pharmacy_zero_dispense_adjustments", "adjustment_id", False))),
+        row_refs=(*_PAPER_RX, ("id", "pharmacy_zero_dispense_adjustments", "adjustment_id", False),
+                  ("inquiry", "pharmacy_inquiries", "inquiry_id", False))),
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
     "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient", row_refs=_PAPER_RX),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),

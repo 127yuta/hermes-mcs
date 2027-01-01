@@ -3267,7 +3267,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         link ? "この薬の差は解消し、現在の絞り込みには表示されません。" : "最新の比較結果を確認してください。"};
   };
   const comparisonParts = (data, {rows, matches}, {reviewing = false, standalone = standaloneMarks(data),
-    missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense)} = {}) => {
+    missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense, data.entry_summary?.change_navigation?.zero_dispense)} = {}) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
       label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
@@ -3436,7 +3436,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
     lastMissing = null;
     if (data) {
-      const standalone = standaloneMarks(data), missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense);
+      const standalone = standaloneMarks(data);
+      const missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense, data.entry_summary?.change_navigation?.zero_dispense);
       let resumed = "";
       if (missing?.status === "ok") {
         const items = [...missing.items, ...missing.confirmed];

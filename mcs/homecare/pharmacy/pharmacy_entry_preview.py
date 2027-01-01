@@ -3,6 +3,7 @@ from collections import Counter
 
 from homecare_records import calendar_date
 from mcs_util import canonical, payload_hash, positive, search_fold
+from pharmacy_change_navigation import zero_dispense_destinations
 from pharmacy_change_summary import summarize_change_comparison
 from pharmacy_regular_continuation import _roles
 from pharmacy_rx_products import product_key
@@ -262,5 +263,9 @@ def summarize(draft, shown, *, unpaired=None):
                                   auto_started_on=automatic, reasons=offer.get("reasons", ())))
         else:
             decisions.append(dict(position=n, decision="reference_only", reasons=["period_unknown"]))
-    return summarize_change_comparison(dict(draft, lines=lines), patient_id=draft["patient_id"],
-                                       comparison=comparison, continuation={"lines": decisions})
+    summary = summarize_change_comparison(dict(draft, lines=lines), patient_id=draft["patient_id"],
+                                          comparison=comparison, continuation={"lines": decisions})
+    zero = checked_zero_dispense(draft, shown.get("zero_dispense"))
+    if zero is not None:
+        summary["change_navigation"]["zero_dispense"] = zero_dispense_destinations(zero, summary.get("previous_only"))
+    return summary
