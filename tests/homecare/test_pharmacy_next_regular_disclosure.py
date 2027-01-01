@@ -193,6 +193,7 @@ class DisclosureTest(unittest.TestCase):
         zd["decisions"] = [dict(patient_id=7, authorized=True, source_prescription_id=10,
                                 source_prescription_version=1, source_position=1, prescription_id=4,
                                 prescription_version=1, scope="linked", confirmation="confirmed", relation="transfer")]
+        self.draft["current_version"] = 1
         ended = self.opened(previous=prev, zero_dispense_inputs=zd)
         self.assertEqual(ended["details"][-1]["label"], "今回で終了")
         self.assertIn("transfer", ended["details"][-1]["reasons"])
@@ -200,6 +201,16 @@ class DisclosureTest(unittest.TestCase):
         del zd["inquiries"]
         cached = entry_preview.evaluate_zero_dispense(self.draft, zd)
         self.assertEqual(self.opened(previous=prev, zero_dispense_review=cached), ended)
+
+    def test_scoped_stop_reuses_only_the_original_draft(self):
+        self.draft["medication_changes"] = [med_change("stop", timings=["morning"])]
+        inputs = dict(prescriptions=[], adjustments=[], decisions=[], confirmations=[])
+        cached = entry_preview.evaluate_zero_dispense(self.draft, inputs)
+        view = self.opened(zero_dispense_review=cached)
+        self.assertEqual(view["zero_dispense_status"], "ok")
+        self.assert_change_recheck(view)
+        self.draft["medication_changes"][0]["timings"] = ["evening"]
+        self.assertEqual(self.opened(zero_dispense_review=cached)["zero_dispense_status"], "failed")
 
     def test_late_response(self):
         old = self.slot.begin()

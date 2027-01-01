@@ -254,8 +254,7 @@ def _project(db, body, draft, shown, carryover, ctx):
         zero = zero_dispense(db, draft, ctx)
     if zero and zero["status"] == "ok":
         # 表示用に印の仮番号や後着指示を加える前の案で照合済み。ここで作った表示用の複製だけに結び直す。
-        _, view = disclosure._change_view(rx)
-        zero = dict(zero, draft_revision=entry_preview._draft_revision(view, zero))
+        zero = dict(zero, draft_revision=entry_preview._draft_revision(rx, zero))
     base = before or source
     if not base and carryover:
         base = _record(db, patient, carryover["prescription_id"])

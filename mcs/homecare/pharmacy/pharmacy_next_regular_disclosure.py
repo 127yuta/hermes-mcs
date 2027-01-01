@@ -1,6 +1,7 @@
 """今回限りの編集と登録確認で共有する、次回定期の読取状態（#1886）。"""
 from copy import deepcopy
 
+import pharmacy_entry_preview as preview
 import pharmacy_entry_summary as entry
 import pharmacy_next_regular_outlook as outlook
 import pharmacy_rp as rp
@@ -207,6 +208,12 @@ class Disclosure:
             if key != self._key:
                 self.clear()
                 changes, review = _change_view(draft)
+                if review is not draft and evidence.get("zero_dispense_review") is not None:
+                    # 表示用の保留への読み替えより先に、元の入力案と結果の対応を検証する。
+                    zero = preview.checked_zero_dispense(draft, evidence["zero_dispense_review"])
+                    if zero["status"] == "ok":
+                        zero = dict(zero, draft_revision=preview._draft_revision(review, zero))
+                    evidence["zero_dispense_review"] = zero
                 result = outlook.evaluate(review, **evidence)
                 if result["reason"] == "draft_voided" or outlook._is_voided(draft):
                     return unavailable("expired")
