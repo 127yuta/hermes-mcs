@@ -4,7 +4,9 @@ from homecare_store import Conflict
 import homecare_absences
 import homecare_links
 from mcs_util import loads_dict, payload_hash, positive
+from pharmacy_carryover_evidence import line_keys, period_evidence
 import pharmacy_carryover_validation as validation
+from pharmacy_change_impact import archived_prescriptions
 from pharmacy_instruction_fields import FieldValueError
 from pharmacy_medication_changes import dose_changes
 import pharmacy_medication_review as review
@@ -13,9 +15,8 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_session as read_session
 import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
-from pharmacy_regular_history import continuation_keys
+from pharmacy_regular_history import adoption_edition, continuation_keys
 import pharmacy_regular_start_plan as start_plan
-import pharmacy_residual_evidence
 import pharmacy_sources as sources
 import pharmacy_unconfirmed_regular_starts as unconfirmed
 
@@ -89,12 +90,15 @@ def _events(db, source, current_id, issued_on):
     return events
 
 
-def _proofs(source, residual, events, previous, target):
+def _proofs(source, residual, events, previous, target, documents):
     """保存して期間確定の時に比べる照合値。今回の処方の内容には依存しない。"""
-    facts = validation.source_facts(source, residual, events, previous, target)
+    facts = validation.source_facts(source, residual, events, [previous], target)
     facts["lines"] = [source["prescription_kind"], source["issued_on"], source["institution"], source["department"],
-                      [source["lines"][n - 1] for n in previous]]
-    return {name: payload_hash(value) for name, value in facts.items()}
+                      [source["lines"][previous - 1]]]
+    proofs = {name: payload_hash(value) for name, value in facts.items()}
+    if previous in documents:
+        proofs["dispensing"] = documents[previous][0]
+    return proofs
 
 
 def from_paper(rx):
@@ -153,7 +157,7 @@ def review_registration(db, body, draft, read, ctx, *, base):
         _require(all(read["terms"]["row_ids"][n - 1] is not None for n in requested))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
-    residual = pharmacy_residual_evidence.read(db, patient, key)
+    residual, _, documents = period_evidence(db, source, ctx)
     for item in request["targets"]:
         row = proposals.get(item["target"]["number"])
         _require(_adoptable(row, key, {"started_on": item.get("on"), "ended_on": item.get("through")})
@@ -172,10 +176,13 @@ def review_registration(db, body, draft, read, ctx, *, base):
                 "target": item["target"]["number"], "source": item["source"]["number"],
                 "drug": drugs[item["target"]["number"] - 1],
                 "rows": drugs.count(drugs[item["target"]["number"] - 1]),
-                "proofs": _proofs(source, residual, events, [item["source"]["number"]], item)}
+                "proofs": _proofs(source, residual, events, item["source"]["number"], item, documents)}
                for item in checked.get("carryover", {}).get("targets", ())]
-    return checked["digest"], {"prescription_id": key, "source_key": request["source_key"],
-                               "targets": targets} if targets else None
+    if not targets:
+        return checked["digest"], None
+    recorded = {"prescription_id": key, "version": source["version"], "source_key": request["source_key"],
+                "targets": targets}
+    return payload_hash([checked["digest"], recorded]), recorded
 
 
 def _late_start_options(rows):
@@ -423,6 +430,25 @@ def start_preview(db, body, draft, ctx, *, read=None, offer=None):
     return shown
 
 
+def _check_automatic_origins(origins, carried):
+    """自動採用の記録があれば、照合値の欠落を手入力だけの旧処方と区別する。"""
+    if not isinstance(origins, list):
+        return
+    automatic = {n: row.get("started_on") for n, row in enumerate(origins, 1)
+                 if isinstance(row, dict) and row.get("origin") == "auto"}
+    if not automatic:
+        return
+    targets = carried.get("targets") if isinstance(carried, dict) else None
+    if not isinstance(targets, list):
+        raise Conflict("version_conflict")
+    proven = {row["target"]: row["values"]["started_on"] for row in targets
+              if isinstance(row, dict) and positive(row.get("target"))
+              and isinstance(row.get("values"), dict) and row["values"].get("started_on")
+              and isinstance(row.get("proofs"), dict) and row["proofs"]}
+    if any(n not in proven or proven[n] != day for n, day in automatic.items()):
+        raise Conflict("version_conflict")
+
+
 def _saved(db, record):
     """作成監査の照合値。作成記録が一つに定まらないか、値がなければ照合できない処方として None。"""
     rows = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.create' "
@@ -431,6 +457,7 @@ def _saved(db, record):
     if not saved or any(saved.get(name) != record[name] for name in ("patient_id", "prescription_id")):
         return None
     carried = saved.get("carryover")
+    _check_automatic_origins(saved.get("period_origins"), carried)
     if carried:
         # 薬剤師が今回の全期間を改めて確認した場合だけ、作成時の自動案との照合を終える。
         for row in db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.prescription.confirm-periods' "
@@ -520,25 +547,51 @@ def _retained_for_drug(targets, rows, courses):
         raise Conflict("version_conflict")
 
 
+def _source_positions(db, record, carried, source, adopted):
+    """登録時の採用元の行を現行版に対応させる。訂正で振り直された行番号は照合に使わない。"""
+    if "version" in carried:
+        version = carried["version"]
+    else:
+        edition = adoption_edition(db, record, source["prescription_id"])
+        version = edition and edition[1]
+    if not positive(version) or version > source["version"]:
+        raise Conflict("version_conflict")
+    original = source if version == source["version"] else archived_prescriptions(db, source, version).get(version)
+    if not original or original.get("voided_at") is not None:
+        raise Conflict("version_conflict")
+    result = {}
+    for item, _, _ in adopted:
+        old = item["source"]
+        if (not positive(old) or old > len(original["lines"])
+                or _drug(original["lines"][old - 1]) != item["drug"]):
+            raise Conflict("version_conflict")
+        result[old] = old
+    if version == source["version"]:
+        return result
+    before = line_keys(original, same_prescription=True)
+    # line_keys は同じ薬・用法・用量が重複すると、該当するすべての行を None にする。
+    positions = {key: n for n, key in enumerate(line_keys(source, same_prescription=True), 1) if key}
+    for old in result:
+        result[old] = positions.get(before[old - 1])
+        if result[old] is None:
+            raise Conflict("version_conflict")
+    return result
+
+
 def _assessment(db, record, ctx, carried):
     """登録時の由来が残る行と、現在の根拠を照合する。対象を特定できなければ再確認も許さない。"""
     if ctx is None:
         raise RuntimeError("carryover confirmation needs the caller's scope")
     current = record["prescription_id"]
-    adopted, kept = [], {}
+    adopted = []
     targets, by_drug, courses = {}, {}, set(carried.get("courses", ()))
     for item in carried["targets"]:
         targets.setdefault(tuple(item["drug"]), []).append(item)
     for n, key in enumerate(continuation_keys(record["lines"]), 1):
         row = record["lines"][n - 1]
         by_drug.setdefault(tuple(_drug(row)), {})[n] = (row, key[0])
-    changed = False
     for drug, items in targets.items():
-        for item, dates, moved in _retained_for_drug(items, by_drug.get(drug), courses):
-            adopted.append(item)
-            for n, values in dates.items():
-                kept.setdefault(n, {}).update(values)
-            changed |= moved
+        adopted.extend(_retained_for_drug(items, by_drug.get(drug), courses))
     if not adopted:
         return None
     key = carried["prescription_id"]
@@ -546,12 +599,10 @@ def _assessment(db, record, ctx, carried):
                       "AND voided_at IS NULL", (key, record["patient_id"])).fetchone():
         raise Conflict("version_conflict")
     source = _source(db, key)
+    positions = _source_positions(db, record, carried, source, adopted)
     effective = sources.group_key(source["effective_source_id"], source["institution"], source["department"])
     events = _events(db, source, current, record["issued_on"])
-    residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
-    if any(not positive(item["source"]) or item["source"] > len(source["lines"]) for item in adopted):
-        raise Conflict("version_conflict")
-    proofs = [_proofs(source, residual, events, [item["source"]], item) for item in adopted]
+    residual, _, documents = period_evidence(db, source, ctx, adopted=True)
     if "version" in record and "instructions" not in record:
         # 通常の表示・監査用の処方では空の指示欄を省く。未読を空と決めず、同じ版で確認する。
         complete = _source(db, current)
@@ -563,13 +614,23 @@ def _assessment(db, record, ctx, carried):
     if "failed" in plan["history"].values():
         raise Conflict("version_conflict")
     proposals = {row["position"]: row for row in plan["lines"]}
-    valid = (not changed and carried.get("source_key", effective) == effective
-             and all(fact == item["proofs"] for fact, item in zip(proofs, adopted, strict=True))
-             and all(_adoptable(proposals.get(n), key, dates) for n, dates in kept.items()))
+    changed, dispensing, proofs = set(), set(), []
+    for item, dates, moved in adopted:
+        previous = positions[item["source"]]
+        fact = _proofs(source, residual, events, previous, item, documents)
+        for n, values in sorted(dates.items()):
+            row = proposals[n]
+            proofs.append([n, values, fact, row["basis"], row["period_revision"]])
+            if fact.get("dispensing") != item["proofs"].get("dispensing"):
+                dispensing.add(n)
+            if (moved or previous != item["source"] or carried.get("source_key", effective) != effective
+                    or fact != item["proofs"] or not _adoptable(row, key, values)
+                    or row["basis"]["previous_position"] != previous):
+                changed.add(n)
     version = record.get("version", record.get("current_version"))
-    digest = payload_hash([record["patient_id"], current, version, carried, sorted(kept.items()),
-                           effective, proofs, plan["revision"]])
-    return {"valid": valid, "digest": digest, "positions": sorted(kept)}
+    digest = payload_hash([record["patient_id"], current, version, carried, effective, proofs])
+    return {"valid": not changed, "digest": digest, "positions": sorted(changed),
+            "dispensing_positions": sorted(dispensing)}
 
 
 def _checked(db, record, ctx, carried):
@@ -612,7 +673,8 @@ def period_review(db, record, ctx):
     if result and not result["valid"]:
         patient_version = get(db, "patient", record["patient_id"])["version"]
         return {"digest": payload_hash([ctx.staff_id, patient_version, result]),
-                "positions": result["positions"], "reason": "basis_changed"}
+                "positions": result["positions"], "reason": "basis_changed",
+                **({"dispensing_positions": result["dispensing_positions"]} if result["dispensing_positions"] else {})}
     return None
 
 

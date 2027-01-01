@@ -64,10 +64,13 @@ def _origins(db, body, draft, ctx):
         row = rows[position]
         proven = (position in carried and row["decision"] == continuation.AUTO_INITIAL
                   and row["auto_started_on"] == line.get("started_on"))
-        if origin == "auto" and not proven or origin == "manual" and position in carried:
+        if origin == "auto" and not proven or position in carried and origin != "auto":
             raise InvalidFields(["period_origins"])
-        origins.append({"origin": origin, "previous_end": row["basis"].get("previous_ended_on"),
-                        "basis": {**row["basis"], "revision": result["revision"]}})
+        # 手入力の参考日は残すが、採用していない薬の交付資料や包装を登録の条件にしない。
+        basis = row["basis"]
+        revision = row["period_revision"] if proven else payload_hash(basis)
+        origins.append({"origin": origin, "previous_end": basis.get("previous_ended_on"),
+                        "basis": {**basis, "revision": revision}})
     return origins
 
 
