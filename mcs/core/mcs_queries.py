@@ -1693,11 +1693,17 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
     scope = patient_context_scope(db, pid)
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='karte_summary' "
                       "AND project_id=? ORDER BY +artifact_id DESC", (pid,))
-    # Only the project's newest row can be current, even after switching back to an older karte.
+    # Current requires the project's newest row. Timeline and dependency
+    # audits require a later original of the same karte for history.
+    seen_linked = False
     for index, row in enumerate(rows):
         meta = loads_dict(row[2]) or {}
         if not scope or not karte_summary_bound(meta, scope["karte_id"]):
             continue
+        if not seen_linked:
+            seen_linked = True
+            if index != 0:
+                continue  # The linked karte's head is neither current nor superseded.
         source_key = "karte:" + str(row[0])
         if isinstance(mid, str) and mid != source_key:
             continue

@@ -60,14 +60,31 @@ class RollupCurrentKarte(unittest.TestCase):
         self.check_current("合成B。")
         self.link(10)
         self.check_current(None)
-        self.assertEqual(self.sources(), [{**original, "historical": True}])
-        by_key = mcs_queries.patient_context_source(self.db, 1, original["source_key"], hydrate=False, cfg={})
-        self.assertTrue(by_key["historical"])
+        self.assertEqual(self.sources(), [])
+        self.assertIsNone(mcs_queries.patient_context_source(self.db, 1, original["source_key"], hydrate=False, cfg={}))
         self.store(10, "合成A再取得。")
         self.check_current("合成A再取得。")
         current, old = self.sources()
         self.assertFalse(current["historical"])
         self.assertEqual(old, {**original, "historical": True})
+
+    def test_switch_back_preserves_only_already_superseded_history_until_refetch(self):
+        self.link(10)
+        self.store(10, "合成A初版。")
+        self.store(10, "合成A改訂版。")
+        latest, previous = self.sources()
+        self.link(20)
+        self.store(20, "合成B。")
+        self.link(10)
+        self.assertEqual(self.sources(), [previous])
+        self.assertTrue(previous["historical"])
+        self.assertEqual(mcs_queries.patient_context_source(self.db, 1, previous["source_key"], cfg={}), previous)
+        self.ledger.karte_summary_store(1, 10, None)
+        empty, old, oldest = self.sources()
+        self.assertTrue(empty["empty"])
+        self.assertFalse(empty["historical"])
+        self.assertEqual(old, {**latest, "historical": True})
+        self.assertEqual(oldest, previous)
 
     def test_same_karte_update_failed_refresh_and_empty(self):
         self.link(10)
@@ -89,10 +106,10 @@ class RollupCurrentKarte(unittest.TestCase):
         self.check_current(None)
         self.assertEqual(self.sources(), [])
         self.link(1)
-        original, = self.sources()
+        self.assertEqual(len(self.sources()), 1)
         for meta in ({}, {"karte_id": True}, {"karte_id": "1"}):
             with self.subTest(meta=meta):
                 self.ledger.artifact_add("karte_summary", '{"comment":"生活環境：合成別記録。"}',
                                          project_id=1, meta=meta)
                 self.check_current(None)
-                self.assertEqual(self.sources(), [{**original, "historical": True}])
+                self.assertEqual(self.sources(), [])
