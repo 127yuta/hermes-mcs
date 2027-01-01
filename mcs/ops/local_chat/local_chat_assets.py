@@ -120,6 +120,7 @@ _CORE_SCRIPTS = (
     'shifts.js',
     'external_ids.js',
     'import_status.js',
+    'referrals.js',
     'homecare.js',
     'link_intake.js',
     'patient_tags.js',
