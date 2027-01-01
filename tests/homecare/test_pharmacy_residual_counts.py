@@ -247,6 +247,8 @@ def test_new_none_unchecked_and_recount_keep_the_original_quantity(db):
         current = latest(db, old)
         assert current["quantity"] == 14 and current["available_quantity"] is None
         assert reason in current["count_reasons"] and seen["visit_id"] in current["related_visit_ids"]
+        shown, = listing(db, patient, part="previsit")["items"]
+        assert shown["review_visits"] == [dict(visit_id=seen["visit_id"], visit_date=seen["visit_date"], reason=reason)]
         with pytest.raises(ValueError, match="residual_recounted"):
             use(db, actor, old, target, used_quantity=1)
     new = count(db, actor, target, 4, counted_at="2026-01-09T09:00")
@@ -356,7 +358,8 @@ def test_list_and_previsit_subtract_the_same_reservations_once(db, monkeypatch):
     reserved = {row["item_key"]: Decimal("14.5")}
     calls = []
 
-    def quantities(connection, pid, items):
+    def quantities(connection, pid, items, *, unconfirmed, destinations):
+        assert not unconfirmed and not destinations
         assert connection is db and pid == patient
         calls.append([item["item_key"] for item in items])
         return reserved

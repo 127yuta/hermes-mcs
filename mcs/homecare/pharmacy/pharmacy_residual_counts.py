@@ -289,11 +289,14 @@ class Counts:
         later_counts = [{k: r[k] for k in ("item_key", "visit_id", "visit_date", "counted_at")}
                         for r in later if r["visit_status"] != "cancelled"]
         checks = [c for c in self.checks if not _before(c.end, row["first"])]
+        review_visits = []
         for check in checks:
             if check.status == "cancelled" or not check.reason:
                 continue
             if check.visit_id != row["visit_id"] or check.reason != "unchecked":
                 reasons.add(check.reason)
+                review_visits.append(dict(visit_id=check.visit_id, visit_date=check.start and check.start[:10],
+                                          reason=check.reason))
         used = [u["used_quantity"] for u in row["uses"] if u["cancelled_at"] is None]
         own = [row["taken_quantity"] or 0, *used]
         moved = [movement for other in current for movement in _movement_effect(row, other, reasons)]
@@ -312,7 +315,7 @@ class Counts:
                     used_quantity=float(sum(Decimal(str(v)) for v in used)),
                     related_taken_quantity=float(sum(Decimal(str(v)) for v in taken_elsewhere)),
                     related_used_quantity=float(sum(Decimal(str(v)) for v in used_elsewhere)),
-                    related_item_keys=[r["item_key"] for r in current],
+                    related_item_keys=[r["item_key"] for r in current], review_visits=review_visits,
                     related_visit_ids=sorted({c.visit_id for c in checks} | {r["visit_id"] for r in current if r["visit_id"]}),
                     count_revision=payload_hash([basis, checks]))
 

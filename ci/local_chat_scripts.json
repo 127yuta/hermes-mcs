@@ -9388,6 +9388,7 @@
     "residualUnitNotice",
     "residualUseEntry",
     "residualUseForm",
+    "residualUseProblem",
     "residualValidDay",
     "residualVisitObservations",
     "visitResiduals",
@@ -11076,6 +11077,7 @@
      "rxPaperList"
     ],
     "pharmacy_residuals.js": [
+     "RESIDUAL_COUNT_REASONS",
      "residualChange",
      "residualDescription",
      "residualRelated"

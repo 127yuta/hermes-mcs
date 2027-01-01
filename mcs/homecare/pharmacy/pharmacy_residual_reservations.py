@@ -57,7 +57,7 @@ def _applied(uses, rx, number, course, item):
     return None, Decimal(0)
 
 
-def _coverage(db, patient, items, exclude):
+def _coverage(db, patient, items, exclude, destinations=None):
     by_key = defaultdict(list)
     for item in items:
         for key in _keys(item):
@@ -85,8 +85,11 @@ def _coverage(db, patient, items, exclude):
                 outstanding = max(Decimal(0), amount - used)
                 # 現物が同じ可能性があれば、コードや単位が未確認でも予定を解放しない。
                 uncertain = bool(outstanding and not _matches(item, line))
+                if destinations is not None and outstanding and not uncertain and not use_id:
+                    destinations.setdefault(item["item_key"], []).append(
+                        dict(prescription_id=pid, version=rx["version"], line_no=number, quantity=outstanding))
                 yield item["item_key"], outstanding, uncertain, (
-                    pid, rx["version"], choice["inquiry_id"], key, choice["item_version"],
+                    pid, rx["version"], number, choice["inquiry_id"], key, choice["item_version"],
                     str(amount), use_id, str(used), uncertain)
 
 
@@ -107,10 +110,10 @@ def _used(use, rx, number, course):
     return Decimal(str(use["used_quantity"]))
 
 
-def reserved_quantities(db, patient, items, *, exclude=None, unconfirmed=None):
+def reserved_quantities(db, patient, items, *, exclude=None, unconfirmed=None, destinations=None):
     """実測後の残量から別に差し引く量。処方の一覧も同じ監査と有効使用を一括で照合する。"""
     reserved = {item["item_key"]: Decimal(0) for item in items}
-    for key, amount, uncertain, _ in _coverage(db, patient, items, exclude):
+    for key, amount, uncertain, _ in _coverage(db, patient, items, exclude, destinations):
         reserved[key] += amount
         if uncertain and unconfirmed is not None:
             unconfirmed.add(key)

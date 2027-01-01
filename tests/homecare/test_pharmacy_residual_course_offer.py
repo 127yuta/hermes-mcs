@@ -342,6 +342,24 @@ class ResidualCourseOffer(TestCase):
             for position in (1, 2):
                 self.assertEqual(self.offer(rx, position, inquiry=inquiry, days=21)["periods"], BOTH)
 
+    def test_resolving_a_later_negative_check_does_not_restore_the_old_offer_revision(self):
+        rx = self.prescription()
+        self.count(15)
+        initial = self.offer(rx)
+        seen = visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid, "staff_id": self.actor,
+                             "kind": "pharmacy.home_visit", "visit_date": "2027-01-10", "status": "done"},
+                             actor=self.actor)
+        self.write("residual.check", expected_version=0,
+                   values={"patient_id": self.pid, "visit_id": seen["visit_id"], "state": "none"})
+        held = self.offer(rx)
+        self.assertEqual((held["status"], held["reason"]), ("review", "declared_none"))
+        self.assertNotIn("residual_first", held["periods"])
+        visits.update(self.db, kit.REGISTRY, seen["visit_id"], {"status": "cancelled"}, actor=self.actor,
+                      expected_version=seen["version"])
+        restored = self.offer(rx)
+        self.assertEqual((restored["remaining_quantity"], restored["periods"]), (15, BOTH))
+        self.assertEqual(len({r["revision"] for r in (initial, held, restored)}), 3)
+
     def test_the_count_date_is_returned_and_bound_to_the_revision(self):
         rx = self.prescription()
         visit = visits.create(self.db, kit.REGISTRY, {"patient_id": self.pid, "staff_id": self.actor,

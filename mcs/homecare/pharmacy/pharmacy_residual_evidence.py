@@ -90,7 +90,7 @@ def _count(row, rx, source, origins):
                    "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on", "disposition",
                    "counted_at", "stock_ref", "count_revision", "count_reasons", "related_item_keys", "related_visit_ids",
                    "counted_from", "counted_until", "related_used_quantity", "related_taken_quantity",
-                   "available_quantity", "used_quantity")
+                   "available_quantity", "used_quantity", "reserved_quantity", "available_after_reservations")
     return dict(item, remaining=balance, candidate_lines=list(matches), reasons=reasons,
                 uses=uses, removals=row.get("removals", []))
 
@@ -205,6 +205,7 @@ def _read(db, patient, prescription, actor, allowed, for_continuation):
     rx = prescriptions.prescription(db, prescription, for_review=True, include_empty_instructions=True)
     source = sources.group_key(sources.key_of(db, rx), rx["institution"], rx["department"])
     items = allocation.related_items(db, patient, prescription)
+    residuals._attach_reservations(db, patient, items, prescription=prescription)
     origins = _use_sources(db, patient, items)
     counts = [_count(item, rx, source, origins) for item in items]
     orders = [dict(r) for r in db.execute("""

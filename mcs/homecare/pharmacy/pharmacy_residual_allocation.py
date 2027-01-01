@@ -6,7 +6,7 @@ import sys
 
 from homecare_records import InvalidFields, require_same_version
 from homecare_store import Conflict
-from mcs_util import positive
+from mcs_util import payload_hash, positive
 import pharmacy_dispensing as dispensing
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_regimen as regimen
@@ -266,12 +266,14 @@ def validate_use(db, rx, row, number, amount, *, courses):
     course = courses[number - 1]
     value = Decimal(str(amount))
     limit = _limit(course, row)
+    linked = []
     if course.effective.get("residual_links"):
         items = related_items(db, rx["patient_id"], rx["prescription_id"])
         same = {row["item_key"], *row.get("related_item_keys", ())}
         for use, targets in _linked_uses(db, rx, courses, items):
             if number not in targets or use["state"] == "cancelled":
                 continue
+            linked.append((use["use_id"], use["version"], use["current_version"], use["state"], use["used_quantity"]))
             if use["item_key"] in same:
                 raise Conflict("residual_duplicate")
             if limit is not None and use["state"] == "active":
@@ -279,10 +281,14 @@ def validate_use(db, rx, row, number, amount, *, courses):
     if limit is not None and value > limit:
         raise InvalidFields(["used_quantity", f"lines.{number}.residual_overallocated"])
     # 実測残量と差引後の小数精度は、呼出元の _plan が全入力経路で確認する。
-    available, reserved, _ = reservations.availability(db, rx, row)
+    available, reserved, revision = reservations.availability(db, rx, row)
     if available is None or value > available:
         reason = "residual_reserved" if reserved else "residual_allocation_unconfirmed"
         raise InvalidFields(["used_quantity", f"lines.{number}.{reason}"])
+    basis = [rx["prescription_id"], rx["version"], number, row["item_key"], course.course_decision,
+             course.effective.get("residual_links"), sorted(linked), str(limit), revision, str(available)]
+    return dict(allocation_revision=payload_hash(basis), available_for_prescription=float(available),
+                quantity_limit=None if limit is None else float(limit))
 
 
 def _review_use(use, reason):
