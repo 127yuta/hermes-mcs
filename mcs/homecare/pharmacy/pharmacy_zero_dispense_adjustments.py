@@ -115,7 +115,7 @@ def delivery_history(db, patient, ids):
     marks, args = in_values(sorted(ids))
     for r in db.execute(f"""
         SELECT v.prescription_id,d.read_source_id,d.version,d.state,v.version AS linked_version,
-               e.prescription_position,l.position,l.code_type,l.drug_code,l.drug_name,l.line_digest
+               e.prescription_line_digest,l.position,l.code_type,l.drug_code,l.drug_name,l.line_digest
         FROM pharmacy_dispensing_sources d
         JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id AND v.state='linked'
         JOIN pharmacy_dispensing_source_pairs e ON e.read_source_id=v.read_source_id AND e.version=v.version
@@ -126,17 +126,23 @@ def delivery_history(db, patient, ids):
     return deliveries
 
 
-def delivery_status(entries, product, name):
+def delivery_status(entries, product, name, target):
     """手帳の行欠落を非交付の根拠にせず、逆向きの記録は照合へ戻す。"""
+    if not entries:
+        return None, []
     versions, issue = [], None
+    # 別製品で交付しても、薬剤師がこの処方行に対応付けた明細を見落とさない。
+    paired = {dispensing_sources.line_digest({k: v for k, v in line.items() if k != "position"})
+              for line in target["lines"] if (line.get("code_system"), line.get("drug_code")) == product}
     for entry in entries:
         code = matches._DRUG_CODES.get(entry["code_type"]), entry["drug_code"]
-        if product != code and name != search_fold(entry["drug_name"]):
+        linked = entry["prescription_line_digest"] in paired
+        if not linked and product != code and name != search_fold(entry["drug_name"]):
             continue
         versions.append([entry[k] for k in ("read_source_id", "version", "linked_version",
-                                         "position", "line_digest")])
+                                             "position", "line_digest", "prescription_line_digest")])
         if entry["state"] == "linked" and entry["version"] == entry["linked_version"]:
-            issue = "delivery_conflict" if code == product else "product_unknown"
+            issue = "delivery_conflict" if linked or code == product else "product_unknown"
         elif entry["state"] == "stale" and entry["version"] == entry["linked_version"] + 1:
             issue = "delivery_changed"
     return issue, versions
@@ -212,7 +218,8 @@ def save_tx(db, values, *, actor, registry, allowed=None):
             or not _within_inquiry_scope(db, source, course, position, inquiry_row)):
         raise InvalidFields(["inquiry_id"])
 
-    delivery, _ = delivery_status(delivery_history(db, patient, {target_id})[target_id], product, search_fold(line["drug_name"]))
+    delivery, _ = delivery_status(delivery_history(db, patient, {target_id})[target_id], product,
+                                  search_fold(line["drug_name"]), target)
     if delivery:
         raise Conflict("residual_conflict")
 

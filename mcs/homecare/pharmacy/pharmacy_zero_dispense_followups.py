@@ -261,7 +261,8 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
                                                reason=records[e["adjustment_id"]].get("reason")) for e in evidence[key]]
                     inquiry = records[evidence[key][0]["adjustment_id"]].get("review_inquiry")
                     detail["inquiry"] = inquiry
+                    # 今回の照会先だけの訂正では、古い回答での確認を止めて関連付けの撤回を残す。
                     detail["state"] = ("confirmed" if confirmed else "pending" if not inquiry else
-                                       "answered" if inquiry.get("answered_at") else "inquiring")
+                                       "answered" if inquiry.get("answered_at") and not inquiry.get("issue") else "inquiring")
         result[bucket].append(dict(ref, reason=detail) if isinstance(detail, str) else {**ref, **detail})
     return result

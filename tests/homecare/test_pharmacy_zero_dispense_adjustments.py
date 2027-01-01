@@ -296,6 +296,9 @@ def test_prescription_write_is_atomic_and_evaluation_input_is_lossless(tmp_path)
         assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == count
 
         created = w.write("prescription.create", body)
+        assert not created["replayed"]
+        replay = w.write("prescription.create", body)
+        assert replay["replayed"] and replay["zero_dispense_adjustments"] == created["zero_dispense_adjustments"]
         target = created["record"]
         assert len(created["zero_dispense_adjustments"]) == 1
         stored = created["zero_dispense_adjustments"][0]

@@ -12,6 +12,9 @@ from homecare_store import Conflict
 import homecare_testkit as kit
 import pharmacy_prescriptions as prescriptions
 import pharmacy_zero_dispense_review as review
+from rx_separate_testkit import separate_decision
+from techo_testkit import example, oral_rp
+from test_pharmacy_dispensing_sources import _append, _create, _link, _scan, synthetic_ledger
 from test_pharmacy_zero_dispense_adjustments import _drug, _world
 
 
@@ -23,6 +26,12 @@ def _case(w, *, two=False):
         w.save_zero(previous, source, position=3)
     current = w.create("2027-01-04", [_drug("B")])
     return source, previous, current
+
+
+def _separate(w, drug):
+    body = {"values": w.values("2027-01-04", [_drug(drug)])}
+    choice = separate_decision(w.write("prescription.preview", body))
+    return w.write("prescription.create", {**body, **choice, "request_key": w.key()})["record"]
 
 
 def _read(w, rx, *, allowed=None, **extra):
@@ -58,7 +67,7 @@ def test_one_review_per_source_and_group_even_after_reopen_and_restore(tmp_path)
     prior = kit.through(pharmacy, "zero_dispense_reviews", tmp_path / "before", before=True)
     with closing(homecare_store.connect(path, [core, prior])) as db, _world(db) as w:
         source, previous, current = _case(w)
-        second = w.create("2027-01-04", [_drug("D")])
+        second = _separate(w, "D")
     with closing(kit.connect(path)) as db, _world(db) as w:
         assert not db.execute("SELECT 1 FROM pharmacy_zero_dispense_reviews").fetchone()
         before = db.total_changes
@@ -96,6 +105,7 @@ def test_one_review_per_source_and_group_even_after_reopen_and_restore(tmp_path)
 def test_link_existing_inquiry_recheck_answer_and_keep_other_drug(tmp_path):
     with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
         source, _, current = _case(w, two=True)
+        orders = db.execute("SELECT * FROM pharmacy_dispensing_orders ORDER BY order_id").fetchall()
         a, c = _read(w, current)["candidates"]
         sent = _sent(w, source)
         link = dict(inquiry_id=sent["inquiry_id"], inquiry_version=sent["version"])
@@ -119,7 +129,7 @@ def test_link_existing_inquiry_recheck_answer_and_keep_other_drug(tmp_path):
         assert len(updated["candidates"]) == 2 and not updated["confirmed"]
         assert updated["candidates"][1] == c
         assert db.execute("SELECT count(*) FROM pharmacy_inquiries").fetchone()[0] == 1
-        assert not db.execute("SELECT 1 FROM pharmacy_dispensing_orders").fetchone()
+        assert db.execute("SELECT * FROM pharmacy_dispensing_orders ORDER BY order_id").fetchall() == orders
 
 
 def test_stale_group_after_late_paper_and_reappearance_after_temporary(tmp_path):
@@ -128,7 +138,7 @@ def test_stale_group_after_late_paper_and_reappearance_after_temporary(tmp_path)
         w.create("2026-12-15", [_drug("A")], prescription_kind="temporary")
         item, = _read(w, current)["candidates"]
         w.write("zero-dispense.review", _body(w, current, item))
-        late = w.create("2027-01-04", [_drug("A")])
+        late = _separate(w, "A")
         listed = _read(w, current)
         assert not listed["confirmed"] and not listed["candidates"] and listed["excluded"][0]["reason"] == "listed"
         prescriptions.void(db, late["prescription_id"], "entry_error", "", expected_version=late["version"], actor=w.actor)
@@ -164,11 +174,11 @@ def test_only_authorized_current_candidate_can_be_confirmed_and_failures_are_ato
         with pytest.raises(ValueError, match="not_found"):
             _read(w, current, patient=kit.patient(db, w.actor)["patient_id"])
         assert _read(w, current, version=9)["status"] == "expired"
-        with patch("pharmacy_zero_dispense_evidence.impact.audit_batch", return_value={}):
+        with patch("pharmacy_zero_dispense_review.impact.audit_batch", return_value={}):
             assert _read(w, current)["unresolved"][0]["reason"] == "source_changed"
             with pytest.raises(Conflict):
                 w.write("zero-dispense.review", body)
-        with patch("pharmacy_zero_dispense_evidence.inquiries.for_review", side_effect=sqlite3.OperationalError):
+        with patch("pharmacy_zero_dispense_review.inquiries.for_review", side_effect=sqlite3.OperationalError):
             assert _read(w, current)["status"] == "failed"
         with patch("pharmacy_zero_dispense_review.audit", side_effect=sqlite3.OperationalError):
             with pytest.raises(sqlite3.OperationalError):
@@ -247,3 +257,60 @@ def test_later_not_continuing_closes_only_earlier_adjustments(tmp_path):
         a, c = _read(w, current)["candidates"]
         assert [e["adjustment_id"] for e in a["evidence"]] == [fresh["adjustment_id"]]
         assert c["source_position"] == 3
+
+
+def test_changed_target_blocks_answer_but_allows_unlinking(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        _, _, current = _case(w)
+        item, = _read(w, current)["candidates"]
+        sent = _sent(w, current)
+        w.write("zero-dispense.review", _body(w, current, item, "inquire",
+                                              inquiry_id=sent["inquiry_id"], inquiry_version=sent["version"]))
+        answered = _answer(w, sent)
+        changed = prescriptions.update(db, current["prescription_id"], {"prescriber": "合成 代行医"},
+                                       expected_version=current["version"], actor=w.actor)
+        stale, = _read(w, changed)["candidates"]
+        assert stale["state"] == "inquiring" and stale["inquiry"]["issue"] == "answer_changed"
+        with pytest.raises(Conflict, match="bad_transition"):
+            w.write("zero-dispense.review", _body(w, changed, stale))
+        w.write("zero-dispense.review", _body(w, changed, stale, "withdraw"))
+        assert _read(w, changed)["candidates"][0]["state"] == "pending"
+        assert db.execute("SELECT version FROM pharmacy_inquiries").fetchone()[0] == answered["version"]
+
+
+def test_cancel_later_decision_does_not_restore_old_confirmation_or_revision(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, _, current = _case(w, two=True)
+        item, other = _read(w, current)["candidates"]
+        w.write("zero-dispense.review", _body(w, current, item))
+        done, = _read(w, current)["confirmed"]
+        later = w.create("2026-12-18", [_drug("B")])
+        stop = w.save_zero(later, source, role="not_continue")["record"]
+        assert _read(w, current)["candidates"] == [other]
+        w.write("zero-dispense.cancel", dict(id=stop["adjustment_id"], expected_version=stop["version"],
+                                              reason="合成の訂正", request_key=w.key()))
+        result = _read(w, current)
+        assert not result["confirmed"] and result["candidates"][1] == other
+        assert result["candidates"][0]["revision"] != item["revision"]
+        with pytest.raises(Conflict, match="version_conflict"):
+            w.write("zero-dispense.review", _body(w, current, done, "withdraw"))
+
+
+def test_late_link_to_different_product_and_void_require_fresh_review(tmp_path, monkeypatch):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, synthetic_ledger(db, monkeypatch) as ledger, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A")])
+        previous = w.create("2026-12-07", [_drug("A")])
+        w.save_zero(previous, source, outcome="not_dispensed")
+        current = w.create("2027-01-04", [_drug("B")])
+        item, = _read(w, current)["candidates"]
+        w.write("zero-dispense.review", _body(w, current, item))
+        rows = [*example(date="R081218")[:7], *oral_rp(1, name="合成後発錠５ｍｇ", code="690000012")]
+        key = _create(ledger, _scan(ledger, rows))
+        assert _read(w, current)["confirmed"]
+        _link(ledger, key, previous, [{"source_position": 1, "prescription_position": 1}])
+        result = _read(w, current)
+        assert not result["confirmed"] and result["unresolved"][0]["reason"] == "delivery_conflict"
+        with pytest.raises(Conflict, match="residual_conflict"):
+            w.save_zero(previous, source, outcome="not_dispensed")
+        _append(ledger, key, 2, "voided")
+        assert _read(w, current)["candidates"][0]["revision"] != item["revision"]

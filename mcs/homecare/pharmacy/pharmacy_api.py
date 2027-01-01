@@ -1606,7 +1606,7 @@ def _write_prescription_create(db, body, op, ctx):
         answer = homecare_write_requests.once(
             db, "pharmacy/" + op, {**body, "actor": actor},
             lambda clean: _register_prescription(db, clean, ctx, sample), staff_id=staff_id, allowed=ctx.allowed,
-            registry=ctx.registry)
+            registry=ctx.registry, mark_replay=bool(body.get("zero_dispense_adjustments")))
         record = answer["record"]
         if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE prescription_id=? AND patient_id=? "
                           "AND version=? AND voided_at IS NULL",
@@ -1621,6 +1621,7 @@ def _write_prescription_create(db, body, op, ctx):
             result["dispensing_source"] = answer["dispensing_source"]
         if "zero_dispense_adjustments" in answer:
             result["zero_dispense_adjustments"] = answer["zero_dispense_adjustments"]
+            result["replayed"] = answer.get("replayed", False)
         return result
 
 
