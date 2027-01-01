@@ -476,31 +476,31 @@ def recorded_work_counts(db, now):
     ``age_s`` and the archived block are present only for the last two, so a missing
     or unreadable count never reads as zero. Any SQL error propagates (the caller
     shows unknown)."""
-    import patient_context_refresh_state as state
-    empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
-    row = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
-                     + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
-                     (state.WORK_COUNTS,)).fetchone()
-    if row is None:
-        return {"state": "missing", **empty}
-    validated = _validated_work_counts(row[0], now)
-    if validated is None:
-        return {"state": "invalid", **empty}
-    computed_at, patients, counts, archived = validated
-    age = max(0, int(now - computed_at))
-    return {"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
-            "age_s": age, "patients": patients, "counts": counts, "archived": archived}
+    return recorded_work_counts_with_time(db, now)[0]
 
 
 def recorded_work_counts_stored_at(db, now):
     """Return the valid stored work-counts row's ``created_at`` epoch seconds, or None."""
+    return recorded_work_counts_with_time(db, now)[1]
+
+
+def recorded_work_counts_with_time(db, now):
+    """Read the count and its storage time from one row, even as other workers replace it."""
     import patient_context_refresh_state as state
-    row = db.execute("SELECT content, created_at FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
+    empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
+    row = db.execute("SELECT content, CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END "
+                     "FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
                      + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
                      (state.WORK_COUNTS,)).fetchone()
-    if row is None or _validated_work_counts(row[0], now) is None:
-        return None
-    return _stored_time(row[1])
+    if row is None:
+        return {"state": "missing", **empty}, None
+    validated = _validated_work_counts(row[0], now)
+    if validated is None:
+        return {"state": "invalid", **empty}, None
+    computed_at, patients, counts, archived = validated
+    age = max(0, int(now - computed_at))
+    return ({"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
+             "age_s": age, "patients": patients, "counts": counts, "archived": archived}, _stored_time(row[1]))
 
 
 def _stored_time(value):

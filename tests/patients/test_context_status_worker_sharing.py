@@ -187,6 +187,18 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.step(role="any")
         self.check_saved()
 
+    def test_local_wait_uses_one_stored_row_for_its_age_and_storage_time(self):
+        self.hold(cloud_backlog.status_worker_role())
+        self.seed(55 * 60 + 1800, stored_age=1800)
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        try:
+            self.step()
+        finally:
+            self.db.set_trace_callback(None)
+        self.read.assert_not_called()
+        self.assertEqual(sum(state.WORK_COUNTS in q and q.startswith("SELECT") for q in queries), 1)
+
     def test_local_rescue_one_hour_after_storage_even_if_index_zero_is_stalled(self):
         self.hold(cloud_backlog.status_worker_role())
         self.seed(55 * 60 + 3599, stored_age=3599)
@@ -196,6 +208,44 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.clock.time.return_value = self.now
         self.step()
         self.check_saved()
+
+    def test_local_rescue_bounds_extra_wait_across_a_wall_clock_rollback(self):
+        self.hold(cloud_backlog.status_worker_role())
+        self.seed()
+        self.step()
+        # After 29 minutes elapsed, the wall clock moved back by 28 minutes.
+        self.clock.monotonic.return_value += 29 * 60
+        self.now += 60
+        self.clock.time.return_value = self.now
+        self.step()
+        self.read.assert_not_called()
+        self.clock.monotonic.return_value += 60
+        self.now += 60
+        self.clock.time.return_value = self.now
+        self.step()
+        self.check_saved()
+
+    def test_rollback_does_not_restart_freshness_mid_rescue(self):
+        self.hold(cloud_backlog.status_worker_role())
+        self.seed()
+        self.step()
+        self.clock.monotonic.return_value += refresh.STATUS_RECORD_INTERVAL_S
+        self.now -= 60
+        self.clock.time.return_value = self.now
+        self.read.side_effect = self.slow_read
+        self.step()
+        self.assertEqual(self.read.call_count, 1)
+        self.step()
+        self.check_saved()
+
+    def test_expired_extra_wait_does_not_discard_another_workers_new_count(self):
+        self.hold(cloud_backlog.status_worker_role())
+        self.seed()
+        self.step()
+        self.clock.monotonic.return_value += refresh.STATUS_RECORD_INTERVAL_S
+        self.seed(120, stored_age=60)
+        self.step()
+        self.read.assert_not_called()
 
     def test_exit_while_another_child_remains_never_reuses_a_positive_probe(self):
         self.hold(cloud_backlog.ROLE_CLOUD)
