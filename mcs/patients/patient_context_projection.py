@@ -610,9 +610,8 @@ def project(facts, *, dependency_losses=()):
                 matches.append(old)
                 if len(matches) > 2:
                     # The earliest two suffice for every strict posting-time
-                    # cutoff. Keep the stored overview's separate contract.
-                    if old["category"] in ("medications", "symptoms"):
-                        matches.sort(key=_target_time)
+                    # cutoff. Sort at most three, even for years of repeats.
+                    matches.sort(key=_target_time)
                     matches.pop()
     for fact in facts:
         t = fact.get("temporal") or {}
@@ -647,10 +646,8 @@ def project(facts, *, dependency_losses=()):
             # A correction must refer backwards to an existing report.
             # This also excludes circular or future-target relations without
             # discarding either source assertion.
-            posted = t.get("posted_at_ts")
-            candidates = [old for old in candidates if type(posted) in (int, float)
-                          and type((old.get("temporal") or {}).get("posted_at_ts")) in (int, float)
-                          and old["temporal"]["posted_at_ts"] < posted]
+            posted = _target_time(fact)
+            candidates = [old for old in candidates if _target_time(old) < posted < math.inf]
             relation = {"type": ref["kind"], "source_fact_id": fact["id"], "evidence_span": ref["span"]}
             if len(candidates) == 1:
                 old = candidates[0]
@@ -701,10 +698,10 @@ def project(facts, *, dependency_losses=()):
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
-        # A direct denial disputes use on this day only. It is neither a
-        # stop nor a new dependency axis. An action has its own polarity.
+        # Direct opposites dispute this day only, without adding a dependency
+        # axis or inferring a stop. Actions and symptoms have their own axes.
         t = fact["temporal"]
-        if (fact["category"] == "medications" and buckets[fact["id"]] == "current"
+        if (buckets[fact["id"]] == "current" and not t.get("symptom_state")
                 and not fact.get("open_medication_quote") and not t.get("action") and type(t.get("negated")) is bool):
             groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
         for key, value in _observed_values(fact):

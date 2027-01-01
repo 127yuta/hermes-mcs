@@ -2,6 +2,7 @@
 from datetime import datetime
 from itertools import permutations
 
+import patient_context_plan as plan
 import patient_context_projection as state
 
 
@@ -83,3 +84,44 @@ def test_only_comparable_direct_evidence_can_dispute_use():
                   _med(7, _DENIAL.replace("本日", "明日")), dict(_med(8, _DENIAL), historical=True), open_quote):
         groups = state.project([use, other])["groups"]
         assert use["id"] in groups["current"] and not groups["conflict"]
+
+
+def _overview(mid, body, category, **details):
+    source = _message(mid, body)
+    item = {"category": category, "text": body, "evidence": body, "subject": "patient",
+            "details": [{"key": key, "value": value, "evidence": body} for key, value in details.items()]}
+    rows = plan.source_facts(source, [item], workday_id="synthetic", discovery="new_report", found_at=1)
+    fact, = plan.validated_source_facts(source, rows)
+    assert "temporal" not in fact
+    return state.with_temporal(fact, body)
+
+
+def test_unbound_overview_corrections_also_count_all_prior_reports():
+    text = "本日、食事は半量。"
+    rows = [_overview(i, text if i != 3 else f"前回の「{text}」を撤回しました。", "nutrition")
+            for i in range(1, 5)]
+    _check_correction_orders(rows, "unresolved", None)
+
+
+def test_attribute_scope_still_disambiguates_only_one_prior_match():
+    text = "本人は本日合成薬Aを5mg服用しています。残薬は3錠です。"
+    dose = {"drug_name": "合成薬A", "actual_dose": "5mg"}
+    first = _overview(1, text, "medication_management", **dose)
+    other = _overview(2, text, "medication_management", drug_name="合成薬A", residual_quantity="3錠")
+    fix = _overview(3, f"前回の「{text}」を訂正しました。", "medication_management", **dose)
+    later = _overview(4, text, "medication_management", **dose)
+    _check_correction_orders([first, other, fix, later], "corrects", first["id"])
+    second = _overview(2, text, "medication_management", **dose)
+    _check_correction_orders([first, second, fix, later], "unresolved", None)
+
+
+def test_overview_compares_direct_opposites_only_for_the_same_named_item():
+    use, denial = [_overview(i, body, "medication_management", drug_name="合成薬A")
+                   for i, body in enumerate((_USE, _DENIAL), 1)]
+    present, absent = [_overview(i, f"本人は本日浮腫が{tail}。", "observations", observation_name="浮腫")
+                       for i, tail in enumerate(("あります", "ありません"), 3)]
+    other = _overview(5, "本人は本日左足に浮腫があります。", "observations", observation_name="浮腫", body_site="左足")
+    for order in permutations([use, denial, present, absent]):
+        groups = state.project([other, *order])["groups"]
+        assert groups["current"] == [other["id"]]
+        assert groups["conflict"] == [row["id"] for row in order]
