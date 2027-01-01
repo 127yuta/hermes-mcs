@@ -61,6 +61,20 @@ class OriginalRows(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'patient_context_artifact_invalid'):
             self.read(artifact_ids=[last])
 
+    def test_small_invalidated_body_is_not_prefetched(self):
+        ignored = self.add(invalidated=True, content='synthetic')
+        kept = self.add()
+        bodies = []
+
+        def observe(cursor, values):
+            if len(values) > 4 and values[0] == ignored:
+                bodies.append(values[4])
+            return values
+
+        self.db.row_factory = observe
+        self.assertEqual([row['artifact_id'] for row in self.read()], [kept])
+        self.assertEqual(bodies, [None])
+
     def test_large_selected_part_retains_full_rows_and_rechecks_the_next_read(self):
         self.meta['source_key'] = 'attachment_ocr:2:1'
         self.add(mid=None, part=1, parts=2)
