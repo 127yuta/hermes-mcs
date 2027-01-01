@@ -8,6 +8,7 @@ from datetime import date
 import re
 
 from inference_version import CURRENT_VERSION
+from karte_summary_queries import bound_karte_meta
 import original_source_keys
 
 from mcs_util import loads_dict
@@ -597,12 +598,15 @@ def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
 
 
 def capture_current_karte_tx(db, pid):
-    """Capture only the current Karte original before its scope or head is replaced."""
+    """Preserve the latest strictly linked dependency, never promoting it to a current memo."""
     _active(db)
-    row = db.execute("SELECT a.artifact_id FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
-        "WHERE a.kind='karte_summary' AND a.project_id=? AND CASE WHEN json_valid(a.meta) "
-        "THEN json_extract(a.meta,'$.karte_id')=p.karte_id END ORDER BY a.artifact_id DESC LIMIT 1", (pid,)).fetchone()
-    return capture_tx(db, pid, 0, source_key='karte:' + str(row[0])) if row is not None else None
+    rows = db.execute(
+        "SELECT a.artifact_id,a.meta,p.karte_id FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
+        "WHERE a.kind='karte_summary' AND a.project_id=? ORDER BY +a.artifact_id DESC", (pid,))
+    for aid, raw, karte_id in rows:
+        if bound_karte_meta(raw, karte_id) is not None:
+            return capture_tx(db, pid, 0, source_key='karte:' + str(aid))
+    return None
 
 
 def _fence_feed(h, value):
@@ -857,26 +861,24 @@ def read(db, pid, *, source_keys=None):
         mark('dependency_schema_unavailable')
         identities.append('missing_revision_schema')
     if {'project_id', 'karte_id'}.issubset(columns['patients']):
-        # Find each linked karte's head once. Even an empty or malformed body supersedes older comments.
+        # A later strictly linked row supersedes its predecessor even when its own
+        # body is empty or malformed. Apply source selection only after proving that link.
         rows = db.execute(
-            "WITH h AS MATERIALIZED ("
-            "SELECT q.project_id,q.karte_id,MAX(+n.artifact_id) AS latest "
-            "FROM artifacts n JOIN patients q ON q.project_id=n.project_id "
-            "WHERE n.kind='karte_summary' AND n.project_id=?1 "
-            "AND CASE WHEN json_valid(n.meta) THEN json_extract(n.meta,'$.karte_id')=q.karte_id END "
-            "GROUP BY q.project_id,q.karte_id) "
-            "SELECT a.artifact_id FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
-            "JOIN h ON h.project_id=p.project_id AND h.karte_id=p.karte_id "
-            "WHERE a.kind='karte_summary' AND a.project_id=?1 AND CASE WHEN json_valid(a.meta) "
-            "AND json_valid(a.content) THEN json_extract(a.meta,'$.karte_id')=p.karte_id "
-            "AND length(json_extract(a.content,'$.comment'))>0 END "
-            "AND +a.artifact_id<h.latest ORDER BY +a.artifact_id", (pid,))
-        for row in rows:
-            if selected is not None and 'karte:' + str(row[0]) not in selected:
+            "SELECT a.artifact_id,a.meta,p.karte_id,CASE WHEN json_valid(a.content) "
+            "THEN length(json_extract(a.content,'$.comment'))>0 END "
+            "FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
+            "WHERE a.kind='karte_summary' AND a.project_id=? ORDER BY +a.artifact_id", (pid,))
+        previous = None
+        for aid, raw, karte_id, has_comment in rows:
+            if bound_karte_meta(raw, karte_id) is None:
                 continue
-            if 'karte:' + str(row[0]) not in covered_sources:
-                mark('retained_karte_requires_audit', terminal=False, source_key='karte:' + str(row[0]))
-                identities.append(['uncaptured_karte', row[0]])
+            superseded, previous = previous, aid if has_comment else None
+            if superseded is None:
+                continue
+            key = 'karte:' + str(superseded)
+            if (selected is None or key in selected) and key not in covered_sources:
+                mark('retained_karte_requires_audit', terminal=False, source_key=key)
+                identities.append(['uncaptured_karte', superseded])
     else:
         mark('dependency_schema_unavailable')
         identities.append('missing_karte_scope_schema')

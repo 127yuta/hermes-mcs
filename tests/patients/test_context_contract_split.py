@@ -101,7 +101,8 @@ REVIEWED = {
     # stored temporal axes for dependency checks are preserved.
     # Summary selection, saved facts and their temporal view remain unchanged.
     # Source-local meal and time cues affect dose comparison only, never stored overview selection.
-    'summary': {1: '442e2520321fb7f5870be061211dae670098bfb1c22bd4ae337f999514f5f393'},
+    # Only unbound or ambiguous karte dependencies are excluded. Valid capture and audit are unchanged.
+    'summary': {1: 'f32f4cb174ff927511152d8ae929b5c89660356df5331005d15aa7080ebab828'},
 }
 
 

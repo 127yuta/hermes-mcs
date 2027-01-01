@@ -1,6 +1,7 @@
 """Validate external original-source keys and bind their retained source occurrences."""
 import re
 
+from karte_summary_queries import karte_source_record, stored_karte_meta
 from mcs_util import loads_dict, payload_hash, positive
 
 
@@ -25,24 +26,35 @@ def valid(value):
         return False
 
 
+def _original_row(db, pid, artifact, kind):
+    return db.execute('SELECT artifact_id,project_id,message_id,meta,created_at,kind,model,'
+                      'CASE WHEN length(content)<=4194304 THEN content END AS content '
+                      'FROM artifacts WHERE artifact_id=? AND project_id=? AND kind=?',
+                      (artifact, pid, kind)).fetchone()
+
+
+def _karte_original(db, pid, artifact):
+    """Read content and its immutable karte ID from the same retained occurrence."""
+    row = _original_row(db, pid, artifact, 'karte_summary')
+    meta = stored_karte_meta(row['meta']) if row else None
+    if meta is None:
+        return None, None
+    return karte_source_record(row, pid), meta['karte_id']
+
+
 def source(db, pid, key):
     if not positive(pid):
         return None
     kind, artifact, page = parse(key)
-    if kind == 'attachment_ocr':
-        from mcs_queries import _pinned_ocr_document
-        document = _pinned_ocr_document(db, pid, artifact)
-        if document is not None:
-            return _page_source(db, pid, key, artifact, page, document, document['_recorded_at'])
-    row = db.execute('SELECT artifact_id,project_id,message_id,meta,created_at,kind,model,'
-                     'CASE WHEN length(content)<=4194304 THEN content END AS content '
-                     'FROM artifacts WHERE artifact_id=? AND project_id=? AND kind=?',
-                     (artifact, pid, 'karte_summary' if kind == 'karte' else 'attachment_ocr_v1')).fetchone()
+    if kind == 'karte':
+        return _karte_original(db, pid, artifact)[0]
+    from mcs_queries import _pinned_ocr_document
+    document = _pinned_ocr_document(db, pid, artifact)
+    if document is not None:
+        return _page_source(db, pid, key, artifact, page, document, document['_recorded_at'])
+    row = _original_row(db, pid, artifact, 'attachment_ocr_v1')
     if row is None:
         return None
-    if kind == 'karte':
-        from mcs_queries import karte_source_record
-        return karte_source_record(row, pid)
     from attachment_ocr import current
     raw = loads_dict(row['content']) or {}
     document = current(db, raw.get('attachment_id'), project_id=pid)
@@ -76,12 +88,13 @@ def _page_source(db, pid, key, artifact, page, document, created_at):
 
 
 def binding(db, pid, key):
-    record = source(db, pid, key)
-    if record is None:
+    if not positive(pid):
         return None
     kind, artifact, _ = parse(key)
     if kind == 'karte':
-        raw = db.execute('SELECT meta FROM artifacts WHERE artifact_id=? AND project_id=?', (artifact, pid)).fetchone()
-        return payload_hash(['karte-source/v1', pid, artifact, record['content_hash'],
-                             (loads_dict(raw['meta']) or {}).get('karte_id')])
-    return record['_source_binding']
+        record, karte_id = _karte_original(db, pid, artifact)
+        if record is None:
+            return None
+        return payload_hash(['karte-source/v1', pid, artifact, record['content_hash'], karte_id])
+    record = source(db, pid, key)
+    return record['_source_binding'] if record is not None else None

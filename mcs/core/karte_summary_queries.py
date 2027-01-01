@@ -81,11 +81,17 @@ def karte_summary_bound(meta, karte_id) -> bool:
             and type(karte_id) is int and meta["karte_id"] == karte_id)
 
 
+def stored_karte_meta(raw) -> dict | None:
+    """Validate a retained original's own link independently of today's patient scope."""
+    meta = _karte_json(raw)
+    return meta if isinstance(meta, dict) and positive(meta.get("karte_id")) else None
+
+
 def bound_karte_meta(raw, karte_id) -> dict | None:
     """Require an unambiguous stored link before using an original for a patient."""
     if not positive(karte_id):
         return None
-    meta = _karte_json(raw)
+    meta = stored_karte_meta(raw)
     return meta if karte_summary_bound(meta, karte_id) else None
 
 

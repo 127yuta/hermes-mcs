@@ -171,3 +171,85 @@ class KarteSummaryRelink(unittest.TestCase):
         self.assertEqual(self.ledger.karte_id(1), 20)
         self.assertEqual(self.ledger.artifacts("karte_summary", project_id=1), before)
         self.assertFalse(self.db.in_transaction)
+
+    def test_duplicate_link_cannot_stop_refetch_or_next_project(self):
+        self._assert_duplicate_link_recovers(r'{"karte_id":10,"karte_id":"\ud800"}')
+
+    def test_duplicate_overflow_cannot_stop_refetch_or_next_project(self):
+        self._assert_duplicate_link_recovers('{"karte_id":10,"karte_id":1e999}')
+
+    def _assert_duplicate_link_recovers(self, raw):
+        import inference_dependency_loss as loss
+        import mcs_queries
+        import original_source_keys
+
+        self.link(20, 2)
+        row = mcs_queries.karte_summary_row(self.db, 1)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (raw, row["artifact_id"]))
+        self.assertEqual(self.collect(), [10, 20])
+        self.assertEqual(self.collect(), [])
+        self.assertFalse(self.ledger.karte_summary_store(1, 10, {"comment": "合成 10"}))
+        self.assertEqual(len(self.ledger.artifacts("karte_summary", project_id=1)), 2)
+        self.assertEqual(len(self.ledger.artifacts("karte_summary", project_id=2)), 1)
+        old = self.db.execute("SELECT content,meta FROM artifacts WHERE artifact_id=?",
+                              (row["artifact_id"],)).fetchone()
+        self.assertEqual(tuple(old), (row["content"], raw))
+        for pid in (1, 2):
+            self.assertIsNotNone(mcs_queries.karte_summary_current(self.db, pid, karte_id=pid * 10))
+            self.assertTrue(loss.read(self.db, pid)["complete"])
+        key = f'karte:{row["artifact_id"]}'
+        self.assertIsNone(original_source_keys.source(self.db, 1, key))
+        self.assertIsNone(original_source_keys.binding(self.db, 1, key))
+
+    def test_invalidated_original_does_not_clear_a_recorded_gap(self):
+        import inference_dependency_loss as loss
+        import mcs_queries
+
+        aid = mcs_queries.karte_summary_row(self.db, 1)["artifact_id"]
+        self.ledger.karte_summary_store(1, 10, {"comment": "合成の更新"})
+        before = loss.read(self.db, 1)
+        self.assertEqual(before["coverage"]["repairable"], 1)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                            ('{"karte_id":10,"karte_id":10}', aid))
+        after = loss.read(self.db, 1)
+        self.assertFalse(after["complete"])
+        self.assertEqual(after["signature"], before["signature"])
+        self.assertEqual(after["blocked_sources"], [f"karte:{aid}"])
+        self.assertEqual(after["coverage"], {
+            "terminal": 1, "repairable": 0, "reasons": {"historical_original_body_unavailable": 1}})
+
+    def test_ambiguous_link_neither_supersedes_nor_hides_valid_dependency(self):
+        import inference_dependency_loss as loss
+        import mcs_queries
+        from mcs_values import payload_hash
+        import original_source_keys
+
+        first = mcs_queries.karte_summary_row(self.db, 1)
+        key = f'karte:{first["artifact_id"]}'
+        expected = payload_hash(["karte-source/v1", 1, first["artifact_id"],
+                                 payload_hash(json.loads(first["content"])), 10])
+        for raw in ('{"karte_id":10,"karte_id":20}', '{"karte_id":20,"karte_id":10}',
+                    '{"karte_id":10.0}', '{"karte_id":"10"}', '{"karte_id":10,"karte_id":10}'):
+            with self.subTest(raw=raw):
+                aid = self.ledger.artifact_add("karte_summary", first["content"], project_id=1)
+                with self.db:
+                    self.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (raw, aid))
+                self.assertTrue(loss.read(self.db, 1)["complete"])
+                self.assertIsNone(original_source_keys.binding(self.db, 1, f"karte:{aid}"))
+        self.assertEqual(list(mcs_queries.patient_context_sources(self.db, 1, mid=0, cfg={})), [])
+        with self.db:
+            self.db.execute("BEGIN")
+            snapshot = loss.capture_current_karte_tx(self.db, 1)
+            self.assertEqual(snapshot["source_key"], key)
+            self.assertEqual(snapshot["gaps"][0]["binding"], expected)
+        self.assertEqual(self.collect(), [10])
+        self.assertEqual(original_source_keys.binding(self.db, 1, key), expected)
+        self.assertEqual(loss.read(self.db, 1)["coverage"], {
+            "terminal": 0, "repairable": 1, "reasons": {"retained_karte_requires_audit": 1}})
+        self.link(20)
+        self.assertEqual(original_source_keys.binding(self.db, 1, key), expected)
+        with self.db:
+            self.db.execute("BEGIN")
+            self.assertIsNone(loss.capture_current_karte_tx(self.db, 1))

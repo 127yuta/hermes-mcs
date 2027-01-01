@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "連携サマリーの保存記録に不備があっても巡回を継続",
+  "summary": "保存済みの連携サマリーにカルテIDの重複や異常な値があると、再取得した内容を保存できず、後続の患者の取得も止まることがありました。カルテとの対応を確認できない記録を除いて履歴を照合し、再取得と巡回を続けます。",
+  "upgrade": "追加操作は不要です。過去の記録は書き換えません。取得範囲と通知条件は変わりません。",
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/karte_summary_queries.py", "mcs/core/inference_dependency_loss.py", "mcs/core/original_source_keys.py"]
+}
