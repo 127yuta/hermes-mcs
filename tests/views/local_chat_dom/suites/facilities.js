@@ -738,13 +738,44 @@ async function checkInstallSettings() {
       assert.equal(field("stamps.enabled"), null);
       assert.equal(field("self_posts").checked, true);
     } finally {stampWork.delete(hc.user);}
+    // #1968 設定を編集中に別の区画の監視を再読する。権限を失った後の応答は採用しない。
+    const beforeMonitor = [reads.length, posts.length, receipts.length];
+    const permissions = {localAI: hc.localAI, tenantAdmin: hc.tenantAdmin};
+    Object.assign(hc, {localAI: true, tenantAdmin: true});
+    const monitor = run("modelProgressPanel")(() => true);
+    const paths = [];
+    let resumeMonitor;
+    sandbox.api = async (path, ...args) => {
+      if (path !== "ops/model.progress") return settingsRead(path, ...args);
+      paths.push(path);
+      if (paths.length === 1) throw new Error("合成の回線断");
+      return new Promise(resolve => {resumeMonitor = resolve;});
+    };
+    await monitor.load();
+    assert.match(content(monitor.box), /処理状況を取得できません/);
+    await select("collection");
+    assert.equal(field("self_posts"), draft);
+    assert.equal(draft.checked, true);
+    const failed = content(monitor.box);
+    const retryMonitor = button(monitor.box, "進捗を更新").onclick();
+    assert.deepEqual(paths, ["ops/model.progress", "ops/model.progress"]);
+    assert.deepEqual([reads.length, posts.length, receipts.length], beforeMonitor);
     edit(draft, false);
 
     // Revocation while reviewing must clear the old editor without contacting the write endpoint.
     await select("team");
     edit(teamBox(), false);
-    sandbox.reviewAction = async () => {hc.staffAdmin = false; return "合成の変更理由";};
+    sandbox.reviewAction = async () => {hc.staffAdmin = false; hc.tenantAdmin = false; return "合成の変更理由";};
     await submit(teamBox());
+    resumeMonitor({patients: {total: 0}, work: null});
+    await retryMonitor;
+    await monitor.load();
+    assert.equal(content(monitor.box), failed);
+    assert.equal(paths.length, 2);
+    assert.equal(field("self_posts"), null);
+    assert.deepEqual([posts.length, receipts.length], beforeMonitor.slice(1));
+    Object.assign(hc, permissions);
+    sandbox.api = settingsRead;
     assert.equal(posts.length, 2);
     assert.equal(teamBox(), null);
     hc.staffAdmin = true;

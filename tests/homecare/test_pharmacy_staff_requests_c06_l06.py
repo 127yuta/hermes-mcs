@@ -132,6 +132,7 @@ class StaffRequestsC06L06(TestCase):
 
     # ---- L06 ----
     def test_l06_resend_after_a_pharmacist_confirms_the_periods_conflicts_and_writes_nothing(self):
+        self.enterContext(patch("time.time", return_value=1799024400.0))  # 2027-01-04 10:00 JST
         self.prepare("L06")
         values = self.w.values("2027-01-04", self.lines(started_on="2027-01-04"))
         preview = self.call("事務", "prescription.preview", {"values": values})

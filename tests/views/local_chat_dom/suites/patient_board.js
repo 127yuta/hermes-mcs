@@ -2878,6 +2878,19 @@ async function checkStatsPatientContinuation() {
     assert.equal(patientRows(statsBox()).length, 41);
     assert.equal(document.activeElement.dataset.statsPatient, "21");
 
+    // 最終頁の1人も同じ区分と展開済みの全行を保持する。職員の再検索や先頭からの読み直しは不要。
+    const finalLink = statsBox().querySelectorAll("button").find(node => node.dataset.statsPatient === "41");
+    finalLink.onclick();
+    assert.equal(opened.length, 2);
+    const last = opened.pop();
+    assert.equal(last.id, 41);
+    const lastReturn = last.options.back.returnOptions.statsReturn;
+    assert.equal(lastReturn.patientId, 41);
+    reads = await renderStats(statsData({revision: 7, total: 41, first: rows(1, 20, true), cursor: "c1"}), lastReturn);
+    assert.deepEqual(reads, []);
+    assert.equal(document.activeElement.dataset.statsPatient, "41");
+    assert.equal(patientRows(statsBox()).length, 41);
+
     // 版が変わり、21人目が先頭頁へ移った例では、続きを読まずに初回の20人から見つける。
     reads = await renderStats(statsData({revision: 8, total: 41, first: [person(21, "同姓 患者"), ...rows(1, 19)], cursor: "c3"}),
       {...statsReturn, revision: 7}, {c3: pages.c1});
