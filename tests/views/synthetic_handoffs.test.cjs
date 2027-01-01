@@ -1,0 +1,240 @@
+"use strict";
+// Isolated process, synthetic only. The fixtures are also used by the browser check.
+const assert = require("node:assert/strict");
+const test = require("node:test");
+
+const {paper, stock, report, visit} = require("./synthetic_handoffs.cjs");
+const {button, content, document, sandbox, settle, storageUses} = require("./local_chat_dom/runtime");
+const {rxWorkspaceHarness, rxChecked} = require("./local_chat_dom/rx_support");
+const route = "hc/pharmacy/residuals";
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => {resolve = done;});
+  return {promise, resolve};
+}
+const trial = row => row.moreBox.querySelectorAll("label").find(l => content(l).includes("交付日数"))?.querySelector("input");
+const read = row => button(row.moreBox, "残薬調整を確認") || button(row.moreBox, "残薬調整を再読み込み");
+const submit = form => form.onsubmit({preventDefault() {}});
+const flush = async h => {h.flush(); await settle();};
+
+function workspace(t, pharmacist = true) {
+  const h = rxWorkspaceHarness({pharmacist});
+  const before = document.activeElement;
+  sandbox.Date = class extends Date {static now() {return Date.parse("2027-01-09T12:00:00+09:00");}};
+  t.after(() => {
+    delete sandbox.Date;
+    h.restore();
+    document.activeElement = before;
+    assert.deepEqual(storageUses, []);
+    assert.deepEqual(h.posts.filter(([op]) => !op.endsWith("prescription.preview")), []);
+  });
+  h.owners = new Map();
+  h.answers["hc/patient"] = ({patient}) => ({patient: {...h.patient, patient_id: patient}});
+  h.writes["pharmacy/prescription.preview"] = body => {
+    const reply = rxChecked(body);
+    reply.data.header.patient_id = h.owners.get(body.id);
+    for (const change of body.schedule_preview?.changes || []) {
+      reply.data.schedule_preview.validation.unverified_supply_positions = [];
+      reply.data.schedule_preview.lines[change.position - 1].input.after.days_inputs = change;
+    }
+    return reply;
+  };
+  return h;
+}
+
+async function open(h, rx, index) {
+  h.owners.set(rx.prescription_id, rx.patient_id);
+  Object.assign(h.model, {patient: rx.patient_id, patientIdentity: {patient_id: rx.patient_id, name: h.patient.name}});
+  h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+  const form = h.run("rxForm")(rx.patient_id, rx, () => assert.fail("unexpected save"));
+  document.body.append(form);
+  await settle();
+  button(form, "処方内容").click();
+  const row = form.grid.rows()[index];
+  row.openMore();
+  return {form, row};
+}
+
+for (const [name, other] of [["同姓同名", {patient_id: 2, prescription_id: 10}], ["同日別紙", {prescription_id: 10}],
+  ["訂正後", {version: 4}]]) {
+  test("S09 #1965 #1966 #1793 " + name + "の同じ位置に遅着した14錠を持ち込まない", async t => {
+    const h = workspace(t), source = paper(20), next = {...paper(20), ...other};
+    const a = await open(h, source, 0);
+    const note = a.form.grid.rows()[1].inputs.amount;
+    h.type(a.form, "2", note);
+    const pending = deferred();
+    h.answers[route] = () => pending.promise;
+    const wait = read(a.row).onclick();
+    a.form.entryVisibility(true);
+    a.form.hidden = true;
+    const b = await open(h, next, 0);
+    h.answers[route] = stock(next, 0, {used: 4, id: 32});
+    await read(b.row).onclick();
+    pending.resolve(stock(source, 0));
+    await wait;
+    await flush(h);
+    assert.match(content(b.row.moreBox), /使用記録あり.*4錠.*使用記録32/s);
+    assert.doesNotMatch(content(b.row.moreBox), /14錠|使用記録31/);
+    assert.equal(b.form.grid.rows()[1].inputs.amount.value, "1");
+    assert.deepEqual(h.reads.filter(([r]) => r === route), [source, next].map(rx =>
+      [route, {patient: rx.patient_id, prescription: rx.prescription_id, part: "evidence"}]));
+    b.form.remove();
+    a.form.hidden = false;
+    Object.assign(h.model, {patient: 1, patientIdentity: {patient_id: 1, name: h.patient.name}});
+    h.answers["hc/pharmacy/prescriptions"] = {items: [other.version ? next : source]};
+    h.answers[route] = stock(source, 0);
+    await a.form.entryVisibility(false);
+    await settle();
+    if (other.version) {
+      assert.match(content(a.form.querySelector(".rx-entry-return")), /処方が更新/);
+      assert.equal(a.form.entryResume.ready(), false);
+      assert.doesNotMatch(content(a.row.moreBox), /使用記録あり/);
+      assert.equal(note.value, "2");
+      return;
+    }
+    await read(a.row).onclick();
+    await flush(h);
+    assert.match(content(a.row.moreBox), /使用記録あり.*14錠.*使用記録31/s);
+    assert.doesNotMatch(content(a.row.moreBox), /使用記録32/);
+    assert.equal(note.value, "2");
+    assert.equal(h.reviews.length, 0);
+  });
+}
+
+test("S09 #1966 事務は手持ちの使用を判断せず、薬剤師は同じ版の使用履歴を確認できる", async t => {
+  const h = workspace(t, false), rx = paper(20);
+  const {row} = await open(h, rx, 0);
+  const restricted = read(row).closest(".actor-restricted");
+  h.answers[route] = stock(rx, 0);
+  assert.equal(restricted.hidden, true);
+  await read(row).onclick();
+  assert.equal(h.reads.filter(([path]) => path === route).length, 0);
+  h.model.staff.push({staff_id: 2, name: "合成 薬剤師", active: true, qualifications: ["pharmacy.pharmacist"]});
+  h.model.actor = 2;
+  restricted.refreshActorRead();
+  restricted.refreshActor();
+  assert.equal(restricted.hidden, false);
+  await read(row).onclick();
+  await flush(h);
+  assert.match(content(row.moreBox), /手持ち（使用後）.*0錠.*使用記録あり.*14錠.*使用記録31/s);
+  assert.equal(h.reads.filter(([path]) => path === route).length, 1);
+  assert.equal(h.reviews.length, 0);
+});
+
+test("S09 #1968 #1735 職員交代で試算を消し、失効前の応答を採用しない", async t => {
+  const h = workspace(t), rx = paper(20);
+  const {form, row} = await open(h, rx, 0);
+  h.answers[route] = stock(rx, 0);
+  await read(row).onclick();
+  await flush(h);
+  const field = trial(row);
+  field.value = "21";
+  field.dispatchEvent({type: "input", bubbles: true});
+  await flush(h);
+  assert.match(content(row.moreBox), /手持ち7日分・交付案21日分で試算/);
+  const pending = deferred();
+  h.answers[route] = () => pending.promise;
+  const old = read(row).onclick();
+  const restricted = read(row).closest(".actor-restricted");
+  h.model.staff.push({staff_id: 2, name: "合成 事務", active: true, qualifications: ["core.clerk"]});
+  h.model.actor = 2;
+  restricted.refreshActorRead();
+  restricted.refreshActor();
+  pending.resolve(stock(rx, 0));
+  await old;
+  await flush(h);
+  assert.equal(field.value, "");
+  assert.equal(restricted.hidden, true);
+  assert.doesNotMatch(content(row.moreBox), /14錠|使用記録31|交付案21日分/);
+  const before = h.reads.length;
+  await read(row).onclick();
+  assert.equal(h.reads.length, before);
+  h.model.actor = 1;
+  restricted.refreshActor();
+  h.answers[route] = stock(rx, 0, {cancelled: true});
+  await read(row).onclick();
+  await flush(h);
+  assert.match(content(row.moreBox), /見つかりません/);
+  assert.equal(trial(row), undefined);
+  assert.doesNotMatch(content(row.moreBox), /使用記録あり|交付案21日分/);
+  assert.equal(form.grid.collect().lines.length, 20);
+});
+
+test("S09 #1734 60薬30剤の末尾、非交付と交付の矛盾を10往復しても他薬を変えない", async t => {
+  const h = workspace(t), rx = paper(60);
+  const {form, row} = await open(h, rx, 59);
+  assert.equal(form.grid.rps().length, 30);
+  assert.equal(form.grid.collectInstructions().length, 240);
+  const source = JSON.stringify(form.grid.collect());
+  const evidence = stock(rx, 59, {conflict: true});
+  h.answers[route] = evidence;
+  const requests = () => h.reads.filter(([path]) => path === route).length;
+  assert.equal(requests(), 0);
+  for (let turn = 1; turn <= 10; turn++) {
+    assert.match(read(row).getAttribute("aria-label"), /合成薬60/);
+    await read(row).onclick();
+    assert.match(content(row.moreBox), /60行目 合成薬60.*交付と非交付の記録が一致しません/s);
+    assert.equal(requests(), turn);
+    assert.equal(trial(row), undefined);
+    assert.equal(form.grid.rows().filter(line => /交付と非交付/.test(content(line.moreBox))).length, 1);
+    row.parts.detail.click();
+    row.openMore();
+    assert.equal(requests(), turn);
+    assert.equal(JSON.stringify(form.grid.collect()), source);
+  }
+  assert.equal(h.reviews.length, 0);
+});
+
+test("S09 #1967 同日2訪問・2宛先、医師分の応答消失後は再読だけで照合する", async t => {
+  const h = workspace(t);
+  const saved = {hcPost: sandbox.hcPost, showNotice: sandbox.showNotice};
+  const docs = [report(12, visit, "合成主治医"), report(13, visit, "合成居宅"), report(14, visit + 1, "合成主治医")];
+  const posts = [], history = new Map(docs.map(doc => [doc.document_id, []]));
+  const entry = (doc, no, on, extra = {}) => ({document_id: doc.document_id, provision_id: no, method: "fax",
+    provided_on: on, confirmed_version: 2, recipient: doc.header.recipient, note: "合成控え", reversed: false,
+    reverses: null, superseded: false, ...extra});
+  history.get(12).push(entry(docs[0], 1, "2027-01-06", {provided_date_state: "before_visit",
+    provision_target_date: "2027-01-09", confirmed_version: 1, reversed: true, recipient: {organization: "合成旧主治医"}}),
+    entry(docs[0], 2, "2027-01-09", {reverses: 1, confirmed_version: 1}));
+  history.get(14).push(entry(docs[2], 3, "2027-01-09"));
+  h.answers["hc/document-version"] = ({id}) => ({record: docs.find(d => d.document_id === id)});
+  h.answers["hc/document-provisions"] = ({id}) => ({methods: {fax: "FAX"}, note_limit: 200,
+    provisions: structuredClone(history.get(id))});
+  sandbox.showNotice = () => {};
+  sandbox.hcPost = async (op, body) => {
+    posts.push([op, structuredClone(body)]);
+    history.get(body.id).push(entry(docs[0], 4, body.values.provided_on));
+    throw Object.assign(new Error("合成の応答消失"), {code: "outcome_unknown", fields: []});
+  };
+  const boxes = docs.map(doc => h.run("documentProvisions")(doc));
+  document.body.append(...boxes);
+  t.after(() => {for (const box of boxes) box.remove(); Object.assign(sandbox, saved);});
+  await settle();
+  const [doctor, care, other] = boxes;
+  const rows = box => box.querySelectorAll(".document-provision");
+  assert.match(content(rows(doctor)[0]), /日付の確認が必要.*打ち消し済み/s);
+  assert.equal(rows(care).length, 0);
+  assert.equal(rows(other).length, 1);
+  const form = doctor.querySelector("form");
+  form.querySelector('[name="method"]').value = "fax";
+  form.querySelector('[name="note"]').value = "合成控え";
+  await submit(form);
+  await settle();
+  assert.deepEqual(posts, [["document.provided", {id: 12, confirmed_version: 2, expected_version: 5,
+    values: {method: "fax", provided_on: "2027-01-09", note: "合成控え"}}]]);
+  assert.equal(h.reviews.length, 1);
+  assert.match(Object.fromEntries(h.reviews[0].fields)["宛先"], /合成主治医/);
+  await submit(form);
+  await care.refresh();
+  await other.refresh();
+  assert.equal(rows(doctor).length, 2);
+  await button(form, "画面を更新する").onclick();
+  await settle();
+  assert.equal(rows(doctor).length, 3);
+  assert.match(content(rows(doctor)[2]), /確定 第2版.*合成主治医/s);
+  assert.equal(rows(care).length, 0);
+  assert.doesNotMatch(content(care), /合成主治医|合成控え/);
+  assert.equal(rows(other).length, 1);
+  assert.equal(posts.length, 1);
+  assert.equal(h.reviews.length, 1);
+});
