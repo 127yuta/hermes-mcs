@@ -1,5 +1,6 @@
 """The per-state count reads each stored content once and keeps its classification."""
 import json
+from unittest.mock import patch
 
 from common_testkit import make_ledger
 
@@ -77,3 +78,46 @@ def test_stored_content_is_extracted_once_per_row(tmp_path):
     [query] = [sql for sql in statements if sql.startswith("SELECT a.project_id, a.kind,")]
     assert query.count("json_extract(a.content") == 1
     assert "json_type(a.content,'$." not in query
+
+
+def test_only_a_progress_rows_source_scope_is_read(tmp_path):
+    """A published overview's or a scan's content scope was never checked: it is not even decoded."""
+    ledger = _ledger(tmp_path, (1, 2, 3))
+    texts = []
+    decode = patient_context_status._content_fields
+
+    def recorded(text):
+        texts.append(text)
+        return decode(text)
+
+    try:
+        _row(ledger, 1, state.KIND, '{"source_scope":"overview-scope-marker"}', published=True)
+        _row(ledger, 2, state.SCAN, '{"source_scope":["scan-scope-marker"],"complete":true,"audited":true}',
+             source_key=1)
+        _row(ledger, 3, state.PROGRESS, '{"source_scope":["progress-scope-marker"]}')
+        ledger.db.commit()
+        with patch.object(patient_context_status, "_content_fields", recorded):
+            result = patient_context_status.state_counts(ledger.db)
+        chart = patient_context_status.chart_state_counts(ledger.db, [[1]])
+    finally:
+        ledger.close()
+    assert len(texts) == 3
+    assert [marker for marker in ("overview-scope-marker", "scan-scope-marker", "progress-scope-marker")
+            if any(marker in text for text in texts)] == ["progress-scope-marker"]
+    # The progress row's scope is still checked; the other rows' junk scopes do not make them invalid.
+    assert result["invalid_rows"] == 1 and result["partition"]["published"] == 1
+    assert result["partition"]["in_progress"] == 1 and result["partition"]["invalid"] == 1
+    assert chart["published"] == 1 and chart["invalid"] == 0
+
+
+def test_a_failure_code_with_nul_is_classified_by_its_whole_value(tmp_path):
+    """As the worker's own JSON readers see it: the part before NUL is not a code on its own."""
+    ledger = _ledger(tmp_path, (1, 2))
+    try:
+        _row(ledger, 1, state.PROGRESS, '{"failure":"patient_context_length_stop\\u0000synthetic"}')
+        _row(ledger, 2, state.PROGRESS, '{"failure":"\\u0000"}')
+        ledger.db.commit()
+        result = patient_context_status.state_counts(ledger.db)
+    finally:
+        ledger.close()
+    assert result["summary_failed"] == {"patients": 2, "codes": {"other": 2}}

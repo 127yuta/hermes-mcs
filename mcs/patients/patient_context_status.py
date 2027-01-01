@@ -196,13 +196,16 @@ def _scope_valid(value):
 
 
 # The content fields ``_state_counts`` checks, read by one multi-path extract per row: a separate
-# json_extract/json_type per field parsed a large stored result again for each of them.
-_CONTENT_PATHS = "'$.failure','$.held','$.quality_state','$.complete','$.audited','$.source_scope'"
+# json_extract/json_type per field parsed a large stored result again for each of them. Only a
+# progress row's source_scope is checked; on other kinds the last path is one an object never has,
+# so a published overview's or a scan's scope is neither extracted nor decoded.
+_CONTENT_PATHS = ("'$.failure','$.held','$.quality_state','$.complete','$.audited',"
+                  "CASE WHEN a.kind=? THEN '$.source_scope' ELSE '$[0]' END")
 
 
 def _content_fields(text):
-    """``(failure, held, quality_state, complete, audited, source_scope)`` of one content object;
-    None when the content is not a JSON object or its fields cannot be read."""
+    """``(failure, held, quality_state, complete, audited, source_scope)`` of one content object
+    (``source_scope`` is None unless it was extracted, see ``_CONTENT_PATHS``); None when the content is not a JSON object or its fields cannot be read."""
     if text is None:
         return None
     try:
@@ -296,7 +299,7 @@ def _state_counts(db):
         "AND (a.kind=? OR a.message_id IS NULL) "
         "AND (a.kind!=? OR COALESCE(" + _field("a.meta", "invalidated") + ",0)=0) AND "
         + latest_current_pred(kinds=(state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND)),
-        (state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
+        (state.PROGRESS, state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
          state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND))
     for (pid, kind, mid, artifact_id, fields, key, key_type, binding, published_type,
          scope_type, scope) in rows:
