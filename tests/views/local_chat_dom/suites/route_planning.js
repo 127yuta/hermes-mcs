@@ -474,6 +474,60 @@ async function checkRouteSelection() {
   });
 }
 
+async function checkRouteUrgentRestore() {
+  const fresh = id => ({patient_id: id, name: "合成 " + id, runout: routeDay, day: routeDay, source: "entered_end"});
+  const data = {...routeCandidates({date: routeDay}), items: [fresh(1)],
+    unassigned: [routeVisit(4, {can_prioritize: true}), routeVisit(5, {can_prioritize: true}), routeVisit(6, {can_prioritize: true})]};
+  await withRouteScreen(op => op === "route.map" ? routeMap() : op === "route.candidates" ? data : routePlan(), async view => {
+    const {panel} = view;
+    sandbox.readPatientRows = async () => [{patient_id: 51, name: "合成 甲", status: "active"}, {patient_id: 52, name: "合成 乙", status: "active"}];
+    const {form} = await openRouteDraft(view);
+    const inputs = form.querySelector(".suggest-candidates").querySelectorAll("input");
+    inputs[1].checked = true; inputs[1].onchange();
+    inputs[2].checked = true; inputs[2].onchange();
+    const urgent = form.querySelector(".suggest-urgent");
+    urgent.open = true;
+    await urgent.ontoggle();
+    const pick = urgent.querySelectorAll("select").at(-1);
+    pick.value = "51"; pick.onchange();
+    assert.deepEqual([...inputs].map(i => i.checked), [false, false, false, false], "the first urgent choice sets the rest aside");
+    assert.equal(form.querySelector(".suggest-restore").hidden, true, "nothing is offered while the urgent patient is chosen");
+    // Switching from urgent A to urgent B must not overwrite what was set aside.
+    pick.value = "52"; pick.onchange();
+    // A choice made by hand during the urgent mode is respected.
+    inputs[3].checked = true; inputs[3].onchange();
+    pick.value = ""; pick.onchange();
+    const offer = form.querySelector(".suggest-restore");
+    assert.equal(offer.hidden, false);
+    assert.match(content(offer), /選択を戻す（2件）/);
+    offer.querySelector("button").onclick();
+    assert.deepEqual([...inputs].map(i => i.checked), [false, true, true, true],
+      "one operation restores exactly the stashed visits and keeps the manual choice");
+    assert.equal(offer.hidden, true, "the offer is used up once");
+    // Nothing stashed means nothing is offered after the next urgent trial.
+    inputs[1].checked = false; inputs[1].onchange();
+    inputs[2].checked = false; inputs[2].onchange();
+    inputs[3].checked = false; inputs[3].onchange();
+    pick.value = "51"; pick.onchange();
+    pick.value = ""; pick.onchange();
+    assert.equal(form.querySelector(".suggest-restore").hidden, true, "an empty stash restores nothing");
+    assert.equal(view.sent("route.suggest").length, 0, "restoring a selection never calculates or saves anything");
+
+    // Revalidation: a visit that became impossible to restore is excluded with a reason.
+    const unit = view.run("routeCandidatesList")(data, () => {}, null, () => {});
+    const boxes = unit.box.querySelectorAll("input");
+    boxes[1].checked = true; boxes[2].checked = true;
+    const saved = unit.stash();
+    assert.equal(saved.size, 2);
+    assert.deepEqual([unit.restorable(saved).ok, unit.restorable(saved).blocked], [2, 0]);
+    boxes[1].disabled = true;
+    assert.deepEqual([unit.restorable(saved).ok, unit.restorable(saved).blocked], [1, 1]);
+    // A candidate that has only a patient id is never stashed, because it is not unique across days.
+    boxes[0].checked = true;
+    assert.equal(unit.stash().size, 2);
+  });
+}
+
 async function checkRouteCriteria() {
   let finish, fail = false;
   const answer = (op, params, turn) => {
@@ -1282,5 +1336,6 @@ module.exports = [
   collected("map status polling", checkMapStatusPolling),
   collected("meeting-only staff on the day", checkMeetingOnlyStaff),
   collected("urgent selection discarded", checkUrgentSelectionDiscarded),
+  whenPharmacy(collected("route urgent selection restore", checkRouteUrgentRestore)),
   collected("unread patient suggestion", checkUnreadPatientSuggestion),
 ];

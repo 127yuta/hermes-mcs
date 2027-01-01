@@ -111,6 +111,19 @@ function routeCandidatesList(data, selectDay, substitute, invalidate) {
     }, prioritize(patient, previous) {
       prioritizeRouteVisit(checks, patient, previous);
       refresh();
+    },
+    // Only a visit identity can be restored safely. A bare patient id is not unique across days.
+    stash() {
+      const saved = new Map();
+      for (const {input, row} of checks) if (input.checked && row.visit_id) saved.set(key(row), true);
+      return saved;
+    }, restorable(saved) {
+      let ok = 0, blocked = 0;
+      for (const k of saved.keys()) {
+        const found = checks.find(({row}) => key(row) === k);
+        if (!found || found.input.disabled) blocked++; else ok++;
+      }
+      return {ok, blocked};
     }};
 }
 
@@ -137,7 +150,7 @@ function routeUrgentPicker(changed) {
   }});
   const box = el("details", null, "map-times suggest-urgent", summary, el("div", null, "map-tools",
     ...patient.fields, mapField("新規の訪問時間（分）", minutes)), patient.note,
-    el("p", "緊急訪問の患者を選ぶと、ほかの候補の選択がいったん外れます。必要な候補は選び直してください。", "hc-quiet"),
+    el("p", "緊急訪問の患者を選ぶと、ほかの候補の選択がいったん外れます。緊急を外すと、選んでいた訪問を1操作で戻せます。", "hc-quiet"),
     el("p", "同じ担当者に当日の定期・緊急訪問があれば、その訪問を優先します。連絡済みの時刻は固定します。", "hc-quiet"));
   box.ontoggle = () => {if (box.open) return patient.load();};
   // A closed section cannot show which of its fields needs attention.
@@ -550,14 +563,38 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     updateTravel(); mode.onchange = updateTravel;
     mode.dataset.draftChange = "true";
     make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
-    let urgent = 0, list, params;
+    let urgent = 0, list, params, stashed = null;
     const invalidate = () => {if (!saving) clearResult();};
     const edited = () => {invalidate(); guard.compare();};
     const activities = routeActivityPicker(data, edited);
+    const restoreNote = el("span", null, "hc-quiet");
+    const hideRestore = () => {restoreOffer.hidden = true;};
+    const restoreButton = mapAction("選択を戻す", () => {
+      // Restoring checks only what was stashed. Choices made by hand in between stay as they are.
+      if (!stashed || !list) return;
+      list.restore(stashed.choices, 0);
+      stashed = null;
+      hideRestore();
+      edited();
+    }, "text-button");
+    const restoreOffer = el("p", null, "suggest-restore", {hidden: true}, restoreButton, restoreNote);
     const picker = !substitute && routeUrgentPicker(patient => {
+      // Entering the first urgent mode is the only time the current choices are set aside.
+      if (patient && !urgent && list) {
+        const saved = list.stash();
+        stashed = saved.size ? {choices: saved, criteria: JSON.stringify(params)} : null;
+      }
       list.prioritize(patient, urgent);
       flexible.checked = Boolean(patient);
       urgent = patient;
+      if (!patient && stashed && list) {
+        const counts = list.restorable(stashed.choices);
+        if (counts.ok) {
+          restoreButton.textContent = `選択を戻す（${counts.ok}件）`;
+          restoreNote.textContent = counts.blocked ? `　確定・取消などで戻せない分が${counts.blocked}件あります` : "";
+          restoreOffer.hidden = false;
+        } else {stashed = null; hideRestore();}
+      } else hideRestore();
       make.textContent = patient ? "緊急訪問を含めて再計算" : "ルートを提案";
       edited();
     });
@@ -565,7 +602,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     const controls = el("form", null, "suggest-form", picker ? picker.box : null, activities.box, activities.rows, departure,
       travel, timing.timing, el("label", null, "hc-field hc-check", flexible, el("span", "未連絡の予定は時刻を組み直す")),
       el("p", "連絡済み・実施済み・進行の記録がある予定、開始時刻を過ぎた予定、巡回、訪問診療同行の時刻は固定します。", "hc-quiet"),
-      picker?.reminder, el("div", null, "map-buttons", make));
+      picker?.reminder, picker ? restoreOffer : null, el("div", null, "map-buttons", make));
     const guard = guardForm(controls, "訪問ルートの案", dirty => {
       // Added activities are displayed as rows, not form fields.
       if (!dirty && activities.rows.childElementCount) trackEditor(controls, true, "訪問先の用件");
@@ -577,6 +614,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     const commitments = el("div");
     inputs.append(commitments, scheduleConference(data.date, data.staff_id, reload, {inRoute: true}), controls);
     function refresh(next, criteria) {
+      if (stashed && JSON.stringify(criteria) !== stashed.criteria) {stashed = null; hideRestore();}
       params = criteria;
       const previous = from.value;
       from.replaceChildren(el("option", "薬局", "", {value: ""}));
