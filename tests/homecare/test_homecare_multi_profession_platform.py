@@ -562,6 +562,8 @@ def test_homecare_core_neutral_gate_blocks_pharmacy_string_literals(tmp_path, mo
     monkeypatch.setattr(gates, "MCS", tmp_path)
     core_dir = tmp_path / "homecare/core"
     core_dir.mkdir(parents=True)
+    # 職種名は木そのものから読む（#1201）。合成の木にも職種の入れ物がないと literal 検査は無効のまま。
+    (tmp_path / "homecare/pharmacy").mkdir()
     # Allowlisted migration & external org kind files pass; docstrings pass.
     (core_dir / "homecare_coverages.py").write_text(
         '_A, _B = "pharmacy", "pharmacy_patient_coverages"\n', encoding="utf-8")
