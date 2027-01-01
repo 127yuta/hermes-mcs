@@ -534,7 +534,8 @@ def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
 def test_pharmacy_alone_offers_the_same_qualifications_as_before():
     described = REGISTRY.describe()
     assert described["qualifications"] == {"core.clerk": "事務", "core.other": "その他", "pharmacy.pharmacist": "薬剤師"}
-    assert described["qualification_labels"] == described["qualifications"]
+    # 同梱だが無効な clinic の共有資格は選べない一方、保存済みの記録の表示のためラベルは残る（#2007）
+    assert described["qualification_labels"] == {**described["qualifications"], "core.physician": "医師", "core.nurse": "看護師"}
     assert REGISTRY.module("pharmacy").visit_limits == {}
 
 

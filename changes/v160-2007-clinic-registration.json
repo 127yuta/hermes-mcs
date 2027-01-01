@@ -1,0 +1,18 @@
+{
+  "category": "added",
+  "title": "訪問診療クリニックの職種モジュール登録と主治医・代医の担当範囲",
+  "summary": "訪問診療の職種モジュールを同梱し、主治医（clinic.attending）と代医（clinic.deputy）の役割、定期診療（clinic.regular）と往診（clinic.house_call）の訪問種類を宣言で登録できるようにしました。診療の完了は医師資格に加えて、その患者の担当（主治医または期間内の代医）に限ります。担当外・資格だけ・交代後の入力は拒否し、黙って別の担当へ代替しません。この版の導入で使えるのは従来どおり薬局だけで、clinic の指定だけでは有効になりません。",
+  "upgrade": "追加操作は不要です。既存の薬局の事業所の設定・履歴・権限は変わりません。",
+  "meaning_contract": "診療の完了は、医師資格（done_requires）と患者のチームの担当（done_roles: 主治医または代医の有効な割当て）の両方を満たす場合だけです。割当てのない医師・担当のない患者・終了した割当てでの入力はいずれも visit_not_qualified で拒否し、資格のある別の医師へ暗黙に振り替えません。役割の割当て自体は従来どおり資格を要求します。共通業務側に職種名を比較する分岐はなく、担当の照合はモジュールの宣言だけから解決します。",
+  "details": [
+    "共通のモジュール契約に done_roles（訪問種類ごとに完了を許すチームの役割）を追加しました。薬局は宣言しないため、薬局の訪問の完了条件は変わりません。",
+    "clinic モジュールは段階1として登録の面だけを持ち、自分の表・記録・文書・取込みはまだありません（#2008・#2009・#2013・#2014で追加）。",
+    "同梱（SHIPPED）に clinic を足しましたが、許可（permitted）は従来どおり薬局だけで、合成の配布構成でのみ clinic を有効にできます。"
+  ],
+  "refs": [
+    "mcs/homecare/clinic/clinic_module.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_visits.py",
+    "tests/homecare/test_clinic_module.py"
+  ]
+}
