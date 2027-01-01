@@ -30,6 +30,12 @@ function stateEdition(source) {
     : "第" + source.revision + "版";
 }
 
+function statePublication(fresh) {
+  if (fresh.publication === "unpublished") return "未公開";
+  if (fresh.publication === "unknown" || fresh.publication === "unavailable") return "確認できません";
+  return stateTime(fresh.published);
+}
+
 function stateDetails(row, rooms) {
   const checked = row.confirmation, fresh = rooms[row.source.project_id];
   const when = [["対象", row.subject_label], ["情報源", [row.profession, row.source_label].filter(Boolean).join("・")],
@@ -39,7 +45,7 @@ function stateDetails(row, rooms) {
     when.push([source.kind === "attachment_ocr" ? "添付資料" : "元の投稿",
       "投稿 " + source.message_id + "・" + stateEdition(source)]);
     when.push(["解析で見つけた時点", stateTime(row.found_at)], ["部屋の解析状況", fresh.analysis_label || "不明"],
-      ["概要作成", stateTime(fresh.generated)], ["公開", stateTime(fresh.published)]);
+      ["概要作成", stateTime(fresh.generated)], ["公開", statePublication(fresh)]);
   }
   if (checked) when.push(["確認", [stateTime(checked.at), checked.actor_name, checked.method_label].join("・")],
     ["確認範囲", [checked.target, checked.place, stateScenes[checked.scene], checked.informant,

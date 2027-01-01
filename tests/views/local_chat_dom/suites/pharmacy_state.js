@@ -254,6 +254,32 @@ const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
   assert.equal(writes.length, 0);
 });
 
+const checkPublicationStates = () => withReview(async ({show, respond}) => {
+  const withFresh = fresh => ({...data, rooms: {11: {analysis_label: "解析完了", ...fresh}}});
+  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "published"}));
+  let text = content(await show());
+  assert.match(text, /公開\s+2026\/1\/15/);
+  assert.doesNotMatch(text, /公開\s+未公開|公開\s+確認できません/);
+  respond(() => withFresh({generated: 1768455000, publication: "unpublished"}));
+  text = content(await show());
+  assert.match(text, /公開\s+未公開/);
+  assert.doesNotMatch(text, /公開\s+不明|公開\s+2026/);
+  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unpublished"}));
+  text = content(await show());
+  assert.match(text, /公開\s+未公開/);
+  assert.doesNotMatch(text, /公開\s+2026/);
+  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unknown"}));
+  text = content(await show());
+  assert.match(text, /公開\s+確認できません/);
+  assert.doesNotMatch(text, /公開\s+2026/);
+  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unavailable"}));
+  text = content(await show());
+  assert.match(text, /公開\s+確認できません/);
+  respond(() => withFresh({generated: 1768455000, published: 1768454000}));
+  text = content(await show());
+  assert.match(text, /公開\s+2026\/1\/15/);
+});
+
 const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
   const change = {group: null, current: observation.key, label: observation.label + "（対象：家族）",
     comparison: "unconfirmed", reason: "未確認の報告があります"};
@@ -268,4 +294,5 @@ const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
 module.exports = [whenPharmacy(collected("state unchecked observation", checkUnchecked)),
   whenPharmacy(collected("state assigned reader and writer", checkRevocation)),
   whenPharmacy(collected("state observation provenance", checkSourcePeriod)), whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
+  whenPharmacy(collected("state publication display", checkPublicationStates)),
   whenPharmacy(collected("state patient and range", checkLate))];
