@@ -570,7 +570,7 @@ def _work_audit(u):
     result = u.result = {**saved, "audited": True, "audited_chunks_sig": saved["_chunks_sig"]}
     # Reconstruct all quotations, refusing stored polarity or
     # subject rewrites; confidence scores are not evidence.
-    audited_ids = []
+    audited_ids, rescan_spans = [], []
     with _audit_read(u):
         chunk_rows = (patient_context_refresh_sources._rescan_chunks(ledger.db, pid, source, saved) if u.rescan
                       else patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved))
@@ -578,6 +578,12 @@ def _work_audit(u):
             if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
                 raise ValueError("patient_context_audit_mismatch")
             audited_ids.append(part["_artifact_id"])
+            if u.rescan:
+                rescan_spans.append(part.get("chunk_span"))
+        if u.rescan and saved.get("complete") is True and (
+                audited_ids != list(saved["_rescan_units"])
+                or not context_plan.ranges_complete(rescan_spans, source["body_length"])):
+            raise ValueError("patient_context_chunk_proof_invalid")
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
         for key in ("source_quality_state", "quality_state", "quality_hold_key",
