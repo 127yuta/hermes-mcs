@@ -43,8 +43,17 @@ def event_kinds(facts) -> set:
         if isinstance(facts.get("events"), list) else set()
 
 
-def clinical_section(facts, row, own_names, summary, target_words) -> str:
-    """The one clinical bucket a summarized post is reported under."""
+def clinical_section(facts, row, own_names, summary, target_words, *, profession=None) -> str:
+    """The one clinical bucket a summarized post is reported under.
+
+    The office-profession bucket carries the declaring occupation's owner key (the
+    pharmacy's is ``pharmacy``), so a physician office's requests are never filed under
+    a pharmacy-shaped label. ``profession`` is the installation's first declared
+    notification profession; None resolves the bundled pharmacy declaration.
+    """
+    if profession is None:
+        import notify_profession_configuration
+        profession = notify_profession_configuration.primary(None)
     events = event_kinds(facts)
     for key, kinds in (("eol", {"eol"}), ("admission", {"admission"}), ("discharge", {"discharge", "transfer"})):
         if events & kinds:
@@ -61,11 +70,11 @@ def clinical_section(facts, row, own_names, summary, target_words) -> str:
     requests = facts.get("requests") if isinstance(facts.get("requests"), list) else []
     if (meds or "prescription_inquiry" in events
             or any(isinstance(r, dict) and target_text_matches(r.get("to"), target_words) for r in requests)):
-        return "pharmacy"
+        return profession.owner
     text = f"{row['body_text'] or ''}\n{summary or ''}"
     if row["organization"] in own_names or any(name in text for name in own_names):
         return "own"
-    return "pharmacy" if _PHARMACY_TEXT.search(text) else "other"
+    return profession.owner if _PHARMACY_TEXT.search(text) else "other"
 
 
 def _ocr_counts(db, cfg):
@@ -187,13 +196,15 @@ def _clinical_counts(db, cfg, new_rows):
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
+    import notify_profession_configuration
+    profession = notify_profession_configuration.primary(cfg)
     counts, projects = {}, set()
     for row in rows:
         facts = mcs_queries.current_message_facts(db, row["message_id"])
         if not isinstance(facts, dict):
             continue
         summary = facts.get("summary") if isinstance(facts.get("summary"), str) else None
-        section = clinical_section(facts, row, own_names, summary, target_words)
+        section = clinical_section(facts, row, own_names, summary, target_words, profession=profession)
         if section != "other":
             counts[section] = counts.get(section, 0) + 1
             projects.add(row["project_id"])

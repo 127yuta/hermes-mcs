@@ -1,0 +1,22 @@
+{
+  "category": "changed",
+  "title": "通知の宛先・区分表示・訪問前準備を職種の宣言に従わせる",
+  "summary": "朝のまとめ・定期まとめ・ダイジェストで、自職種宛の依頼と服薬の話題を載せる区分のキーと表示名・未担当患者の通知先の既定・「〜宛の依頼に返信記録なし」の職種名が、有効な職種モジュールの宣言に従うようになりました。薬局だけの構成では区分キー・💊 薬局の表示・薬剤師宛の文言・未担当患者が全薬剤師に届く既定・通知件数は従来と変わりません。宣言で既定の資格を持たない職種では、担当の決まっていない患者は誰にも自動で広がらず未割当のまま残ります。訪問前準備はこれまでどおり薬剤師の記録だけを根拠にし、ほかの職種の予定では推定日を立てません。",
+  "upgrade": "追加操作は不要です。薬局単独の構成では通知の件数・宛先・表示・訪問前準備は変わりません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "区分キーは職種モジュールの owner 名になります。薬局の owner は pharmacy なので、保存済みの定期まとめ・朝のスナップショットのキーと一致し、過去の記録はそのまま表示できます。",
+    "定期まとめの記録は区分の表示（アイコン・短い名前・説明）を保存時に凍結するようになり、後からの再描画で送付時と違う表示に変わりません。表示の保存がない過去の記録は従来の静的な表示に落ちます。",
+    "医師宛ての依頼が薬局区分に誤分類される問題を修正しました。服薬の話題は非薬局の構成でも隠さず、その事業所の職種の区分に載せます。",
+    "職種名を比較する分岐は共通業務側に追加していません。区分キー・表示・既定はすべて軽量な宣言（notify_profession_contract.NotifyProfession）から解決します。"
+  ],
+  "refs": [
+    "mcs/notify/notify_profession_contract.py",
+    "mcs/notify/notify_profession_configuration.py",
+    "mcs/homecare/pharmacy/pharmacy_notify.py",
+    "mcs/notify/notify_assignment.py",
+    "mcs/notify/notify_morning_brief.py",
+    "mcs/notify/notify_periodic_summary.py",
+    "mcs/notify/notify_digest.py"
+  ]
+}

@@ -454,6 +454,10 @@ class Module:
     # signal evaluation, re-evaluation and notification display receive it through unanswered_configuration
     # without importing this module or its screens.
     unanswered: object = None
+    # Lightweight notification-profession declaration (notify_profession_contract.NotifyProfession).
+    # Inert here; the notification surfaces and assignment resolution receive it through
+    # notify_profession_configuration without importing this module or its screens.
+    notify_profession: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):

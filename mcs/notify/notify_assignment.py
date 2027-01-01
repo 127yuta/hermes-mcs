@@ -8,7 +8,24 @@ copy while ``shared`` is ``keep`` (default), and always-pass posts keep one eith
 from __future__ import annotations
 
 import notify_homecare
+import notify_profession_configuration
 import notify_scope
+
+
+def office_default_qualifications(cfg) -> tuple:
+    """Qualification codes behind the unassigned-patient office default, in module order.
+
+    Every code comes from an occupation's lightweight declaration (#2001): a profession
+    never widens an unassigned patient to its holders unless its declaration says so,
+    and an installation without any declaring module keeps the unassigned visibly
+    unassigned instead of guessing a default profession.
+    """
+    codes = []
+    for module in notify_profession_configuration.modules_from_config(cfg):
+        code = module.office_default_qualification
+        if code is not None and code not in codes:
+            codes.append(code)
+    return tuple(codes)
 
 _SHARED = ("keep", "replace")
 
@@ -31,14 +48,17 @@ def settings(cfg) -> dict | None:
     return {"routes": mapping, "shared": shared if shared in _SHARED else "keep"}
 
 
-def assignee_staff_ids(hc, project_id, *, office_default: bool = True, mcs_db=None) -> list:
+def assignee_staff_ids(hc, project_id, *, office_default: bool = True, mcs_db=None,
+                       default_qualifications=("pharmacy.pharmacist",)) -> list:
     """Active care-team staff of the patient(s) linked to this MCS project.
 
-    A patient with no care-team rows at all is every pharmacist's patient (the
-    office default); once any row exists — even ended — only the active rows count.
+    A patient with no care-team rows at all is every office-default profession's patient
+    (the qualifications come from the occupation declarations — the pharmacy default is
+    every pharmacist); once any row exists — even ended — only the active rows count.
     The default applies per patient: one resident's ended assignment never strips
     a never-assigned roommate of the default. ``office_default=False`` leaves that
-    default out and returns only explicit active care-team rows.
+    default out and returns only explicit active care-team rows. An empty
+    ``default_qualifications`` never widens an unassigned patient to anyone.
     """
     import homecare_links
     patient_ids = homecare_links.patients_of(hc, project_id, mcs_db=mcs_db)
@@ -57,10 +77,12 @@ def assignee_staff_ids(hc, project_id, *, office_default: bool = True, mcs_db=No
         for row in rows:
             if row[1] is None and row[0] not in out:
                 out.append(row[0])
-    if defaulted and office_default:
+    if defaulted and office_default and default_qualifications:
+        marks = ",".join("?" for _ in default_qualifications)
         for row in hc.execute(
-                """SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
-                   WHERE q.code='pharmacy.pharmacist' AND s.active=1 ORDER BY q.staff_id"""):
+                f"""SELECT DISTINCT q.staff_id FROM staff_qualifications q JOIN staff s USING(staff_id)
+                   WHERE q.code IN ({marks}) AND s.active=1 ORDER BY q.staff_id""",
+                tuple(default_qualifications)):
             if row[0] not in out:
                 out.append(row[0])
     return sorted(out)
@@ -76,7 +98,8 @@ def assigned_route_id(cfg, project_id, *, office_default: bool = True, mcs_db=No
         return None
 
     def query(hc):
-        staff_ids = assignee_staff_ids(hc, project_id, office_default=office_default, mcs_db=mcs_db)
+        staff_ids = assignee_staff_ids(hc, project_id, office_default=office_default, mcs_db=mcs_db,
+                                       default_qualifications=office_default_qualifications(cfg))
         if not staff_ids:
             return None
         routes = _route_for_staff(hc, stg, staff_ids)
@@ -147,7 +170,9 @@ def audience_route_ids(cfg, project_id, *, now=None, mcs_db=None) -> list[str] |
         import datetime
         from mcs_queries import JST
         ids = {"default"}
-        for route_id in _route_for_staff(hc, stg, assignee_staff_ids(hc, project_id, mcs_db=mcs_db)):
+        for route_id in _route_for_staff(
+                hc, stg, assignee_staff_ids(hc, project_id, mcs_db=mcs_db,
+                                            default_qualifications=office_default_qualifications(cfg))):
             ids.add(route_id)
         local = datetime.datetime.fromtimestamp(now if now is not None else time_mod.time(), tz=JST)
         minute = local.hour * 60 + local.minute
