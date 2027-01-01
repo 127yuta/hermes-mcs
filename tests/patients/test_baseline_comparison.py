@@ -31,7 +31,6 @@ def test_explicit_zero_is_an_observation():
 
 
 def test_same_observation_cited_by_three_speakers_counts_once():
-    base = [obs(1.0, 1), obs(1.0, 2)]
     shared = "evidence-x"
     citations = [obs(0.5, 10, evidence=shared), obs(0.5, 10, evidence=shared), obs(0.5, 11, evidence="other")]
     deduped = bc.dedupe_observations(citations)
