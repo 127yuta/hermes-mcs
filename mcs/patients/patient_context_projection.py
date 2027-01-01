@@ -16,6 +16,10 @@ from site_time import JST as _JST
 
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _ACTION = re.compile(r"開始|継続|変更|中止|保留|再開")
+_DELIVERY_ACTION = re.compile(
+    r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
+    rf"(?:[をはもが](?P<modifier>[^を、，,。．！？!?;；\n]*?)|の?)[ \t　]*(?:{_ACTION.pattern})")
+_MEDICATION_TARGET = re.compile(r"用量|用法|薬量|処方|服用|内服|服薬|使用量|投与|投薬|与薬|薬剤|回数|半量|増量|減量")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")
 _WEEKDAY_PAIR = re.compile(
     r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
@@ -637,6 +641,17 @@ def _correction_scope(fact):
     return (entity, attrs or None)
 
 
+def _delivery_only(quote, start):
+    """A second medication target or dose ends the delivery action's scope."""
+    from extract_schema import RX_DOSE_ONE
+
+    match = _DELIVERY_ACTION.match(quote, start)
+    if not match:
+        return False
+    modifier = match["modifier"] or ""
+    return not (_MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier))
+
+
 def _unconfirmed_use(fact):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
     from clinical_scope import CONDITION_LINK, CONDITION_TIME, MEDICATION_REFERENCE, _AXIS13_USE_DENIED
@@ -660,13 +675,8 @@ def _unconfirmed_use(fact):
         sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
         # Preserve ambiguous medication references. Only discount a reference
         # that explicitly attaches the action to delivery (この薬の配達時間).
-        # A destination or a time can intervene before the verb. Do not
-        # cross a clause boundary or a second object to find that verb.
-        delivery_action = re.compile(
-            r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
-            rf"(?:[をはもが](?:[^をはもが、，,。．！？!?;；\n]+[にへ])?|の?)[ \t　]*(?:{_ACTION.pattern})")
         if _ACTION.search(sentence) or any(
-                not delivery_action.match(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
+                not _delivery_only(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
             return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]

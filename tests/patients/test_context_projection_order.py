@@ -288,6 +288,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "服用しないといけません。訪問時間を変更しました",
                       "服用しないといけません。この薬の配達時間を変更しました",
                       "服用しないといけません。この薬の配達時間を午後に変更しました",
+                      "服用しないといけません。この薬の配達時間をもう一度変更しました",
+                      "服用しないといけません。この薬の配達時間を念のため変更しました",
                       "服用しないといけません。同薬の配送日程を来週へ変更しました",
                       "服用しないといけません。その薬の配達を中止しました",
                       "服用しないといけません。デイサービスは中止しました"):
@@ -331,6 +333,10 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
         changed = _dose(13, "10mg", f"服用しないといけません。同薬の配達を待ち用量{particle}変更しました")
         for order in permutations([actual, changed]):
             assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], particle
+    for target in ("5mgへ", "投薬量は半量に", "処方内容も"):
+        changed = _dose(14, "10mg", f"服用しないといけません。同薬の配達を待ち{target}変更しました")
+        for order in permutations([actual, changed]):
+            assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], target
 
 
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
