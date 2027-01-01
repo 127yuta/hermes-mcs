@@ -150,6 +150,26 @@ def test_file_and_order_drift_fails(tree, capsys, change, message):
     assert message in capsys.readouterr().out
 
 
+def test_module_declared_scripts_scan_at_their_anchor_without_loading_on_the_page(tmp_path, capsys):
+    extra = 'registry.push("extra");\nfunction extraWork() {return make("p");}\n'
+    _tree(tmp_path, {"kit.js": KIT, "view.js": VIEW, "extra.js": extra}, server=["kit.js", "view.js"])
+    assets = tmp_path / gate.ASSETS
+    assets.write_text(assets.read_text(encoding="utf-8")
+                      + '\nMODULE_ASSETS = {"nursing": ModuleAssets(scripts=(AssetGroup(("extra.js",), "view.js"),))}\n',
+                      encoding="utf-8")
+    assert gate.main(["--write"], tmp_path) == 0
+    manifest = json.loads((tmp_path / gate.MANIFEST).read_text(encoding="utf-8"))
+    assert [row["name"] for row in manifest["scripts"]] == ["kit.js", "extra.js", "view.js"]
+    row = manifest["scripts"][1]
+    assert row["needs"] == {"kit.js": ["make", "registry"]}
+    assert row["needs_at_load"] == {"kit.js": ["registry"]}
+    assert gate.main([], tmp_path) == 0
+    # a declared file that disappears is a violation, and a group whose anchor is not on the page is inert
+    (tmp_path / gate.VIEWS / "extra.js").unlink()
+    assert gate.main([], tmp_path) == 1
+    assert "extra.js: in the module asset declarations but the file is gone" in capsys.readouterr().out
+
+
 def test_manifest_order_must_match_even_without_load_time_use(tmp_path, capsys):
     scripts = {"a.js": "function a() {}\n", "b.js": "function b() {}\n"}
     _tree(tmp_path, scripts)
