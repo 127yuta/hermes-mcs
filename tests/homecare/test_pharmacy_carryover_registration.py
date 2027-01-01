@@ -3,6 +3,7 @@ import json
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -151,6 +152,21 @@ class CarryoverRegistration(TestCase):
         self.assertEqual(record["version"], 2)
         self.assertIsNotNone(record["period_confirmed_at"])
         self.assertIsNotNone(self.saved(record))
+
+    def test_late_zero_dispense_binds_product_not_source_ordinal(self):
+        source = self.w.create("2026-11-03", [_drug("C"), _drug("A", 2)])
+        body = self.body(self.adopted(lines=(1,)))
+        values = dict(patient_id=self.w.pid, prescription_id=self.old["prescription_id"],
+                      prescription_version=self.old["version"], source_prescription_id=source["prescription_id"],
+                      source_prescription_version=source["version"], source_position=2, outcome="not_dispensed",
+                      role="continue", scope="linked", reason="合成の非交付")
+        self.w.write("zero-dispense.save", dict(values=values, request_key=f"{int(time.time()*1000)}-synthetic-zero-001"))
+        self.refused((InvalidFields, Conflict), body)
+        previous = registration._source(self.db, self.old["prescription_id"])
+        ctx = SimpleNamespace(staff_id=self.w.actor, allowed=None)
+        _, _, documents = registration.period_evidence(self.db, previous, ctx)
+        self.assertIn("residual_review", documents[1][1])
+        self.assertNotIn(2, documents)
 
     def test_evidence_added_after_the_review_leaves_nothing_saved(self):
         for change in (self.temporary, self.receipt, self.admission):

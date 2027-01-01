@@ -7,7 +7,7 @@ import sqlite3
 from homecare_store import Conflict
 from mcs_util import payload_hash
 import pharmacy_care_transitions as transitions
-from pharmacy_change_impact import archived_prescriptions
+from pharmacy_change_impact import archived_prescriptions, audit_batch
 import pharmacy_copy
 import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_expected as expected
@@ -21,6 +21,7 @@ import pharmacy_regular_history as history
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_evidence as residual
 from pharmacy_residuals import continuation_day_reasons, day_reasons
+from pharmacy_rx_products import product_key
 
 
 READ_ERRORS = (sqlite3.DatabaseError, json.JSONDecodeError, RecursionError, RuntimeError)
@@ -96,6 +97,41 @@ def _dispensing(review, explained):
 
 
 def period_evidence(db, rx, ctx, *, adopted=False):
+    """前回に非交付だった製品の期間だけを保留する。元行の番号を調整後の行番号に使わない。"""
+    data, confirmed, documents = _period_documents(db, rx, ctx, adopted=adopted)
+    rows = db.execute("""
+        SELECT a.adjustment_id,a.version,a.source_prescription_id,a.source_prescription_version,
+               a.source_position,a.source_digest
+        FROM pharmacy_zero_dispense_adjustments a JOIN pharmacy_prescriptions p
+          ON p.prescription_id=a.source_prescription_id AND p.patient_id=a.patient_id
+        WHERE a.patient_id=? AND a.prescription_id=? AND a.outcome='not_dispensed'
+          AND a.cancelled_at IS NULL AND p.void_kind IS NOT 'wrong_patient'
+        ORDER BY a.adjustment_id""", (rx["patient_id"], rx["prescription_id"])).fetchall()
+    if not rows:
+        return data, confirmed, documents
+    limits = defaultdict(int)
+    for row in rows:
+        key = row["source_prescription_id"]
+        limits[key] = max(limits[key], row["source_prescription_version"])
+    versions = audit_batch(db, rx["patient_id"], limits)
+    products = defaultdict(list)
+    for row in rows:
+        source = versions.get(row["source_prescription_id"], {}).get(row["source_prescription_version"])
+        position = row["source_position"]
+        line = source["lines"][position - 1] if source and 0 < position <= len(source["lines"]) else {}
+        digest = dispensing_sources.line_digest({k: v for k, v in line.items() if k != "position"}) if line else None
+        product = product_key(line.get("code_system"), line.get("drug_code")) if digest == row["source_digest"] else None
+        products[product].append([row["adjustment_id"], row["version"]])
+    for number, line in enumerate(rx["lines"], 1):
+        product = product_key(line.get("code_system"), line.get("drug_code"))
+        if None in products or product in products:
+            revision, reasons = documents.get(number, (None, []))
+            reason = "history_unchecked" if None in products else "residual_review"
+            documents[number] = (payload_hash([revision, products.get(product), products.get(None)]), [*reasons, reason])
+    return data, confirmed, documents
+
+
+def _period_documents(db, rx, ctx, *, adopted=False):
     """採用元の処方と保存行だけで照合する。今回の診療科などを訂正し継続候補から外れても同じ資料を読む。"""
     patient = rx["patient_id"]
     compare = adopted or rx["period_confirmed_at"] is not None
