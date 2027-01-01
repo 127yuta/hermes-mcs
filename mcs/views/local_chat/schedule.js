@@ -1216,8 +1216,34 @@ function roundCard(round, date = round.round_date) {
   actions.controls.append(el("div", null, "schedule-buttons", canChange("core.visit", "planned", "done") ? [complete, unavailable] : null,
     canChange("core.visit", "planned", "cancelled") ? cancel : null), kept, edit, roundAdder(round, send));
   if (contact) box.append(el("div", null, "round-contact", contact.button, contact.area));
-  box.append(actions.box);
+  box.append(actions.box, roundReturns(round, rows));
   return box;
+}
+
+// Before leaving the facility: the residents to look over once more, in the round's room order (#1954).
+// Each row returns to the same input position as the patient link above it, so no separate navigation
+// or batch completion is added; a resolved row disappears when the day reloads and the focus moves on.
+const RETURN_REASONS = {save_unknown: "保存の結果を確認", unrecorded: "記録がまだ保存されていません",
+  absent: "不在・再訪の判断待ち", unvisited: "まだ訪問していません"};
+function roundReturns(round, rows) {
+  const tail = el("section", null, "round-returns"), data = round.returns;
+  if (!data || !data.items || !data.items.length) return tail;
+  const people = new Set(data.items.map(item => item.patient_id));
+  tail.append(el("b", `戻る部屋 ${people.size}人`, "round-returns-title"));
+  if (data.incomplete) tail.append(el("p", "記録の状態を全部は確認できていません。戻る対象が増えることがあります。", "hc-quiet"));
+  const list = el("ul", null, "round-returns-list");
+  data.items.forEach(item => {
+    const index = round.visits.findIndex(visit => visit.visit_id === item.visit_id);
+    const target = index >= 0 ? rows.children[index]?.querySelector(".round-patient") : null;
+    const back = el("button", `${item.room_label ? item.room_label + " " : ""}${item.patient_name}　${RETURN_REASONS[item.reason] || item.reason}`,
+      "text-button round-return", {type: "button"});
+    back.onclick = () => {if (target) target.click();};
+    if (!target) back.disabled = true;
+    list.append(el("li", null, null, back));
+  });
+  tail.append(list);
+  if (data.followups) tail.append(el("p", `記録済みで引継ぎのある人が${data.followups}人います。再訪とは別に引き継ぎます。`, "hc-quiet"));
+  return tail;
 }
 // A late resident joins a planned round as one more visit; the list is that day's residents not yet in it.
 function roundAdder(round, send) {

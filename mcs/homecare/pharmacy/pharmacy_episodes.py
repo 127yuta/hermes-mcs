@@ -102,6 +102,28 @@ def visit_progress(db, visit_ids):
     return progress_index(db, visit_ids)[0]
 
 
+def visit_unsaved(db, visit_ids):
+    """Unsaved-evidence for the round's return list (#1954): a done visit whose episode never closed.
+
+    The episode follows the physical visit to ``visit_finished``; a done visit whose episode is missing or
+    still mid-phase has work nobody closed out. States beyond ``unrecorded`` are not invented here: the
+    pharmacy ledger does not yet distinguish a save whose outcome is unknown from one never attempted."""
+    if not visit_ids:
+        return {}
+    progress, _episodes = progress_index(db, visit_ids)
+    marks, params = in_values(visit_ids)
+    statuses = {row["visit_id"]: row["status"] for row in db.execute(
+        f"SELECT visit_id,status FROM visits WHERE visit_id IN ({marks})", params)}
+    found = {}
+    for vid in visit_ids:
+        if statuses.get(vid) != "done" or vid not in progress:
+            continue
+        record = progress[vid]
+        if record is None or record["phase"] not in ("visit_finished", "cancelled"):
+            found[vid] = {"state": "unrecorded"}
+    return found
+
+
 def progress_index(db, visit_ids, *, rows=None):
     """Expose progress only for visible visits, even if the read also covered historical episodes."""
     if not visit_ids:
