@@ -2,7 +2,7 @@
 import re
 import unicodedata
 
-from mcs_util import text_chunks
+from text_chunking import text_chunks
 
 # Bump whenever boundaries or density weights change: checkpoints pin this contract.
 PLAN_VERSION = 2
