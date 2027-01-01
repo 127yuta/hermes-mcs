@@ -22,59 +22,19 @@
 
 ## VA51 訪問録音1日通し業務の受入表（#1710）
 
-2027-01-01 に `group/devin-v154-visit-audio-workflow-1710` の基点 `85c3bfdd65048d4caf6d1fef00b5a9dc269b22e5` で、#1689 の9場面と #1708 の欠測結果を再利用して確認しました。対象の VA30 正解表は `evaluation/homecare_visit_audio_workflow_baseline.json`、SHA-256 は `cf7615a982ee6f32d63c8a586d6bf001322cc65abdd7188b72be2b4405946a7a` です。実患者・実職員の声、外部推論、実モデルの自動取得は使っていません。
+この統合先は `origin/release/1.5.4` の `fc591fcbc3245df54a93de6cb992bfce9d604de3`。試験対象の統合コミットは `dd3cf4c42ba759db44f687d78ade79a051bd85d7`。
 
-### 判定の分離
+### 統合後の合成検証
 
-| 区分 | 状態 | 判定に使える範囲 |
-| --- | --- | --- |
-| 合成の自動試験 | 実施済み | 業務導線の到達点、患者隔離、手入力継続、録音なし訪問の追加確認対象0件、重大誤操作の非相殺、測定器の分母保持 |
-| 職員の実作業時間 | 未測定 | 処理時間と職員が操作・訂正した時間を分ける実測値なし。能動作業秒・待機秒・操作数の増減は判定しない |
-| 実機・実モデル | 未検証 | 実機負荷、実マイク、実モデル、承認済み合成音声での通し所見なし |
-| #1708 の音響実測 | 欠測 | Linuxクラウドに `/usr/bin/say` と承認済み音響推論ランナーがなく、4/6/10人とも auto/known は `voice_list_unavailable`。話者修正負担の音響実測は VA51 でも合格根拠にしない |
-
-### 合成の自動試験で確認した業務結果
-
-`tests/homecare/test_visit_audio_day_e2e.py` の通し試験では、同一合成患者について午前の訪問準備、録音と印、中断、次の患者、帰局後の確認再開、話者と数値訂正、本人/家族の申告差異、用件選択、報告、担当交代、翌日の再開までを確認しました。自動送信・自動消込・確定記録の無断変更はなく、患者Bの録音と患者Aの記録は混ざりませんでした。
-
-| 観点 | 合成の自動試験での結果 | 職員実測 |
-| --- | --- | --- |
-| 未記録 | 録音あり・録音なしのいずれも訪問記録を作成・確定できた | 未測定 |
-| 二重転記 | 会話由来欄の provenance を記録し、個別再利用は全件初期未選択・一括確定不可。VA47では同一用件の重複登録を1行へ集約する既存試験がある | 未測定 |
-| 見落とし | 印・未確認・保留・翌日質問が一覧と再開状態へ残り、自動で消えない | 未測定 |
-| 患者の再選択 | 次の患者へ切り替えた後も患者A/Bの録音・確認対象は分離された | 未測定 |
-| 中断・撤回からの手入力 | 中断した録音は再開対象として残り、録音同意の撤回では原音削除を確認した。その後の訪問で手入力記録を作成・確定できた | 未測定 |
-| 録音を使わない訪問の追加確認 | 録音停止・同意撤回後の訪問で review summary は `state="none"`・`recording_count=0`・`resume_target=None`、音声・印・文字確認・候補採否の行はすべて0件で、手入力記録を確定できた。音声機能に起因する追加確認対象は0件 | 実操作回数は未測定 |
-
-VA30 の `manual` / `asr_only` / `with_diarization` / `with_candidates` 比較器は、端末別の母数・中央値・最大・未完了理由、順序入替、未測定の非0化、重大誤操作の非相殺を合成fixtureで検証済みです。ただし、その数値は測定器の動作確認用fixtureであり、職員の実作業時間を測った値ではありません。
-
-### 職種別の比較状況
-
-VA30正解表の対象役割は `pharmacist` と、代行場面の `proxy_pharmacist` / `pharmacist` です。測定器は `staff_role` を必須 metadata として保持し、役割・権限・端末幅の条件がそろわない比較を合格にしません。今回のクラウド実行では職員参加者がいないため、役割別の能動作業秒・操作数・訂正時間・見落とし率は未測定です。自動合成シナリオでは `pharmacist` の通し業務と担当交代を確認しましたが、`proxy_pharmacist` や事務職の実操作比較は実施していません。
-
-### 実ブラウザー補助確認
-
-完全合成の static careboard demo を一時コピーし、repo本体を変えずに session 相当の画面操作だけを確認しました。production authentication・実音声処理の証明ではありません。録音が全体設定で無効な訪問では、手入力前後のいずれも review summary が `state="none"`・`recording_count=0`・`resume_target=None`・全segment状態0件で、手入力の下書きを保存してアプリ内で開き直した後も保持されました。音声・文字起こし系の書込みはなく、観察したPOSTは訪問記録の作成と更新だけでした。音声なし見本では言い直し候補の重複投入はなく、同意撤回後は会話由来候補の採用操作が消えて文字起こし本文は残りました。
-
-このdemoでは拒否 `refused` と全体無効 `disabled` を区別できず、実録音、実患者切替時の transcript 混線、翌日再開、同日2訪問の音声候補分離、職種別の実操作比較は再現できません。これらはbackend合成テスト済みの範囲と未検証の範囲を分けて扱います。
-
-### 再現条件
+DOM suite の次のコマンドは成功した。
 
 ```sh
-scripts/run_tests.sh tests/homecare/test_visit_audio_day_e2e.py tests/homecare/test_visit_audio_workflow_metrics.py -q
-scripts/run_tests.sh tests/homecare/test_visit_audio*.py -q
 node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_audio,visit_transcript,visit_audio_review,pharmacy_transcript_candidates,pharmacy_transcript_followup,pharmacy_transcript_clinical,visit_run,record_checklist
 ```
 
-対象の録音なし訪問では、次のbackend状態を追加の回帰として固定しました。
+`tests/homecare/test_visit_audio_day_e2e.py` は `MCS_TEST_PYTHON=/home/ubuntu/.pyenv/versions/3.12.16/bin/python3.12 scripts/run_tests.sh tests/homecare/test_visit_audio_day_e2e.py -q` で試行したが、pytest のないPython環境のためテスト収集前に停止した（`No module named pytest`）。この統合では同ファイルの合格を主張しない。追加された同意撤回後の削除確認と、録音なし訪問に音声関連行・追加確認対象がないことの回帰assertionも、pytestでの実行は未確認。
 
-- `visit_audio`・`visit_audio_marks`・`visit_transcript_reviews`・`pharmacy_transcript_candidate_decisions` の対象訪問行がすべて0件
-- review summary が `state="none"`、`recording_count=0`、全segment状態0件、`resume_target=None`
-- それでも手入力の訪問記録を作成・確定できる
-
-### 保留
-
-実作業を減らしたかどうかは判断できません。職員が操作・訂正した時間と処理待ち時間を分けた実測、実機所見、#1708の音響実測が揃うまで、VA51の採用判定は保留です。未測定・欠測を合格や0件として扱わないでください。
+実機・実マイク・実モデル、承認済み合成音声による通し受入、職員実測、実ブラウザー操作は未実施。#1427 の実機受入ステータスは `incomplete` のまま維持する。
 
 ## 必須試験項目チェックリスト
 
