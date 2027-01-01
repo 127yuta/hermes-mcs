@@ -131,18 +131,17 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
   else {
     let items = rows.map(row => ({...row})), cursor = source?.nextCursor || null;
     let totalCount = Number.isSafeInteger(source?.total) ? source.total : total;
-    let unavailable = false;
+    let unavailable = false, restoring = false;
     const noteLine = el("p", null, "hc-quiet"), list = el("div", null, "stats-patient-items");
     const feedback = el("div", null, "stats-patient-feedback");
     const more = el("button", "続きを表示", "text-button", {type: "button"});
-    const {view, actor, scope, scopeResolved} = hc, openedOn = siteToday();
-    const valid = () => box.isConnected && hc.view === view && hc.actor === actor && hc.scope === scope &&
-      hc.scopeResolved === scopeResolved && hc.officeWide && hc.mode === "office" && hc.officeSection === "stats" &&
-      !box.closest(".ledger-statistics")?.hidden;
+    const {view, actor} = hc, reader = careOperatorReadGuard(), openedOn = siteToday();
+    const valid = () => box.isConnected && hc.view === view && reader() && hc.officeWide &&
+      hc.mode === "office" && hc.officeSection === "stats" && !box.closest(".ledger-statistics")?.hidden;
     const copyRows = values => values.map(row => ({...row}));
     const capture = () => ({category: source?.category || "", day: source?.day || "", revision: source?.revision,
       total: totalCount, rows: copyRows(items), nextCursor: cursor, expanded: box.open});
-    const syncMore = () => {more.hidden = !cursor || unavailable || Boolean(feedback.firstChild);};
+    const syncMore = () => {more.hidden = restoring || !cursor || unavailable || Boolean(feedback.firstChild);};
     const updateCount = () => {
       let shown = "";
       if (Number.isSafeInteger(totalCount)) {
@@ -152,13 +151,15 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
       noteLine.textContent = [note, shown].filter(Boolean).join("");
       noteLine.hidden = !noteLine.textContent;
     };
-    const returnNote = (text, {replacesEmpty = false} = {}) => {
+    const returnNote = (text, follow, {replacesEmpty = false} = {}) => {
       box.querySelector(".stats-return-note")?.remove();
       if (replacesEmpty && !items.length) list.replaceChildren();
       const noteNode = el("p", text, "state-note stats-return-note", {tabIndex: -1, role: "status"});
       box.insertBefore(noteNode, list);
-      noteNode.focus({preventScroll: true});
-      noteNode.scrollIntoView?.({block: "nearest"});
+      if (follow) {
+        noteNode.focus({preventScroll: true});
+        noteNode.scrollIntoView?.({block: "nearest"});
+      }
       return noteNode;
     };
     const openStatsPatient = row => {
@@ -192,28 +193,27 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
       showProblem(readProblem("表示中に統計が変わりました。統計を読み込み直してください。", null,
         () => setScreen("office", {section: "stats"}), valid), follow);
     };
-    const readMore = async ({focusNew = true, failureRetry = null, failureLabel = ""} = {}) => {
+    const readMore = async (follow, retryReturn = null) => {
       if (!cursor || unavailable) return false;
-      if (siteToday() !== openedOn) {changedRead(true); return false;}
+      if (siteToday() !== openedOn) {changedRead(follow()); return false;}
       const marker = cursor, before = items.length;
-      const focus = document.activeElement;
       let page;
       try {
-        page = await api("hc/stats-patients", {cursor: marker, category: source?.category || "", day: source?.day || ""});
+        page = await api("hc/stats-patients", {actor, cursor: marker, category: source?.category || "", day: source?.day || ""});
       } catch (error) {
         if (!valid() || marker !== cursor) return false;
-        const follow = document.activeElement === focus;
-        if (error?.code === "stale_client" || error?.status === 409) changedRead(follow);
-        else showProblem(readProblem(failureLabel || "続きの患者を読み込めませんでした。", error,
-          failureRetry || (() => readMore({focusNew})), valid), follow);
+        if (error?.code === "stale_client" || error?.status === 409) changedRead(follow());
+        else {
+          const label = retryReturn ? "戻る前の患者を確認する続きを読み込めませんでした。" : "続きの患者を読み込めませんでした。";
+          showProblem(readProblem(label, error, retryReturn || manualRead, valid), follow());
+        }
         return false;
       }
       if (!valid() || marker !== cursor) return false;
-      const follow = document.activeElement === focus;
       if (siteToday() !== openedOn || page?.category !== (source?.category || "") || page?.day !== (source?.day || "") ||
           page?.revision !== source?.revision || !Array.isArray(page.items) || !page.items.length ||
           page.next_cursor === marker || (Number.isSafeInteger(totalCount) && page.total !== totalCount)) {
-        changedRead(follow);
+        changedRead(follow());
         return false;
       }
       feedback.replaceChildren();
@@ -223,24 +223,31 @@ function statsPatientList(summary, rows, total, note = "", detail = () => "", to
       drawRows(before);
       updateCount();
       syncMore();
-      if (focusNew && follow) {
+      if (!retryReturn && follow()) {
         const target = findPatient(page.items[0]?.patient_id) || (cursor ? more : list.lastElementChild);
         target?.focus?.({preventScroll: true});
         target?.scrollIntoView?.({block: "nearest"});
       }
       return true;
     };
-    const readUntilPatient = async (patientId, failureRetry = null) => {
-      let target = findPatient(patientId);
-      while (!target && cursor && !unavailable && valid()) {
-        const again = failureRetry || (() => readUntilPatient(patientId));
-        if (!await readMore({focusNew: false, failureRetry: again,
-            failureLabel: "戻る前の患者を確認する続きを読み込めませんでした。"})) return null;
-        target = findPatient(patientId);
-      }
-      return target;
+    const manualRead = async () => {
+      const follow = watchActionFocus(document.activeElement, {reading: true});
+      try {await readMore(follow);} finally {follow();}
     };
-    bindReadButton(more, () => readMore(), valid);
+    const readUntilPatient = async (patientId, retry, follow) => {
+      // The automatic scan owns the cursor until it stops, including between successive pages.
+      restoring = true;
+      syncMore();
+      try {
+        while (!findPatient(patientId) && cursor && !unavailable && valid() && box.open) {
+          if (!await readMore(follow, retry)) break;
+        }
+      } finally {
+        restoring = false;
+        syncMore();
+      }
+    };
+    bindReadButton(more, manualRead, valid);
     syncMore();
     updateCount();
     drawRows();
@@ -284,53 +291,54 @@ function statsResolutionReason(category, data, day, activeStaff) {
   return null;
 }
 
-async function restoreStatsPatientReturn(grid, data, returning, current) {
+async function restoreStatsPatientReturn(grid, data, returning, current, follow) {
   if (!returning || !Number.isSafeInteger(returning.patientId) || returning.patientId <= 0) return;
   const box = grid.querySelector(`[data-stats-category="${returning.category}"]`), list = box?.statsList;
   if (!list || !list.valid()) return;
   box.open = true;
   if (returning.day !== data.date) {
-    list.returnNote("集計日が変わりました。開いていた一覧には戻らず、現在の集計を表示しています。");
+    list.returnNote("集計日が変わりました。開いていた一覧には戻らず、現在の集計を表示しています。", follow());
     return;
   }
-  if (!Number.isSafeInteger(returning.revision) || returning.revision !== data.patients?.patient_list_revision) {
-    const scan = async () => {
-      const target = await list.readUntilPatient(returning.patientId, scan);
-      if (!current() || !list.valid() || !box.open) return;
-      if (target) {
-        target.focus({preventScroll: true});
-        target.scrollIntoView?.({block: "nearest"});
-        return;
-      }
-      if (box.querySelector(".read-problem")) return;
-      if (!list.complete()) {
-        list.returnNote("一覧を最後まで取得できないため、開いていた患者が現在も対象か確認できません。");
-        return;
-      }
-      const before = returning.rows?.find(row => row.patient_id === returning.patientId);
-      const name = before ? patientRef(before)[1] : `患者ID ${returning.patientId}`;
-      let reason = null;
-      try {
-        const sheetData = await api("hc/sheet", scopeParams({patient: returning.patientId}));
-        if (!sheetData.clinical_restricted && sheetData.patient?.patient_id === returning.patientId) {
-          reason = statsResolutionReason(returning.category, sheetData, returning.day, data.staff_load?.items)
-            || STATS_PATIENT_RESOLUTION[returning.category];
-        }
-      } catch {}
-      if (!current() || !list.valid() || !box.open) return;
-      const result = reason ? `${name}は${reason}ため、この一覧から外れました。` :
-        "開いていた患者はこの一覧から外れました。理由は確認できませんでした。";
-      list.returnNote(`${result}現在は${observedCount(list.total(), "人")}です。`, {replacesEmpty: true});
+  const unchanged = Number.isSafeInteger(returning.revision) && returning.revision === data.patients?.patient_list_revision;
+  if (unchanged) list.restore(returning);
+  else {
+    const retry = async () => {
+      const again = watchActionFocus(document.activeElement, {reading: true});
+      try {await restoreStatsPatientReturn(grid, data, returning, current, again);} finally {again();}
     };
-    await scan();
-    return;
+    await list.readUntilPatient(returning.patientId, retry, follow);
   }
-  list.restore(returning);
+  if (!current() || !list.valid() || !box.open) return;
+  // Check the actual rows, even if a continuation stopped early.
   const target = list.patientButton(returning.patientId);
   if (target) {
-    target.focus({preventScroll: true});
-    target.scrollIntoView?.({block: "nearest"});
-  } else list.returnNote("開いていた患者を現在の一覧で確認できませんでした。統計を読み込み直してください。");
+    if (follow()) {
+      target.focus({preventScroll: true});
+      target.scrollIntoView?.({block: "nearest"});
+    }
+    return;
+  }
+  if (box.querySelector(".read-problem")) return;
+  if (unchanged || !list.complete()) {
+    list.returnNote(unchanged ? "開いていた患者を現在の一覧で確認できませんでした。統計を読み込み直してください。" :
+      "一覧を最後まで取得できないため、開いていた患者が現在も対象か確認できません。", follow());
+    return;
+  }
+  const before = returning.rows?.find(row => row.patient_id === returning.patientId);
+  const name = before ? patientRef(before)[1] : `患者ID ${returning.patientId}`;
+  let reason = null;
+  try {
+    const sheetData = await api("hc/sheet", scopeParams({patient: returning.patientId}));
+    if (!sheetData.clinical_restricted && sheetData.patient?.patient_id === returning.patientId) {
+      reason = statsResolutionReason(returning.category, sheetData, returning.day, data.staff_load?.items)
+        || STATS_PATIENT_RESOLUTION[returning.category];
+    }
+  } catch {}
+  if (!current() || !list.valid() || !box.open || list.patientButton(returning.patientId)) return;
+  const result = reason ? `${name}は${reason}ため、この一覧から外れました。` :
+    "開いていた患者はこの一覧から外れました。理由は確認できませんでした。";
+  list.returnNote(`${result}現在は${observedCount(list.total(), "人")}です。`, follow(), {replacesEmpty: true});
 }
 
 function overviewCards(data) {
@@ -433,9 +441,11 @@ async function showStats(options = {}) {
     panel.replaceChildren(el("p", `${label}の統計を読み込んでいます…`, "hc-quiet", {role: "status"}));
     let problem = null, partial = "";
     const read = async () => {
+      const reader = panel === ledger ? careOperatorReadGuard() : null;
+      const follow = panel === ledger && options.statsReturn ? watchActionFocus(document.activeElement, {reading: true}) : null;
       try {
-        const data = await api(route, {});
-        if (!current()) return;
+        const data = await api(route, panel === ledger ? {actor: hc.actor} : {});
+        if (!current() || (reader && !reader())) return;
         const {caption, grid, missing = "", afterDraw = null} = build(data);
         // A partial-read warning belongs above the index. Only actual tables are destinations.
         const lookup = statsLookup(label + "の分類", grid.querySelectorAll(".card"));
@@ -449,14 +459,14 @@ async function showStats(options = {}) {
         partial = missing;
         problem = missing ? readProblem(missing, null, read) : null;
         panel.replaceChildren(el("p", caption, "hc-quiet"), ...[problem, lookup, grid].filter(Boolean));
-        if (!panel.hidden && (onRetry || before === focus)) {
+        if (!follow && !panel.hidden && (onRetry || before === focus)) {
           const target = onRetry && problem ? problem.querySelector("button") : select;
           target.focus({preventScroll: true});
           target.scrollIntoView?.({block: "nearest"});
         }
-        if (afterDraw) await afterDraw();
+        if (afterDraw) await afterDraw(follow);
       } catch (error) {
-        if (!current()) return;
+        if (!current() || (reader && !reader())) return;
         if (error?.status === 403) {
           // The reader may have lost access since a partial result. Do not leave the old table visible.
           panel.replaceChildren(readProblem(`${label}の統計は現在の接続では表示できません。閲覧できる範囲を確認してください。`, null, null));
@@ -469,15 +479,15 @@ async function showStats(options = {}) {
         const restore = problem?.contains(document.activeElement);
         problem = readProblem(`${label}の統計を読み込めませんでした。閲覧範囲と公開状況を確認してください。`, error, read);
         panel.replaceChildren(problem);
-        if (restore && !panel.hidden) problem.querySelector("button").focus();
-      }
+        if (restore && !panel.hidden && (!follow || follow())) problem.querySelector("button").focus();
+      } finally {follow?.();}
     };
     return read();
   };
   const readers = [() => load(ledger, "hc/stats", "台帳", data => {
     const grid = el("div", null, "stats-grid", ...overviewCards(data));
     return {caption: `事業所全体 ・ ${data.date ? longDay(data.date) : "集計日未取得"}`, grid,
-      afterDraw: () => restoreStatsPatientReturn(grid, data, options.statsReturn, current)};
+      afterDraw: follow => restoreStatsPatientReturn(grid, data, options.statsReturn, current, follow)};
   }), () => load(chat, "ops/statistics", "MCS", data => {
     const unreadable = Array.isArray(data.counts.unavailable_modules) ? data.counts.unavailable_modules : [];
     const missing = data.homecare_stats_unavailable ? "台帳から取得する集計を読み込めませんでした。"

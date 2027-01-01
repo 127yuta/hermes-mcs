@@ -2945,6 +2945,47 @@ async function checkStatsPatientContinuation() {
     await renderStats(statsData({revision: 10, total: 20, first: rows(1, 20), cursor: null, date: "2026-11-04"}), {...statsReturn, revision: 10});
     assert.match(content(statsBox()), /集計日が変わりました/);
 
+    // 復帰の最初の読取り、21人目の取得、0人になった理由の確認の各段階で操作を割り込ませる。
+    home.actor = 31;
+    for (const delayed of ["hc/stats", "hc/stats-patients", "hc/sheet"]) {
+      const requests = [], zero = delayed === "hc/sheet";
+      const first = zero ? empty : statsData({revision: 15, total: 21, first: rows(1, 20), cursor: "wait"});
+      const page = {category: "no_next", day, revision: 15, total: 21, items: [person(21)], next_cursor: null};
+      let finish;
+      sandbox.api = async (kind, params) => {
+        requests.push([kind, params.actor]);
+        if (kind === delayed && !finish) await new Promise(resolve => {finish = resolve;});
+        return kind === "hc/stats" ? first : kind === "hc/stats-patients" ? page : sheet;
+      };
+      const origin = document.getElementById("patient-name");
+      origin.focus();
+      const pending = run("showStats")({statsReturn});
+      await settle();
+      assert.equal(typeof finish, "function");
+      const pick = document.getElementById("panel-view").querySelector(".stats-lookup")?.querySelector("select");
+      if (delayed === "hc/stats") {
+        for (const listener of [...(listeners.wheel || [])]) listener({type: "wheel", target: origin});
+      } else {
+        if (!zero) {
+          const next = continuation(statsBox());
+          assert.equal(next.hidden, true);
+          await next.onclick();
+        }
+        pick.focus();
+      }
+      finish();
+      await pending;
+      assert.equal(document.activeElement, pick || origin, delayed);
+      assert.deepEqual(requests.filter(([kind]) => kind !== "hc/sheet"),
+        zero ? [["hc/stats", 31]] : [["hc/stats", 31], ["hc/stats-patients", 31]]);
+      if (zero) assert.match(content(statsBox()), /現在は0人です/);
+      else {
+        assert.equal(patientRows(statsBox()).length, 21);
+        assert.equal(statsBox().querySelector(".stats-return-note"), null);
+        assert.equal(requests.some(([kind]) => kind === "hc/sheet"), false);
+      }
+    }
+
     // 読み始めた職員・範囲が変わったら、遅れた応答を連結せずフォーカスも奪わない。
     for (const change of [{actor: 901}, {scope: "facility:1"}, {officeWide: false}]) {
       const original = {...home}, pendingList = makeList(20, 21, "late");

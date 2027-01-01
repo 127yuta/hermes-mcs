@@ -4576,11 +4576,13 @@
      "postTime",
      "readProblem",
      "reviewField",
-     "rowTable"
+     "rowTable",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
+     "careOperatorReadGuard",
      "dayLabel",
      "dayOf",
      "downloadBlob",
