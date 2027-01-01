@@ -724,6 +724,32 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
     assert.ok(content(box).includes(size ? `1〜${size}件目 / ${size}件` : "手元に残る薬の記録は見つかりません"));
   }
   const queries = [];
+  const stock = {...page(6, 5, true), total: 6, available_total: 2};
+  const measured = (key, quantity, used, reserved, available, reasons = []) => ({
+    ...row(key), version: 2, count_revision: "edition", reuse: true, quantity,
+    remaining: quantity == null ? null : quantity - used, used_quantity: used,
+    reserved_quantity: reserved, available_quantity: available, count_reasons: reasons});
+  stock.items = [measured(6, 14, 14, 0, 0), measured(5, 15, 0, 14, 1), measured(4, 14, 0, 14, 0),
+    measured(3, 15, 14, 0, 1), measured(2, null, 0, 0, null, ["count_order"])];
+  calls.length = 0;
+  answers[route] = params => params.before ? {...page(1, 1), total: 6, available_total: 2,
+    items: [measured(1, 0.5, 0.5, 0, 0)]} : stock;
+  const balances = (await show()).querySelector(".previsit-residuals");
+  assert.match(content(balances), /活用可能 2件 ・ 履歴 1〜5件目 \/ 6件/);
+  assert.equal(calls.filter(([kind]) => kind === route).length, 1, "the first page already carries both totals");
+  assert.match(content(balances), /実測 14錠[\s\S]*今回使える量 0錠（全量活用済み）[\s\S]*活用済み 14錠 ・ 台帳残り 0錠/);
+  assert.match(content(balances), /全量予定済み/);
+  assert.match(content(balances), /未計数[\s\S]*数えた順序が不明/);
+  assert.equal((content(balances).match(/今回使える量 1錠/g) || []).length, 2);
+  assert.equal((content(balances).match(/活用する/g) || []).length, 2);
+  await button(balances, "残り1件を見る").onclick();
+  assert.match(content(balances), /活用可能 2件 ・ 履歴 1〜6件目 \/ 6件/);
+  assert.match(content(document.activeElement), /合成薬1・実測 0.5錠/);
+  answers[route] = params => params.before ? {...page(1, 1), total: 6, available_total: 1} : stock;
+  const stale = (await show()).querySelector(".previsit-residuals");
+  await button(stale, "残り1件を見る").onclick();
+  assert.match(content(stale), /残薬の記録が変わりました/);
+  assert.doesNotMatch(content(stale), /合成薬/);
   let answerCount, answerLast;
   answers[route] = params => {
     queries.push(params);
