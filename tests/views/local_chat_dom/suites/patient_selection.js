@@ -29,6 +29,14 @@ async function checkMcsData() {
   assert.equal(replyText(3, false).split("未取得の返信").length, 2);
   assert.match(plain, /@自分宛て/); assert.doesNotMatch(plain, /ピン留め|ブックマーク/);
   assert.match(plain, /変更を検知（取得側の観測 /); assert.doesNotMatch(plain, /削除を観測/);
+  const changeNotes = run("observedChanges")({...row, deleted_observed_at: 1793491260});
+  assert.equal(changeNotes.length, 2);
+  for (const item of changeNotes) {
+    assert.match(item.title, /変更・削除を検知した時刻.*投稿者/);
+    assert.match(item.title, /照合のためだけに同じ台帳に一時保管.*再表示や外部送信はしません/);
+    assert.match(item.title, /照合の成功.*投稿の削除.*24時間.*最も早い時点.*消去.*バックアップの保管期間は従来どおり/);
+    assert.doesNotMatch(item.title, /以前の本文は保存していません/);
+  }
   assert.match(plain, /自分のスタンプ\s+いいね/);
   assert.match(detailed, /押した人（古い情報）[\s\S]*いいね[\s\S]*合成 医師/);
   assert.equal(texts(run("urgencyChips")({level: "low", label: null, review_label: null})), "");

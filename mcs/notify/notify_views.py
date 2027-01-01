@@ -18,6 +18,7 @@ from patient_context import DETAIL_LABELS, LABELS
 import patient_context_status
 from mcs_contract import project_url
 from mcs_queries import JST
+from stats_math import finite_number
 import notify_card_identity
 from notify_card_identity import inline_text, patient_label
 from local_chat_vocabulary import FOLLOWUP_KINDS
@@ -132,11 +133,14 @@ def _next_run_line(upcoming, now) -> str:
     return "次の作成予定: 不明"
 
 
-def _record_stamp(at, now) -> str:
+def _record_stamp(at, now, *, seconds=False) -> str:
     if at is None:
         return "記録なし"
+    if not finite_number(at):
+        return "不明"
     try:
-        return _stamp_time(datetime.fromtimestamp(at, JST), now)
+        stamp = datetime.fromtimestamp(at, JST)
+        return _stamp_time(stamp, now) + (stamp.strftime(":%S") if seconds else "")
     except (OverflowError, OSError, ValueError):
         return "不明"
 
@@ -180,7 +184,7 @@ def _record_lines(db, project_id, ev, times, now) -> list[str]:
     # the turn alone would not move it (the analysis lines name a hold or a failure, but count a source
     # whose quality check failed as not analysed yet). A patient paused by
     # ``control pause`` is not selected until ``resume`` (``mcs_queries.paused``, which fails closed).
-    if (times["next_generation"]["state"] == "open" and (newer or analysis_incomplete(ev))
+    if (times["next_generation"]["state"] == "open" and not times.get("edit_wait") and (newer or analysis_incomplete(ev))
             and not _held_or_failed(ev)):
         place = patient_context_status.queue_position(db, project_id)
         lines.append("順番待ち: 巡回順で前に最大 " + str(place["ahead_max"]) + "人（ほかの順番で早まることがあります）"
@@ -203,7 +207,16 @@ def context_status_lines(db, project_id, ev, *, now=None, history=True, next_run
         clock = time.time() if now is None else now
         times = freshness if freshness is not None else patient_context_status.freshness(db, project_id, ev, now=clock)
         upcoming = times["next_generation"]
-        status.append("次の作成予定: なし" if upcoming["state"] == "stopped" else _next_run_line(upcoming, clock))
+        wait = times.get("edit_wait") if upcoming["state"] not in ("stopped", "paused") else None
+        if wait:
+            observed = _record_stamp(wait.get("last_edit_at"), clock, seconds=True)
+            # The next check may be later. Never round its lower bound down.
+            at = wait.get("edit_review_at")
+            review = _record_stamp(math.ceil(at), clock, seconds=True) if finite_number(at) else "不明"
+            status.extend(["続けて届く訂正を待っているため、まとめの更新は未完了です。最新の原文はMCSで確認してください。",
+                           f"最後に訂正を検知: {observed} / 再判定の目安: {review}（作成時刻は未定です）"])
+        if not wait or upcoming["state"] != "open":
+            status.append("次の作成予定: なし" if upcoming["state"] == "stopped" else _next_run_line(upcoming, clock))
         status.extend(_record_lines(db, project_id, ev, times, clock))
     if history:
         status.append(_coverage_line(db, project_id))

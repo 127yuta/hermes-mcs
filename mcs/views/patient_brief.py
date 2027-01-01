@@ -173,8 +173,8 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_ite
         notes.append("取得できた記録だけを表示しています。必要な原文はMCSで確認してください。")
     elif fresh["publication"] == "unpublished":
         notes.append("最新のまとめは未公開です。急ぐ場合はMCSで原文を確認してください。")
-    elif fresh["new_input"] or fresh["analysis"] in ("scan_pending", "audit_pending", "summary_pending",
-                                                     "attachment_extraction_pending", "cloud_extraction_pending"):
+    elif not fresh.get("edit_wait") and (fresh["new_input"] or fresh["analysis"] in (
+            "scan_pending", "audit_pending", "summary_pending", "attachment_extraction_pending", "cloud_extraction_pending")):
         notes.append("反映を待つか、急ぐ場合はMCSで原文を確認してください。")
     if state_item:
         notes.append("公開した資料の時点: " + datetime.fromtimestamp(now, JST).strftime("%Y/%m/%d %H:%M"))
