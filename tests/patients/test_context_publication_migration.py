@@ -191,6 +191,47 @@ class PublicationMigration(unittest.TestCase):
         self.assertEqual(f.slots(), 3)
         self.assertEqual(f.calls, [("A", 2)])
 
+    def test_other_completed_input_cannot_prove_this_publication(self):
+        f = self.f
+        f.history(2)
+        old, doc, meta = self.legacy(1)
+        earlier = json.loads(f.db.execute(
+            "SELECT content FROM artifacts WHERE project_id=1 AND kind=? ORDER BY artifact_id LIMIT 1",
+            (quota.KIND,)).fetchone()[0])
+        self.assertEqual(earlier["state"], "complete")
+        self.assertNotEqual(meta["generation_input_key"], earlier["input_key"])
+        meta["generation_input_key"] = earlier["input_key"]
+        with f.db:
+            f.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta), old))
+        before = self.charges()
+        f.now += quota.INTERVAL
+        result = f.step()
+        self.assertEqual((result["done"], f.calls, self.charges() == before), (0, [], True))
+        self.assertEqual(state._shown_row(f.db, 1), (old, doc, meta))
+        f.published(2)
+        wait = readiness.inference_coverage(f.db, 1, f.cfg)["migration"]
+        self.assertEqual((wait["state"], wait["reason"]), ("waiting", "generation_unverified"))
+        self.assertGreater(wait["next_try"], f.now)
+        f.open_ledger()
+        self.assertEqual(f.step()["done"], 0)
+        self.assertFalse(f.calls)
+
+    def test_claimed_audit_without_a_pass_cannot_be_displayed_or_reprojected(self):
+        f = self.f
+        f.history(1)
+        row, _, _ = self.legacy(1)
+        with f.db:
+            f.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.quality_audit_key',?) WHERE artifact_id=?",
+                         ("a" * 64, row))
+        f.now += quota.INTERVAL
+        before = self.charges()
+        rejected = f.step()
+        self.assertFalse(rejected["done"])
+        self.assertIsNone(readiness.context_view_input(f.db, 1, cfg=f.cfg))
+        self.assertEqual((state._shown_row(f.db, 1)[0], self.charges() == before, f.calls), (row, True, []))
+        self.assertFalse(self.migrated(1))
+        self.assertEqual(f.step()["done"], 0)
+
     def test_versioned_legacy_and_future_method_are_not_both_migrated(self):
         f = self.f
         old = self.two()

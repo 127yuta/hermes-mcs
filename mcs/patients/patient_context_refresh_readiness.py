@@ -347,10 +347,11 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
-               and (not patient_context_quality_receipts._summary_quality_required(
-                        db, pid, quality_snapshot, _summary_quality_input_keys(
-                            db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
-                            read_proof=quality_proof))
+               and (not (meta.get("quality_audit_key") or meta.get("quality_audit_status")
+                         or patient_context_quality_receipts._summary_quality_required(
+                             db, pid, quality_snapshot, _summary_quality_input_keys(
+                                 db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
+                                 read_proof=quality_proof)))
                     or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=quality_proof,
                         cutoff=snapshot.get("publication_cutoff"), prior=prior)))
     if publication is not None:
@@ -610,11 +611,8 @@ def _migration_visible(db, pid, cfg, doc, meta):
     view = context_view_input(db, pid, cfg=cfg)
     if view is None or view["coverage"]["partial"]:
         return False
-    # A claimed receipt must be valid in its own right even on a route
-    # which would not require a new assessment for a fresh local result.
-    if meta.get("quality_audit_key"):
-        return _quality_publication_allowed(db, pid, cfg, doc, meta)
-    return not (meta.get("quality_audit_status") or meta.get("provider") and doc.get("facts"))
+    # The reader checks every claimed receipt, including optional local QA.
+    return bool(meta.get("quality_audit_key") or not (meta.get("provider") and doc.get("facts")))
 
 
 def context_view_read(db, pid, *, cfg=None):

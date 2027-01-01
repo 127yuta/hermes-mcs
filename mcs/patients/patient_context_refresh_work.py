@@ -261,6 +261,29 @@ def _work_overview(u):
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
 
 
+def _verified_generation(u, original, old, meta, facts):
+    """Prove the named slot belongs to this edition, before any new model call.
+
+    A local quality turn can finish a previously paid cloud draft. In that
+    case only the producer of the slot changes, never the signed source set.
+    A repair may have selected a different order after the original claim.
+    """
+    key = meta.get("generation_input_key")
+    if key is None:
+        return not old["facts"] and not meta.get("quality_audit_key")
+    if not context_quota.completed_input(u.ledger.db, u.pid, key, now=u.now):
+        return False
+    inputs = [old["facts"]]
+    if meta.get("quality_repair_ref"):
+        inputs.append(facts)
+    if any(key == _generation_input(original, selected) for selected in inputs):
+        return True
+    if not (original["route"]["provider"] and meta.get("quality_audit_key")):
+        return False
+    local = patient_context_refresh_sources._on_provider(original, None)
+    return any(key == _generation_input(local, selected) for selected in inputs)
+
+
 def _upgrade_publication(u):
     """Re-derive from the pinned originals. A previous overview is a check, never a model input."""
     db, pid, cfg = u.ledger.db, u.pid, u.cfg
@@ -277,13 +300,12 @@ def _upgrade_publication(u):
             or not patient_context_refresh_sources._full_coverage(original)
             or not patient_context_refresh_readiness._migration_visible(db, pid, cfg, old, meta)):
         raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
-    previous_key = meta.get("generation_input_key")
-    if previous_key is not None and not context_quota.completed_input(db, pid, previous_key, now=u.now):
-        raise patient_context_refresh_state.Deferred("patient_context_generation_unverified")
     audited = bool(meta.get("quality_audit_key"))
     workday = meta.get("workday_id") or meta.get("night_id")
     facts, total, projection, all_facts, full_projection = patient_context_refresh_sources._all_facts(
         db, pid, original, workday, include_all=True, cfg=cfg)
+    if not _verified_generation(u, original, old, meta, facts):
+        raise patient_context_refresh_state.Deferred("patient_context_generation_unverified")
     if audited and meta.get("quality_repair_ref"):
         facts, total, projection = all_facts, len(all_facts), full_projection
     # In a repaired summary the approved selection may have its own order. Never
