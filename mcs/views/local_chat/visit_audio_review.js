@@ -1185,14 +1185,15 @@ function visitAudioReviewResumeCard({
   }
   syncToggle();
 
-  async function saveState(item, nextState, btn, rowStatus, current) {
+  async function saveState(item, nextState, btn, rowStatus, current, actions) {
     const target = item.resume_target;
     if (!target || btn.disabled || !current() || !audioReviewNodeShown(btn)) return;
-    btn.disabled = true;
+    const focus = document.activeElement === btn && watchActionFocus(btn, {reading: true, owner: box});
+    for (const action of actions) action.disabled = true;
     const expectedVersion = Number.isInteger(item.review_version) ? item.review_version : 0;
     rowStatus.textContent = "確認状態を保存しています…";
     try {
-      const res = await audioReviewCallPost(postFn, "audio.review.save", {
+      await audioReviewCallPost(postFn, "audio.review.save", {
         patient: item.patient_id,
         visit: item.visit_id,
         audio: target.audio_id,
@@ -1202,18 +1203,23 @@ function visitAudioReviewResumeCard({
         last_mark_id: target.last_mark_id ?? null,
         expected_version: expectedVersion,
       }, {quiet: true});
-      if (!current()) return;
-      item.review_version = Number.isInteger(res?.review?.version) ? res.review.version : expectedVersion + 1;
+      if (!stillCurrent()) return;
       const label = nextState === "reviewed" ? "確認済み" : nextState === "unused" ? "今回は使わない" : "確認保留";
-      rowStatus.textContent = `${label}として保存しました（訪問記録の確定とは別管理です）。`;
-      item.state = nextState;
+      // 次に確認する録音とその版は訪問単位の集計で決まる。保存した録音の版を流用しない。
+      // 保存中に一覧を取り直した場合も、以前の行の結果を表示せず現在の範囲で再照会する。
+      box.ready = load(current() ? `${label}として保存しました。` : "");
+      await box.ready;
     } catch (error) {
       if (!current()) return;
       rowStatus.textContent = error?.code === "version_conflict"
         ? "他の操作で更新されました。「更新」を押して最新状態を確認してください。"
         : (error?.message || "確認状態を保存できませんでした。");
     } finally {
-      if (current()) btn.disabled = false;
+      if (current()) for (const action of actions) action.disabled = false;
+      if (focus && focus() && stillCurrent() && audioReviewNodeShown(box)) {
+        const row = body.querySelector(`[data-visit-id="${item.visit_id}"]`);
+        (current() ? btn : row?.querySelector("button") || refreshBtn).focus({preventScroll: true});
+      }
     }
   }
 
@@ -1261,15 +1267,15 @@ function visitAudioReviewResumeCard({
       if (item.resume_target) {
         const markReviewed = el("button", "確認済み", "button", {
           type: "button",
-          onclick: () => saveState(item, "reviewed", markReviewed, rowStatus, current),
+          onclick: () => saveState(item, "reviewed", markReviewed, rowStatus, current, rowActions),
         });
         const markUnused = el("button", "今回は使わない", "text-button", {
           type: "button",
-          onclick: () => saveState(item, "unused", markUnused, rowStatus, current),
+          onclick: () => saveState(item, "unused", markUnused, rowStatus, current, rowActions),
         });
         const markDeferred = el("button", "あとで確認", "text-button", {
           type: "button",
-          onclick: () => saveState(item, "deferred", markDeferred, rowStatus, current),
+          onclick: () => saveState(item, "deferred", markDeferred, rowStatus, current, rowActions),
         });
         rowActions.push(markReviewed, markUnused, markDeferred);
       }
@@ -1286,7 +1292,7 @@ function visitAudioReviewResumeCard({
     body.replaceChildren(summaryStrip, list);
   }
 
-  async function load() {
+  async function load(saved = "") {
     if (!uniqueIds.size) {
       statusLine.textContent = "";
       body.replaceChildren(el("p", "確認対象の訪問はありません。", "hc-quiet"));
@@ -1294,7 +1300,7 @@ function visitAudioReviewResumeCard({
     }
     const {signal, current} = reads.begin(stillCurrent);
     body.replaceChildren();
-    statusLine.textContent = "録音の確認状態を読み込んでいます…";
+    statusLine.textContent = saved + "録音の確認状態を読み込んでいます…";
     const query = {visits: [...uniqueIds].join(",")};
     if (allStaff) query.all_staff = "1";
     if (audioReviewPositiveId(staffId)) query.staff = staffId;
@@ -1305,12 +1311,12 @@ function visitAudioReviewResumeCard({
           visitMeta?.[item.visit_id]?.patient_id != null && visitMeta[item.visit_id].patient_id !== item.patient_id)) {
         throw new Error("訪問予定と録音の対象を確認できませんでした。");
       }
-      statusLine.textContent = "";
+      statusLine.textContent = saved;
       renderSummary(data, current);
       return data;
     } catch (error) {
       if (!current()) return null;
-      statusLine.textContent = "";
+      statusLine.textContent = saved;
       body.replaceChildren(readProblem("録音の確認状態を読み込めませんでした。", error, box.reload, current));
       return null;
     }

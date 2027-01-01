@@ -406,9 +406,10 @@ async function checkVa32MarkControlRapidTapFailureAndStopSummary() {
 
 async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
   const apiCalls = [], postCalls = [], opened = [];
-  let reviewVersion = 0;
+  let reviewVersion = 0, nextAudio = 5, failRead = false;
   const apiFn = async (path, query) => {
     apiCalls.push({path, query: {...query}});
+    if (failRead) throw new Error("合成の読取失敗");
     return {
       staff_id: 1,
       include_all_staff: query.all_staff === "1",
@@ -419,7 +420,7 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
           assigned_to_self: true, state: "ready_unreviewed", processing: false, ready_unreviewed: true,
           has_gap: true, failed: false, deferred: false, recording_count: 2, multiple_recordings: true,
           same_day_revisit: true, crosses_midnight: false, record_confirmed: false, mark_count: 2,
-          resume_target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: 2},
+          resume_target: {audio_id: nextAudio, transcript_version: 2, last_segment_n: 14, last_mark_id: 2},
           review_version: reviewVersion,
         },
         {
@@ -439,6 +440,8 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
       conflictOnce = false;
       throw Object.assign(new Error("conflict"), {code: "version_conflict"});
     }
+    nextAudio = 6;
+    reviewVersion = 4;
     return {review: {version: (body.expected_version || 0) + 1, state: body.state}};
   };
 
@@ -468,14 +471,23 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
     assert.deepEqual(opened, [{visit_id: 41, target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: 2}}]);
 
     // 確認済み・今回は使わないが audio.review.save を版付きで呼ぶ。
-    await button(cardEl, "確認済み").onclick();
+    const previous = button(cardEl, "確認済み");
+    previous.focus();
+    await previous.onclick();
     assert.equal(postCalls[0].op, "audio.review.save");
     assert.equal(postCalls[0].body.state, "reviewed");
     assert.equal(postCalls[0].body.expected_version, 0);
+    assert.equal(apiCalls.length, 2);
+    assert.equal(document.activeElement, button(cardEl, "続きを確認する"));
+    document.activeElement.onclick();
+    assert.equal(opened.at(-1).target.audio_id, 6);
+    await previous.onclick();
+    assert.equal(postCalls.length, 1);
 
     await button(cardEl, "今回は使わない").onclick();
     assert.equal(postCalls[1].body.state, "unused");
-    assert.equal(postCalls[1].body.expected_version, 1);
+    assert.equal(postCalls[1].body.audio, 6);
+    assert.equal(postCalls[1].body.expected_version, 4, "次の録音の版を使う");
 
     // 競合エラーを安全に表示する。
     conflictOnce = true;
@@ -495,6 +507,11 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
     await cardEl.ready;
     assert.equal(apiCalls.length, 2);
     assert.equal(apiCalls[1].query.all_staff, "1");
+    failRead = true;
+    await button(cardEl, "あとで確認").onclick();
+    assert.match(content(cardEl), /確認保留として保存しました/);
+    assert.match(content(cardEl), /録音の確認状態を読み込めませんでした/);
+    assert.doesNotMatch(content(cardEl), /続きを確認する/);
   } finally {
     cardEl.remove();
   }
