@@ -188,16 +188,22 @@ def _require_office_wide(ctx):
         raise ValueError("project_not_allowed")
 
 
+def _stats_reader(params, ctx):
+    # A signed-in reader takes precedence over a workstation's optional operator selection.
+    staff_id = (ctx.actor_context or {}).get("staff_id")
+    return _id(staff_id) if staff_id is not None else _opt_int(params, "actor")
+
+
 def _read_stats(db, params, ctx):
     _require_office_wide(ctx)
     day = params.get("day") or None
-    return homecare_stats.overview(db, ctx.registry, today=day)
+    return homecare_stats.overview(db, ctx.registry, today=day, staff_id=_stats_reader(params, ctx))
 
 
 def _read_stats_patients(db, params, ctx):
     _require_office_wide(ctx)
     return homecare_stats.patient_page(db, params.get("cursor"), day=params.get("day"),
-                                       category=params.get("category"))
+                                       category=params.get("category"), staff_id=_stats_reader(params, ctx))
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----

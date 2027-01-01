@@ -220,9 +220,9 @@ def _patient_item(category, row, today):
     return item
 
 
-def _encode_page_cursor(category, day, revision, total, last):
+def _encode_page_cursor(category, day, revision, total, last, staff_id):
     payload = {"v": 1, "category": category, "day": day, "revision": revision,
-               "scope": "office", "staff": None, "total": total, "last": last}
+               "scope": "office", "staff": staff_id, "total": total, "last": last}
     raw = json.dumps(payload, separators=(",", ":")).encode("ascii")
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
@@ -241,10 +241,11 @@ def _decode_page_cursor(value):
     day = payload["day"]
     revision = payload["revision"]
     last = payload["last"]
-    if (category not in _PATIENT_LIST_CATEGORIES or not records.calendar_date(day)
+    if (not isinstance(category, str) or category not in _PATIENT_LIST_CATEGORIES or not records.calendar_date(day)
             or type(revision) is not int or not 0 <= revision <= 2**63 - 1
             or type(payload["total"]) is not int or not 0 <= payload["total"] <= 2**63 - 1
-            or payload["scope"] != "office" or payload["staff"] is not None):
+            or payload["scope"] != "office"
+            or (payload["staff"] is not None and (type(payload["staff"]) is not int or not 0 < payload["staff"] <= 2**63 - 1))):
         raise ValueError("bad_request")
     if category == "stale":
         if (type(last) is not list or len(last) != 2 or not records.calendar_date(last[0])
@@ -252,23 +253,25 @@ def _decode_page_cursor(value):
             raise ValueError("bad_request")
     elif type(last) is not int or not 0 < last <= 2**63 - 1:
         raise ValueError("bad_request")
-    return {"category": category, "day": day, "revision": revision, "total": payload["total"],
+    return {"category": category, "day": day, "revision": revision, "total": payload["total"], "staff": payload["staff"],
             "last": tuple(last) if category == "stale" else last}
 
 
-def _list_metadata(category, total, rows, today, revision):
+def _list_metadata(category, total, rows, today, revision, staff_id):
     cursor = None
     if total > len(rows) and rows:
-        cursor = _encode_page_cursor(category, today.isoformat(), revision, total, _patient_key(category, rows[-1]))
+        cursor = _encode_page_cursor(category, today.isoformat(), revision, total, _patient_key(category, rows[-1]), staff_id)
     return {"total": total, "next_cursor": cursor}
 
 
-def patient_page(db, cursor, *, day=None, category=None):
-    """The next bounded page behind one patient count, tied to the ledger revision that opened the list."""
+def patient_page(db, cursor, *, day=None, category=None, staff_id=None):
+    """The next bounded page behind one patient count, tied to the original reader and ledger revision."""
     state = _decode_page_cursor(cursor)
     if ((day not in (None, "") and day != state["day"])
             or (category not in (None, "") and category != state["category"])):
         raise ValueError("bad_request")
+    if state["staff"] != staff_id:
+        raise ValueError("stale_client")
     revision = _ledger_revision(db)
     if revision != state["revision"]:
         raise ValueError("stale_client")
@@ -280,10 +283,10 @@ def patient_page(db, cursor, *, day=None, category=None):
     return {"category": state["category"], "day": state["day"], "revision": revision, "total": total,
             "items": [_patient_item(state["category"], row, today) for row in page], "more": more,
             "next_cursor": _encode_page_cursor(state["category"], state["day"], revision, total,
-                                               _patient_key(state["category"], page[-1])) if more and page else None}
+                                               _patient_key(state["category"], page[-1]), staff_id) if more and page else None}
 
 
-def _patient_stats(db, today, extra=None):
+def _patient_stats(db, today, extra=None, *, staff_id=None):
     """患者の数と、記録の穴（保険・位置・次の予定・担当・長期の空白）。"""
     day = today.isoformat()
     active = _scalar(db, "SELECT COUNT(*) FROM patients WHERE status='active'")
@@ -298,7 +301,7 @@ def _patient_stats(db, today, extra=None):
              for category in ("no_next", "no_team", "stale")}
     counts = {category: first[category][0]["total_count"] if first[category] else 0
               for category in ("no_next", "no_team", "stale")}
-    lists = {category: _list_metadata(category, counts[category], first[category], today, revision)
+    lists = {category: _list_metadata(category, counts[category], first[category], today, revision, staff_id)
              for category in ("no_next", "no_team", "stale")}
     # The modules' items sit after the location count, where the screen has always read them.
     head = {"active": active, "hospitalized": hospitalized, "no_location": no_location}
@@ -420,7 +423,7 @@ def _collab_stats(db, today, now_hhmm):
     return {"tasks": tasks, "messages": messages}
 
 
-def overview(db, registry, today=None, *, now_hhmm=None):
+def overview(db, registry, today=None, *, now_hhmm=None, staff_id=None):
     """台帳の数字を全部まとめた1枚。読取りだけで、画面から見えないものは計算しない。"""
     observed = visits.site_now()
     day = datetime.date.fromisoformat(today) if isinstance(today, str) else (today or observed.date())
@@ -429,7 +432,7 @@ def overview(db, registry, today=None, *, now_hhmm=None):
     return {"date": day.isoformat(),
             "visits": _visit_stats(db, registry, day),
             "staff_load": _staff_load(db, registry, day),
-            "patients": _patient_stats(db, day, parts["patients"]),
+            "patients": _patient_stats(db, day, parts["patients"], staff_id=staff_id),
             "records": _record_stats(db, day, parts["records"]),
             "outputs": _output_stats(db, day),
             "notices": _notice_stats(db, registry, day),
