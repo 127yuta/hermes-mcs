@@ -1476,6 +1476,12 @@ async function checkResidualSource() {
   const multiple = sandbox.residualDrugRows(visit, {...rx, lines: [...rx.lines, another, ...rx.lines, another]}, []);
   assert.ok(multiple.every(row => row.rx_position === null));
   assert.equal(new Set(multiple.map(sandbox.residualDrugKey)).size, 2, "draft identity separates repeated drugs of the same unit");
+  const unnamed = {drug_name: "合成薬D", quantity_unit: "本"};
+  for (const saved of [[], [{...item, drug_name: unnamed.drug_name, drug_code: "", code_system: "", unit: "本"}]]) {
+    const held = sandbox.residualDrugRows(visit, {lines: [unnamed, unnamed], rp_numbers: [2, 3]}, saved);
+    assert.deepEqual(Array.from(held.filter(row => row.unit_conflict), row => row.source_rp), [2, 3]);
+    if (saved.length) assert.equal(held[0], saved[0]);
+  }
   const box = sandbox.visitResiduals(visit, () => true, true), writes = [];
   const enter = (input, value) => {input.value = value; input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));};
   let failed = true, observationReads = 0;
@@ -1559,6 +1565,9 @@ async function checkResidualSource() {
     await free.onsubmit({preventDefault() {}});
     assert.deepEqual([writes.length, writes[2].values.visit_id, writes[2].expected_visit_version, writes[2].values.quantity,
       writes[2].values.stock_ref, writes[2].values.counted_at], [3, 5, 4, 0.5, "合成の別包", "2026-12-20T09:00"]);
+    enter(form.querySelector('[name="counted_at"]'), "2026-12-20T09:01");
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(writes[3].values.quantity_confirmed, false, "editing the time alone is not another measurement");
   } finally {
     finishRun(box, () => {Object.assign(hc, before); Object.assign(sandbox, old);});
   }
@@ -1663,11 +1672,13 @@ async function checkResidualComparison() {
     host.append(manual);
     latest = fresh;
     const field = manual.querySelector('[name="quantity"]');
-    enter(field, "5");
+    enter(field, "0.5");
+    assert.match(content(manual), /1未満です/);
     await manual.onsubmit({preventDefault() {}});
     await tap(manual, "保存内容を照合");
     await tap(manual, "保存済みを採用");
     assert.equal(field.value, "7");
+    assert.doesNotMatch(content(manual), /1未満です/);
     assert.ok(!sandbox.hasEditors(manual));
     let resume;
     sandbox.api = () => new Promise(resolve => {resume = resolve;});
@@ -1851,6 +1862,14 @@ async function checkRunResiduals() {
     input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     button(first, "＋").click();
     assert.deepEqual([input.value, inputEvents], ["9999", emitted + 1], "the upper bound does not emit another input");
+    for (const invalid of ["-1", "9999.5"]) {
+      input.value = invalid;
+      assert.equal(nativeKey("ArrowDown"), false);
+      assert.equal(nativeKey("ArrowUp"), false);
+      decrease.click();
+      button(first, "＋").click();
+      assert.deepEqual([input.value, inputEvents], [invalid, emitted + 1]);
+    }
     input.value = "1";
     input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     decrease.click();

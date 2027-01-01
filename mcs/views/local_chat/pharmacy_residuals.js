@@ -102,18 +102,20 @@ function residualQuantityCheck(form, original) {
       drug.dataset.code !== (row.drug_code || "") || drug.dataset.system !== (row.code_system || "")));
   const note = el("p", "", "hc-caution", {hidden: true, role: "status"});
   form.append(note);
-  let measured = false;
+  let measured = null;
   const check = () => {
     const row = original();
-    note.hidden = !changed(row) || measured || quantity.value !== "" && Number(quantity.value) !== row.quantity;
+    note.hidden = !changed(row) || measured === row || quantity.value !== "" && Number(quantity.value) !== row.quantity;
     note.textContent = note.hidden ? "" : "前の実測は" + row.quantity + row.unit + "です。現物を数え直し、数量を入力してください。";
     return note.textContent;
   };
   form.addEventListener("input", event => {
-    if ([unit, stock, drug].includes(event.target)) measured = false;
-    if (event.target === quantity) measured = !event.draftRestored && quantity.value !== "" && !quantity.validity?.badInput;
+    if ([unit, stock, drug].includes(event.target)) measured = null;
+    if (event.target === quantity) measured = !event.draftRestored && quantity.value !== "" &&
+      !quantity.validity?.badInput ? original() : null;
     check();
   });
+  check.confirmed = () => measured === original() && quantity.value !== "";
   return check;
 }
 
@@ -123,7 +125,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   const current = () => same() && (!counter?.current || counter.current());
   const draft = () => [patient, row.item_key ?? "create", row.version ?? 0, row.visit_id ?? null,
     counter?.visit.version ?? null, counter?.visit.visit_date ?? null, row.item_key ? null : counter?.source ?? null];
-  let stopped = null, recount = false;
+  let stopped = null, recount = false, explainQuantity;
   const spec = fixed ? [["quantity", row.drug_name, "number"], ["unit", "単位"]] :
     [["drug_name", "薬剤名（必須）"], ["quantity", "数量（未計数なら空欄）", "number"],
     ["unit", "単位"], ["reason", "残った理由", "select", RESIDUAL_REASONS], ["storage", "保管状態"],
@@ -155,7 +157,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       values: {...values, patient_id: patient, ...identity,
       visit_id: row.visit_id || Number(values.visit_id) || null, quantity: values.quantity === "" ? null : Number(values.quantity),
       counted_at: values.counted_at || null, stock_ref: values.stock_ref.trim(),
-      quantity_confirmed: values.quantity !== ""}};
+      quantity_confirmed: checkQuantity.confirmed()}};
   }, context, {draft, onReviewChanged: fixed ? reset => {
     const message = form.querySelector(".record-result");
     const active = visitAutosaveGuard(form, message, current);
@@ -169,6 +171,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       else bindEditorDraft(form, ["rxPaper", "residual.save", ...draft()], current);
       message.textContent = recount ? "現物を数え直して数量を入力してください。" : "保存済みの実測を採用しました。";
       checkQuantity();
+      explainQuantity();
       counter.refresh(record);
     });
     return "明細が変わりました。入力は未保存です。";
@@ -186,7 +189,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   form.querySelector('[name="stock_ref"]').maxLength = 80;
   const checkQuantity = residualQuantityCheck(form, () => row);
   if (fixed) {
-    residualStepper(form, quantity, row.drug_name);
+    explainQuantity = residualStepper(form, quantity, row.drug_name);
     residualUnitNotice(form, row);
     form.addEventListener("input", event => {
       if (stopped) stopped();
@@ -332,7 +335,7 @@ function residualCount(patient, visit, row, current, counted) {
   const time = measurement.querySelector('[name="counted_at"]'), stock = measurement.querySelector('[name="stock_ref"]');
   stock.maxLength = 80;
   root.dataset.autosave = "true";
-  residualStepper(root, quantity, name);
+  const explainQuantity = residualStepper(root, quantity, name);
   residualUnitNotice(root, row);
   const active = visitAutosaveGuard(root, status, current);
   let saved = row, sending = null, timer = null, composing = false, stopped = null, doubt = null, recount = false;
@@ -378,6 +381,7 @@ function residualCount(patient, visit, row, current, counted) {
         status.append(residualBalance(record));
       } else say(recount ? "現物を数え直し、数量を入力してください。入力後に自動で保存します。" : "保存済みの実測を採用しました。");
       checkQuantity();
+      explainQuantity();
       mark();
       counted?.(record);
     });
@@ -425,7 +429,7 @@ function residualCount(patient, visit, row, current, counted) {
     if (!active()) return false;
     const sent = shown(), before = saved.item_key ? saved : {...saved, stock_ref: sent.stock_ref}, actor = hc.actor;
     const values = {patient_id: patient, visit_id: visit.visit_id, ...sent, drug_name: name,
-      drug_code: row.drug_code || "", code_system: row.code_system || "", quantity_confirmed: true};
+      drug_code: row.drug_code || "", code_system: row.code_system || "", quantity_confirmed: checkQuantity.confirmed()};
     const body = {...(before.item_key ? residualCountBase(before) : {}), expected_visit_version: visit.version, values};
     // A different operator can save the same count on the very next version while the reply is lost.
     const matches = record => record?.item_key > 0 && (!before.item_key || record.item_key === before.item_key) &&
@@ -2070,7 +2074,8 @@ function residualStepper(form, quantity, name) {
     guidance.hidden = false;
   };
   form.addEventListener("input", explain);
-  const canStep = delta => !quantity.validity?.badInput && (delta > 0 || quantity.value !== "");
+  const canStep = delta => !quantity.validity?.badInput && amount() >= 0 && amount() <= 9999 &&
+    (delta > 0 ? amount() + delta <= 9999 : quantity.value !== "");
   quantity.addEventListener("keydown", event => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown" && fraction()) {
@@ -2103,6 +2108,7 @@ function residualStepper(form, quantity, name) {
   label.before(group);
   group.append(step(-1), label, step(1), guidance);
   explain();
+  return explain;
 }
 
 // A missing code permits a possible match, never an automatic transfer to a coded product.
@@ -2121,19 +2127,25 @@ function residualDrugRows(visit, rx, items) {
     const unit = rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || "";
     const row = {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
       drug_code: line.drug_code, code_system: line.code_system, quantity: null, unit};
-    const id = residualDrugKey(row);
+    // With no product code, matching names and units in distinct RPs are insufficient evidence.
+    if (!row.drug_code) row.source_rp = line.rp_no ?? rx.rp_numbers?.[index];
+    const id = JSON.stringify([residualDrugKey(row), row.source_rp]);
     if (candidates.has(id)) {
       // An RP repeated in the same prescription is counted once, but is not a unique observation target.
       candidates.get(id).rx_position = null;
     } else candidates.set(id, row);
   }
   const saved = new Set(items.map(residualDrugKey)), rows = [...items];
-  for (const [id, row] of candidates) {
-    if (saved.has(id)) continue;
+  const products = [...candidates.values()];
+  for (const row of products) {
+    const separate = !row.drug_code && products.some(other => other.source_rp !== row.source_rp &&
+      residualDrugKey(other) === residualDrugKey(row));
+    if (!separate && saved.has(residualDrugKey(row))) continue;
     const related = items.filter(item => residualMayMatch(row, item));
     // No source unit is not a second product. Leave the existing unit on its saved row only.
-    if (!row.unit && related.length === 1 && residualDrugKey({...row, unit: related[0].unit}) === residualDrugKey(related[0])) continue;
-    if (related.length || [...candidates.values()].some(other => other !== row && residualMayMatch(row, other))) {
+    if (!separate && !row.unit && related.length === 1 &&
+        residualDrugKey({...row, unit: related[0].unit}) === residualDrugKey(related[0])) continue;
+    if (related.length || products.some(other => other !== row && residualMayMatch(row, other))) {
       row.unit_conflict = true;
       row.conflicting_items = related;
     }
@@ -2256,7 +2268,8 @@ function visitResiduals(visit, current, inDraft = false) {
       const render = (row, rx = null) => {
         const group = el("div"), reference = el("div");
         if (row.unit_conflict) {
-          group.append(el("strong", row.drug_name + " ・ " + (row.unit || "単位未記入")));
+          group.append(el("strong", [row.source_rp && "剤" + row.source_rp, row.drug_name,
+            row.unit || "単位未記入"].filter(Boolean).join(" ・ ")));
           residualUnitNotice(group, row, entries);
           return group;
         }
