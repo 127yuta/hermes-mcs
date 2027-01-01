@@ -74,7 +74,10 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     matched_item = use and use["item_key"] == supply_item
     if choice and choice.get("status") == "selected":
         reduced_supply = choice["action"] == "residual_first"
-        matched_item = use and choice["item_key"] == use["item_key"]
+        # 再計数で明細が変わった場合は、予約と現物を照合済みの有効な使用だけを認める。
+        applied = (eff.get("residual_allocation") or {}).get("use_id")
+        matched_item = use and (choice["item_key"] == use["item_key"]
+                                or applied is not None and not draft and applied == use["use_id"])
     required = original if reduced_supply and matched_item else total
     comparable = (not eff["conflict"] and not eff["regimen_unconfirmed"]
                   and not _ALLOCATION_BLOCKERS.intersection(reasons)

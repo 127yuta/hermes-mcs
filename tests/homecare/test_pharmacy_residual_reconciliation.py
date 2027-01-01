@@ -35,7 +35,7 @@ INFORM = {"checks": CHECKS, "paper_source": {"residual_instruction": "reduce_inf
 
 
 def drug(**values):
-    return line(**{"days": 28, "started_on": DAY, "ended_on": END, **values})
+    return line(**{"usage": "1日1回", "days": 28, "started_on": DAY, "ended_on": END, **values})
 
 
 def draft(item, number=1, **values):

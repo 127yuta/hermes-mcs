@@ -28,6 +28,25 @@ class ResidualUsage(TestCase):
                 self.assertIsNone(used["uses"][0]["suggested_days"])
                 self.assertIsNone(used["uses"][0]["suggested_end"])
 
+    def test_unread_manual_usage_holds_candidates_drafts_and_writes(self):
+        for usage in ("不定期", "合成用法"):
+            with self.subTest(usage=usage):
+                case = self.ledger()
+                rx = case.issue(drug(usage=usage, amount="2"))
+                item = case.count(15)
+                before = list(case.db.iterdump())
+                self.assertEqual(case.candidates()[rx["prescription_id"]], ["unconfirmed"])
+                with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+                    case.read(rx, draft_uses=[draft(item, days=3)])
+                for preview in (True, False):
+                    with self.assertRaisesRegex(Conflict, "residual_days_unavailable"):
+                        case.use(rx, item, preview=preview, days=3)
+                self.assertEqual(list(case.db.iterdump()), before)
+                saved = case.use(rx, item, used_quantity=6)
+                self.assertEqual(saved["remaining"], 9)
+                self.assertIsNone(saved["uses"][0]["suggested_days"])
+                self.assertIsNone(saved["uses"][0]["suggested_end"])
+
     def test_without_a_start_only_explicit_days_are_days(self):
         case = self.ledger()
         rx = case.issue(drug(amount="2", started_on=None, ended_on=None))

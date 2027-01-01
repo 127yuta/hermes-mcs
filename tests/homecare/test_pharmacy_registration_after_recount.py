@@ -17,7 +17,7 @@ NAMES = ["合成薬A", "合成薬B"]
 
 
 def _lines(**dates):
-    return [_drug("A", 1, **dates), _drug("B", 2, **dates)]
+    return [_drug("A", 1, usage="1日1回朝食後", **dates), _drug("B", 2, **dates)]
 
 
 class RegistrationAfterRecount(TestCase):

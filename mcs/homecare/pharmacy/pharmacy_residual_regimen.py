@@ -1,18 +1,71 @@
 """残薬の日数換算に使う服用日程と、照会・入力による用法用量の変更を判定する。"""
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import json
+import re
 
 from homecare_records import InvalidFields
 import pharmacy_directions
 import pharmacy_dispensing as dispensing
 import pharmacy_dosage as dosage
+from pharmacy_dose_schedule import expand_drug_schedule, fits_calendar_days
 import pharmacy_expected as expected
 from pharmacy_instruction_fields import FieldValueError, clean_targets
 import pharmacy_paper_lifecycle as paper
 import pharmacy_prescriptions as prescriptions
 import pharmacy_schedule_text as schedule_text
+
+
+_DAILY = {"status": "confirmed", "value": {"pattern": "daily"}}
+# 用法や備考の文を、連日の服用と読み取れなかったときの理由。
+_UNREAD = {"usage_daily_unconfirmed", "free_text_daily_unconfirmed"}
+# 共通の照合は時点も数字もない備考を連絡事項として読み飛ばすため、服用の条件はここで拾う。
+_TAKING = re.compile("服用|内服|服薬|飲[まむめん]|の[まむめん](?!で)")
+# 服用の語がなくても条件になる句。「受診は不定期」のような服薬以外の連絡は当てない。
+_CONDITION = re.compile(r"(?:のみ|だけ)$|(?:とき|時|場合|際)[にはも]?(?:使用)?$|日は(?:お?休み)$|(?:以外|除く|除いて)は?$|^(?:不定期|不規則)[にで]?$")
+# 服用を述べる句のうち、毎日の服用を変えない語。これ以外が残る句は条件とみなして保留する。
+_PLAIN = re.compile(
+    r"(?:\d{4}[-/年])?\d{1,2}[-/月]\d{1,2}日?まで|(?:1日)?\d+回|分\d+|\d+(?:\.\d+)?(?:錠|包)|毎日|連日|"
+    r"起床時|就寝[前時]?|寝る前|眠前|空腹時|毎?食(?:直?[前後]|事中|間|2時間後)|朝|昼|夕|夜|"
+    r"(?:多めの|コップ[1一]杯の)?水(?:だけ|のみ)?で|噛ま(?:ず|ないで)に?|かまず?に|噛み砕かずに|そのまま|必ず|忘れずに|"
+    r"(?:一包化|粉砕)して|服用|内服|服薬|飲んで|飲む|のむ|してください|ください|する|のみ|だけ|[をはのにとでし・()【】「」]")
+
+
+def _conditional_note(comment):
+    """備考に、毎日の服用と確かめられない句があるか。"""
+    for part in schedule_text.clauses(schedule_text.compact_note(comment or "")):
+        part = part.rstrip(".")
+        # 終了日の指定は連日の条件と分け、fits_calendar_days で実際の終了日と照合する。
+        if schedule_text.stated_end(part) or re.fullmatch(r"(?:服用|内服|服薬)後の[ぁ-んァ-ヶ一-龠]+に注意", part):
+            continue
+        if schedule_text.note_group(part):
+            continue
+        if (_TAKING.search(part) or _CONDITION.search(part)) and _PLAIN.sub("", part):
+            return True
+    return False
+
+
+def daily_usage(line, days):
+    """用法と備考の記載から ``days`` 日間の連日服用と確かめられるか。開始日や終了日がない行も判定する。"""
+    if type(days) is not int or days < 1:
+        return False
+    if _conditional_note(line.get("comment")) or not line.get("usage") and not line.get("timings"):
+        return False
+    # 適用範囲を絞った追加指示は line_day_reason で検査する。ここでは用法自体を照合する。
+    if "schedule_instructions" in line:
+        line = dict(line)
+        del line["schedule_instructions"]
+    if not line.get("started_on"):
+        # 記載の照合に使うだけの仮の開始日。終了日があれば残し、備考の「まで」と照合する。
+        end, length = line.get("ended_on"), line.get("days")
+        try:
+            start = (date.fromisoformat(end) - timedelta(days=length - 1)).isoformat() if end and length else "2000-01-01"
+        except (ValueError, OverflowError):
+            return False
+        line = dict(line, started_on=start)
+    return (not _UNREAD.intersection(expand_drug_schedule(line).get("unresolved_reasons") or ())
+            and fits_calendar_days(line, [_DAILY], expected.line_timings(line), days))
 
 
 def effective_start(before, after):
@@ -235,6 +288,8 @@ class Course:
         for line in self.lines:
             if reason := line_day_reason(line, period, proposed_days):
                 return reason
+        if not all(daily_usage(line, line.get("days")) for line in self.lines):
+            return "unconfirmed"
         return ""
 
     def use_start(self, item, days, start):

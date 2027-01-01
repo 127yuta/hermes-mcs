@@ -8,7 +8,12 @@ import homecare_testkit as kit
 import homecare_visits
 import pharmacy_api
 import pharmacy_prescriptions as rx
-from rx_testkit import historical, line
+from rx_testkit import historical, line as prescription_line
+
+
+def line(*args, **values):
+    usage = "1日2回朝夕食後" if values.get("per_day") == 2 else "1日1回"
+    return prescription_line(*args, **{"usage": usage, **values})
 
 
 @pytest.fixture

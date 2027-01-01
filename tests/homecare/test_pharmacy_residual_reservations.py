@@ -123,6 +123,22 @@ class ResidualReservations(TestCase):
             self.assertEqual(self.remaining(b)[0], 1)
         self.assertEqual(self.ok("薬剤師", "residual.use", self.use(b[0], 1))["record"]["remaining"], 14)
 
+    def test_deliveries_follow_the_verified_use_after_recount(self):
+        a, _ = self.pair()
+        saved = self.save(a)
+        self.recount(coded=True)
+        self.stock = self.ok("薬剤師", "residual.use", self.use(saved, 14))["record"]
+        for days, reasons in ((21, []), (20, ["delivery_shortage"]), (22, ["delivery_excess"])):
+            with self.subTest(days=days):
+                result = reconciliation.read(self.db, self.pid, saved["prescription_id"], actor=self.pharmacist,
+                                             allowed={session.ROOM}, registry=session.kit.REGISTRY,
+                                             expected_version=saved["version"],
+                                             explicit_deliveries=[{"position": 1, "days": days}])
+                row = result["lines"][0]
+                self.assertEqual(row["allocation"]["use_id"], self.stock["uses"][0]["use_id"])
+                self.assertNotIn("residual_item_unconfirmed", row["reasons"])
+                self.assertEqual(row["delivery_reasons"], reasons)
+
     def test_only_the_first_saved_choice_can_reserve_fourteen_of_fifteen(self):
         for reverse in (False, True):
             with self.subTest(reverse=reverse):

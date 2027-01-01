@@ -116,7 +116,7 @@ class L01WithIndependentDrug(_Base):
     def previous(self, label):
         """A・B・D の内服と、重ねる薬。薬剤師が期間を確定した版を前回にする。"""
         rows, mixes, instructions = EXTRAS[label](4, 4)
-        drugs = [_drug(key, rp, started_on=OLD_DAY, ended_on="2027-01-03")
+        drugs = [_drug(key, rp, started_on=OLD_DAY, ended_on="2027-01-03", usage="1日1回")
                  for key, rp in (("A", 1), ("B", 2), ("D", 3))]
         rows = [dict(row, started_on=OLD_DAY) for row in rows]
         old = self.w.create(OLD_DAY, drugs + rows, mixes=mixes, instructions=instructions)
@@ -135,9 +135,9 @@ class L01WithIndependentDrug(_Base):
                   | {"rp_no": 5, "started_on": FIRST, "direction": row["direction"], "dosage": row["dosage"]}
                   for row in saved["lines"][3:]]
         _, mixes, instructions = EXTRAS[label](5, 5)
-        lines = [_drug("A", 1, started_on=FIRST, ended_on=END),
-                 _drug("B", 2, slots=("evening",), started_on=FIRST, ended_on=END),
-                 _drug("D", 3),
+        lines = [_drug("A", 1, started_on=FIRST, ended_on=END, usage="1日1回"),
+                 _drug("B", 2, slots=("evening",), started_on=FIRST, ended_on=END, usage="1日1回"),
+                 _drug("D", 3, usage="1日1回"),
                  _drug("C", 4, days=3, started_on=FIRST, ended_on=TEMP_END), *copied]
         changes = [_item("replace", role="continue", position=2, previous=_ref(old, 2), start=FIRST,
                          first_timing="evening", ends_on=END),

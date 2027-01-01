@@ -289,7 +289,7 @@ class StaffCMixedChanges(TestCase):
                 facts, stock = case["expected"]["facts"], case["stock"][0]
                 self.assertEqual((stock["amount"], stock["unit"]), (7, "日分"))  # A は1日1錠なので7錠
                 base = [line(case["lines"][key]["name"], rp, drug_code=CODES[key], days=facts["prescribed"],
-                             started_on=DAY, ended_on=END) for key, rp in (("A", 1), ("Z", 2))]
+                             started_on=DAY, ended_on=END, usage="1日1回朝食後") for key, rp in (("A", 1), ("Z", 2))]
                 rx = self.register(base, kind)
                 item = self.call("事務", "residual.save", {"values": {
                     "patient_id": self.pid, "drug_name": base[0]["drug_name"], "code_system": "mhlw_medicine",
