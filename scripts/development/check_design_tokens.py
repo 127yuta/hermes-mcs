@@ -37,6 +37,17 @@ def introduced(before: str, after: str) -> Counter[tuple[str, str]]:
     return literals(after) - literals(before)
 
 
+def net_introduced(befores: list[str], afters: list[str]) -> Counter[tuple[str, str]]:
+    """Net-new literal uses across the frontend, so moving a rule between CSS files is not a new dimension."""
+    before_total: Counter[tuple[str, str]] = Counter()
+    after_total: Counter[tuple[str, str]] = Counter()
+    for css in befores:
+        before_total += literals(css)
+    for css in afters:
+        after_total += literals(css)
+    return after_total - before_total
+
+
 def git(root: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(root), *args], text=True)
 
@@ -50,17 +61,29 @@ def main() -> int:
     paths = set(git(root, "ls-tree", "-r", "--name-only", base, "--", FRONTEND).splitlines())
     design = (root / "DESIGN.md").read_text(encoding="utf-8")
     findings: list[str] = []
-    for path in sorted((root / FRONTEND).rglob("*.css")):
+    current = sorted((root / FRONTEND).rglob("*.css"))
+    befores, afters, increased = [], [], {}
+    for path in current:
         rel = path.relative_to(root).as_posix()
         before = git(root, "show", f"{base}:{rel}") if rel in paths else ""
         after = path.read_text(encoding="utf-8")
-        for (prop, value), count in sorted(introduced(before, after).items()):
-            findings.append(f"{rel}: +{count} {prop}: {value}")
+        befores.append(before)
+        afters.append(after)
+        for key, count in introduced(before, after).items():
+            increased.setdefault(key, []).append((rel, count))
         new_tokens = set(re.findall(r"(--(?:space-|size-|radius-|type-)[\w-]+)\s*:", after))
         new_tokens -= set(re.findall(r"(--(?:space-|size-|radius-|type-)[\w-]+)\s*:", before))
         for token in sorted(new_tokens):
             if rel != f"{FRONTEND}/style.css" or f"`{token}`" not in design:
                 findings.append(f"{rel}: undocumented or noncanonical token {token}")
+    # Base-only files count as removed uses. A literal moved to another stylesheet then has no net increase,
+    # while a genuinely new or repeated literal still does.
+    for rel in sorted(paths - {path.relative_to(root).as_posix() for path in current}):
+        if rel.endswith(".css"):
+            befores.append(git(root, "show", f"{base}:{rel}"))
+    for (prop, value), count in sorted(net_introduced(befores, afters).items()):
+        places = ", ".join(f"{rel} +{local}" for rel, local in increased.get((prop, value), []))
+        findings.append(f"{places or FRONTEND}: net +{count} {prop}: {value}")
     if findings:
         print("\n".join(findings))
         print("Use an existing token, or document a justified shared token in DESIGN.md.")

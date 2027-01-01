@@ -32,7 +32,7 @@ function chartCopyReview(state) {
 function pharmacyChartCopy(record, reload) {
   const id = record.record_id;
   const status = el("div", null, "chart-copy-state", {role: "status", tabIndex: -1});
-  const area = el("div", null, "chart-copy-output");
+  const area = el("div", null, "chart-copy-output copy-output");
   const actions = recordActions("薬歴へ写す", reload);
   const box = el("section", null, "chart-copy actor-restricted", {"aria-label": "薬歴へ写す"},
     el("h4", "薬歴へ写す"), status, actions.box, area);

@@ -24,7 +24,7 @@ const documentProblem = error => DOCUMENT_PROBLEMS[error?.code] || error?.messag
 // Paper for a printed record: one table whose head rows the browser repeats on every printed page, so the
 // patient and the document number stay on page 2 without measuring heights. Text reaches the page only as textContent.
 // head: rows of {text, className}; rows: [label, value] or {group} for a heading row.
-function carePaper({title, head, rows, watermark = "", className = "pharmacy-document"}) {
+function carePaper({title, head, rows, watermark = "", className = "care-paper"}) {
   const table = el("table"), body = el("tbody"), thead = el("thead");
   table.setAttribute("aria-label", title);
   for (const {text, className: cls = ""} of head) thead.append(el("tr", null, "", el("th", text, cls, {colSpan: 2})));
@@ -156,7 +156,7 @@ function documentPaper(record, {stage = null, preparing = false} = {}) {
   const head = [{text: `${documentText(header.patient?.name)}　${edition}`,
     className: final || stage ? "" : "draft-label"}];
   const paper = carePaper({title, head, rows: documentRows(record), watermark: final || stage ? "" : "下書き",
-    className: "care-paper"});
+    className: "care-paper care-document-paper"});
   const recipient = header.recipient ? documentRecipientText(header.recipient) : "";
   const heading = [
     documentLines([["宛先", recipient], [own?.date || "確定日", documentDate(record, stage)]], "paper-meta"),

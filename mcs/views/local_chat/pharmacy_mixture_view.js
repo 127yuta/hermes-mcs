@@ -128,7 +128,7 @@ function rxReviewMixAmounts(checks, submitted, corrections) {
     box.oninput = () => box.setCustomValidity("");
     controls.push(el("section", null, "hc-caution", el("strong", label), el("p", amounts),
       comparison === "unknown" ? el("p", "量の大小を比較できません。原本の量・単位・比率を確認してください。") : null,
-      el("label", null, "rx-confirm-periods rx-confirm-material", box, el("span", text)),
+      el("label", null, "rx-confirm-periods rx-confirm-material review-field-block", box, el("span", text)),
       corrections.jump(line_no + "行目の原料を直す", target)));
     choices.push({box, answer: {instruction_no, line_no, binding, decision: partial ? "partial" : "confirmed"}});
   }

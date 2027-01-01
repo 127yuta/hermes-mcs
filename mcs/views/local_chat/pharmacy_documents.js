@@ -1151,8 +1151,9 @@ function pharmacyPaper(doc) {
     if (!doc.fields.some(([key]) => key === "書面の作成方法")) context.push("資料の基準日 " + doc.as_of);
     head.push({text: context.join(" ・ ")});
   }
+  const pagination = doc.plan_id ? "care-document-paper " : "";
   return carePaper({title: doc.title, head, rows: doc.fields, watermark: doc.watermark,
-    className: doc.plan_id ? "pharmacy-document care-paper" : "pharmacy-document"});
+    className: `care-paper ${pagination}pharmacy-document`});
 }
 function pharmacyDocument(doc, trigger) {
   return showPrintPreview(doc.title, trigger, pharmacyPaper(doc));

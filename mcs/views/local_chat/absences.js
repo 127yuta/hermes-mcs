@@ -5,8 +5,21 @@ const ABSENCE_FIELDS = [
   ["kind", "種類（必須）", "select", {"": "選択してください", ...ABSENCE_KINDS}],
   ["started_on", "開始日（必須）", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ（200文字まで）", "textarea"],
 ];
-// Shown after a stay ends and after a new resident is registered: what the change itself does not settle.
-const AFTER_RETURN = "確かめること：持参薬、処方の変更、次の訪問の予定。";
+// Shown after a stay ends and after a new resident is registered: the shared schedule check plus what
+// each enabled occupation declares as its own unresolved check. A module answers only for the context it is given;
+// core never compares its name.
+function afterReturnMessage(context = {}) {
+  const items = [];
+  for (const module of hc.enabledModules()) {
+    let declared;
+    try {declared = typeof module.afterReturnChecks === "function" ? module.afterReturnChecks(context) : module.afterReturnChecks;}
+    catch {continue;}
+    for (const item of Array.isArray(declared) ? declared : []) {
+      if (typeof item === "string" && item.trim() && !items.includes(item.trim())) items.push(item.trim());
+    }
+  }
+  return `確かめること：${[...items, "次の訪問の予定"].join("、")}。`;
+}
 const BATCH_SKIPS = {changed_after_batch: "取り消し後に変更済み、または復元済みです", already_done: "実施済みです",
   under_way: "進行の記録があるため変更しません",
   round_not_planned: "巡回が実施済みか取り消し済みです",
@@ -40,7 +53,7 @@ function endAbsence(patient, row) {
       description: "この日までを不在として記録します。取り消した訪問予定は自動では元に戻りません。",
       controls: [day.node], collect: () => day.input.value, accept: "最終日を記録",
     },
-    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。${AFTER_RETURN}`,
+    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。${afterReturnMessage({event: "absence.end", kind: row.kind, patient_id: patient?.patient_id})}`,
   };
 }
 function samePeriod(row, period) {

@@ -417,7 +417,7 @@ function rxLineLabel(line, i, rx = {}) {
 }
 function rxCopyButtons(rx, reload) {
   const actions = recordActions("処方を写す", reload);
-  const area = el("div", null, "rx-output");
+  const area = el("div", null, "rx-output copy-output");
   const clear = () => area.replaceChildren();
   const delivered = ({record}) => copyOrSelect(record.text, {area, message: actions.message, label: "写す内容（患者名を含む）",
     done: "患者名を含む内容を写しました。貼り付け先を確認してください。",

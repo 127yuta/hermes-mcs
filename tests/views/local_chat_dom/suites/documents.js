@@ -41,7 +41,7 @@ function checkDocumentPaper() {
   withMeta(() => {
     const confirmed = run("documentPaper")(synthetic({status: "confirmed", confirmed_version: 2,
       header: {patient: {name: "合成 花子"}, recipient: {organization: "合成 医院", contact: "合成 医師", contact_role: "主治医"}}}));
-    assert.equal(confirmed.className, "care-paper");
+    assert.equal(confirmed.className, "care-paper care-document-paper");
     assert.equal(confirmed.querySelector("h1").textContent, "合成の記録書");
     assert.doesNotMatch(confirmed.querySelector("h1").textContent, /合成 花子/, "the patient stays out of the title a PDF is named after");
     // Only the patient, the number and the stage repeat on every page; the recipient heads the first page only.
@@ -226,13 +226,21 @@ async function checkPharmacyPaperUnchanged() {
   } finally {sandbox.showPrintPreview = saved;}
   const [[title, draft], [, final]] = shown;
   assert.equal(title, "合成の計画書");
-  assert.equal(draft.className, "pharmacy-document");
+  assert.equal(draft.className, "care-paper pharmacy-document");
   assert.deepEqual(draft.querySelectorAll("th").map(cell => [cell.textContent, cell.className]),
     [["下書き", "draft-label"], ["管理", ""]]);
   assert.equal(draft.querySelector("td").textContent, "<合成>");
   assert.ok(find(draft, node => node.className === "draft-watermark"));
   assert.deepEqual(final.querySelectorAll("th").map(cell => cell.textContent), ["確定済み", "宛先"]);
   assert.equal(find(final, node => node.className === "draft-watermark"), null);
+
+  sandbox.showPrintPreview = (title, trigger, paper) => paper;
+  try {
+    const plan = run("pharmacyDocument")({title: "合成の計画書", plan_id: 4, version: 2, patient_id: 12, as_of: "2026-12-20",
+      watermark: "", fields: [["患者", "合成 花子"], ["管理", "合成"]]}, null);
+    assert.equal(plan.className, "care-paper care-document-paper pharmacy-document",
+      "a paginated care plan keeps the document-paper print rules");
+  } finally {sandbox.showPrintPreview = saved;}
 }
 
 // A sheet never outlives the screen beneath it. A screen change shuts it without the "close" event (its opener must
@@ -1765,7 +1773,7 @@ async function checkEditorConfirms() {
       ["患者|合成 花子", "文書|合成の記録書", "宛先|合成 医院（合成 医師・主治医）"]);
     // The content to confirm is shown as the paper builds it: group headings and every item, with no draft mark.
     const [paper] = h.reviews[0].controls;
-    assert.equal(paper.className, "care-paper");
+    assert.equal(paper.className, "care-paper care-document-paper");
     assert.match(content(paper), /確定する内容[\s\S]*訪問[\s\S]*訪問日[\s\S]*観察[\s\S]*合意[\s\S]*程度[\s\S]*出典/);
     assert.equal(find(paper, node => node.className === "draft-watermark"), null);
     assert.deepEqual(h.posts.at(-1), ["document.confirm", {id: 12, expected_version: 2, expected_digest: "合成の照合値"}]);
@@ -2072,7 +2080,7 @@ async function checkDocumentPrintRecordsThenOpens() {
     await settle();
     assert.deepEqual(Array.from(h.reviews[0].fields, ([label, value]) => `${label}|${value}`),
       ["患者|合成 花子", "文書|合成の記録書", "版|確定 第1版"]);
-    assert.equal(h.reviews[0].controls[0].className, "care-paper");
+    assert.equal(h.reviews[0].controls[0].className, "care-paper care-document-paper");
     assert.match(h.reviews[0].description, /印刷を取り消しても記録は残ります[\s\S]*PDF に保存/);
     assert.deepEqual(h.posts, [["document.output", {id: 12, confirmed_version: 1, expected_version: 4,
       expected_digest: "合成の確定の照合値", expected_check: "a".repeat(64)}]]);
@@ -3114,7 +3122,7 @@ async function checkEarlierVersionsAreReadOnly() {
     sheets[0].open = true;
     await sheets[0].listeners.toggle({type: "toggle"});
     await settle();
-    const paper = find(sheets[0], node => node.className === "care-paper");
+    const paper = find(sheets[0], node => node.className === "care-paper care-document-paper");
     assert.equal(paper.querySelector("thead").querySelector("th").textContent, "合成 花子　文書 12・確定 第1版");
     assert.deepEqual(headingOf(paper).meta, ["確定日　2026年6月10日"], "the day that version was confirmed");
     assert.match(content(paper), /合成の前の所見/);

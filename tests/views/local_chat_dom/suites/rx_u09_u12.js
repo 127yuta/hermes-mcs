@@ -807,7 +807,7 @@ async function checkU11MobileUnifiedAndEquivalence() {
       if (previousDialog === undefined) delete sandbox.HTMLDialogElement;
       else sandbox.HTMLDialogElement = previousDialog;
     }
-    const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
+    const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "pharmacy_prescription.css"), "utf8");
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-create-entry \{ display: inline-flex; \}/);
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-mobile-note \{ display: none; \}/);
     assert.match(css, /env\(safe-area-inset-bottom\)/);

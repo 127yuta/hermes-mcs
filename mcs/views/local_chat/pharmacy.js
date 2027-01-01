@@ -542,6 +542,7 @@ hc.registerModule("pharmacy", {
     "pharmacy.prescription.copy-text": rows => `処方全体: ${rows}行`,
     "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`,
   },
+  afterReturnChecks: () => ["持参薬", "処方の変更"],
   sectionSummary: "訪問・処方・書類",
   sheetJumpLabel: "処方",
   evidenceSources: {records: "訪問記録", prescriptions: "処方行"},

@@ -52,18 +52,6 @@
 .sheet-toolbar {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); min-width: 0;
 }
-.sheet-toolbar > .pharmacy-flow {
-  flex: 1 1 min(100%, 32rem); margin: 0;
-}
-.sheet-toolbar .pharmacy-flow-links {
-  display: flex; flex-basis: max-content; flex-wrap: wrap;
-}
-@container pharmacy-flow (width < 36rem) {
-  .sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
-}
-@container pharmacy-flow (width < 27rem) {
-  .sheet-toolbar .pharmacy-flow-links { gap: var(--space-2); }
-}
 
 .sheet-navigation {
   flex: 1 1 max-content; min-width: 0;

@@ -31,7 +31,7 @@ function contactText(patientId, recipient, code, defaults = {}) {
   const fields = el("div", null, "work-fields", spec.map(item => field(item, defaults[item[0]], "contact-text")));
   for (const item of purpose.fields) if (item.limit) fields.querySelector(`[name="${item.name}"]`).maxLength = item.limit;
   const make = el("button", "文面を作る", "button", {type: "button"});
-  const message = el("p", "", "hc-quiet", {role: "status"}), output = el("div", null, "contact-output");
+  const message = el("p", "", "hc-quiet", {role: "status"}), output = el("div", null, "contact-output copy-output");
   const box = el("details", null, "hc-details", el("summary", "伝える文面"), fields, make, message, output);
   // An edited field no longer matches the text made from it.
   fields.addEventListener("input", () => {output.replaceChildren(); message.textContent = "";});

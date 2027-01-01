@@ -13,7 +13,7 @@ function visible(node) {
 function checkPeriodFocus() {
   const {el, fitReview} = sandbox;
   const box = el("input", null, "", {type: "checkbox", name: "confirm_periods"});
-  const label = el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）"));
+  const label = el("label", null, "rx-confirm-periods review-field-block", box, el("span", "服用期間も確定する（薬剤師）"));
   const header = el("div"), panel = el("div", null, "review-content", label);
   const details = el("div", null, "review-details", header, panel);
   Object.assign(details, {clientHeight: 260, scrollHeight: 330});
@@ -83,7 +83,7 @@ function checkLongReview() {
 }
 
 async function checkPrescriptionReviewPages() {
-  const {el, reviewAction, rxTable, ResizeObserver, requestAnimationFrame} = sandbox, focused = document.activeElement;
+  const {el, reviewAction, fitPrescriptionReview, rxTable, ResizeObserver, requestAnimationFrame} = sandbox, focused = document.activeElement;
   const {showModal, close, getBoundingClientRect} = Element.prototype, observers = new Set(), frames = [];
   let dialog, capacity = 5, collected = 0, measurements = 0;
   const notify = size => {
@@ -130,7 +130,7 @@ async function checkPrescriptionReviewPages() {
       el("ul", null, "rx-differences", ...changes), el("label", null, "", "調剤方法を変えた理由", note)];
     const opts = {title: "処方の登録を確認", fields, controls, accept: "処方を登録", owner: null,
       collect: () => {collected++; return note.value;}};
-    const result = reviewAction({...opts, prescriptionPages: true});
+    const result = reviewAction({...opts, reviewPager: fitPrescriptionReview});
     const form = dialog.querySelector("form"), panel = dialog.querySelector(".review-content");
     const nav = dialog.querySelector(".review-pages"), back = button(nav, "前へ"), next = button(nav, "次へ");
     const tabs = () => nav.querySelectorAll(".tab");
@@ -256,7 +256,7 @@ async function checkPrescriptionReviewPages() {
       if (!ref.period && ref.row.position === 60) link.dataset.reviewReturn = "true";
       return link;
     });
-    const check = reviewAction({...opts, prescriptionPages: true, controls: [edited]});
+    const check = reviewAction({...opts, reviewPager: fitPrescriptionReview, controls: [edited]});
     assert.equal(dialog.querySelector(".rx-entry-summary"), null);
     assert.equal(edited.querySelectorAll(".rx-review-jump").filter(b => b.textContent.includes("合成錠")).length, 60);
     const last = edited.querySelector('[data-review-return="true"]');
@@ -275,10 +275,10 @@ async function checkPrescriptionReviewPages() {
     capacity = 5;
 
     // Other operations also show an rxTable (void / restore), but retain their existing dialog.
-    for (const prescriptionPages of [false, true]) {
-      const answer = reviewAction({...opts, prescriptionPages, controls: [rxTable(lines)]});
-      assert.equal(Boolean(dialog.querySelector(".review-pages")), prescriptionPages);
-      if (prescriptionPages) button(dialog, "次へ").click();
+    for (const reviewPager of [null, fitPrescriptionReview]) {
+      const answer = reviewAction({...opts, reviewPager, controls: [rxTable(lines)]});
+      assert.equal(Boolean(dialog.querySelector(".review-pages")), Boolean(reviewPager));
+      if (reviewPager) button(dialog, "次へ").click();
       button(dialog, "戻る").click();
       assert.equal(await answer, null);
       assert.equal(collected, 1);
@@ -299,9 +299,11 @@ async function checkPrescriptionReviewPages() {
 // The DOM stub has no layout engine. Guard the narrow layout rules here and
 // measure page 10 and both registration verbs at 320px / 200% in Chrome.
 function checkNarrowReview() {
-  const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "style.css"), "utf8");
+  const assets = path.dirname(process.argv[2]);
+  const css = fs.readFileSync(path.join(assets, "style.css"), "utf8");
+  const pharmacyCss = fs.readFileSync(path.join(assets, "pharmacy_prescription.css"), "utf8");
   assert.match(css, /\.review-pages\s*\{[^}]*position:\s*sticky/, "keep page navigation in reach on tall items");
-  assert.match(css, /\.action-review:has\(\.review-pages\) \.rx-field > span\s*\{[^}]*white-space:\s*normal/,
+  assert.match(pharmacyCss, /\.action-review:has\(\.review-pages\) \.rx-field > span\s*\{[^}]*white-space:\s*normal/,
     "wrap the preparation reason label inside the review at 200% text size");
   const narrow = css.split("@media (max-width: 470px) {").slice(1).map(block => block.split("\n}")[0]).join("\n");
   assert.match(narrow, /\.review-compact-tabs \.tab\s*\{[^}]*white-space:\s*normal/, "allow the entire page count to wrap");
