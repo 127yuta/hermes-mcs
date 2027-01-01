@@ -83,7 +83,7 @@ class OrderListingScope(TestCase):
     def order(self, patient, drugs, *, code_base, episode=None, instructions=()):
         """処方を登録すると指図ができる。訪問を結び、残薬の使用と照会を1件ずつ持たせる。"""
         self.w.pid = patient
-        lines = [_drug(key, n, days=14) for n, key in enumerate(drugs, 1)]
+        lines = [_drug(key, n, days=14, usage="1日1回朝食後") for n, key in enumerate(drugs, 1)]
         rx = self.w.create(DAY, lines, instructions=list(instructions))
         row, = self.read(BOARD, f"patient={patient}&prescription={rx['prescription_id']}")["items"]
         if episode is None:

@@ -153,11 +153,11 @@ def assessment(db, rx, number, course, item):
     choice = course.course_decision
     line = rx["lines"][number - 1]
     available, reserved, revision = None, Decimal(0), None
-    used = Decimal(0)
+    use_id, used = None, Decimal(0)
     if item and _matches(item, line):
         item = _current_count(db, rx["patient_id"], item, line)
         uses = _stock_uses(db, rx["patient_id"], _keys(item))
-        _, used = _applied(uses, rx, number, course, item)
+        use_id, used = _applied(uses, rx, number, course, item)
         available, reserved, revision = availability(db, rx, item)
         if (not item["reuse"] or item["removed"] or item["taken_at"] or item["recounted_on"]
                 or item["visit_status"] == "cancelled" or item["remaining"] is None):
@@ -170,8 +170,8 @@ def assessment(db, rx, number, course, item):
         reason = "residual_allocation_unconfirmed"
     elif outstanding and outstanding > available:
         reason = "residual_reserved"
-    return dict(item_key=choice["item_key"], item_version=choice["item_version"],
+    return dict(item_key=choice["item_key"], item_version=choice["item_version"], use_id=use_id,
                 required_quantity=float(amount), used_quantity=float(used), outstanding_quantity=float(outstanding),
                 reserved_elsewhere=float(reserved), available_quantity=None if available is None else float(available),
                 reason=reason, status="review" if reason else "reserved" if outstanding else "used",
-                revision=payload_hash([choice, revision, item and item["version"], item and item.get("count_revision")]))
+                revision=payload_hash([choice, revision, use_id, item and item["version"], item and item.get("count_revision")]))

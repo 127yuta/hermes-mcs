@@ -63,7 +63,7 @@ class FixedTimelineL01(TestCase):
         lines, before = case["lines"], case["previous"]
         same = lines["A"]["rp"] == lines["B"]["rp"]
         shared = lines["A"]["group"] == lines["B"]["group"]
-        drugs = [_drug(key, rp, days=days or lines[key]["days"], started_on=before["started_on"],
+        drugs = [_drug(key, rp, usage="1日1回", days=days or lines[key]["days"], started_on=before["started_on"],
                        ended_on=last or before["ended_on"], one_pack=None)
                  for key, rp in (("A", 1), ("B", 1 if same else 2), ("D", 2 if same else 3))]
         members = [([1, 2], "morning")] if shared else [([1], "morning"), ([2], "morning")]
@@ -82,10 +82,10 @@ class FixedTimelineL01(TestCase):
         """1/4 の処方。D の開始日だけは製品の持ち越し案を使い、ほかは処方の記載として入力する。"""
         entry, days = case["entry"], case["entry"]["prescribed_days"]
         day, slot = entry["issued_on"], entry["timing"]["B"]
-        lines = [_drug("A", 1, days=days["A"], started_on=day, ended_on="2027-01-31", one_pack=None),
-                 _drug("B", 2, slots=(slot,), days=days["B"], started_on=day, ended_on="2027-01-31", one_pack=None),
-                 _drug("C", 3, days=days["C"], started_on=day, ended_on="2027-01-06", one_pack=None),
-                 _drug("D", 4, days=days["D"], one_pack=None)]
+        lines = [_drug("A", 1, usage="1日1回", days=days["A"], started_on=day, ended_on="2027-01-31", one_pack=None),
+                 _drug("B", 2, slots=(slot,), usage="1日1回", days=days["B"], started_on=day, ended_on="2027-01-31", one_pack=None),
+                 _drug("C", 3, usage="1日1回", days=days["C"], started_on=day, ended_on="2027-01-06", one_pack=None),
+                 _drug("D", 4, usage="1日1回", days=days["D"], one_pack=None)]
         changes = [_item(entry["relation"], start=day, first_timing=slot, previous=_ref(old, 2), role="continue",
                          position=2, ends_on="2027-01-31"),
                    _item(start=day, position=3, ends_on="2027-01-06")]
