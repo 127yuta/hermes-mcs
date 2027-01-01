@@ -4,6 +4,10 @@ import homecare_links
 import homecare_records as records
 import homecare_registry
 import homecare_scope
+import homecare_write_requests
+from homecare_store import transaction
+
+import clinic_requests
 import clinic_monthly
 import clinic_oncall
 
@@ -36,11 +40,102 @@ def _read_oncall(db, params, ctx):
     return clinic_oncall.resolve(db, patient_id, at, ctx.registry)
 
 
+def _read_requests(db, params, ctx):
+    patient = params.get("patient")
+    patient_id = None
+    if patient:
+        try:
+            patient_id = int(patient)
+        except (TypeError, ValueError):
+            raise records.InvalidFields(["patient"]) from None
+        homecare_links.require_patient_scope(db, patient_id, ctx.allowed)
+    rows = clinic_requests.list_requests(db, patient_id=patient_id, open_only=params.get("open") == "1")
+    scoped = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    if scoped is not None:
+        rows = [row for row in rows if row["patient_id"] in scoped or row["patient_id"] is None]
+    return {"items": rows}
+
+
+def _read_request(db, params, ctx):
+    try:
+        request_id = int(params.get("id", ""))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["id"]) from None
+    row = clinic_requests.detail(db, request_id)
+    if row["patient_id"] is not None:
+        homecare_links.require_patient_scope(db, row["patient_id"], ctx.allowed)
+    return {"item": row}
+
+
+def _write_request_create(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return homecare_write_requests.once(
+            db, "clinic/" + op, {**body, "actor": actor},
+            lambda clean: {"record": clinic_requests.create_tx(db, ctx.registry, clean.get("values"), actor=actor)},
+            staff_id=actor, allowed=ctx.allowed, registry=ctx.registry)
+
+
+def _write_request_match(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_requests.match_tx(db, ctx.registry, _id_of(body), body.get("patient"),
+                                                   expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_request_assign(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_requests.assign_tx(db, ctx.registry, _id_of(body), body.get("values") or {},
+                                                    expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_request_decide(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_requests.decide_tx(db, ctx.registry, _id_of(body), body.get("decision"),
+                                                    expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_request_dispatch(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        def run(clean):
+            record, visit = clinic_requests.dispatch_tx(db, ctx.registry, _id_of(clean), clean.get("values"),
+                                                        expected_version=clean.get("expected_version"), actor=actor)
+            return {"record": record, "visit": visit}
+        return homecare_write_requests.once(
+            db, "clinic/" + op, {**body, "actor": actor}, run,
+            staff_id=actor, allowed=ctx.allowed, registry=ctx.registry)
+
+
+def _id_of(body):
+    try:
+        return int(body.get("id"))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["id"]) from None
+
+
 READS = {
     "monthly": homecare_registry.read(_read_monthly, subject="office"),
     "oncall": homecare_registry.read(_read_oncall, subject="patient"),
+    "requests": homecare_registry.read(_read_requests, subject="office"),
+    "request": homecare_registry.read(_read_request, subject="office",
+        row_refs=(("id", "clinic_requests", "request_id", False),)),
 }
-WRITES = {}
+_REQUEST_ROW = (("id", "clinic_requests", "request_id", False),)
+WRITES = {
+    "request.create": homecare_registry.write(_write_request_create, level="nonclinical_write",
+                                              dated_request_key=True),
+    "request.match": homecare_registry.write(_write_request_match, level="nonclinical_write",
+                                             row_refs=_REQUEST_ROW),
+    "request.assign": homecare_registry.write(_write_request_assign, level="nonclinical_write",
+                                              row_refs=_REQUEST_ROW),
+    "request.decide": homecare_registry.write(_write_request_decide, level="clinical_confirm",
+                                              row_refs=_REQUEST_ROW),
+    "request.dispatch": homecare_registry.write(_write_request_dispatch, level="clinical_confirm",
+                                                dated_request_key=True, row_refs=_REQUEST_ROW),
+}
 ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)
 
 
