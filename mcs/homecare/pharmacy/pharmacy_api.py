@@ -110,6 +110,7 @@ import pharmacy_visit_choices
 import pharmacy_dose_timing
 import pharmacy_duration_stats
 import pharmacy_visit_windows
+import pharmacy_post_candidates
 import pharmacy_memo_draft
 import pharmacy_notices
 import pharmacy_outlook
@@ -267,6 +268,19 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
+
+def _write_post_candidate_record(db, body, op, ctx):
+    return pharmacy_post_candidates.record(db, body.get("candidates") or [], actor=ctx.actor)
+
+
+def _write_post_candidate_decide(db, body, op, ctx):
+    return pharmacy_post_candidates.decide(db, int(body["candidate"]), body["decision"], actor=ctx.actor)
+
+
+def _read_post_candidates(db, params, ctx):
+    patient = params.get("patient")
+    return pharmacy_post_candidates.open_items(db, patient_id=int(patient) if patient else None)
+
 
 def _read_visit_windows(db, params, ctx):
     return pharmacy_visit_windows.required(db, ctx.registry, today=params.get("today") or "",
@@ -1217,6 +1231,7 @@ READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
+    "post-candidates": homecare_registry.read(_read_post_candidates, subject="office"),
     "visit-windows": homecare_registry.read(_read_visit_windows, subject="office"),
     "duration-stats": homecare_registry.read(_read_duration_stats, subject="office"),
     "dose-timing": homecare_registry.read(_read_dose_timing, subject="office"),
@@ -2335,6 +2350,8 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {
+    "post-candidate.record": homecare_registry.write(_write_post_candidate_record, level="clinical_draft"),
+    "post-candidate.decide": homecare_registry.write(_write_post_candidate_decide, level="clinical_confirm"),
     "goal.record": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm",
         row_refs=(("supersedes", "pharmacy_wish_goals", "goal_id", False),
                   ("wish_id", "pharmacy_wishes", "wish_id", True),
