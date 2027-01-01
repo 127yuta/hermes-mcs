@@ -62,20 +62,40 @@ def team(db, role, staff, visible):
     return {row["patient_id"]: dict(row) for row in rows}
 
 
-def upcoming(db, patients, first, last):
+def foreign_kinds(registry, module):
+    """The visit kinds other enabled occupations own. Their visits are those occupations' work:
+    they neither fulfil this module's need nor rule out a day for it, however close in time."""
+    return sorted(kind for owned in registry.modules
+                  if owned.name not in ("core", module)
+                  for kind in owned.visit_kinds)
+
+
+def _excluding(foreign):
+    """SQL narrowing the visits that count as the same work, or nothing for a one-occupation office.
+    A kind no enabled occupation owns (a shared or a past one) still counts: it cannot be told
+    apart from this module's work, so the conservative reading keeps the legacy answer."""
+    if not foreign:
+        return "", ()
+    return " AND kind NOT IN (%s)" % ",".join("?" * len(foreign)), tuple(foreign)
+
+
+def upcoming(db, patients, first, last, foreign=()):
     """Even an unassigned or differently staffed appointment requires review before adding a duplicate."""
     clause, args = links.patients_clause(patients, "patient_id")
+    narrow, kinds = _excluding(foreign)
     return dict(db.execute(
         f"SELECT patient_id, MIN(visit_date) FROM {visits.CARE_VISITS} WHERE status='planned' AND visit_date BETWEEN ? AND ?"
-        + clause + " GROUP BY patient_id", (first, last, *args)))
+        + narrow + clause + " GROUP BY patient_id", (first, last, *kinds, *args)))
 
 
-def visited(db, patients, first, last):
-    """A completed visit is not the next appointment. It only rules out a second visit on its own day."""
+def visited(db, patients, first, last, foreign=()):
+    """A completed visit of the same work rules out a second visit of it on its own day. Another
+    occupation's visit does not; a staff member's time is accounted for separately from fulfilment."""
     clause, args = links.patients_clause(patients, "patient_id")
+    narrow, kinds = _excluding(foreign)
     return {tuple(row) for row in db.execute(
         f"SELECT patient_id, visit_date FROM {visits.CARE_VISITS} WHERE status='done' AND visit_date BETWEEN ? AND ?"
-        + clause, (first, last, *args))}
+        + narrow + clause, (first, last, *kinds, *args))}
 
 
 def unassigned(db, patients, day, registry):
@@ -120,10 +140,10 @@ def _by_day(windows):
     return free
 
 
-def _calendar(db, body, ctx, days, patients):
+def _calendar(db, body, ctx, days, patients, foreign=()):
     """Resolve the display scope again on each date, e.g. when a residency ends during the week."""
     scope = body.get("patient_scope", "all")
-    done = visited(db, patients, days[0], days[-1])
+    done = visited(db, patients, days[0], days[-1], foreign)
     allowed = {}
     for day in days:
         available = {pid for pid in patients if (pid, day) not in done}
@@ -204,9 +224,10 @@ def find(db, body, ctx, now):
     needs = rules["needs"](db, roster)
     latest = min(date.max.toordinal(), date.fromisoformat(days[-1]).toordinal() + gap)
     until = date.fromordinal(latest).isoformat()
-    existing = upcoming(db, roster, now.date().isoformat(), until)
+    foreign = foreign_kinds(ctx.registry, body["module"])
+    existing = upcoming(db, roster, now.date().isoformat(), until, foreign)
     free = _by_day(_windows(db, ctx, now, days, minutes + buffer, staff=staff).get(staff, []))
-    allowed = _calendar(db, body, ctx, days, roster)
+    allowed = _calendar(db, body, ctx, days, roster, foreign)
     rows = [_candidate(person, needs[pid]) for pid, person in roster.items()
             if pid in needs and needs[pid]["runout"] <= until]
     # Allocate the tightest deadlines first. A time used for capacity is not a promised appointment.

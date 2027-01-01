@@ -146,8 +146,9 @@ def _prepare(db, body, ctx, now):
         if not set(ids) <= offered:
             raise store.Conflict("version_conflict")
     needs = rules["needs"](db, ids)
-    existing = candidates.upcoming(db, ids, now.date().isoformat(), "9999-12-31") if ids else {}
-    done = candidates.visited(db, ids, day, day) if ids else set()
+    foreign = candidates.foreign_kinds(ctx.registry, body["module"])
+    existing = candidates.upcoming(db, ids, now.date().isoformat(), "9999-12-31", foreign) if ids else {}
+    done = candidates.visited(db, ids, day, day, foreign) if ids else set()
     for pid in ids:
         need = needs.get(pid)
         if (not need or need["partial"] or need["runout"] <= day or
