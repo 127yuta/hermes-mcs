@@ -178,13 +178,15 @@
 
 ### 患者の状態項目
 
-`patient_context.py` の `PHARMACY_STATE_KEYS` と `pharmacy_state_items()` が、薬局の状態項目を共通の処理の側で決めています。集約（`rollup_builder.py`）、表示（`notify_patient_summary.py`）、抽出の文脈（`extraction_context.py`）がこれを使います。
+職種モジュールは `patient_state` に、採用する抽出済み項目のキー・表示名・集約の上限を宣言します。宣言の形は `patient_state_contract.py`、構成からの解決は `patient_state_configuration.py` が持ち、患者処理は職種の API・画面・移行・台帳機能を読み込みません。集約（`rollup_builder.py`）、表示（`notify_patient_summary.py`）、抽出の文脈（`extraction_context.py`）は同じ宣言を使います。
 
-案は職種モジュールが項目のキー、表示名、集約の上限を宣言し、共通の処理は渡された宣言だけで集約と表示をする形です。薬局の宣言は今の9項目と同じ値にし、`pharmacy_state` の名前と形も残します。
+薬局の宣言は `pharmacy_patient_state.py` にあり、従来の9項目と全体の保持件数を変えません。互換 API の `PHARMACY_STATE_KEYS` と `pharmacy_state_items()`、保存・表示キーの `pharmacy_state`、項目の順序と fingerprint、薬局だけの抽出参照の形は残します。同じ項目を別職種が採用するときは所有職種を fingerprint と抽出参照へ入れて区別します。薬局だけの構成では集計世代と抽出 frame の識別も変えず、第2職種または集計・抽出に効く宣言の変更だけが必要な範囲の再集計・再抽出を起こします。
 
-実装は、薬局以外の職種モジュールが入る時点で決めます（所有者の決定、2026-12-22）。そのときは、保存済みの患者コンテキストと候補指紋を動かさずに移せるかを次の手順で確かめます。
+既存の抽出 detail 検証（出所・原文・本人/家族・薬剤にだけ使う項目のカテゴリ）は承認済み候補の互換性のため共通側に残し、職種の宣言はその抽出済みキーを選ぶだけにします。新しい職種の判断を共通処理へ足さず、確認済み台帳を原文や過去の推定値で書き換えません。
 
-1. 変更をコミットし、`python3 ci/stored_result_identity.py <比較元のコミット>` を実行する。値が動いた場合は、動かない形に直す。
-2. `python3 ci/meaning_contract_gate.py <比較元のコミット>` を実行する。`patient_context` と `extraction_context` は候補指紋の対象なので、定数を移すだけでも指紋が動く場合がある。
-3. `tests/patients/test_pharmacy_reports.py` で、項目ごとの `fingerprint` が変わらないことを確かめる。
+この変更では次を確かめます。
+
+1. `python3 ci/stored_result_identity.py <比較元のコミット>` を実行し、保存結果の識別が変わらないことを確かめる。
+2. `python3 ci/meaning_contract_gate.py <比較元のコミット>` を実行し、承認済み候補の指紋が変わらないことを確かめる。
+3. `tests/patients/test_pharmacy_reports.py` と職種宣言の試験で、項目ごとの `fingerprint`・順序・値が変わらないことを確かめる。
 4. 値を動かさずに移せない場合は、進めずに所有者へ確認する。

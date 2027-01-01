@@ -525,7 +525,7 @@ _REVIEWED_NOT_DECIDING = frozenset({
     "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
     "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry",
-    "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries"})
+    "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries", "mcs_config", "homecare_module_config"})
 
 
 def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):

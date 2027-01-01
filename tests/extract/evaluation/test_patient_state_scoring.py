@@ -140,3 +140,24 @@ def test_a_case_without_history_has_the_same_effective_input_and_digest_in_both_
         digests.append(report["cases"][0]["context_sha256"])
     assert received[0] == received[1]
     assert digests[0] == digests[1]
+
+
+def test_bench_uses_the_same_lightweight_second_occupation_declaration():
+    from patient_state_configuration import pharmacy_module
+    case = dict(cases()[0])
+    case["patient_state_modules"] = [
+        pharmacy_module().definition(),
+        {"owner": "nursing", "label": "看護の報告", "limit": 100,
+         "items": [{"key": "residual_quantity", "label": "残薬"}]}]
+    text, mapping = bench._case_context(case, "on")
+    assert len(mapping) == 2
+    assert sum(ref.get("owner") == "nursing" for ref in mapping.values()) == 1
+    assert sum("owner" not in ref for ref in mapping.values()) == 1
+    assert '職種="nursing"' in text
+    nursing_token = next(token for token, ref in mapping.items() if ref.get("owner") == "nursing")
+    raw = {"patient_context": [{"category": "medication_management", "text": case["body"],
+        "evidence": case["body"], "subject": "patient", "details": [{"key": "residual_quantity",
+        "value": "前回と同じ", "evidence": case["body"], "refers_to": nursing_token}]}]}
+    out = extract_validation.validate(raw, case["body"], ctx=True, references=mapping)
+    reference = out["patient_context"][0]["details"][0]["refers_to"]
+    assert reference["owner"] == "nursing" and reference["token"] == nursing_token

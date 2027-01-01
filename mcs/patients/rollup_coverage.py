@@ -25,15 +25,24 @@ def inference_coverage(db, project_id: int, *, now=None) -> dict:
         return _inference_coverage_snapshot(db, project_id, now=now)
 
 
-def config_generation(cfg):
-    """Bind the explicit model selection used by aggregation, without spending settings."""
+def config_generation(cfg, *, patient_state_modules=None):
+    """Bind the explicit model and patient-state declaration selection used by aggregation.
+
+    A pharmacy-only declaration whose stored aggregation behavior is unchanged adds nothing, so existing stored
+    rollups keep their identity. Any second occupation or aggregation-changing declaration is part of the
+    configuration generation instead."""
     if not isinstance(cfg, dict):
         return None
     import extract_llm
     model = extract_llm.resolved_model(cfg)
     if not isinstance(model, str) or not model:
         raise ValueError('rollup_model_unverified')
-    return payload_hash({'model': model, inference.VERSION_KEY: inference.CURRENT_VERSION})
+    payload = {'model': model, inference.VERSION_KEY: inference.CURRENT_VERSION}
+    from patient_state_configuration import configuration_signature, modules_from_config
+    state_signature = configuration_signature(modules_from_config(cfg, modules=patient_state_modules))
+    if state_signature is not None:
+        payload['patient_state_modules'] = state_signature
+    return payload_hash(payload)
 
 
 def _completion_valid_until(db, project_id, now, content):

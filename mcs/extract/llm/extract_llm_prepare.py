@@ -380,6 +380,10 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         rebuilds = {}
     extract_cfg = cfg.get("extract") if isinstance(cfg, dict) else None
     enabled = isinstance(extract_cfg, dict) and extract_cfg.get("patient_state_context") is True
+    from patient_state_configuration import extraction_signature, modules_from_config
+    state_modules = modules_from_config(cfg)
+    state_signature = extraction_signature(state_modules)
+    bound_state_signature = state_signature if enabled else None
     # Off unless set: a new frame then freezes the rule-matched few-shot examples.
     fewshot = isinstance(extract_cfg, dict) and extract_cfg.get("fewshot_select") is True
     for r in rows:
@@ -520,7 +524,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             # current-contract frame is prepared below (an interrupted attempt
             # gets the same immutable frame back, so its checkpoints resume).
             frame = None if r.get("_superseded_local") else _pending_context_frame(
-                ledger.db, r, attempt=attempt, enabled=enabled)
+                ledger.db, r, attempt=attempt, enabled=enabled,
+                patient_state_signature=bound_state_signature)
             if frame is None:
                 hint_deadline = time.monotonic() + 1.0
                 if deadline is not None:
@@ -553,6 +558,7 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                     compatible_contracts=(() if superseded else
                                           tuple(_context_contracts() - {_context_contract()})),
                     guard=frame_guard,
+                    patient_state_modules=state_modules,
                     **({"example_ids": select_examples(hints)} if fewshot else {}))
             r["_frame"] = frame
             if not _medication_reference_current(ledger.db, r, cfg=cfg, deadline=deadline):

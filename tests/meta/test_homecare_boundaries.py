@@ -32,11 +32,18 @@ ALLOWED = {
     "mcs/notify/notify_patient_summary.py": ["pharmacy_state"],
     "mcs/notify/notify_periodic_summary.py": ["pharmacy"],
     "mcs/ops/brain_export.py": ["pharmacy"] * 2,
-    "mcs/patients/rollup_builder.py": ["pharmacy_state"] * 2,
+    # The compatibility asset manifest names the bundled owner while its files stay owner-neutral.
+    "mcs/ops/local_chat/local_chat_assets.py": ["pharmacy"] * 3,
+    # The rollup key pharmacy_state is a stored/viewed API name and cannot be renamed in place.
+    "mcs/patients/rollup_builder.py": ["pharmacy_state"],
     "mcs/semantic/semantic_llm.py": ["pharmacy"],
     "mcs/semantic/semantic_render.py": ["pharmacy"] * 2,
     "mcs/views/mcs_stats.py": ["pharmacy"],
     "mcs/views/patient_context_view.py": ["pharmacy"] * 3,
+    # Lightweight patient-state resolution keeps legacy fingerprints and the bundled declaration
+    # outside the homecare import tree; all occupation judgment remains behind those declarations.
+    "mcs/patients/patient_context.py": ["pharmacy"],
+    "mcs/patients/patient_state_configuration.py": ["pharmacy", "pharmacy", "pharmacy_patient_state"],
 }
 
 IDENTIFIER = re.compile(r"^pharmacy\.?$|\bpharmacy(?:_\w*|\.\w+[\w.-]*)|(?:^|(?<=/))pharmacy/[\w.-]*", re.I)

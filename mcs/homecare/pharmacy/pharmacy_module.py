@@ -12,6 +12,7 @@ import pharmacy_episodes
 import pharmacy_evidence
 import pharmacy_http
 import pharmacy_inquiries
+import pharmacy_patient_state
 import pharmacy_prescriptions
 import pharmacy_profile
 import pharmacy_read_session
@@ -297,6 +298,7 @@ MODULE = Module(
     local_chat_adapter="local_chat_pharmacy_read",
     inference_contracts=INFERENCE_CONTRACTS,
     audit_field_labels=AUDIT_FIELD_LABELS,
-    visit_limit_rules=pharmacy_visit_limits.RULES)
+    visit_limit_rules=pharmacy_visit_limits.RULES,
+    patient_state=pharmacy_patient_state.PATIENT_STATE)
 
 inference_contract.register_contracts(INFERENCE_CONTRACTS)

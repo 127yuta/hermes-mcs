@@ -39,6 +39,8 @@ import cloud_backlog
 import cloud_inference
 import cloud_send_admission
 import llm_retry
+import homecare_module_config
+import patient_state_configuration
 import mcs_config
 import clinical_values
 import clinical_measurements
@@ -118,6 +120,7 @@ _LOADED_SOURCE_PATHS = dict((("extract_llm", str(Path(__file__).with_name("extra
                        ("cloud_send_admission", cloud_send_admission.__file__),
                        ("llm_retry", llm_retry.__file__),
                        ("mcs_config", mcs_config.__file__),
+                       ("homecare_module_config", homecare_module_config.__file__),
                        ("mcs_queries", mcs_queries.__file__),
                        ("mcs_util", mcs_util.__file__),
                        ("mcs_values", mcs_values.__file__),
@@ -187,6 +190,8 @@ _LOADED_SOURCE_PATHS.update({
     'attachment_observation_seeds': str(Path(__file__).resolve().parents[1] / 'clinical' / 'attachment_observation_seeds.py'),
     'measurement_sources': str(Path(__file__).resolve().parents[2] / 'patients' / 'measurement_sources.py'),
     'measurement_timeline': str(Path(__file__).resolve().parents[2] / 'patients' / 'measurement_timeline.py'),
+    'patient_state_contract': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_state_contract.py'),
+    'patient_state_configuration': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_state_configuration.py'),
     'ocr_model_contract': str(Path(__file__).resolve().parents[1] / 'ocr_model_contract.py'),
     'attachment_ocr': str(Path(__file__).resolve().parents[1] / 'attachment_ocr.py'),
     'attachment_inference': str(Path(__file__).resolve().parents[1] / 'attachment_inference.py'),
@@ -195,6 +200,9 @@ _LOADED_SOURCE_PATHS.update({
     'extraction_provenance': str(Path(__file__).with_name('extraction_provenance.py')),
     'attachment_paid_results': str(Path(__file__).resolve().parents[1] / 'attachment_paid_results.py'),
     'original_source_keys': str(Path(__file__).resolve().parents[2] / 'core' / 'original_source_keys.py')})
+
+_patient_state_declaration_sources = patient_state_configuration.declaration_source_paths()
+_LOADED_SOURCE_PATHS.update(_patient_state_declaration_sources)
 
 
 _LOADED_SOURCE_PATHS.update({
@@ -293,11 +301,12 @@ HOLD_EPOCH = 4
 _HOLD_SOURCES = frozenset({
     "inference_version", "extract", "extract_schema", "extract_validation", "extract_quality",
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
-    "patient_state_context", "patient_context", "clinical_values", "clinical_measurements", "clinical_urgency",
+    "patient_state_context", "patient_context", "patient_state_contract", "patient_state_configuration",
+    "clinical_values", "clinical_measurements", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
     "semantic_quantities", "semantic_facts",
     "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",
-    "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
+    "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"}) | frozenset(_patient_state_declaration_sources)
 
 
 _WRITER_STATE = writer_lock.updater_state()

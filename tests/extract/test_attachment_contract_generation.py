@@ -37,7 +37,7 @@ UNBOUND = frozenset({
     'cloud_inference', 'cloud_policy', 'cloud_backlog', 'cloud_history_scope', 'cloud_send_admission',
     'cloud_usage_accounting',
     # storage, configuration, locks and collection state
-    'bounded_http', 'history_walk', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util', 'mcs_values',
+    'bounded_http', 'history_walk', 'homecare_module_config', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util', 'mcs_values',
     'patient_read_scope', 'safe_io', 'self_identity', 'writer_lock', 'inference_dependency_loss',
     # patient context, rollup and measurements: they read page results
     'patient_context_artifacts', 'patient_context_plan', 'patient_context_quality_controller',
@@ -186,10 +186,16 @@ REVIEWED = {
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
     'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
-    'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
+    # The owner-aware declaration selects only already extracted detail keys. Legacy pharmacy rows,
+    # their order, fingerprints and reference fields are byte-compatible, so no rerun or epoch rises.
+    'patient_context': 'a01389538894c54900f95cf7476c2bfb909bff7a315b281b2d5224980ce2484c',
+    'patient_state_configuration': '9ef7a8f9cd4f812ae253c48ea999df18f49cd6b1822e7322d493d3b51c347110',
     # Generation 13: display may check a frozen reference against its retained generation 12.
-    # The frame and the versions eligible for new work are unchanged.
-    'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
+    # Owner is added only outside the legacy pharmacy reference shape; legacy frames are unchanged.
+    'patient_state_context': 'ffe08dd578400fff518f1216f5b81a639d6c99e00f1eb3baaf987b241830268b',
+    'patient_state_contract': 'd01ac7dc54c800461e4775e78c463d9ed1974754291ec66c42b1f9c3cb835d85',
+    # The bundled declaration owns the same nine keys; owner-aware rows keep the legacy pharmacy identity.
+    'pharmacy_patient_state': 'ef7004154876f4bb27e4c28a58c563f72dc946b89e4c9306feaabbc595cfd130',
     'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',

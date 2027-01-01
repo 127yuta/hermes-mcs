@@ -447,6 +447,9 @@ class Module:
     # Static screen files this occupation owns, in the shape local_chat_assets.ModuleAssets. The declaration is inert
     # data here for the same reason: the asset server resolves and validates it for one enabled-module configuration.
     local_chat_assets: object = None
+    # Lightweight patient-state report items this occupation adopts from MCS source context. The value is inert
+    # here; patient aggregation/extraction receives it without importing this module or its screens.
+    patient_state: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
