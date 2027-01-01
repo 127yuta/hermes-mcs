@@ -872,7 +872,8 @@ function rxScheduleResult(lines, sent, {evidence = false} = {}) {
     const year = new Set([before, after].flatMap(item => [item.first_dose, item.last_dose])
       .filter(Boolean).map(point => point.date.slice(0, 4))).size > 1;
     const range = item => item.status === "resolved" && Number.isInteger(item.planned_doses) ?
-      span(item.first_dose, item.last_dose, year) + "　" + item.planned_doses + "回" : "未確定";
+      span(item.first_dose, item.last_dose, year) + "　" + item.planned_doses + "回" +
+        (Number.isSafeInteger(item.dosing_days) && item.dosing_days > 0 ? "（服用" + item.dosing_days + "日）" : "") : "未確定";
     const comparable = ["same", "changed"].includes(diff.comparison_status) && before.status === "resolved" && after.status === "resolved";
     const shifts = [];
     if (comparable) {

@@ -920,6 +920,24 @@ async function checkScheduleImpact(h) {
     diff: {comparison_status: "changed", removed_doses: [morning], added_doses: [evening], previous_end_diff_days: null}});
   assert.match(shift, /減る 1回.*増える 1回.*1\/10朝.*14回.*1\/10夕.*14回/s);
   assert.doesNotMatch(shift, /服用予定は同じ/);
+
+  // 朝だけの中止、臨時の追加、期間短縮と交付のみ減少を同じ試算欄で比較する。
+  const doses = Array.from({length: 56}, (_, i) => ({
+    date: new Date(Date.UTC(2027, 0, 10 + Math.floor(i / 2))).toISOString().slice(0, 10),
+    timing: i % 2 ? "evening" : "morning"}));
+  const plan = list => ({status: "resolved", first_dose: list[0], last_dose: list.at(-1),
+    planned_doses: list.length, dosing_days: new Set(list.map(p => p.date)).size});
+  const mixedDoses = [doses, doses.slice(0, 42), doses.filter(p => p.timing !== "morning"),
+    [doses[0], {...doses[0], timing: "noon"}, ...doses.slice(1)]].map((after, i) => ({
+    position: i + 1, decision: "eligible", reasons: [], before: plan(doses), after: plan(after),
+    diff: {comparison_status: i === 0 ? "same" : "changed", removed_doses: doses.filter(p => !after.includes(p)),
+      added_doses: after.filter(p => !doses.includes(p))}}));
+  const summary = content(result(mixedDoses, sent));
+  assert.match(summary, /減る 14回.*56回（服用28日）.*42回（服用21日）/s);
+  assert.match(summary, /減る 28回.*1\/10夕.*28回（服用28日）/s);
+  assert.match(summary, /増える 1回.*57回（服用28日）/s);
+  assert.match(summary, /服用予定は同じ.*56回（服用28日）/s);
+  assert.doesNotMatch(summary, /現物確認|再計数|0日分/);
   const unknown = compare(null, {before: {status: "unresolved"}, decision: "hold", reasons: ["comparison_unresolved"],
     diff: {comparison_status: "unresolved", added_doses: [], removed_doses: [], previous_end_diff_days: null}});
   assert.match(unknown, /比較できません.*変更前　未確定.*変更前の開始日が未入力/s);
