@@ -272,17 +272,19 @@ hcNav.historyPages = function(list, first, render, fetchPage, label, current, re
   const start = list.children.length;
   list.append(...first.items.map(item => render(item)));
   if (!first.more) return box;
-  let pinned = null;
+  const pinned = new Set();
   if (field) {
-    // Keep a single older hit above the regular history. It counts towards the
-    // server offset only when the reader reaches its page, with no second editor.
+    // Several QR results can open older records. Count each towards the server
+    // offset only when its regular page arrives, without creating a second editor.
     list.dataset.historyField = field;
     list.showOlderRecord = async ({id, key}, active) => {
       const page = await fetchPage(0, id);
       if (!active() || !current() || !list.isConnected || page.more !== false ||
           page.items?.length !== 1 || registerRecordKey(page.items[0], field) !== key) return false;
+      // A page or another lookup may have inserted the record during the read.
+      if (list.querySelector('[data-register-record="' + key + '"]')) return false;
       list.insertBefore(render(page.items[0]), list.children[start] || null);
-      pinned = key;
+      pinned.add(key);
       return true;
     };
   }
@@ -302,7 +304,7 @@ hcNav.historyPages = function(list, first, render, fetchPage, label, current, re
     // A visit expands into two table rows. Count records for the API, but
     // locate the first new row in the list after its fragment has been inserted.
     const offset = list.children.length;
-    const items = pinned ? page.items.filter(row => registerRecordKey(row, field) !== pinned) : page.items;
+    const items = pinned.size ? page.items.filter(row => !pinned.has(registerRecordKey(row, field))) : page.items;
     list.append(...items.map(item => render(item)));
     shown += page.items.length;
     if (!page.more) more.remove();
