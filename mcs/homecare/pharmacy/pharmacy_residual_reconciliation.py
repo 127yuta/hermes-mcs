@@ -62,7 +62,7 @@ def _reduced(original, effective, delivered):
 
 
 def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
-              registered_guard=False, historical_match=False, effective_unit=None, choice=None):
+              registered_guard=False, historical_match=False, effective_unit=None, choice=None, period=None):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = draft or active
@@ -94,7 +94,8 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
     explicit_zero = disp_days == 0 or disp_amount == 0
     balance = dispensing.delivery_balance(eff, use, delivery, books, required=required, unit=effective_unit,
-                                          full=full, explicit_zero=explicit_zero, comparable=comparable)
+                                          full=full, explicit_zero=explicit_zero, comparable=comparable,
+                                          period=period if comparable else None)
     reasons.extend(balance["delivery_reasons"])
     conflict = balance["delivery_conflict"]
     zero = (explicit_zero or full) and not conflict
@@ -228,7 +229,12 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
             prior["resolved_line_key"] = key
         actual = assessment.lines[-1]
         unit = (actual.get("dosage") or {}).get("unit") or actual.get("quantity_unit") or actual.get("total_unit")
-        comparison = _delivery(line, eff, use, draft, delivery, records[key],
+        period = None
+        if "delivery_periods" in delivery and not assessment.day_reason():
+            choice = assessment.course_decision
+            if not choice or choice["status"] == "selected":
+                period = choice["supply"] if choice else eff
+        comparison = _delivery(line, eff, use, draft, delivery, records[key], period=period,
                                effective_unit=unit, choice=assessment.course_decision,
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
                                pending_answer=pending_answer, registered_guard=bool(guarded), historical_match=matched)
