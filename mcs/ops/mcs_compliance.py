@@ -14,6 +14,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _mcs_path  # noqa: E402, F401
 import access_log  # noqa: E402
+import access_replication  # noqa: E402
 from cli_args import JapaneseArgumentParser  # noqa: E402
 import external_transfer  # noqa: E402
 import log_review  # noqa: E402
@@ -34,6 +35,28 @@ def _patients_of(entry) -> set:
     if type(entry.get("project_id")) is int:
         ids.add(entry["project_id"])
     return ids
+
+
+
+def _replica_config_path(data_dir):
+    return os.path.join(data_dir, "access-replica.json")
+
+
+def _configured_replica_dir(data_dir):
+    """The external medium chosen on the first replicate, or None before/without one."""
+    try:
+        with open(_replica_config_path(data_dir), encoding="utf-8") as handle:
+            value = json.load(handle).get("dir")
+    except (FileNotFoundError, ValueError, AttributeError):
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def _remember_replica_dir(data_dir, replica_dir):
+    tmp = _replica_config_path(data_dir) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump({"dir": os.fspath(replica_dir)}, handle)
+    os.replace(tmp, _replica_config_path(data_dir))
 
 
 _NEWER = "external_transfer_newer_unpublished"
@@ -211,10 +234,12 @@ def main(argv=None) -> int:
     ack.add_argument("--confirm-human", action="store_true", required=True)
     ack.add_argument("--command-id", help="同じ確認を再実行するときは、前回表示された command_id（UUID）を指定")
     log = sub.add_parser("access-log", help="閲覧・操作記録を表示・検査する")
-    log.add_argument("action", choices=("show", "verify", "review"))
+    log.add_argument("action", choices=("show", "verify", "review", "replicate", "reconcile"))
     log.add_argument("--days", type=int, default=30, help="対象期間（日、既定30）")
     log.add_argument("--project", type=int, help="show: 患者（project）IDで絞る")
     log.add_argument("--checkpoint", help="verify: 前回の点検記録に書いた 件数:head（末尾の削除・改変の検出）")
+    log.add_argument("--replica-dir", type=Path,
+                     help="replicate/reconcile: 複製先の外部媒体の場所（暗号化外部保存のマウント先）")
     outputs = sub.add_parser("output-log", help="在宅台帳の出力記録（印刷・CSV）の改ざんを検査する")
     outputs.add_argument("action", choices=("verify",))
     outputs.add_argument("--checkpoint", help="前回の点検記録に書いた 件数:head（末尾の削除・記録全体の消去の検出）")
@@ -241,8 +266,11 @@ def main(argv=None) -> int:
     data_dir = os.path.join(mcs_util.HOME, "data")
     try:
         if args.command == "status":
+            replica = _configured_replica_dir(data_dir)
             _print({"external_transfer": transfer_status(),
-                    "access_log": access_log.verify(data_dir)})
+                    "access_log": access_log.verify(data_dir),
+                    "access_replication": access_replication.status(data_dir, replica) if replica
+                    else {"replicating": False, "reason": "never_replicated", "last_replicated_at": None}})
             return 0
         if args.command == "acknowledge":
             return acknowledge(args)
@@ -252,6 +280,27 @@ def main(argv=None) -> int:
             result = verify_outputs(mcs_util.HOME, checkpoint=_checkpoint(args.checkpoint),
                                     ledger=args.homecare_db)
             _print(result)
+            return 0 if result["ok"] else 1
+        if args.command == "access-log" and args.action == "replicate":
+            replica = args.replica_dir or _configured_replica_dir(data_dir)
+            if replica is None:
+                _print({"ok": False, "error": "replica_dir_required"})
+                return 1
+            try:
+                result = access_replication.replicate(data_dir, replica)
+            except access_replication.ReplicationError as error:
+                _print({"ok": False, "error": str(error)})
+                return 1
+            _remember_replica_dir(data_dir, replica)
+            _print(result)
+            return 0 if result["ok"] else 1
+        if args.command == "access-log" and args.action == "reconcile":
+            replica = args.replica_dir or _configured_replica_dir(data_dir)
+            if replica is None:
+                _print({"ok": False, "error": "replica_dir_required"})
+                return 1
+            result = access_replication.reconcile(data_dir, replica)
+            _print({**result, "replication": access_replication.status(data_dir, replica)})
             return 0 if result["ok"] else 1
         if args.action == "verify":
             result = access_log.verify(data_dir, checkpoint=_checkpoint(args.checkpoint))
