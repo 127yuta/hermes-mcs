@@ -8466,6 +8466,11 @@
     "rxSavedComparison",
     "rxSavedEvidence",
     "rxThreeLayerView",
+    "rxUnlistedEvidence",
+    "rxUnlistedHeld",
+    "rxUnlistedKey",
+    "rxUnlistedReview",
+    "rxUnlistedStatus",
     "rxUnlistedSummary"
    ],
    "needs": {
@@ -8577,7 +8582,11 @@
     ],
     "pharmacy_read_review.js": [
      "RX_READ_HEADER",
-     "rxReadText"
+     "rxReadText",
+     "rxUnlistedEvidence",
+     "rxUnlistedHeld",
+     "rxUnlistedKey",
+     "rxUnlistedStatus"
     ],
     "pharmacy_history.js": [
      "rxCanEnter",
@@ -8639,7 +8648,12 @@
      "rxMatchSummary"
     ],
     "pharmacy_read_review.js": [
-     "rxThreeLayerView"
+     "rxThreeLayerView",
+     "rxUnlistedEvidence",
+     "rxUnlistedHeld",
+     "rxUnlistedKey",
+     "rxUnlistedReview",
+     "rxUnlistedStatus"
     ],
     "pharmacy_history.js": [
      "rxSourceFold"
@@ -8866,7 +8880,12 @@
      "rxReadNeedsDrugSelection",
      "rxReadNotes",
      "rxSavedComparison",
-     "rxThreeLayerView"
+     "rxThreeLayerView",
+     "rxUnlistedEvidence",
+     "rxUnlistedHeld",
+     "rxUnlistedKey",
+     "rxUnlistedReview",
+     "rxUnlistedStatus"
     ],
     "pharmacy_read_focus.js": [
      "rxEntryInstruction",
