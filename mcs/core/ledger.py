@@ -28,6 +28,7 @@ from contextlib import contextmanager
 
 
 import artifact_content
+import chat_revision_evidence
 import ledger_cloud_usage_guard
 import ledger_relation_guards
 import ledger_schema
@@ -151,6 +152,7 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             if not (isinstance(reason, str) and 0 < len(reason) <= 32):
                 reason = None
             abandoned.append((detected, reason, row[0]))
+        chat_revision_evidence.prune_tx(self.db, detected)
         self.db.executemany(
             "UPDATE runs SET status='crashed',finished_at=?,error=COALESCE(?,error) "
             "WHERE run_id=? AND status='running'", abandoned)
@@ -358,6 +360,7 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             "UPDATE patients SET is_archived=1 WHERE project_id=? AND is_archived=0", (project_id,))
         if updated.rowcount != 1:
             return False
+        chat_revision_evidence.boundary_tx(self.db, project_id, time.time())
         self._reserve_archive_head_tx(project_id)
         self.bump_inference_source_epoch_tx()
         return True
@@ -518,6 +521,8 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             self.db.execute("""
               UPDATE patients SET fetch_state='incomplete',fetch_reason=?,last_seen=? WHERE project_id=?
             """, (reason[:200], time.time(), project_id))
+            if previous is not None and chat_revision_evidence.restricted(None, reason[:200]):
+                chat_revision_evidence.boundary_tx(self.db, project_id, time.time())
             if previous is not None and (previous[0] == 'forbidden') != (reason[:200] == 'forbidden'):
                 self.bump_inference_source_epoch_tx()
 

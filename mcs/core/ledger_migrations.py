@@ -4,6 +4,7 @@ import re
 import sqlite3
 import time
 
+import chat_revision_evidence
 from ledger_table_ddl import (MESSAGE_ACQUISITION_SCHEMA, MESSAGE_ACQUISITION_TRIGGER,
                               NOTIFICATION_SCHEMA, PATIENT_LIST_STATS_SCHEMA,
                               PATIENT_LIST_STATS_TRIGGERS, PATIENT_SIGNAL_STATS_SCHEMA,
@@ -383,6 +384,7 @@ def _migrate_body(db, cols, old_version: int):
         db.execute(
             "ALTER TABLE notification_acknowledgements "
                 "ADD COLUMN withdrawn_at REAL")
+    chat_revision_evidence.initialize_tx(db, time.time())
     _install_stats_triggers(db)
     _install_message_acquisition(db)
     from member_observations import install_tx

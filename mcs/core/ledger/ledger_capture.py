@@ -10,6 +10,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from time import monotonic
 
+import chat_revision_evidence
 import inference_baseline
 import initial_import_state
 from message_observations import only_field_errors
@@ -314,6 +315,12 @@ class LedgerCaptureMixin:
             """, (*identity, state, reason, now if state == "complete" else None, now, now))
             restriction_changed = (previous is not None and
                                    (previous["fetch_reason"] == "forbidden") != (reason == "forbidden"))
+        scope_changed = (previous is not None and (karte_changed or previous["project_type"] != p.project_type
+                         or archive_flag is not None and bool(archive_flag) != bool(previous["is_archived"])))
+        if scope_changed or (previous is not None and fetch is not None and (
+                chat_revision_evidence.restricted(*fetch)
+                or chat_revision_evidence.restricted(previous["fetch_state"], previous["fetch_reason"]))):
+            chat_revision_evidence.boundary_tx(self.db, p.project_id, now)
         if p.project_type == "group":
             self._update_group_metadata_tx(p)
         if karte_changed and previous["karte_id"] is not None:
@@ -325,9 +332,7 @@ class LedgerCaptureMixin:
                                      meta={"reason": "karte_relinked"})
         if old_karte is not None:
             dependency_loss.record_tx(self.db, old_karte)
-        if (previous is None or karte_changed or restriction_changed
-                or previous["project_type"] != p.project_type
-                or archive_flag is not None and bool(archive_flag) != bool(previous["is_archived"])):
+        if previous is None or scope_changed or restriction_changed:
             self.bump_inference_source_epoch_tx()
 
     def save_patient(self, p, notify: dict | None = None,
@@ -724,6 +729,12 @@ class LedgerCaptureMixin:
                             if changes.source_may_change else [])
 
         witnesses = []
+        gap = chat_revision_evidence.eligible_gap(old_dependencies["gaps"]) if old_dependencies else None
+        if gap or m.body_state == "deleted":
+            # Include writer, evidence, and commit failures in the existing unstored retry path.
+            self._intake_hold_touched = True
+        if m.body_state == "deleted":
+            chat_revision_evidence.clear_tx(self.db, m.project_id, m.message_id)
         self._write_message_tx(m, now, posted_ts, body_text, chash)
         self._save_message_metadata(m, source="capture", now=now, body_changed=changes.body_edited)
         if changes.source_may_change and old_binding != dependency_loss.source_binding(
@@ -736,6 +747,8 @@ class LedgerCaptureMixin:
                     # No earlier clinical body exists to lose (empty/deleted source).
                     old_dependencies["observed"] = [{**old_origin, "kind": "empty_source", "artifact_id": None}]
                 dependency_loss.record_tx(self.db, old_dependencies)
+                if gap and m.body_state != "deleted":
+                    chat_revision_evidence.retain_tx(self.db, existing, gap, now)
             elif old_origin is not None:
                 dependency_loss.equivalent_tx(self.db, m.project_id, m.message_id, old_origin)
             if old_extract is not None:
@@ -751,7 +764,7 @@ class LedgerCaptureMixin:
 
     def _write_message_tx(self, m, now, posted_ts, body_text, chash):
         """Adopt observed fields, retaining a hydrated body on a partial fetch."""
-        self.db.execute("""
+        written = self.db.execute("""
           INSERT INTO messages(message_id,project_id,parent_id,sender_id,
             sender_name,sender_type,profession,organization,posted_at,
             posted_at_ts,is_unread,body_html,body_text,body_state,
@@ -808,6 +821,8 @@ class LedgerCaptureMixin:
               m.posted_at, posted_ts, int(bool(m.is_unread)),
               m.body_html, body_text, m.body_state, chash, m.reply_count,
               now, now))
+        if written.rowcount != 1:
+            raise sqlite3.DatabaseError("message_write_unverified")
 
     def _append_message_revision_tx(self, previous, now):
         """Record adopted occurrences only. A legacy body without a hash cannot be attested."""

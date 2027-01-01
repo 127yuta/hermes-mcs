@@ -236,7 +236,11 @@ def _prepare_snapshot(db_path: str, tmp: str, deadline: float | None, materializ
             # The copy is fixed. Don't pin the source WAL while building stats and indexes.
             src.rollback()
             check_deadline()
+            # Audit inputs belong to the private ledger, never the published reader copy.
+            dst.execute("PRAGMA secure_delete=ON")
             with dst:
+                dst.execute("DROP TABLE IF EXISTS main.chat_revision_evidence")
+                dst.execute("DROP TABLE IF EXISTS main.chat_revision_boundary")
                 dst.execute("INSERT OR REPLACE INTO snapshot_meta("
                             "singleton,generation_id,generated_at) VALUES(1,?,?)",
                             (str(uuid.uuid4()), time.time()))
