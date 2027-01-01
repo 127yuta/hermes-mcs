@@ -491,7 +491,7 @@ def test_cap_reached_at_reservation_defers_without_local_work(runtime, real_clou
 
 def _key_problem(monkeypatch, code):
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: code)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, stored=False, require_explicit=False: code)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
 
 
@@ -533,8 +533,7 @@ def test_key_file_problem_does_not_stop_a_patient_the_cloud_was_never_asked_for(
     ledger, _, local_calls = runtime
     seed(ledger, body=BODY)
     # No cloud_llm block: the mode is computed from the key, and without a usable key it is off.
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: code)
+    _key_problem(monkeypatch, code)
     assert extract_llm_provider.cloud_off_reason(None, local_cfg, 'patient_context', 1) == code
     assert not state._route(local_cfg, 1)['provider']
     # A local-only installation has nothing to wait for: it keeps working as before.
@@ -1482,15 +1481,20 @@ def test_failed_send_of_a_unit_with_cloud_work_goes_local_at_once(runtime, real_
     assert _dispositions(ledger)[0] == (adopted, 'superseded_local') and _usage(ledger)[:len(paid)] == paid
 
 
-def _rejected_request(ledger, cfg, unit, mid, owner, prompt='another synthetic prompt'):
-    """One settled paid-history row of a unit key: a request the provider rejected."""
+def _reserve_request(ledger, cfg, unit, mid, owner, prompt, *, input_binding=None):
+    """Build the accounting row for a historical request without invoking the transport."""
     selection, errors = cloud_profile_contract.resolve_profile(cfg, route='patient_context', purpose='patient_context',
                                                     root=extract_llm.HOME)
     assert not errors
     client = anthropic_client.AnthropicClient('synthetic-key', model=selection['model'], effort=selection['effort'])
-    row = cloud_policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, message_id=mid,
-        unit_key=unit, owner=owner, selection=selection)(
+    return cloud_policy.usage_reserver(ledger, cfg, route='patient_context', project_id=1, message_id=mid,
+        unit_key=unit, owner=owner, selection=selection, input_binding=input_binding)(
             client.body(prompt, selection['max_tokens'] or 100, None), 30)
+
+
+def _rejected_request(ledger, cfg, unit, mid, owner, prompt='another synthetic prompt'):
+    """One settled paid-history row of a unit key: a request the provider rejected."""
+    row = _reserve_request(ledger, cfg, unit, mid, owner, prompt)
     cloud_usage_record.record_result(ledger, row, {'model': row['model'], 'request_fp': row['request_fp'], 'usage': None,
         'http_class': 'http_404', 'request_id': None, 'error_kind': 'contract_error'})
     return row
@@ -2150,19 +2154,32 @@ def test_request_that_never_left_does_not_hide_the_sent_one_beside_it(runtime, r
 
 
 def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runtime, real_cloud, monkeypatch):
+    from unittest.mock import patch
+
     ledger, clock, local_calls = runtime
     cfg, _ = real_cloud
     seed(ledger, body=BODY)
     sent = _wire(monkeypatch, lambda index, payload, limit: None)
     cfg['cloud_llm']['mode'] = 'shadow'
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
-    assert step(runtime, cfg=cfg)['status'] == 'progressed'
+    with patch.object(cloud_inference, 'guard_context_local', wraps=cloud_inference.guard_context_local) as checked:
+        assert step(runtime, cfg=cfg)['status'] == 'progressed'
     (_, meta), = _scan_rows(ledger)
-    compared, = [json.loads(row['meta']) for row in ledger.artifacts('cloud_usage_reserve')]
-    assert len(sent) == 1 and len(_local_sources(local_calls)) == 1 and 'provider' not in meta
-    # The comparison ran without a route provider, so its request names the very input a pass
-    # has while the cloud is off for this configuration.
+    assert not sent and not _usage(ledger) and not ledger.artifacts('cloud_compare_v1')
+    assert len(_local_sources(local_calls)) == 1 and 'provider' not in meta
+    # Older versions compared the same prompt after the local commit, without a route provider.
+    # Seed that paid history directly. Current shadow mode must never create it.
     unrouted = state._cloud_scan_binding(meta['source_sig'], meta['contract'], None, meta['source_occurrence'])
+    prompt, owner = checked.call_args.args[2], checked.call_args.kwargs['owner']
+    compared = _reserve_request(ledger, cfg, 'scan:1', 1, owner, prompt,
+        input_binding=mcs_util.payload_hash([unrouted, cloud_policy.scope_generation(cfg)]))
+    text = json.dumps(scan_wire_testkit.whole_chunk_answer(json.loads(prompt)))
+    cloud_usage_record.record_result(ledger, compared, {
+        'model': compared['model'], 'request_fp': compared['request_fp'], 'http_class': 'http_200',
+        'usage': {'input_tokens': 10, 'output_tokens': 2}, 'answer_finish_reason_v1': 'stop',
+        'answer_text_sha256_v1': hashlib.sha256(text.encode()).hexdigest()},
+        answer={'text': text, 'finish_reason': 'stop'})
+    assert len(_reservations(ledger)) == len(ledger.artifacts('cloud_usage_result')) == 1
     assert compared['owner']['source_sig'] == unrouted
     assert cloud_request_guard.unit_reserved(ledger, route='patient_context', project_id=1, message_id=1,
                                       unit_key='scan:1', source_sig=unrouted, sent_only=True)
@@ -2179,7 +2196,7 @@ def test_shadow_comparison_request_holds_a_later_pass_without_a_cloud_route(runt
         assert (outcome['status'], outcome['reason'], outcome['cloud_refusal']) == (
             'deferred', 'patient_context_cloud_not_sent', 'repeat_success'), outcome
         clock.mono += 61
-    assert len(sent) == 1 and len(_local_sources(local_calls)) == 1
+    assert not sent and len(_local_sources(local_calls)) == 1
     assert _usage(ledger) == paid and not _dispositions(ledger) and not _scan_rows(ledger)
 
 

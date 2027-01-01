@@ -8,6 +8,7 @@ import json
 import time
 import pytest
 import cloud_policy
+import cloud_profile_contract
 import extract_llm as worker
 import cloud_inference
 from extract_testkit import _hash
@@ -15,26 +16,67 @@ from anthropic_runtime_testkit import _assert_legacy_retained as _assert_legacy_
 from test_cloud_response_recovery import legacy_cloud_routes
 
 
-def test_shadow_comparison_follows_commit_and_never_replaces_local(routed, monkeypatch):
-    led, cfg, calls, *_ = routed
+def test_shadow_runs_only_local_extraction_even_with_the_legacy_route_open(routed, monkeypatch):
+    led, cfg, calls, reserved, results = routed
     cfg["cloud_llm"]["mode"] = "shadow"
     old(led)
     phases = []
+
+    def extract(body, **kwargs):
+        phases.append("cloud" if kwargs.get("provider") else "local")
+        return {}
+
+    monkeypatch.setattr(worker, "llm_extract", extract)
+    monkeypatch.setattr(extract_llm_runner, "llm_extract", extract)
+    with legacy_cloud_routes():
+        report = worker.run_pending(led, budget_s=180)
+    assert report["done"] == 1 and phases == ["local"]
+    assert not calls and not reserved and not results and not led.artifacts("cloud_compare_v1")
+    assert worker._current(led, 1, _hash(led))
+    assert "backend" not in json.loads(led.artifacts(worker.KIND)[0]["meta"])
+
+
+def _legacy_shadow_comparison(routed, monkeypatch, *, failed=False, change_scope=False, per_write_lock=False):
+    """Recreate a pre-policy comparison queued at local commit, without a fresh request."""
+    led, cfg, calls, reserved, results = routed
+    cfg["cloud_llm"]["mode"] = "shadow"
+    old(led)
+    commit = extract_llm_runner._commit_extraction_atomic
+    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
+    assert selection and not errors
+
+    def legacy_commit(ledger, row, *args, **kwargs):
+        row.update(_cloud_mode="shadow", _cloud_config=cfg, _cloud_selection=selection)
+        return commit(ledger, row, *args, **kwargs)
+
+    phases = []
+
     def extract(body, **kwargs):
         provider = kwargs.get("provider")
         phases.append("cloud" if provider else "local")
         if provider:
-            assert worker._current(led, 1, _hash(led))
-            assert not led.db.in_transaction
-            provider("synthetic", deadline=kwargs["deadline"], max_tokens=100)
+            assert worker._current(led, 1, _hash(led)) and not led.db.in_transaction
+            if failed:
+                raise cloud_inference.CloudFallback("synthetic_transport")
+            provider._adopt_answer(({"reservation": {"n": 0}}, {"text": "{}", "finish_reason": "stop"}))
+            if change_scope:
+                cfg["cloud_llm"]["mode"] = "off"
         return {}
+
+    monkeypatch.setattr(extract_llm_runner, "_commit_extraction_atomic", legacy_commit)
     monkeypatch.setattr(worker, "llm_extract", extract)
-    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
-    with legacy_cloud_routes():
-        report = worker.run_pending(led, budget_s=180)
-    assert report["done"] == 1 and phases == ["local", "cloud"] and len(calls) == 1
+    monkeypatch.setattr(extract_llm_runner, "llm_extract", extract)
+    report = worker.run_pending(led, budget_s=180, per_write_lock=per_write_lock)
+    assert report["done"] == 1 and phases == ["local", "cloud"]
+    assert not calls and not reserved and not results
     assert "backend" not in json.loads(led.artifacts(worker.KIND)[0]["meta"])
-    assert len(led.artifacts("cloud_compare_v1")) == 1
+    comparison, = led.artifacts("cloud_compare_v1")
+    return json.loads(comparison["meta"])
+
+
+def test_shadow_comparison_follows_commit_and_never_replaces_local(routed, monkeypatch):
+    comparison = _legacy_shadow_comparison(routed, monkeypatch)
+    assert comparison["units"] == comparison["validated_units"] == 1
 
 
 @pytest.mark.parametrize("field", ["subject", "negated", "status", "evidence", "project_id", "message_id", "content_hash"])
@@ -66,23 +108,12 @@ def test_shadow_comparison_unknown_measurements_are_not_fabricated_zeros(routed)
 
 
 def test_failed_shadow_attempt_keeps_unit_and_unknown_quality_denominators(routed, monkeypatch):
-    led, cfg, _, *_ = routed
-    cfg["cloud_llm"]["mode"] = "shadow"
-    old(led)
-    def extract(body, **kwargs):
-        if kwargs.get("provider"):
-            raise cloud_inference.CloudFallback("synthetic_transport")
-        return {}
-    monkeypatch.setattr(worker, "llm_extract", extract)
-    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
-    with legacy_cloud_routes():
-        assert worker.run_pending(led, budget_s=180)["done"] == 1
-    meta = json.loads(led.artifacts("cloud_compare_v1")[0]["meta"])
+    meta = _legacy_shadow_comparison(routed, monkeypatch, failed=True)
+    assert "uncompared" not in meta
     assert meta["units"] == 1 and meta["validated_units"] == 0
     assert meta["cloud_facts"] is meta["rejected"] is meta["held"] is None
     assert meta["repairs"] is None
     assert meta["rejection_observations"] == meta["held_observations"] == meta["repair_observations"] == 0
-    assert "backend" not in json.loads(led.artifacts(worker.KIND)[0]["meta"])
 
 
 def test_shadow_comparison_records_observed_unit_denominators(routed):
@@ -98,22 +129,9 @@ def test_shadow_comparison_records_observed_unit_denominators(routed):
 
 
 def test_shadow_scope_change_during_validation_records_discard(routed, monkeypatch):
-    led, cfg, calls, reserved, results = routed
-    cfg["cloud_llm"]["mode"] = "shadow"
-    old(led)
-    def extract(body, **kwargs):
-        if provider := kwargs.get("provider"):
-            provider("synthetic", deadline=kwargs["deadline"], max_tokens=100)
-            cfg["cloud_llm"]["mode"] = "off"
-        return {}
-    monkeypatch.setattr(worker, "llm_extract", extract)
-    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
-    with legacy_cloud_routes():
-        assert worker.run_pending(led, budget_s=180)["done"] == 1
-    assert len(calls) == len(reserved) == len(results) == 1
-    assert "backend" not in json.loads(led.artifacts(worker.KIND)[0]["meta"])
-    assert len(led.artifacts("cloud_usage_disposition")) == 1
-    comparison = json.loads(led.artifacts("cloud_compare_v1")[0]["meta"])
+    comparison = _legacy_shadow_comparison(routed, monkeypatch, change_scope=True)
+    disposition, = routed[0].artifacts("cloud_usage_disposition")
+    assert json.loads(disposition["meta"]) == {"attempt": 0, "disposition": "discarded_scope"}
     assert comparison["validated_units"] == 0 and comparison["cloud_facts"] is None
 
 
@@ -200,9 +218,7 @@ def test_uncomparable_local_source_stays_in_the_shadow_unit_denominator(routed, 
 
 
 def test_shadow_audit_rows_are_never_written_without_the_run_lock(routed, monkeypatch):
-    led, cfg, calls, *_ = routed
-    cfg["cloud_llm"]["mode"] = "shadow"
-    old(led)
+    led = routed[0]
     def committed():
         return any(json.loads(a["meta"]).get("extract_version") == worker.EXTRACT_VERSION
                    for a in led.artifacts(worker.KIND))
@@ -214,18 +230,8 @@ def test_shadow_audit_rows_are_never_written_without_the_run_lock(routed, monkey
     monkeypatch.setattr(extract_llm_carry, '_write_lock', worker._write_lock)
     monkeypatch.setattr(extract_llm_resident, '_write_lock', worker._write_lock)
     monkeypatch.setattr(extract_llm_runner, '_write_lock', worker._write_lock)
-    def extract(body, **kwargs):
-        if kwargs.get("provider"):
-            kwargs["provider"]("synthetic", deadline=kwargs["deadline"], max_tokens=100)
-        return {}
-    monkeypatch.setattr(worker, "llm_extract", extract)
-    monkeypatch.setattr(extract_llm_runner, 'llm_extract', worker.llm_extract)
-    with legacy_cloud_routes():
-        report = worker.run_pending(led, budget_s=180, per_write_lock=True)
-    assert report["done"] == 1 and len(calls) == 1
-    # the pending row was written with the commit, under its lock; the measured
-    # result could not be written without the lock, so the unit stays uncompared
-    [row] = [json.loads(a["meta"]) for a in led.artifacts("cloud_compare_v1")]
+    row = _legacy_shadow_comparison(routed, monkeypatch, per_write_lock=True)
+    # The pending row was committed under its lock. The later audit could not acquire it.
     assert row["uncompared"] == "pending" and row["units"] == 1 and row["validated_units"] == 0
 
 
