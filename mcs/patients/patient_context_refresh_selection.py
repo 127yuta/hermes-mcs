@@ -254,7 +254,7 @@ class _Selection:
     """One selection pass: its inputs, the scan bookmark it holds and the counters its stages share."""
 
     def __init__(self, ledger, cfg, now, deadline, admit, complete, *, observed_out, role, patient_lock_out,
-                 prefer, passed_over, history_waits):
+                 prefer, passed_over, history_waits, yield_pid=None):
         self.ledger = ledger
         self.cfg = cfg
         self.now = now
@@ -266,6 +266,7 @@ class _Selection:
         self.patient_lock_out = patient_lock_out
         # Taken (set to None) by the first reservation.
         self.prefer = prefer
+        self.yield_pid = yield_pid
         self.passed_over = passed_over
         self.history_waits = history_waits
         self.cloud_scan = patient_context_refresh_readiness._cloud_scan_for(ledger, cfg)
@@ -315,7 +316,7 @@ class _Selection:
 
 
 def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out=None, role="any",
-                    patient_lock_out=None, prefer=None, passed_over=(), history_waits=()):
+                    patient_lock_out=None, prefer=None, passed_over=(), history_waits=(), yield_pid=None):
     """Advance a bounded scan before evaluating each patient's current evidence.
 
     ``role`` skips the patients another worker role serves, a patient another worker holds
@@ -323,12 +324,13 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
     or in ``history_waits`` (paced after a paid-history conflict) is skipped as waiting. The selected
     patient's lock is appended to ``patient_lock_out`` as ``(pid, fd)``; without that list no
     lock outlives the selection. ``prefer`` is evaluated
-    first, without moving the scan bookmark."""
+    first, without moving the scan bookmark. After a bounded turn, ``yield_pid``
+    is considered last among the ordinary candidates this scan actually reaches."""
     if observed_out is not None:
         observed_out.update(dict.fromkeys(_SCAN_COUNTER_KEYS, 0))
     sel = _Selection(ledger, cfg, now, deadline, admit, complete, observed_out=observed_out, role=role,
                      patient_lock_out=patient_lock_out, prefer=prefer, passed_over=passed_over,
-                     history_waits=history_waits)
+                     history_waits=history_waits, yield_pid=yield_pid)
     try:
         with patient_context_room_links.reading():
             _scan_candidates(sel)
@@ -373,7 +375,17 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
 def _scan_candidates(sel):
     """Reserve and evaluate a bounded set of candidates, each reserved under the selection lock,
     until one is selected or the scan covers every patient."""
+    def consider(reader, pid):
+        outcome = _consider_patient(sel, reader, pid)
+        if outcome == 'selected':
+            sel.selected = pid
+            # Peers may have claimed a different patient's lane during this read.
+            sel.rotation = patient_context_refresh_state._latest(
+                sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+        return outcome
+
     candidates = 0
+    postponed = None
     while candidates < _CANDIDATE_LIMIT and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
         fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
         if fd is None:
@@ -395,13 +407,14 @@ def _scan_candidates(sel):
             candidates += spent
             if pid is None and spent == 0 and sel.role_skips > skipped_before:
                 continue   # a batch of other-role skips uses no candidate
-            if pid is not None and pid not in sel.seen:
-                outcome = _consider_patient(sel, reader, pid)
+            if pid is not None and pid == sel.yield_pid:
+                # Already charged to the ordinary scan. Keep only its ID, never
+                # a patient lock or a stale offer, while giving peers a turn.
+                sel.seen.add(pid)
+                postponed = pid
+            elif pid is not None and pid not in sel.seen:
+                outcome = consider(reader, pid)
                 if outcome == 'selected':
-                    sel.selected = pid
-                    # Peers may have claimed a different patient's lane during this read.
-                    sel.rotation = patient_context_refresh_state._latest(
-                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
                     break
                 if preferred or outcome in ('skipped', 'other_role'):
                     continue
@@ -411,6 +424,10 @@ def _scan_candidates(sel):
     # Check the remembered patient afresh under its own lock.
     if sel.selected is not None or sel.best or sel.scan_interrupts:
         return
+    if postponed is not None:
+        with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
+            if consider(reader, postponed) == 'selected':
+                return
     rescan = sel.rescan_fallback is not None
     pid = sel.rescan_fallback if rescan else _idle_candidate(sel)
     if pid is None:
@@ -418,10 +435,7 @@ def _scan_candidates(sel):
     try:
         with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
             sel.selecting_rescan, sel.selecting_migration = rescan, not rescan
-            if _consider_patient(sel, reader, pid) == 'selected':
-                sel.selected = pid
-                sel.rotation = patient_context_refresh_state._latest(
-                    sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+            consider(reader, pid)
     finally:
         sel.selecting_rescan = sel.selecting_migration = False
 

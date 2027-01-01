@@ -436,13 +436,16 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
     the publisher fence, not this lock, decides whether the save is still current."""
     returned = []
     patient_lock = []
+    previous = ledger.__dict__.get(_PREFER)
     prefer = _preferred_patient(ledger, cfg)
+    # Only expiration, not a child or paid-history wait, ends a bounded turn here.
+    yield_pid = previous[0] if previous is not None and prefer is None else None
     history_waits = _history_waits(ledger)
     if prefer in history_waits:
         prefer = None
     unit = _run_due_unit(ledger, cfg, deadline=deadline, admit=admit, complete=complete,
                          local_admit=local_admit, returned=returned, role=role,
-                         patient_lock=patient_lock, prefer=prefer,
+                         patient_lock=patient_lock, prefer=prefer, yield_pid=yield_pid,
                          passed_over=_child_waits(ledger, role), history_waits=history_waits)
     try:
         try:
@@ -466,6 +469,8 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
         # used up, or another worker holds its lock): the fair turn decides from the next pass,
         # instead of reading it again every pass.
         ledger.__dict__.pop(_PREFER, None)
+    if yield_pid is not None and selected is not None and selected != yield_pid and isinstance(result, dict):
+        result["continuation_yielded"] = 1
     _remember_patient(ledger, selected, result)
     # A normal return relinquishes only the usable quota lease. Suspended paid
     # work, exceptions and generator close retain their existing ownership.
@@ -587,7 +592,7 @@ class _Claim(NamedTuple):
 
 
 def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role, patient_lock, prefer,
-                passed_over, history_waits):
+                passed_over, history_waits, yield_pid=None):
     """Select the pass's unit and claim it: the lane's turn and the attempt are written under the
     writer fence, after the selection is checked again.
 
@@ -599,7 +604,7 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
         scan_observed = {}
         best, pid, scan_rotation, scanned, waiting, covered, scan_reads, scan_interrupts = _select_patient(
             ledger, cfg, now, deadline, admit, complete, observed_out=scan_observed, role=role,
-            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over,
+            patient_lock_out=patient_lock, prefer=prefer, yield_pid=yield_pid, passed_over=passed_over,
             history_waits=history_waits)
         stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
@@ -746,7 +751,7 @@ def _unit_result(u):
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
-                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
+                  patient_lock=None, prefer=None, passed_over=(), history_waits=(), yield_pid=None):
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     local_admit = local_admit or admit
@@ -762,7 +767,7 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     claim, unclaimed = _claim_unit(
         ledger, cfg, now=now, workday_id=workday_id, deadline=deadline, admit=admit, complete=complete,
         role=role, patient_lock=patient_lock, prefer=prefer, passed_over=passed_over,
-        history_waits=history_waits)
+        history_waits=history_waits, yield_pid=yield_pid)
     if claim is None:
         return unclaimed
     u, unopened = _open_unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,
