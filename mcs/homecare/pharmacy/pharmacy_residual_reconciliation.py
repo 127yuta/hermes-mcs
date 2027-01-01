@@ -203,7 +203,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     records = defaultdict(list)
     for book in basis["dispensing_records"]:
         records[book["line_key"]].append(book)
-    refs = followup.references(db, rx, basis, by_item, active.values())
+    refs = followup.references(db, rx, basis, by_item, registered)
     supplies, candidates = _historical_reductions(rx, original, courses, guards, active, refs)
     historical = allocation.historical_targets(db, rx, original, origins, candidates)
     lines = []

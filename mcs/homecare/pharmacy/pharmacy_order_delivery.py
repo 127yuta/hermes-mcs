@@ -23,6 +23,8 @@ def _delivery(line, effective, records):
                   conflict=line["delivery_conflict"], inquiry_id=effective["applied_inquiry_id"],
                   effective_prescription_id=effective["effective_prescription_id"],
                   allocation_reasons=sorted(reconciliation._ALLOCATION_BLOCKERS.intersection(line["reasons"])))
+    if line.get("provision_changes"):
+        result["provision_changes"] = line["provision_changes"]
     if records_zero := line.get("non_delivery_records"):
         result["non_delivery_records"] = records_zero
     if choice := line.get("course_decision"):

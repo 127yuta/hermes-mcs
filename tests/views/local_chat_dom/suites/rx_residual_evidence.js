@@ -133,6 +133,9 @@ async function checkResidualReferences() {
   const provisions = ["合成宛先A", "合成宛先B"].map((recipient, i) => ({
     report_id: 7 + i, report_version: 5, provided_on: day, provision_target_date: day, provision_id: 10 + i, recipient,
   }));
+  await checkDeliveryReview({route: "review", provision_changes: ["use_cancelled"],
+    prior_reports: [{...record, provisions: [provisions[0]]}]},
+    /残薬の使用取消.*提供した報告と現在の内訳.*報告7・第5版.*合成宛先A/s, /説明済み|提供済み|合成宛先B|使用記録あり/);
   await checkDeliveryReview({route: "review", reasons: ["regimen_unconfirmed"],
     follow_up: {...follow_up, records: [{...record, provisions}]}}, /合成宛先A.*合成宛先B/s, /説明済み/, async (h, area) => {
     h.answers["hc/pharmacy/report-document"] = ({id}) => {

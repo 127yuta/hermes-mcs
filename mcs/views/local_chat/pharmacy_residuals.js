@@ -1861,7 +1861,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
     c.candidate_lines[0] === line.ordinal && c.unit === line.unit && c.drug_code && c.drug_code === line.drug_code &&
     c.code_system === line.code_system);
   const otherPlans = !check.allocation && counts.length === 1 && counts[0];
-  if (canEstimate && clear && !check.follow_up && !reference.fromOrder && !otherPlans)
+  if (canEstimate && clear && !check.follow_up && !reference.fromOrder && !otherPlans && !check.provision_changes?.length)
     return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")], canEstimate};
   const record = linked[0];
   const items = record ? data.counts.filter(c => c.item_key === record.item_key) : [];
@@ -1932,6 +1932,12 @@ function residualCorrectionFacts(data, line, previous, reference) {
   if (!conflict) add("現在の交付案", days(plan.days));
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
+  if (check.provision_changes?.length) {
+    const states = {use_cancelled: "残薬の使用取消", recounted: "残薬の再計数", use_unconfirmed: "使用記録の再確認"};
+    const changes = [...new Set(check.provision_changes.map(k => states[k] || "残薬調整の再確認"))];
+    facts.push(el("p", changes.join("・") + "　提供した報告と現在の内訳を確認してください。", "hc-caution"));
+    for (const row of check.prior_reports || []) facts.push(...residualReportReferences(row, data.patient_id, reference));
+  }
   if (check.follow_up) facts.push(...residualFollowUp(check.follow_up, data.patient_id, reference));
   if (reference.fromOrder || check.not_dispensed || contradictory || deliveryReasons.size || zero || check.follow_up?.notebook_sources?.length) {
     for (const book of basis.dispensing_records) {

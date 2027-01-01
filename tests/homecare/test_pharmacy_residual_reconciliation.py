@@ -2070,6 +2070,23 @@ class ResidualReconciliation(TestCase):
         self.assertEqual(page["counts"][0]["uses"][0]["scope"], "other_source")
         self.assertIsNone(page["reconciliation"]["lines"][0]["use_id"])
 
+    def test_cancelled_use_keeps_the_report_only_as_history_on_the_same_line(self):
+        rx = self.issue(drug(), drug(drug_name="合成薬Z", drug_code="690000002"))
+        visit = self.visit()
+        used = self.use(rx, self.count(visit_id=visit["visit_id"]), days=7, line_no=1)
+        report = self.report(visit)
+        self.provide(report)
+        options = {"paper_source": {"residual_instruction": "reduce_inform"}}
+        self.assertTrue(self.read(rx, **options)["lines"][0]["follow_up"]["provision_recorded"])
+        self.use(rx, used, reason="合成取消")
+        row, untouched = self.read(rx, **options)["lines"]
+        self.assertFalse(row["follow_up"]["provision_recorded"])
+        self.assertEqual(row["provision_changes"], ["use_cancelled"])
+        record, = row["prior_reports"]
+        event, = record["provisions"]
+        self.assertEqual(event["report_id"], report["report_id"])
+        self.assertNotIn("prior_reports", untouched)
+
     def test_receipt_visit_does_not_credit_an_untouched_line(self):
         rx = self.issue(drug(), drug(drug_name="合成薬Z", drug_code="690000002"))
         visit = self.visit()
