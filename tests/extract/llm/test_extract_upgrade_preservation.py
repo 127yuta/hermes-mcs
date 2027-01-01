@@ -507,7 +507,7 @@ def test_a_version_change_ends_the_source_hash_holds(tmp_path, monkeypatch):
 
 
 def test_every_hold_source_is_a_loaded_source():
-    assert extract_llm_source_contract._HOLD_SOURCES <= set(llm._LOADED_SOURCE_DIGESTS)
+    assert extract_llm_source_contract.hold_source_names() <= set(llm._LOADED_SOURCE_DIGESTS)
 
 
 # First-party modules the candidate and comparison code import directly but
@@ -658,7 +658,7 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
     first_party = {path.stem for path in Path(llm.__file__).resolve().parents[2].rglob("*.py")}
     unclassified = {}
     frame_imports = {}
-    for name in sorted(extract_llm_source_contract._HOLD_SOURCES):
+    for name in sorted(extract_llm_source_contract.hold_source_names()):
         tree = ast.parse(paths[name].read_text(encoding="utf-8"))
         imported = set()
         for node in ast.walk(tree):
@@ -671,7 +671,7 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
                 else:
                     imported.add(node.module.split(".")[0])
         missing = {module for module in imported & first_party
-                   if module != paths[name].stem and modules.get(module) not in extract_llm_source_contract._HOLD_SOURCES
+                   if module != paths[name].stem and modules.get(module) not in extract_llm_source_contract.hold_source_names()
                    and module not in _REVIEWED_NOT_DECIDING}
         if missing:
             unclassified[name] = sorted(missing)

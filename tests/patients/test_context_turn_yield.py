@@ -18,6 +18,15 @@ import test_context_ready_edit as support
 
 
 class TurnYield(unittest.TestCase):
+    def test_regular_and_idle_bookmarks_are_independent_of_lane_ownership(self):
+        observed = ({"lane": "A"}, 7)
+        for name in ("patient_scan", "patient_scan_local", "patient_scan_idle", "patient_scan_local_idle"):
+            moved = dict(observed[0], **{name: {"after": 1}})
+            self.assertTrue(selection._same_turn((moved, 7), observed, refresh._SCAN_KEYS))
+            self.assertFalse(selection._same_turn((moved, 8), observed, refresh._SCAN_KEYS))
+            self.assertFalse(selection._same_turn(({**moved, "lane": "B"}, 7), observed, refresh._SCAN_KEYS))
+        self.assertFalse(selection._same_turn(({"lane": "A", "other_idle": 0}, 7), observed, refresh._SCAN_KEYS))
+
     def setUp(self):
         self.case = case = support.ReadyEdit()
         self.addCleanup(case.doCleanups)

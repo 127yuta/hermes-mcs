@@ -206,7 +206,7 @@ def test_hold_epoch_reports_held_extractions_only(freeze, manifest, monkeypatch)
 def test_hold_source_edit_alone_does_not_report_held_extractions(freeze, manifest, monkeypatch):
     m = _runtime(freeze)
     loaded = m['extract_llm']._LOADED_SOURCE_DIGESTS
-    for name in sorted(m['extract_llm_source_contract']._HOLD_SOURCES):
+    for name in sorted(m['extract_llm_source_contract'].hold_source_names()):
         monkeypatch.setitem(loaded, name, 'x' * 64)
     assert 'B' not in _classes_after(freeze, manifest)
 

@@ -166,6 +166,7 @@ from patient_context_refresh_selection import (
     _release_patient_lock,
     _scan_covered as _scan_covered,
     _scan_key,
+    _same_turn,
     _select_patient as _select_patient,
     _selection_lock as _selection_lock,
     _wait_selection_lock as _wait_selection_lock
@@ -192,7 +193,7 @@ from patient_context_refresh_save import (
 # with the cloud off for the unit. ``any``: every patient, the path without roles.
 ROLES = ("any", "cloud", "local", "local_takeover")
 # Each role family keeps its own patient-scan bookmark in the shared progress row.
-_SCAN_KEYS = ("patient_scan", "patient_scan_local", "patient_scan_idle", "patient_scan_local_idle")
+_SCAN_KEYS = ("patient_scan", "patient_scan_local")
 # A worker continues with the patient it just progressed: that patient's next unit (the next chunk
 # or source of its scan, the next step of a quality check) is evaluated before the fair turn, for at
 # most CONTINUE_UNITS consecutive units, each started within CONTINUE_S of the end of the first.
@@ -216,10 +217,6 @@ NOTHING_DUE_REASON = "patient_context_nothing_due"
 # A patient paced after a proven paid-history conflict is passed over for this long.
 _HISTORY_WAIT = '_patient_context_history_wait'
 HISTORY_WAIT_S = 60
-# One ledger belongs to one worker. Resident passes are at least a second
-# apart, with at most eight child waits and one terminal history refusal.
-_CHILD_WAIT_LIMIT = CHILD_WAIT_S * CHILD_WAIT_UNITS
-_HISTORY_WAIT_LIMIT = HISTORY_WAIT_S
 
 
 def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any",
@@ -530,7 +527,9 @@ def _active_waits(ledger, name):
     return waits or {}
 
 
-def _remember_wait(ledger, name, pid, seconds, limit):
+def _remember_wait(ledger, name, pid, seconds, *, per_pass=1):
+    # One worker per ledger, resident passes at least a second apart.
+    limit = seconds * per_pass
     waits = _active_waits(ledger, name)
     # Even a faster direct caller cannot evict a live wait. A cache miss
     # still goes through the usual request history, reservation and retry gates.
@@ -581,12 +580,12 @@ def _remember_patient(ledger, pid, result):
     if pid is None or not isinstance(result, dict):
         return
     if result.get("reason") == CHILD_WAIT_REASON:
-        _remember_wait(ledger, _CHILD_WAIT, pid, CHILD_WAIT_S, _CHILD_WAIT_LIMIT)
+        _remember_wait(ledger, _CHILD_WAIT, pid, CHILD_WAIT_S, per_pass=CHILD_WAIT_UNITS)
     elif result.get("done"):
         _forget_wait(ledger, _CHILD_WAIT, pid)
     if (result.get("reason") == "patient_context_cloud_not_sent"
             and result.get("cloud_refusal") in cloud_send_admission.HISTORY_CODES):
-        _remember_wait(ledger, _HISTORY_WAIT, pid, HISTORY_WAIT_S, _HISTORY_WAIT_LIMIT)
+        _remember_wait(ledger, _HISTORY_WAIT, pid, HISTORY_WAIT_S)
     else:
         _forget_wait(ledger, _HISTORY_WAIT, pid)
     previous = ledger.__dict__.get(_PREFER)
@@ -683,9 +682,7 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     ledger.db.rollback()
                     return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
                 # Another patient's scan, of either role, may advance without consuming this lane's turn.
-                same_rotation = (latest_rotation[1] == scan_rotation[1]
-                    and {k: v for k, v in latest_rotation[0].items() if k not in _SCAN_KEYS}
-                        == {k: v for k, v in scan_rotation[0].items() if k not in _SCAN_KEYS})
+                same_rotation = _same_turn(latest_rotation, scan_rotation, _SCAN_KEYS)
                 current = (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline and admit()
                     and extract_llm._writer_current(full=True)
                     and patient_context_refresh_state._published_version(ledger.db, pid) == frozen_ver

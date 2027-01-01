@@ -25,6 +25,19 @@ def _scan_key(role):
     return "patient_scan_local" if role in ("local", "local_takeover") else "patient_scan"
 
 
+def _idle_scan_key(key):
+    return key + "_idle"
+
+
+def _same_turn(latest, observed, scan_keys):
+    """Only the regular and idle read cursors may advance without consuming a lane."""
+    if latest[1] != observed[1]:
+        return False
+    cursors = set(scan_keys).union(_idle_scan_key(key) for key in scan_keys)
+    return ({k: v for k, v in latest[0].items() if k not in cursors}
+            == {k: v for k, v in observed[0].items() if k not in cursors})
+
+
 def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observed_out=None,
                           key="patient_scan"):
     import extract_llm
@@ -456,7 +469,7 @@ def _idle_candidate(sel):
     if sel.rotation is None or sel.first_fair_after is None:
         return None
     rotation = sel.rotation[0]
-    key = sel.scan_key + "_idle"
+    key = _idle_scan_key(sel.scan_key)
     previous = rotation.get(key)
     cursor = context_schedule._bookmark(rotation.get(sel.scan_key))
     pid, hint = context_schedule.idle_after_walk(

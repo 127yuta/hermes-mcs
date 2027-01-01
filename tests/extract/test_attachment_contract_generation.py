@@ -16,7 +16,7 @@ import inference_version
 # validation and quality code); this route adds its own call of the engine, its validation of a
 # stored result and the correction notes it puts into the prompt.
 OWN = frozenset({'attachment_inference', 'attachment_extraction', 'attachment_feedback'})
-BOUND = extract_llm_source_contract._HOLD_SOURCES | OWN
+BOUND = extract_llm_source_contract.hold_source_names() | OWN
 
 # Every other loaded source: an edit of one of these is not asked about, apart from the definitions in
 # PINNED below. A change there that does alter the stored result raises GENERATION by hand all the
@@ -74,7 +74,7 @@ UNBOUND = frozenset({
 # - the edit keeps that output (comments, renames, refactors, scheduling, speed): record the new
 #   digest only. Stored page results stay current after the release.
 #
-# The shared part (extract_llm_source_contract._HOLD_SOURCES) also decides whether a held post can
+# The shared part (extract_llm_source_contract.hold_source_names()) also decides whether a held post can
 # end differently when it is run again. An edit of it that can raise HOLD_EPOCH and
 # REVIEWED_HOLD_EPOCH too: every held post is then run again once. Holds no longer follow file bytes.
 #

@@ -304,9 +304,18 @@ _HOLD_SOURCES = frozenset({
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
     "patient_state_context", "patient_context", "clinical_values", "clinical_measurements", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
-    "text_chunking", "patient_context_categories", "semantic_quantities", "semantic_facts",
+    "semantic_quantities", "semantic_facts",
     "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",
     "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
+
+
+def hold_source_names():
+    """Expand the logical hold sources to all files checked for generation changes.
+
+    Moving unchanged functions or definitions into their own files extends
+    the source review, without changing the approved meaning parameters.
+    """
+    return _HOLD_SOURCES.union((text_chunking.__name__, patient_context_categories.__name__))
 
 
 _WRITER_STATE = writer_lock.updater_state()

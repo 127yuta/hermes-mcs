@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "患者情報の更新後も意味解析の承認を維持",
+  "summary": "患者ごとの巡回や待ち件数の調整を理由に、承認済みの意味解析が停止するのを防ぎます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "通常の巡回と移行用の巡回で、それぞれの再開位置を保持します。抽出処理から分けたファイルも、保留中の抽出と添付の処理結果に影響する変更がないか引き続き検査します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/extract/llm/extract_llm_source_contract.py"
+  ]
+}
