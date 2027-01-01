@@ -260,7 +260,8 @@ def find(db, body, ctx, now):
             if not row["day"]:
                 unplaced.append((row, order))
     _alternatives(db, ctx, rules, wishes, unplaced, allowed, staff, now, days, minutes, buffer)
-    pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "start_time", "time_confirmed",
+    # The selection identity a proposal is built and restored on: patient, visit, its day and version (#1153).
+    pending = [{k: row[k] for k in ("patient_id", "patient_name", "visit_id", "visit_date", "version", "start_time", "time_confirmed",
                                     "kind", "planned_minutes")} for row in unassigned(db, roster, first, ctx.registry)]
     for row in pending:
         row["can_prioritize"] = row["kind"] in (rules["regular"], rules["urgent"])

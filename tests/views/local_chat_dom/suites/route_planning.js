@@ -525,6 +525,20 @@ async function checkRouteUrgentRestore() {
     // A candidate that has only a patient id is never stashed, because it is not unique across days.
     boxes[0].checked = true;
     assert.equal(unit.stash().size, 2);
+    // A visit whose version changed since the stash is a different input: the stored choice cannot move onto it (#1153).
+    const versioned = view.run("routeCandidatesList")({...data,
+      unassigned: data.unassigned.map(row => ({...row, version: 1}))}, () => {}, null, () => {});
+    const vbox = versioned.box.querySelectorAll("input");
+    vbox[1].checked = true;
+    const kept = versioned.stash();
+    const shifted = view.run("routeCandidatesList")({...data,
+      unassigned: data.unassigned.map(row => ({...row, version: row.visit_id === 4 ? 2 : 1}))}, () => {}, null, () => {});
+    assert.deepEqual([shifted.restorable(kept).ok, shifted.restorable(kept).blocked], [0, 1],
+      "a version bump makes the stashed visit unrestorable");
+    const same = view.run("routeCandidatesList")({...data,
+      unassigned: data.unassigned.map(row => ({...row, version: 1}))}, () => {}, null, () => {});
+    assert.deepEqual([same.restorable(kept).ok, same.restorable(kept).blocked], [1, 0],
+      "the same version is restored in place");
   });
 }
 
