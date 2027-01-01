@@ -28,6 +28,9 @@ WITHHELD = frozenset({
     "invalid_packaging",
     # Evidence recheck catches these as incomparable results; the server suppresses details on incomparable snapshots.
     "invalid_evidence", "ambiguous_source", "inquiry_conflict",
+    # A malformed composite inquiry reference is a client input error; the browser already receives invalid_fields
+    # for shape mistakes it can make, and the rest stays the generic bad_request.
+    "bad_inquiry",
     # Onetime/next-regular history cannot identify the earlier rows; recovery holds the affected proposals.
     "unreadable_lines", "bad_previous", "bad_previous_position",
     # Old packet projection converts this to incomplete evidence, never a separate browser error.
