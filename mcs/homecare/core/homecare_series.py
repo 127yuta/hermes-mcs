@@ -51,6 +51,47 @@ def expand(rule, weekday, start_date, end_date, *, horizon_days, today=None):
     return [d for d in days if d >= start_date]
 
 
+def expand_window(rule, weekday, start_date, end_date, first, last):
+    """The dates a series rule lands on inside the arbitrary window [first, last], regardless of today.
+
+    Same stepping as ``expand`` — weekly and biweekly anchor at start_date, monthly keeps the day-of-month
+    and moves back to the month's last day. ``end_date`` (or an empty string for none) bounds the series
+    itself. Used for looking back at what a plan agreed to, where ``expand`` only looks forward (#2008).
+    """
+    start = datetime.date.fromisoformat(start_date)
+    limit = datetime.date.fromisoformat(end_date) if end_date else datetime.date.max
+    first_d, last_d = datetime.date.fromisoformat(first), datetime.date.fromisoformat(last)
+    if limit < first_d or start > last_d:
+        return []
+    lo, hi = max(start, first_d), min(limit, last_d)
+    days = []
+    if rule in ("weekly", "biweekly"):
+        step = 7 if rule == "weekly" else 14
+        offset = (weekday - start.weekday()) % 7
+        day = start + datetime.timedelta(days=offset)
+        while day < lo:
+            day += datetime.timedelta(days=step)
+        while day <= hi:
+            days.append(day.isoformat())
+            day += datetime.timedelta(days=step)
+    elif rule == "monthly":
+        day = start
+        while day <= hi:
+            if day >= lo:
+                days.append(day.isoformat())
+            month, year = day.month + 1, day.year
+            if month > 12:
+                month, year = 1, year + 1
+            if year > datetime.date.max.year:
+                break
+            try:
+                day = datetime.date(year, month, 28)
+                day = day.replace(day=min(start.day, _days_in(year, month)))
+            except ValueError:
+                break
+    return days
+
+
 def _days_in(year, month):
     if month == 12:
         return 31
