@@ -19,7 +19,28 @@ class Estimates:
         return self.costs[start, end]
 
 
-def _insert(jobs, evaluate):
+def _pin_positions(job, order, pins):
+    """The insertion positions a pinned job may take: a pin never breaks, so a position that would
+    invert a pinned pair is not a position at all (#1160)."""
+    if not pins:
+        return range(len(order) + 1)
+    placed = {other["id"]: j for j, other in enumerate(order)}
+    earliest, latest = 0, len(order)
+    for before, after in pins:
+        if job["id"] == before and after in placed:
+            latest = min(latest, placed[after])
+        elif job["id"] == after and before in placed:
+            earliest = max(earliest, placed[before] + 1)
+    return range(earliest, latest + 1)
+
+
+def _pin_safe(trial, pins):
+    positions = {job["id"]: i for i, job in enumerate(trial)}
+    return all(positions.get(a, -1) < positions.get(b, -1) or a not in positions or b not in positions
+               for a, b in pins)
+
+
+def _insert(jobs, evaluate, pins=()):
     prepare = getattr(evaluate, "prepare_base", None)
     order = []
     cost = None
@@ -28,7 +49,7 @@ def _insert(jobs, evaluate):
             prepare(order)
         # A new stop may go in any gap. Exact appointments can only be inserted chronologically.
         best = None
-        for i in range(len(order) + 1):
+        for i in _pin_positions(job, order, pins):
             if job["locked"] and any(other["locked"] and (other["lower"] < job["lower"]) != (j < i)
                                      for j, other in enumerate(order)):
                 continue
@@ -42,7 +63,7 @@ def _insert(jobs, evaluate):
     return order, cost
 
 
-def arrange(jobs, evaluate):
+def arrange(jobs, evaluate, pins=()):
     """Compare deadline order with a short-first alternative, then improve travel without sacrificing visits.
 
     The evaluator drives the exact same schedule as the final route, including directed roads, office lunch,
@@ -63,11 +84,11 @@ def arrange(jobs, evaluate):
                 -sum(j["visits"] for j in trial), cost)
 
     first = sorted(jobs, key=key)
-    order, cost = _insert(first, evaluate)
+    order, cost = _insert(first, evaluate, pins)
     if len(order) < len(jobs):
         alternate = sorted(jobs, key=lambda j: (priority(j)[:4], j["service_seconds"] + 2 * j["walk_seconds"], key(j)))
         if alternate != first:
-            other, other_cost = _insert(alternate, evaluate)
+            other, other_cost = _insert(alternate, evaluate, pins)
             if rank(other, other_cost) < rank(order, cost):
                 order, cost = other, other_cost
     # A bounded reversal pass also tests the asymmetric legs. Never infer a reverse cost.
@@ -79,6 +100,8 @@ def arrange(jobs, evaluate):
             if sum(j["locked"] for j in segment) > 1:
                 continue
             trial = order[:i] + segment[::-1] + order[i + span:]
+            if pins and not _pin_safe(trial, pins):
+                continue
             score = evaluate(trial, reuse_len=i) if prepare is not None else evaluate(trial)
             if score is not None and score < cost:
                 order, cost = trial, score
