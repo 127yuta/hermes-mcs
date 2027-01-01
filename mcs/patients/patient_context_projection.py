@@ -399,9 +399,17 @@ def dependency_assertion(fact):
     if (not isinstance(quote, str) or not quote or not isinstance(span, (list, tuple)) or len(span) != 2
             or not all(type(i) is int for i in span) or span[0] < 0 or span[1] - span[0] != len(quote)):
         return None
-    # As in _correction_occurrences, a final 。 can fall outside the clinical clause.
+    # Extractors can include the list marker, whitespace or final 。 around
+    # the same assertion. Keep absolute source offsets and all clinical words.
+    left = quote.lstrip()
+    if left.startswith(("・", "●", "◦", "•", "◆", "◇", "▪", "■")):
+        left = left[1:].lstrip()
+    assertion = left.rstrip().removesuffix("。").rstrip()
+    if not assertion:
+        return None
+    start = span[1] - len(left)
     return payload_hash([fact["project_id"], fact.get("source_key", fact["message_id"]),
-                         fact["content_hash"], span[0], span[1] - int(quote.endswith("。"))])
+                         fact["content_hash"], start, start + len(assertion)])
 
 
 def dependency_values(fact):

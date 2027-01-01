@@ -480,6 +480,43 @@ class ChatRevisionReview(unittest.TestCase):
         self.assertFalse(loss.read(f.db, 1)["complete"])
         self.assertEqual(self.originals(), 0)
 
+    def test_assertion_identity_keeps_source_offsets_across_list_formatting(self):
+        text = "本人は本日、合成薬Aを中止しました"
+        report = "●　" + text + "。"
+        line = "  " + report + "  "
+        source = {"project_id": 1, "message_id": 2, "content_hash": "f" * 64}
+
+        def key(start, quote):
+            return projection.dependency_assertion({**source, "evidence": quote,
+                                                    "evidence_span": [start, start + len(quote)]})
+
+        self.assertEqual(key(0, line), key(2, report))
+        self.assertEqual(key(0, line), key(4, text))
+        self.assertNotEqual(key(0, line), key(len(line), line))
+        self.assertNotEqual(key(0, line), key(4, "本人は本日、合成薬A"))
+        self.assertIsNone(key(0, "・。"))
+
+    def test_list_marker_around_the_withdrawn_stop_does_not_change_its_occurrence(self):
+        f = self.f
+        stop = "本人は本日、合成薬Aを中止しました。"
+        dose = "本人は本日、合成薬Aを服用しています。"
+        self.displace(f"本人は投稿#2の「{stop}」を撤回しました。")
+        f.post(2, 10902, "・" + stop)
+        source, item = self.prove_target([stop])
+        self.review_medication(named=False)
+        self.assert_withdrawn(source, item)
+        f.post(3, 10903, dose)
+        later = dict(f.db.execute("SELECT * FROM messages WHERE message_id=3").fetchone())
+        old = projection.clinical_state_fact(source, {**item, "evidence": "・" + stop}, "medications")
+        current = projection.clinical_state_fact(later, {**item, "evidence": dose}, "medications")
+        proof = loss.read(f.db, 1)
+        for facts in ([old, current], [current, old]):
+            self.assertCountEqual(projection.project(facts)["groups"]["conflict"], [old["id"], current["id"]])
+            groups = projection.project(facts, dependency_losses=proof["losses"])["groups"]
+            self.assertEqual(groups["unknown"], [old["id"]])
+            self.assertEqual(groups["current"], [current["id"]])
+            self.assertFalse(groups["conflict"])
+
     def test_withdrawn_stop_is_not_a_witness_against_a_different_dose_report(self):
         f = self.f
         stop = "本人は本日、合成薬Aを中止しました。"

@@ -113,7 +113,9 @@ REVIEWED = {
     # stale facts without changing the saved schema or the model protocol.
     # The local review of a displaced chat now binds the quoted span as well
     # as the post. Existing overview facts, model input and selection are unchanged.
-    'summary': {1: '82103a71c80a7154bd3654e2f7711349f9a6a0cd0208f1b925fcc25bcc956787'},
+    # List marks outside a withdrawn clinical clause do not move the clause
+    # in the source. This identity applies to the clinical groups only.
+    'summary': {1: '07c82b114d8d5a759d2658c83513b5bdae65d29dba067d0a92c168c9171c3536'},
 }
 
 
