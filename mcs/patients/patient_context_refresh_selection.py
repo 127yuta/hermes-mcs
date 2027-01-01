@@ -516,14 +516,20 @@ def _read_patient(sel, reader, pid):
         source_keys = list(keys) if keys else None
         observed = {}
         sel.scan_reads += 1
-        overview = patient_context_refresh_state._latest(reader.db, patient_context_refresh_state.KIND, pid)
+        heads = patient_context_refresh_state._overview_rows(reader.db, pid)
+        overview = heads[0][1:] if heads else ({}, {})
         snapshot, progress, pending = patient_context_refresh_readiness._pending(
             reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid),
             source_keys=source_keys, observed_out=observed, read=read, overview=overview)
         if patient_context_refresh_state._out_of_scope(snapshot):
             return 'skipped'
         for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
+            if ('A' in scope[4] and scope[2]['A'] and _loses_publication(
+                    reader.db, pid, sel.cfg, scope[0], heads, read=read)):
+                scope[2]['A'] = False
             _judge_scope(sel, reader, pid, published, scope)
+        if 'A' in sel.best:
+            sel.best['A'][0]['_generation_plan']['publication_fence'] = patient_context_refresh_state._publication_fence(heads)
         if 'A' in sel.best and len(sel.best) > 1:
             summary = sel.best['A'][0]
             # A partial scope can match a much older reservation. Publishing
@@ -552,6 +558,29 @@ def _read_patient(sel, reader, pid):
             if observed_out is not None:
                 observed_out.setdefault('skip_patient_code', safe_error_code(exc))
     return None
+
+
+def _loses_publication(db, pid, cfg, candidate, heads, *, read=None):
+    """A narrower cohort can supersede a published one only after it actually expired."""
+    if not heads or not candidate.get("source_coverage", {}).get("unreflected"):
+        return False
+    shown = next((row for row in heads if row[2].get("published") is True), None)
+    if not shown:
+        return False
+    _, doc, meta = shown
+    try:
+        keys = patient_context_refresh_sources._source_scope(meta.get("source_scope"))
+        if keys is None:
+            # Publications from before explicit cohorts must prove their original scope.
+            whole = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, read=read)
+            prior = patient_context_refresh_readiness._legacy_publication_snapshot(
+                db, pid, cfg, doc, meta, whole, read=read) or whole
+            keys = [context_plan.source_key(source) for source in prior["sources"]]
+        if set(keys).issubset(candidate.get("source_scope") or ()):
+            return False
+    except (ValueError, TypeError):
+        return False  # Invalid scopes cannot pass the publication reader.
+    return patient_context_refresh_readiness.context_view_input(db, pid, cfg=cfg) is not None
 
 
 def _summary_keys(snapshot, observed):

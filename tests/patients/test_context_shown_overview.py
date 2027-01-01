@@ -192,7 +192,7 @@ def test_the_wait_is_counted_as_a_shown_overview_with_work_in_progress(runtime, 
 
 
 @pytest.mark.parametrize('refusal', ['held', 'failed'])
-def test_a_refused_newer_overview_takes_the_kept_one_off_display(runtime, real_cloud, monkeypatch, refusal):
+def test_refusing_an_addition_keeps_the_independently_verified_publication(runtime, real_cloud, monkeypatch, refusal):
     ledger, clock, _ = runtime
     cfg, _ = real_cloud
     _waiting_overview(runtime, cfg)
@@ -206,8 +206,12 @@ def test_a_refused_newer_overview_takes_the_kept_one_off_display(runtime, real_c
         clock.mono += 61
     else:
         pytest.fail('the quality check never refused the newer overview')
-    # As before the change: an overview the quality check refused leaves nothing on display.
-    assert _rows(ledger) == [newest]
+    # The added post was never part of the earlier publication's quality decision.
+    assert _rows(ledger) == [kept, newest]
+    view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
+    assert _texts(view) == [FIRST] and view['coverage']['unreflected'] == 1
+    with ledger.db:
+        ledger.db.execute("DELETE FROM artifacts WHERE project_id=1 AND kind=?", (state.QUALITY_PASS,))
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg) is None
 
 

@@ -199,11 +199,12 @@ def _save_unit(u, fd):
         # runs under the DB or run lock, but the rechecks read the patient's sources again.
         ledger.db.execute("BEGIN IMMEDIATE")
         try:
-            for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
-                         _save_records, _save_accounting):
-                stopped = step(u)
-                if stopped is not None:
-                    return stopped
+            with inference_baseline.verify_displacements(ledger.db):
+                for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
+                             _save_records, _save_accounting):
+                    stopped = step(u)
+                    if stopped is not None:
+                        return stopped
             # The writer's ledger lock cannot protect the independent home-care DB.
             # Re-read just the chart's decision heads before making this result visible.
             try:
@@ -353,7 +354,10 @@ def _recheck_inputs(u):
                  patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
     # Scoped signatures deliberately ignore new sources and acquisition progress.
     # Both still determine whether an empty overview may be saved.
-    moved = (u.generation_claim is not None and not context_quota.owns(
+    fence = (u.generation_plan or {}).get("publication_fence") if u.lane == "A" else None
+    moved = (fence is not None and fence != patient_context_refresh_state._publication_fence(
+                 patient_context_refresh_state._overview_rows(ledger.db, pid))
+             or u.generation_claim is not None and not context_quota.owns(
                  ledger.db, pid, u.generation_claim, now=patient_context_refresh_state.time.time())
              or fresh["source_sig"] != snapshot["source_sig"] or scans_now != u.frozen_scan_sig
              or (u.lane == "A" and u.result is not None and _empty_partial_overview(fresh))
@@ -504,9 +508,9 @@ def _save_records(u):
         progress["wait_reason"] = deferred_reason.partition(":")[0]
         _save_summary_quality_wait(u, quality, wait)
         if (patient_context_refresh_state.quality_refused(quality)
+                and not _independent_publication(ledger.db, pid, cfg, snapshot)
                 and patient_context_refresh_state._drop_kept_tx(ledger.db, pid)):
-            # The quality check refused the newer overview: the published one kept beside it is no
-            # longer shown either, as when the newer one replaced it.
+            # A refusal of the same evidence cannot be bypassed through the kept row.
             ledger.bump_inference_analysis_epoch_tx()
     elif lane == "A":
         progress.pop("quality_state", None)
@@ -697,6 +701,15 @@ def _save_audit_hold(u, *, clock=None):
             content, u.meta, source["message_id"])
 
 
+def _independent_publication(db, pid, cfg, snapshot):
+    """A refused candidate cannot revoke a still-valid publication on different originals."""
+    _, meta = patient_context_refresh_state._shown(db, pid)
+    if (meta.get("published") is not True
+            or patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, snapshot)):
+        return False
+    return patient_context_refresh_readiness.context_view_input(db, pid, cfg=cfg) is not None
+
+
 def _save_overview(u):
     """Lane A: write the overview with its publication decision; returns whether its proof changed."""
     ledger, cfg, pid, snapshot, result, progress = u.ledger, u.cfg, u.pid, u.snapshot, u.result, u.progress
@@ -733,12 +746,8 @@ def _save_overview(u):
     # it private: waiting for its quality check, an earlier scan generation still being
     # rescanned one by one (``_publication_route(prior=True)``), or a failed or incomplete
     # scan. The display keeps reading the published row, under its own checks, until this
-    # one is published or refused (``_save_records``). Two exceptions replace it as before:
-    # publication is switched off, so the newer overview will never be published and nothing
-    # may sit behind a kept one; and a quality refusal of this input, where a recorded quality
-    # failure of the same input keeps the newer overview out of publication — the quality
-    # path is unchanged. That refusal does not condemn an already published row of an earlier
-    # scan generation, so ``prior_generation`` below still keeps that row.
+    # one is published. A refusal applies to the same evidence, not an independently
+    # verified earlier cohort. Publication off still forbids the kept row.
     shown_id, _, shown_meta = patient_context_refresh_state._shown_row(ledger.db, pid)
     waits_for_quality = ready and u.quality_required and u.quality_identity is None
     prior_generation = (not published and shown_meta.get("published") is True
@@ -756,7 +765,8 @@ def _save_overview(u):
         "published": published},
         keep=shown_id if (shown_meta.get("published") is True and not published
                           and patient_context_refresh_state.options(cfg)["publication"]
-                          and (prior_generation or not quality_refused_input)) else None)
+                          and (prior_generation or not quality_refused_input
+                               or _independent_publication(ledger.db, pid, cfg, snapshot))) else None)
     progress["summary_pending"] = bool(u.quality_required and u.quality_identity is None)
     if u.generation_plan.get("rebuilt"):
         progress.pop("rebuild_summary", None)   # the rebuilt sources have their overview

@@ -673,6 +673,9 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                 current = (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline and admit()
                     and extract_llm._writer_current(full=True)
                     and patient_context_refresh_state._published_version(ledger.db, pid) == frozen_ver
+                    and (lane != "A" or not (generation_plan or {}).get("publication_fence")
+                         or patient_context_refresh_state._publication_fence(
+                             patient_context_refresh_state._overview_rows(ledger.db, pid)) == generation_plan["publication_fence"])
                     and same_rotation
                     and ready == "verified" and actual is not None and actual['source_sig'] == snapshot['source_sig'])
                 if not current:

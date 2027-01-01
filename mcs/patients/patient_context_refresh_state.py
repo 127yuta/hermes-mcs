@@ -382,12 +382,26 @@ def _latest(db, kind, pid, mid=None):
 
 
 def _overview_rows(db, pid):
-    """The patient's newest overview rows, newest first, as ``(artifact_id, content, meta)``: at most the
-    newest one and the published one kept beside it."""
-    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
-                      "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-                      + " ORDER BY +artifact_id DESC LIMIT 2", (KIND, LEGACY_KIND, pid)).fetchall()
-    return [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
+    """Return the latest candidate and its live predecessor. Never read the archive here."""
+    query = ("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
+             "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION))
+    params = (KIND, LEGACY_KIND, pid)
+    rows = db.execute(query + " ORDER BY +artifact_id DESC LIMIT 2", params).fetchall()
+    result = [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
+    if len(result) == 2 and all(meta.get("published") is False for _, _, meta in result):
+        # A second private candidate must not hide the current publication. Stop at
+        # the first non-candidate, including a malformed record or a withdrawal.
+        prior = db.execute(query + " AND artifact_id<? AND CASE WHEN json_valid(meta) THEN "
+                           "json_type(meta,'$.published') END IS NOT 'false' ORDER BY +artifact_id DESC LIMIT 1",
+                           (*params, result[-1][0])).fetchone()
+        if prior and (meta := loads_dict(prior[2]) or {}).get("published") is True:
+            result[1] = (prior[0], loads_dict(prior[1]) or {}, meta)
+    return result
+
+
+def _publication_fence(rows):
+    """Bind both heads, including in-place changes hidden by a newer progress id."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _shown_row(db, pid):
@@ -399,7 +413,8 @@ def _shown_row(db, pid):
     rows = _overview_rows(db, pid)
     if not rows:
         return None, {}, {}
-    return next((row for row in rows if row[2].get("published") is True), rows[0])
+    shown = next((row for row in rows if row[2].get("published") is True), rows[0])
+    return (None, {}, {}) if shown[2].get("invalidated") else shown
 
 
 def _shown(db, pid):
