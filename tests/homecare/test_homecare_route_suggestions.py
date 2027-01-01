@@ -676,8 +676,11 @@ class SuggestionTest(VisitMapCase):
         self.assertFalse(self.request(allowed={11})["history"])
         self.assertEqual(visits.visit(self.db, vid)["version"], 2)
         self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
-        with self.assertRaises(store.Conflict):
-            self.apply(result, **args)
+        # The exact same confirmation re-sent after a lost answer returns the original batch instead of failing (#1159).
+        repeat = self.apply(result, **args)
+        self.assertTrue(repeat["reused"])
+        self.assertEqual(repeat["batch_id"], answer["batch_id"])
+        self.assertEqual(len(visits.for_day(self.db, DAY)), 2)
         plan = batches.revert_plan(self.db, self.registry, answer["batch_id"])
         batches.revert(self.db, self.registry, answer["batch_id"], actor=self.actor, expected_digest=plan["digest"])
         self.assertEqual(visits.for_patient(self.db, self.b)[0]["status"], "cancelled")
@@ -949,6 +952,37 @@ class SuggestionTest(VisitMapCase):
         with self.assertRaises(store.Conflict):
             self.preview(unassigned_ids=[manual["visit_id"]])
         self.assertIsNone(visits.visit(self.db, manual["visit_id"])["staff_id"])
+
+    def test_repeated_apply_returns_the_same_batch_without_writing_twice(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, None, minutes=15, staff=False)
+        args = {"unassigned_ids": [vid], "flexible": True}
+        plan = self.preview(buffer=5, **args)
+        first = self.apply(plan, **args)
+        self.assertFalse(first["reused"])
+        written = self.db.execute("SELECT count(*) c FROM visits WHERE staff_id IS NOT NULL").fetchone()["c"]
+        # The same request re-sent after its response was lost returns the original batch.
+        second = self.apply(plan, **args)
+        self.assertTrue(second["reused"])
+        self.assertEqual(second["batch_id"], first["batch_id"])
+        self.assertEqual(second["count"], first["count"])
+        self.assertEqual(self.db.execute("SELECT count(*) c FROM visits WHERE staff_id IS NOT NULL").fetchone()["c"], written)
+        self.assertEqual(self.db.execute("SELECT count(*) c FROM visit_batches").fetchone()["c"], 1)
+        self.assertEqual(visits.visit(self.db, vid)["staff_id"], self.actor)
+
+    def test_replayed_apply_after_the_visits_changed_reports_stale(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, None, minutes=15, staff=False)
+        args = {"unassigned_ids": [vid], "flexible": True}
+        plan = self.preview(buffer=5, **args)
+        self.apply(plan, **args)
+        current = visits.visit(self.db, vid)
+        visits.update(self.db, self.registry, vid, {"start_time": "12:30"}, actor=self.actor,
+                      expected_version=current["version"])
+        with self.assertRaises(store.Conflict):
+            self.apply(plan, **args)
 
     def test_unassigned_rows_carry_the_visit_identity_a_selection_is_restored_on(self):
         self.assign(self.a)
