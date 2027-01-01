@@ -7,15 +7,17 @@ tests inject another permission through the Python seam, never through config.js
 """
 from __future__ import annotations
 
+import importlib
+
 import homecare_audio_approval
 from homecare_modules import Registry
+import homecare_shipped
 import mcs_config
-import pharmacy_module
 import tenant_record
 
 homecare_audio_approval.register_v2_contract(visit_script=False)
 
-AVAILABLE = {module.name: module for module in (pharmacy_module.MODULE,)}
+AVAILABLE = {name: importlib.import_module(f"{name}_module").MODULE for name in homecare_shipped.SHIPPED}
 
 
 def shipped():

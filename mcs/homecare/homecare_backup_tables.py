@@ -2,7 +2,7 @@
 
 A backup bundle saves one count per listed table, so the list is part of the saved format: it is a chosen
 subset of the tables, not all of them. Each owner declares its own in ``BACKUP_TABLES`` (table -> the
-migration of that owner that introduced it); a new occupation module adds its line to ``DECLARED`` here.
+migration of that owner that introduced it); a new occupation module only adds its line to ``homecare_shipped.SHIPPED``.
 
 Every shipped module counts, enabled or not, because a backup may hold a module that is switched off now.
 The list comes from the shipped code only, never from the file under inspection. This reads the table
@@ -11,10 +11,13 @@ updater and the health check load this through ``backup_evidence``.
 """
 from __future__ import annotations
 
-import homecare_tables
-import pharmacy_tables
+import importlib
 
-DECLARED = {"core": homecare_tables.BACKUP_TABLES, "pharmacy": pharmacy_tables.BACKUP_TABLES}
+import homecare_shipped
+import homecare_tables
+
+DECLARED = {"core": homecare_tables.BACKUP_TABLES,
+            **{name: importlib.import_module(f"{name}_tables").BACKUP_TABLES for name in homecare_shipped.SHIPPED}}
 
 
 def compose(declared):
