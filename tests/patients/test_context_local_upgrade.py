@@ -35,7 +35,7 @@ def _slots(root):
 
 
 def _legacy_visit(root, t, post):
-    """Use the real worker, then express only the method and its accounting key as in 5ac24e5e.
+    """Run the real worker, then remove the three overview fields absent from 5ac24e5e.
 
     CI needs neither a second checkout nor access to Git. No scan, extraction, publication
     decision, generation time or claim is fabricated.
@@ -48,12 +48,10 @@ def _legacy_visit(root, t, post):
     value = [GENERATION, meta["source_sig"], doc["facts_sig"], meta["contract"], {"local_model": MODEL}]
     canonical = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     legacy = hashlib.sha256(canonical.encode()).hexdigest()
-    aid, slot = _slots(root)[-1]
-    assert slot["state"] == "complete" and slot["input_key"] == meta["generation_input_key"]
-    meta["generation_input_key"] = slot["input_key"] = legacy
+    _, slot = _slots(root)[-1]
+    assert slot["state"] == "complete" and slot["input_key"] == meta["generation_input_key"] == legacy
     with closing(sqlite3.connect(root / "ledger.db")) as db, db:
         db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?", (json.dumps(meta, ensure_ascii=False), row["artifact_id"]))
-        db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(slot, sort_keys=True, separators=(",", ":")), aid))
     return result
 
 
@@ -109,7 +107,10 @@ class LocalContextUpgrade(unittest.TestCase):
         if legacy:
             self.assertNotIn("publication_binding", meta.keys())
         else:
-            self.assertEqual(meta["publication_binding"]["method"], "pc154.r1")
+            binding = meta["publication_binding"]
+            self.assertEqual(binding["method"], "pc154.r1")
+            self.assertTrue(binding["previous_id"] == self.versions[-1]["artifact_id"])
+            self.assertEqual(result["patients"]["1"]["coverage"]["migration"]["state"], "current")
         self.assertTrue(all(old["artifact_id"] != row["artifact_id"] for old in self.versions))
         self.versions.append(row)
         self.check_versions()
@@ -123,7 +124,7 @@ class LocalContextUpgrade(unittest.TestCase):
         self.assertEqual(coverage["sources"]["audited"], len(posts))
         self.assertEqual(coverage["sources"]["eligible"], len(posts))
 
-    def waiting(self, t, reason, **options):
+    def waiting(self, t, reason, *, migrating=False, **options):
         slots = _slots(self.root)
         result = run_step(self.root, t, **options)
         self.assertFalse(result["calls"])
@@ -132,7 +133,14 @@ class LocalContextUpgrade(unittest.TestCase):
                          ("deferred", "patient_context_waiting", "patient_context_generation_" + reason))
         self.assertTrue(_slots(self.root) == slots)
         self.check_versions()
-        self.assertEqual(result["patients"]["1"]["pending"], {"A": True, "B": False, "C": False})
+        # A method migration is idle work. Deleting an original instead makes ordinary A due.
+        patient = result["patients"]["1"]
+        self.assertEqual(patient["pending"], {"A": not migrating, "B": False, "C": False})
+        if migrating:
+            retry = patient["progress"]["publication_migration"]
+            self.assertEqual(retry["reason"], "processing")
+            self.assertTrue(retry["input_key"] == slots[-1][1]["input_key"])
+            self.assertTrue(retry["previous_id"] == self.versions[-1]["artifact_id"])
         return result
 
     def interrupt_upgrade(self):
@@ -158,10 +166,11 @@ class LocalContextUpgrade(unittest.TestCase):
     def test_recover_upgrade_then_scan_interruption_and_two_edits(self):
         due, expiry = self.interrupt_upgrade()
         before = _slots(self.root)
-        self.visible(self.waiting(expiry - 1, "active"), [FIRST, SECOND])
+        self.visible(self.waiting(expiry - 1, "active", migrating=True), [FIRST, SECOND])
         resumed = run_step(self.root, expiry + 1)
         self.assertEqual(_calls(resumed), ["A"])
         self.assertEqual(resumed["done"], 0)
+        self.assertEqual(resumed["outcomes"][0].get("migration"), "regenerate")
         self.published(resumed, [FIRST, SECOND])
         after = _slots(self.root)
         self.assertTrue(after[:-1] == before[:-1])
