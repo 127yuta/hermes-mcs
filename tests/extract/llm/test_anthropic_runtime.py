@@ -640,19 +640,23 @@ def test_intermediate_setting_reads_preserve_unknown_or_explicit_scope_category(
         monkeypatch.setattr(cloud_inference, 'load_config', lambda: {} if boundary == 'empty_settings' else None)
         with pytest.raises(cloud_inference.CloudObservationIncomplete, match='cloud_config_unverified'):
             cloud_inference._current_cloud_settings()
-    elif boundary == 'reservation_caps':
-        monkeypatch.setattr(cloud_inference, '_current_cloud_settings', lambda: {})
-        with pytest.raises(cloud_inference.CloudObservationIncomplete):
-            provider.reserve(provider.client.body('synthetic prompt', 100, None), 30)
     else:
-        changed = cloud_inference.CloudFallback('cloud_unit_changed')
-        def revoked():
-            raise changed
-        monkeypatch.setattr(cloud_inference, '_current_cloud_settings', revoked)
-        with pytest.raises(cloud_inference.CloudFallback) as error:
-            provider.reserve(provider.client.body('synthetic prompt', 100, None), 30)
-        assert error.value is changed
-        assert not isinstance(error.value, cloud_inference.CloudObservationIncomplete)
+        body = provider.client.body('synthetic prompt', cloud_policy.selection_max_tokens(provider.selection), None)
+        if boundary == 'reservation_caps':
+            settings = cloud_inference.resolve_cloud_settings(cfg)
+            del settings['daily_cost_limit_usd']
+            monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda live: settings)
+            with pytest.raises(cloud_inference.CloudObservationIncomplete, match='cloud_config_unverified'):
+                provider.reserve(body, 30)
+        else:
+            changed = cloud_inference.CloudFallback('cloud_unit_changed')
+            def revoked(live):
+                raise changed
+            monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', revoked)
+            with pytest.raises(cloud_inference.CloudFallback) as error:
+                provider.reserve(body, 30)
+            assert error.value is changed
+            assert not isinstance(error.value, cloud_inference.CloudObservationIncomplete)
     assert not calls and not provider.possibly_sent and provider.final_disposition is None
     assert [tuple(row) for row in led.db.execute('SELECT * FROM artifacts ORDER BY artifact_id')] == before
     assert not led.db.in_transaction

@@ -1583,7 +1583,8 @@ def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch)
     root, path, config = world
     monkeypatch.delenv("MCS_OPENAI_API_KEY", raising=False)
     env = root / ".env"
-    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
+    keys = "MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_ANTHROPIC_ENABLED=on\nMCS_OPENAI_API_KEY=synthetic-b\n"
+    env.write_text(keys + "MCS_OPENAI_ENABLED=on\n")
     env.chmod(0o600)
     assert cli.observe(config, root=str(root))["serving_provider"] is None
     with closing(Ledger(str(path))) as db:
@@ -1592,3 +1593,5 @@ def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch)
             cloud_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
     report = cli.observe(config, root=str(root))
     assert report["send_decision"] == "payment_required" and report["serving_provider"] == "openai"
+    env.write_text(keys)
+    assert cli.observe(config, root=str(root))["serving_provider"] is None

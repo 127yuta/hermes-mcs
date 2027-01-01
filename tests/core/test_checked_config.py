@@ -23,7 +23,9 @@ def _private_json(path, value):
 def _split_root(tmp_path, monkeypatch, common, providers, keys=()):
     tmp_path.chmod(0o700)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic" if name in keys else None)
+    # Listed providers have both a registered key and explicit send permission.
+    monkeypatch.setattr(cloud_policy, "provider_key",
+                        lambda name, root=None, route=None: "synthetic" if name in keys else None)
     monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic")
     config = tmp_path / "config.json"
     _private_json(config, common)
