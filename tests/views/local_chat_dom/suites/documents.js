@@ -1656,6 +1656,78 @@ async function checkConfirmedComparisonByRecipient() {
   });
 }
 
+async function checkComparedCorrectionProtectsProvision() {
+  await withDelivery(async h => {
+    const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成医院"}};
+    let doc = synthetic({header, status: "correcting", confirmed_version: 1, version: 4});
+    h.routes["hc/document"] = () => ({record: doc});
+    h.routes["hc/document-version"] = () => ({record: h.version(doc)});
+    const box = await open(h);
+    type(box, "observed", "合成の訂正入力");
+    doc = {...doc, status: "confirmed", confirmed_version: 2, version: 5};
+    box.refreshConfirmed(doc);
+    await button(box, "確定内容と照合").onclick();
+    const panel = box.querySelector(".document-confirmed-compare"), correct = button(panel, "訂正する");
+    const provisions = box.querySelector(".document-provisions"), method = named(provisions, "method");
+    h.review = () => false;
+    await correct.onclick();
+    assert.equal(provisions.inert, false, "cancelling leaves the original provision available");
+    let release;
+    h.review = () => "合成の理由";
+    h.write = () => new Promise(resolve => {release = () => resolve({record: {...doc, status: "correcting", version: 6}});});
+    const sending = correct.onclick();
+    await settle();
+    assert.equal(provisions.inert, true);
+    // A late programmatic update can still reach inert controls. Never move that input or resend the correction.
+    const setMethod = value => {
+      method.value = value;
+      method.dispatchEvent({type: "input", bubbles: true});
+    };
+    setMethod("hand");
+    release();
+    await sending;
+    assert.equal(provisions.inert, false);
+    assert.equal(named(box, "method").value, "hand");
+    assert.equal(named(box, "observed").value, "合成の訂正入力");
+    assert.match(content(panel), /訂正を開始しました/);
+    setMethod("");
+    assert.equal(correct.disabled, true);
+    await correct.onclick();
+    assert.deepEqual(h.posts, [["document.correct", {id: 12, expected_version: 5, reason: "合成の理由"}]]);
+    box.remove();
+  });
+}
+
+async function checkComparedCorrectionAfterCancelledScope() {
+  await withEditor(async h => {
+    const latest = confirmedAfterInput();
+    const box = await openConfirmedComparison(h, "合成の照合中の入力", latest);
+    const panel = box.querySelector(".document-confirmed-compare");
+    run("++scopeRequest");
+    await button(panel, "訂正する").onclick();
+    assert.equal(h.reviews.length + h.posts.length, 0);
+    assert.equal(button(panel, "訂正する"), null);
+    let release;
+    h.pending = new Promise(resolve => {release = resolve;});
+    const reading = button(panel, "確定内容をもう一度読む").onclick();
+    run("++scopeRequest");
+    release();
+    await reading;
+    assert.equal(button(panel, "訂正する"), null);
+    await button(panel, "確定内容をもう一度読む").onclick();
+    assert.equal(h.posts.length, 0);
+    assert.match(content(panel), /合成の照合中の入力/);
+    h.review = () => "合成の理由";
+    h.write = async () => ({record: correctingAfterInput(latest)});
+    await button(panel, "訂正する").onclick();
+    await settle();
+    assert.deepEqual(h.posts, [["document.correct", {id: 12, expected_version: 3, reason: "合成の理由"}]]);
+    assert.equal(named(box, "observed").value, "合成の照合中の入力");
+    h.checkDelivery(box, 4, 2);
+    box.remove();
+  });
+}
+
 async function checkConfirmedComparisonSuperseded() {
   await withEditor(async h => {
     const first = confirmedAfterInput({observed: "合成の第1版"});
@@ -7852,6 +7924,8 @@ module.exports = [
   each(checkEditorAsksWhenBothChangedAnItem),
   each(checkEditorComparesConfirmedInput),
   each(checkConfirmedComparisonByRecipient),
+  each(checkComparedCorrectionProtectsProvision),
+  each(checkComparedCorrectionAfterCancelledScope),
   each(checkConfirmedComparisonSuperseded),
   each(checkEditorComparesConfirmedRecorrection),
   each(checkEditorConfirmedComparisonGuards),

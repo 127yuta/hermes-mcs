@@ -972,18 +972,28 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
     return true;
   };
 
+  function retryComparison(message) {
+    const retry = el("button", "確定内容をもう一度読む", "text-button", {type: "button"});
+    retry.onclick = read;
+    finish([el("p", message, "hc-caution"), retry]);
+  }
+
   async function read() {
     const request = ++generation;
-    const actor = hc.actor, allowed = intent(), before = saving.original(), draft = saving.draft();
+    const allowed = intent(), before = saving.original(), draft = saving.draft();
     const removalFields = removals ? [...(removals.fields?.() ||
       new Set([...editors].filter(([, {input}]) => input.hidden).map(([item]) => item)))] : [];
-    const active = () => request === generation && panel.isConnected && form.isConnected && here() && allowed() && actor === hc.actor &&
-      JSON.stringify(saving.draft()) === JSON.stringify(draft);
+    const retained = () => request === generation && panel.isConnected && form.isConnected && here();
+    const active = () => retained() && allowed() && JSON.stringify(saving.draft()) === JSON.stringify(draft);
+    // A cancelled range switch invalidates the read, but the same operator can compare the retained input anew.
+    const recover = () => {
+      if (retained() && allowed.sameScreen()) retryComparison("照合を中断しました。入力は残っています。もう一度、確定内容を確認してください。");
+    };
     if (!active()) return;
     finish([el("p", "確定内容を読み込んでいます…", "hc-quiet", {role: "status"})]);
     try {
       const {record: latest} = await readFresh();
-      if (!active()) return;
+      if (!active()) return recover();
       const problem = documentConfirmedTargetProblem(live.record, latest);
       if (problem) {
         finish([el("p", problem, "hc-caution")]);
@@ -991,16 +1001,14 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
       }
       if (latest.version < version) throw new Error("確定版の更新を確認できませんでした。");
       version = latest.version;
-      show(latest, before, draft, removalFields, active);
+      show(latest, before, draft, removalFields, active, recover);
     } catch (error) {
-      if (!active()) return;
-      const retry = el("button", "確定内容をもう一度読む", "text-button", {type: "button"});
-      retry.onclick = read;
-      finish([el("p", "確定内容を読み込めませんでした。入力は残っています。", "hc-caution"), retry]);
+      if (!active()) return recover();
+      retryComparison("確定内容を読み込めませんでした。入力は残っています。");
     }
   }
 
-  function show(latest, before, draft, removalFields, active) {
+  function show(latest, before, draft, removalFields, active, recover) {
     const saved = saving.texts(latest.values);
     const edited = saving.shown.filter(([item]) => draft[item] !== before[item]);
     const differences = patientDifferences(before, saved, draft, edited);
@@ -1022,7 +1030,12 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
         if (!active() || !correctable()) return "確定版または表示の範囲が変わりました。対象と権限を確認してください。";
         return typingProvision() ? "前の版の提供記録を入力中です。新しい版には引き継げません。提供の入力を元に戻してから訂正してください。" : "";
       };
-      correct.onclick = () => beginCorrection(latest, differences, correct, feedback, removalFields, saved, blocked);
+      correct.onclick = async () => {
+        if (correct.disabled) return;
+        if (!active()) return recover();
+        await beginCorrection(latest, differences, correct, feedback, removalFields, saved, blocked);
+        if (!correct.disabled && !active()) recover();
+      };
       children.push(el("div", null, "decision-actions", correct));
     } else if (differences.node.children.length) {
       children.push(el("p", "この確定版はこの画面では訂正できません。入力は残っています。権限と担当を確認してください。", "hc-caution"));
@@ -1032,7 +1045,7 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
   }
 
   async function beginCorrection(latest, differences, correct, feedback, removalFields, saved, blocked) {
-    if (correct.disabled || !correct.isConnected || !here()) return;
+    if (!correct.isConnected || !here()) return;
     const problem = blocked();
     if (problem) {
       feedback.textContent = problem;
@@ -1048,22 +1061,34 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
     const values = {...differences.values};
     for (const {radio, patch} of differences.choices) if (radio.checked) Object.assign(values, patch);
     for (const item of removalFields) values[item] = saved[item];
+    // Keep the old edition's provision form intact until the correction decision has settled.
+    const provisions = panel.closest(".document-editor")?.querySelector(".document-provisions");
+    const wasInert = provisions?.inert;
+    if (provisions) provisions.inert = true;
+    let received = false;
     correct.disabled = true;
     feedback.textContent = "";
     try {
       await startCorrection(latest, async data => {
+        received = true;
         const correcting = data?.record;
-        if (blocked() || !belongs(correcting) || correcting.status !== "correcting" || correcting.version !== latest.version + 1 ||
+        if (!belongs(correcting) || correcting.status !== "correcting" || correcting.version !== latest.version + 1 ||
             correcting.confirmed_version !== latest.confirmed_version) {
           live.preview?.retire();
           action.message.textContent = "訂正の結果を確かめられません。画面を更新してください。";
           return;
         }
+        if (blocked()) {
+          feedback.textContent = "訂正を開始しました。入力は残っています。文書を開き直して訂正の内容を確認してください。";
+          return;
+        }
         redraw(correcting, values);
-      }, {blocked, fields: [["文書番号", String(latest.document_id)],
+      }, {blocked, progress: provisions ? "訂正を開始しています。完了まで提供の記録は入力できません。" : "訂正を開始しています…",
+        fields: [["文書番号", String(latest.document_id)],
         ...(latest.header?.recipient ? [["宛先", documentRecipientText(latest.header.recipient)]] : [])]});
     } finally {
-      if (correct.isConnected) {
+      if (provisions) provisions.inert = wasInert;
+      if (correct.isConnected && !received && !action.controls.disabled) {
         correct.disabled = false;
         if (document.activeElement === document.body) correct.focus({preventScroll: true});
       }
@@ -1439,12 +1464,12 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       }};
   }, scope()));
   const correct = button("訂正する");
-  const startCorrection = (target, onResult = () => load({focus: "heading"}), {blocked, fields = []} = {}) => guarded(() => action.submit({op: "document.correct",
+  const startCorrection = (target, onResult = () => load({focus: "heading"}), {blocked, progress, fields = []} = {}) => guarded(() => action.submit({op: "document.correct",
     body: reason => ({id, expected_version: target.version, reason}),
     review: {title: "訂正を始めますか", fields: [["患者", target.header?.patient?.name || patient], ["文書", documentStage(target)], ...fields],
       description: "確定した版は残り、訂正の内容は次の版として確定します。", accept: "訂正を始める",
       reason: {label: "訂正の理由", limit: 200}},
-    ...errors, blocked, onResult}, scope()))();
+    ...errors, blocked, progress, onResult}, scope()))();
   correct.onclick = () => startCorrection(live.record);
   const cancel = button("訂正をやめる");
   cancel.onclick = guarded(() => action.submit({op: "document.correct-cancel", body: {id, expected_version: live.record.version},
