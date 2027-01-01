@@ -1,5 +1,6 @@
 """Bounded context snapshots, source scan proof and original repair checkpoints."""
 from contextlib import closing, contextmanager, nullcontext
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -1097,34 +1098,33 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
             prior_scan, prior_route = earlier[context_plan.source_key(source)]
             for fact in _scan_facts(db, pid, source, prior_route, prior_scan):
                 dest.setdefault(fact["id"], fact)
-    state = context_state.project(dependency_loss.bind_facts(db, facts.values()),
-                                  dependency_losses=snapshot["dependencies"]["losses"])
-    bucket = {fid: group for group, ids in state["groups"].items() for fid in ids}
-    for fact in facts.values():
-        fact["view_bucket"] = bucket[fact["id"]]
-    related = {}
-    for relation in state["relations"]:
-        for fid in (relation.get("source_fact_id"), relation.get("target_fact_id")):
-            if fid is not None:
-                related.setdefault(fid, []).append(relation)
-    for fact in facts.values():
-        fact["relations"] = related.get(fact["id"], [])
-    selected, total = context_selection.select_facts(facts)
-    if include_all:
-        combined = {key: dict(value) for key, value in {**facts, **historical}.items()}
-        quality_state = context_state.project(dependency_loss.bind_facts(db, combined.values()),
-                                              dependency_losses=snapshot["dependencies"]["losses"])
-        quality_buckets = {fid: group for group, ids in quality_state["groups"].items() for fid in ids}
-        quality_relations = {}
-        for relation in quality_state["relations"]:
+
+    def project(rows):
+        state = context_state.project(dependency_loss.bind_facts(db, rows.values()),
+                                      dependency_losses=snapshot["dependencies"]["losses"])
+        bucket = {fid: group for group, ids in state["groups"].items() for fid in ids}
+        related = {}
+        for relation in state["relations"]:
             for fid in (relation.get("source_fact_id"), relation.get("target_fact_id")):
                 if fid is not None:
-                    quality_relations.setdefault(fid, []).append(relation)
-        for fact in combined.values():
-            fact["view_bucket"] = quality_buckets[fact["id"]]
-            fact["relations"] = quality_relations.get(fact["id"], [])
-        return selected, total, state, sorted(combined.values(), key=lambda fact: fact["id"]), quality_state
-    return (selected, total, state) if projected else (selected, total)
+                    related.setdefault(fid, []).append(relation)
+        for fact in rows.values():
+            fact["view_bucket"] = bucket[fact["id"]]
+            fact["relations"] = related.get(fact["id"], [])
+        return state
+
+    state = project(facts)
+    selected, total = context_selection.select_facts(facts)
+    if not include_all:
+        return (selected, total, state) if projected else (selected, total)
+
+    # Copy the bounded selection and its projection together: nested evidence and
+    # relation spans must not be shared with the quality reader.
+    selected, display_state = deepcopy((selected, state))
+    if not db.in_transaction or any(source.get("historical") for source in snapshot["sources"]):
+        facts.update(historical)
+        state = project(facts)
+    return selected, total, display_state, sorted(facts.values(), key=lambda fact: fact["id"]), state
 
 
 def _quality_input_basis(db, pid, snapshot, all_facts, state):
