@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "体験版の職種別の組立て",
+  "summary": "体験版（ブラウザで動くデモ）の初期データ・利用できる操作・検証の演習を、許可された構成の有効な職種だけで組み立てるようにしました。これまでは薬局のシナリオが一体の手順に埋め込まれていましたが、共通の患者・予定と薬局の処方シナリオを分け、職種ごとの寄与として宣言する形にしました。今の製品の構成（薬局だけ）の体験版の動作・初期データ・権限は変わりません。",
+  "upgrade": "追加操作は不要です。体験版の利用者が行う操作と見える内容はこれまでと同じです。",
+  "meaning_contract": "体験版は完全合成の一時データだけで動き、本番の設定・患者データ・外部公開の範囲は変わりません。有効でない職種の初期行は作られず、そのAPI操作は届きません。",
+  "details": [
+    "初期化・資産生成・操作一覧・検証用の演習が同じ職種の集合を参照し、同梱の宣言（homecare_shipped）と許可の交わりだけを有効とみなします。未知のSQLや宣言の無い移行ファイルは明示的に失敗します。",
+    "職種ごとの寄与は begin・患者ごとの hook・finish・演習の準備の4つに分かれ、共通の患者と予定の行の順序は職種の構成に関わらず同じです。会話の練習とQRの演習は薬局の寄与に属し、ほかの構成では演習なしと明示します。",
+    "資産の静的な収集が職種ごとの宣言表（_DECLARATIONS）と同梱職種の動的な取り込み（f文字列で名指す module・tables、各職種の画面アダプタ）をたどれるようにし、宣言の無い動的な取り込みは従来どおり明示的に失敗します。"
+  ],
+  "refs": [
+    "scripts/development/careboard_demo/scenarios.py",
+    "scripts/development/careboard_demo/python_assets.py",
+    "scripts/development/careboard_demo/board_gateway.py",
+    "scripts/development/careboard_demo/operations.py"
+  ]
+}

@@ -60,8 +60,8 @@ class AcceptanceTest(unittest.TestCase):
             with self.subTest(damage=damage):
                 damaged = scenarios + f"""
 _populate = populate
-def populate(root, snapshot):
-    result = _populate(root, snapshot)
+def populate(root, snapshot, **kwargs):
+    result = _populate(root, snapshot, **kwargs)
     with closing(sqlite3.connect(result[0])) as db, db:
         db.execute({damage!r})
     return result
@@ -69,7 +69,7 @@ def populate(root, snapshot):
                 self.assertLessEqual(expected, failed(run(damaged)))
 
     def test_an_office_which_cannot_start_is_a_failure(self):
-        broken = "def populate(root, snapshot):\n    raise ValueError('synthetic')\n"
+        broken = "def populate(root, snapshot, **kwargs):\n    raise ValueError('synthetic')\n"
         self.assertEqual(failed(run(broken)), {"start"})
 
     def test_only_an_older_release_leaves_a_case_out(self):

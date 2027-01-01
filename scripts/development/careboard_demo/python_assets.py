@@ -14,7 +14,32 @@ DICTIONARIES = {
 }
 ENTRIES = ("browser.py", "board_gateway.py", "scenarios.py", "conversation_practice.py")
 DATA = ("mcs/views/local_chat/enroll.html", "mcs/extract/llm/extract_llm_historical_contracts.json")
-MIGRATIONS = ("mcs/homecare/core/migrations", "mcs/homecare/pharmacy/migrations")
+# 同梱職種の宣言が無かった版（v1.5.x まで）の固定した履歴。体験版の生成は対象の版の宣言だけを見る。
+_LEGACY_MIGRATIONS = ("mcs/homecare/core/migrations", "mcs/homecare/pharmacy/migrations")
+
+
+def migration_locations(root):
+    """The migration folders of the occupations this tree declares in ``homecare_shipped.SHIPPED``.
+
+    SQL files never decide the occupations on their own: a folder the declaration does not name is not
+    collected here and is rejected as an unknown location by the caller. Older trees without the
+    declaration file follow the fixed history. The file is parsed, never imported."""
+    decl = root / "mcs/homecare/homecare_shipped.py"
+    if not decl.is_file():
+        return _LEGACY_MIGRATIONS
+    tree = ast.parse(decl.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SHIPPED" for t in node.targets):
+            try:
+                names = ast.literal_eval(node.value)
+            except (TypeError, ValueError):
+                break
+            if (not isinstance(names, tuple) or not names
+                    or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in names)
+                    or len(set(names)) != len(names) or "core" in names):
+                break
+            return ("mcs/homecare/core/migrations", *(f"mcs/homecare/{name}/migrations" for name in names))
+    raise ValueError("invalid_shipped_declaration")
 # The browser has no host services, delivery clients or external card commands. Do not
 # include a host SDK just because an off-browser handler imports it on demand.
 HOST_ONLY = {
@@ -59,7 +84,7 @@ def _sources(root):
             if path.is_symlink():
                 raise ValueError(f"linked_source: {path.relative_to(root)}")
             if (path.suffix == ".sql" and path.is_relative_to(base / "homecare")
-                    and folder.relative_to(root).as_posix() not in MIGRATIONS):
+                    and folder.relative_to(root).as_posix() not in migration_locations(root)):
                 raise ValueError(f"unknown_migration_location: {path.relative_to(root)}")
             if path.suffix != ".py":
                 continue
@@ -78,7 +103,7 @@ def _sources(root):
 
 
 def _migrations(root):
-    for name in MIGRATIONS:
+    for name in migration_locations(root):
         folder = _checked(root, root / name, directory=True)
         files = sorted(folder.glob("*.sql"))
         if not files:
@@ -91,6 +116,36 @@ def _migrations(root):
             if not re.fullmatch(f"{number:04d}_[a-z0-9_]+[.]sql", path.name) or not sql.strip():
                 raise ValueError(f"invalid_migration: {path.relative_to(root)}")
             yield path
+
+
+def _declaration_modules(tree):
+    """The importable module names of a module's ``_DECLARATIONS`` table, or None when it has none.
+
+    The table values are (module, attribute) tuples; a None value means the occupation ships
+    no declaration. Anything else refuses the file as an invalid declaration table.
+    """
+    try:
+        node = _assignment_node(tree, "_DECLARATIONS")
+    except ValueError:
+        return None
+    if not isinstance(node, ast.Dict) or not node.values:
+        raise ValueError("invalid_dependency_table")
+    modules = []
+    for pair in node.values:
+        if isinstance(pair, ast.Constant) and pair.value is None:
+            continue
+        if (not isinstance(pair, ast.Tuple) or len(pair.elts) != 2
+                or any(not isinstance(part, ast.Constant) or not isinstance(part.value, str) for part in pair.elts)):
+            raise ValueError("invalid_dependency_table")
+        modules.append(pair.elts[0].value)
+    return tuple(modules)
+
+
+def _assignment_node(tree, name):
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+            return node.value
+    raise ValueError("missing_dependency_table")
 
 
 def _constants(tree, name, caller):
@@ -113,7 +168,7 @@ def _constants(tree, name, caller):
         raise ValueError(f"missing_dependency_table: {caller}")
 
 
-def _dynamic(tree, caller, node, method):
+def _dynamic(tree, caller, node, method, shipped=None, adapters=()):
     """Handle literal targets and the known tables of names used in deferred imports."""
     first = node.args[0] if node.args else None
     if method == "spec_from_file_location":
@@ -131,6 +186,30 @@ def _dynamic(tree, caller, node, method):
     elif caller == "mcs/patients/patient_context_quality_identity.py" and isinstance(first, ast.Name) and first.id == "module":
         return (m for key in ("QUALITY_FUNCTIONS", "QUALITY_CONSTANTS")
                 for group in _constants(tree, key, caller) for m, _ in group)
+    declarations = _declaration_modules(tree)
+    if declarations is not None:
+        # The per-occupation declaration tables ({occupation: (importable module, attribute)}) are the
+        # shared configuration convention; every dynamic import in such a module iterates this table.
+        return iter(declarations)
+    if (caller == "mcs/ops/local_chat/local_chat_module_http.py" and adapters
+            and isinstance(first, ast.Name) and first.id == "name"):
+        # import_module(name) where name is each shipped module's declared local_chat_adapter.
+        return iter(adapters)
+    if isinstance(first, ast.JoinedStr) and caller.startswith("mcs/homecare/") and shipped is not None:
+        parts = []
+        holes = []
+        for value in first.values:
+            if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                parts.append(value.value)
+            elif isinstance(value, ast.FormattedValue) and isinstance(value.value, ast.Name):
+                holes.append(len(parts))
+                parts.append(None)
+            else:
+                break
+        else:
+            if len(holes) == 1:
+                # f"{name}_module" and f"{name}_tables" iterate homecare_shipped.SHIPPED.
+                return tuple("".join(name if part is None else part for part in parts) for name in shipped)
     raise ValueError(f"unresolved_dynamic_import: {caller}")
 
 
@@ -144,7 +223,7 @@ def _method(expr, aliases):
         return aliases.get(expr.id)
 
 
-def _imports(tree, caller, namespaces, *, qualified):
+def _imports(tree, caller, namespaces, *, qualified, shipped=None, adapters=()):
     package = Path(caller).parent.parts if qualified else ()
     dynamic = {"__import__": "__import__"}
     calls, bindings = [], []
@@ -189,7 +268,7 @@ def _imports(tree, caller, namespaces, *, qualified):
         bindings = unresolved
     for node in calls:
         if method := _method(node.func, dynamic):
-            yield from _dynamic(tree, caller, node, method)
+            yield from _dynamic(tree, caller, node, method, shipped=shipped, adapters=adapters)
 
 
 def _parents(name):
@@ -232,6 +311,28 @@ def runtime_files(root: Path, *, entries: tuple[Path, ...], resources: tuple[str
                 raise ValueError(f"invalid_resource: {name}") from None
         files.add(path)
     seen = set()
+    shipped = tuple(location.split("/")[2] for location in migration_locations(root) if location.split("/")[2] != "core")
+    adapters = []
+    for name in shipped:
+        module_file = root / f"mcs/homecare/{name}/{name}_module.py"
+        if not module_file.is_file():
+            continue
+        try:
+            module_tree = ast.parse(module_file.read_bytes())
+        except (SyntaxError, ValueError):
+            continue
+        for node in ast.walk(module_tree):
+            if not isinstance(node, ast.Call):
+                continue
+            for keyword in node.keywords:
+                if keyword.arg == "local_chat_adapter":
+                    try:
+                        value = ast.literal_eval(keyword.value)
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(value, str):
+                        adapters.append(value)
+    adapters = tuple(adapters)
     dictionaries = {v: key for key, v in DICTIONARIES.items()}
     while pending:
         path, qualified = pending.pop()
@@ -249,7 +350,7 @@ def runtime_files(root: Path, *, entries: tuple[Path, ...], resources: tuple[str
             resource = dictionaries.pop(path.stem)
             if list(_constants(tree, "_SHA256", caller)) != [hashlib.sha256((root / resource).read_bytes()).hexdigest()]:
                 raise ValueError(f"dictionary_digest: {resource}")
-        for name in _imports(tree, caller, namespaces, qualified=qualified):
+        for name in _imports(tree, caller, namespaces, qualified=qualified, shipped=shipped, adapters=adapters):
             if not isinstance(name, str):
                 raise ValueError(f"invalid_dependency_table: {caller}")
             if name.partition(".")[0] in sys.stdlib_module_names or name in HOST_ONLY.get(caller, ()):
