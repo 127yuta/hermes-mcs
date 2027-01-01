@@ -15,6 +15,7 @@ import time
 import homecare_auth
 import homecare_partners
 import homecare_sheet_issues
+import homecare_round_outcomes
 import homecare_locations
 import homecare_registry
 import patient_channels
@@ -253,6 +254,14 @@ def _read_recipient_schedule(db, params, ctx):
                                                    month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month, patients=inside)}
+
+
+def _read_round_outcomes(db, params, ctx):
+    return homecare_round_outcomes.of_round(db, int(params["round"]))
+
+
+def _read_round_outcome_trail(db, params, ctx):
+    return homecare_round_outcomes.trail(db, int(params["visit"]))
 
 
 def _read_sheet_issue(db, params, ctx):
@@ -1592,6 +1601,8 @@ READS = {
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
+    "round-outcomes": homecare_registry.read(_read_round_outcomes, subject="patient"),
+    "round-outcome-trail": homecare_registry.read(_read_round_outcome_trail, subject="patient"),
     "sheet-issue": homecare_registry.read(_read_sheet_issue, subject="patient"),
     "sheet-unconfirmed": homecare_registry.read(_read_sheet_unconfirmed, subject="office"),
     "sheet-line-versions": homecare_registry.read(_read_sheet_line_versions, subject="patient"),
@@ -2505,6 +2516,11 @@ def _write_referral_create(db, body, op, ctx):
     return {"record": homecare_referrals.create(db, body.get("values"), actor=body.get("actor"))}
 
 
+def _write_round_outcome_record(db, body, op, ctx):
+    return homecare_round_outcomes.record(db, int(body["visit"]), body["outcome"],
+                                          actor=ctx.actor, note=body.get("note") or "")
+
+
 def _write_sheet_issue(db, body, op, ctx):
     return homecare_sheet_issues.issue(db, int(body["facility"]), body.get("lines") or [],
                                        on_date=body["on_date"], actor=ctx.actor)
@@ -3292,6 +3308,7 @@ WRITES = {
     "facility-contact.create": homecare_registry.write(_write_facility_contact_create, level="nonclinical_write"),
     "facility-contact.update": homecare_registry.write(_write_facility_contact_update, level="nonclinical_write"),
     "referral.create": homecare_registry.write(_write_referral_create, level="nonclinical_write"),
+    "round-outcome.record": homecare_registry.write(_write_round_outcome_record, level="clinical_confirm"),
     "sheet.issue": homecare_registry.write(_write_sheet_issue, level="clinical_draft"),
     "sheet-line.confirm": homecare_registry.write(_write_sheet_line_confirm, level="clinical_confirm"),
     "partner-visit.record": homecare_registry.write(_write_partner_visit_record, level="nonclinical_write"),
