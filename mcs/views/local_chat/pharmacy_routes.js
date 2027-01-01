@@ -102,7 +102,8 @@ function routeCandidatesList(data, selectDay, substitute, invalidate) {
     review = el("div", null, "suggest-selection suggest-recap", el("div", null, "", conditions, recap), back);
   }
   // A refreshed list can add or remove patients. Restore choices by identity, never by position.
-  const key = row => `${row.patient_id}/${row.visit_id || ""}`;
+  // A re-fetched visit is the same stop only while its version is unchanged (#1153).
+  const key = row => `${row.patient_id}/${row.visit_id || ""}/${row.version || ""}`;
   return {box, review, selection, choices: () => new Map(checks.map(({input, row}) => [key(row), input.checked])),
     restore(choices, urgent) {
       if (urgent) prioritizeRouteVisit(checks, urgent, 0);

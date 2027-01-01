@@ -950,6 +950,27 @@ class SuggestionTest(VisitMapCase):
             self.preview(unassigned_ids=[manual["visit_id"]])
         self.assertIsNone(visits.visit(self.db, manual["visit_id"])["staff_id"])
 
+    def test_unassigned_rows_carry_the_visit_identity_a_selection_is_restored_on(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        morning = self.visit(self.a, "09:30", minutes=15, staff=False)
+        afternoon = self.visit(self.a, "14:00", minutes=15, staff=False)
+        rows = self.request()["unassigned"]
+        # Two visits of one patient on one day stay two distinct rows, never merged by patient or stop.
+        self.assertEqual([r["visit_id"] for r in rows], [morning, afternoon])
+        for row in rows:
+            self.assertEqual(row["patient_id"], self.a)
+            self.assertEqual(row["visit_date"], DAY)
+            self.assertEqual(row["version"], 1)
+        # A change of the visit bumps its version, so a stored selection cannot move onto it unnoticed.
+        visits.update(self.db, self.registry, morning, {"start_time": "09:45"}, actor=self.actor, expected_version=1)
+        rows = {r["visit_id"]: r for r in self.request()["unassigned"]}
+        self.assertEqual(rows[morning]["version"], 2)
+        self.assertEqual(rows[afternoon]["version"], 1)
+        # A cancelled visit is not offered at all; it cannot be restored either.
+        visits.update(self.db, self.registry, afternoon, {"status": "cancelled"}, actor=self.actor, expected_version=1)
+        self.assertEqual([r["visit_id"] for r in self.request()["unassigned"]], [morning])
+
     def test_unassigned_requires_current_team_and_does_not_move_confirmed_time(self):
         assignment = self.assign(self.a)
         vid = self.visit(self.a, "10:00", staff=False, minutes=30)
