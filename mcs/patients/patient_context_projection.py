@@ -638,7 +638,7 @@ def _correction_scope(fact):
 
 
 def _unconfirmed_use(fact):
-    """A requested or hypothetical use establishes neither use nor a dose."""
+    """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
     from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
     from extract_request_cues import _REQUEST_END
@@ -658,6 +658,10 @@ def _unconfirmed_use(fact):
     if verb and use_unconfirmed(predicate):
         return True
 
+    obligation = r"(?:いけ(?:な|ませ|ず)|な(?:ら(?:な|ず)|りませ)|だめ|ダメ|駄目)"
+    advice = r"(?:ほう|方)が(?:いい|よい|良い)"
+    necessity = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
+
     # Use the source reader's full denial, including particles (服用はしない).
     # Polarity alone also accepts した in したい and したことはありません.
     denial = _AXIS13_USE_DENIED.match(predicate)
@@ -667,16 +671,52 @@ def _unconfirmed_use(fact):
             return True
     if denial:
         end = denial.end()
+        denied, after = predicate[:end], predicate[end:]
+        # Double-negation obligation (しないといけません / しなくてはならない) and
+        # non-obligation/advice are not reports of nonuse; しないと話した still is.
+        if (denied.endswith("ない")
+                and re.match(rf"[ \t　]*(?:と[ \t　]*{obligation}|{advice}|べき|{necessity})", after)):
+            return True
+        if (denied.endswith("なく")
+                and re.match(
+                    rf"[ \t　]*(?:(?:ては|ちゃ)[ \t　]*{obligation}"
+                    r"|(?:ても?|とも)[ \t　]*(?:いい|よい|良い|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ))",
+                    after)):
+            return True
         # Bind the request directly to nonuse, never to a later action (連絡してほしい).
-        request = re.match(rf"[ \t　]*(?:で|ように?)[ \t　]*({_REQUEST_END})", predicate[end:])
+        request = re.match(rf"[ \t　]*(?:で|ように?)[ \t　]*({_REQUEST_END})", after)
         if request:
             # しないでいただけです reports nonuse. しないでいただけますか asks for it.
             return (request[1] not in ("いただけ", "頂け")
                     or predicate.startswith(("ますか", "ませんか", "ると"), end + request.end()))
-    elif verb and (form := re.match(r"する|した|している", predicate[verb.end():])):
-        end = verb.end() + form.end()
     else:
-        return False
+        if verb:
+            rest = predicate[verb.end():]
+            if re.match(
+                rf"(?:[がの]?(?:必要|不要)|すべき|(?:(?:してい?|し)な(?:ければ|きゃ)|せねば)"
+                rf"|し(?:ては|ちゃ)[ \t　]*{obligation})", rest,
+            ):
+                return True
+            form = re.match(r"する|した|している", rest)
+            if not form:
+                return False
+            end, base = verb.end() + form.end(), form[0] == "する"
+        else:
+            if re.match(
+                rf"(?:(?:(?:飲ま|使わ|[貼塗]ら)|(?:飲んで|使って|[貼塗]って)い?)(?:なければ|なきゃ)"
+                rf"|(?:飲ま|使わ|[貼塗]ら)ねば"
+                rf"|(?:飲ん(?:では|じゃ)|(?:使っ|[貼塗]っ)(?:ては|ちゃ))[ \t　]*{obligation})", predicate,
+            ):
+                return True
+            form = re.match(r"(?P<base>飲む|使う|[貼塗]る)|(?:飲んだ|使った|[貼塗]った)|(?:飲んで|使って|[貼塗]って)いる",
+                            predicate)
+            if not form:
+                return False
+            end, base = form.end(), bool(form["base"])
+        if base and re.match(rf"[ \t　]*(?:{necessity}|べき)", predicate[end:]):
+            return True
+        if re.match(rf"[ \t　]*{advice}", predicate[end:]):
+            return True
     # A later wish or condition must not suppress an actual report.
     return re.match(rf"[ \t　]*(?:(?:ことを?|ように?)[ \t　]*希望|{CONDITION_TIME}|{CONDITION_LINK})",
                     predicate[end:]) is not None
