@@ -20,7 +20,8 @@ HISTORY_OVERVIEW = "inference_history_overview_v1"
 HISTORY_SCAN = "inference_history_scan_v1"
 HISTORY_CHUNK = "inference_history_chunk_v1"
 CONTEXT_HISTORY = (HISTORY_OVERVIEW, HISTORY_SCAN, HISTORY_CHUNK)
-KINDS = (EXTRACTION, UPGRADE_EXTRACTION, OVERVIEW, SCAN, CHUNK, HISTORY_EXTRACTION, *CONTEXT_HISTORY)
+HISTORY_KINDS = (UPGRADE_EXTRACTION, HISTORY_EXTRACTION, *CONTEXT_HISTORY)
+KINDS = (EXTRACTION, OVERVIEW, SCAN, CHUNK, *HISTORY_KINDS)
 
 
 _displacements = ContextVar("inference_displacements", default=None)
@@ -146,8 +147,6 @@ def _retain_displaced_tx(db, kind, history, pid, originals, *, slot):
             copy = baseline[key]
         else:
             copies = retain_group_tx(db, history, pid, [original], slot=str(key))
-            if len(copies) != 1:
-                raise RuntimeError("inference_baseline_unverified")
             copy = copies[0]
             witnesses.append(copy)
         saved = loads_dict(copy["meta"]) or {}
@@ -169,6 +168,31 @@ def retain_tx(db, kind, pid, original, *, slot=""):
     return next(iter(retain_group_tx(db, kind, pid, [original], slot=slot)), None)
 
 
+def _history_id(db, kind, pid, mid, original_id):
+    """A collision on either half of the identity requires exactly one match on both."""
+    if type(original_id) is not int or not db.in_transaction:
+        raise RuntimeError("inference_baseline_unverified")
+    slot = str(original_id)
+    rows = db.execute(
+        "SELECT artifact_id, json_extract(meta,'$.slot'), json_extract(meta,'$.artifact_id') "
+        "FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
+        "AND (json_extract(meta,'$.slot')=? OR json_extract(meta,'$.artifact_id')=?) LIMIT 2",
+        (kind, pid, mid, slot, original_id)).fetchall()
+    if not rows:
+        return None
+    if len(rows) != 1 or rows[0][1] != slot or type(rows[0][2]) is not int or rows[0][2] != original_id:
+        raise RuntimeError("inference_baseline_unverified")
+    return rows[0][0]
+
+
+def verify_unique_tx(db, witness):
+    """The writer's exact-row check alone cannot detect a second copy added by a later step."""
+    if witness["kind"] in HISTORY_KINDS:
+        original_id = (loads_dict(witness["meta"]) or {}).get("artifact_id")
+        if _history_id(db, witness["kind"], witness["project_id"], witness["message_id"], original_id) != witness["artifact_id"]:
+            raise RuntimeError("inference_baseline_unverified")
+
+
 def retain_group_tx(db, kind, pid, originals, *, slot):
     """Capture every shard of the first unit together, even if a later unit has more shards."""
     if not db.in_transaction or kind not in KINDS or not originals:
@@ -176,9 +200,16 @@ def retain_group_tx(db, kind, pid, originals, *, slot):
     mid = originals[0]["message_id"]
     if any(row["project_id"] not in (None, pid) or row["message_id"] != mid for row in originals):
         raise RuntimeError("inference_baseline_scope")
-    previous = db.execute(
-        "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
-        "AND json_extract(meta,'$.slot')=?", (kind, pid, mid, slot)).fetchall()
+    if kind in HISTORY_KINDS:
+        key = originals[0]["artifact_id"]
+        if len(originals) != 1 or slot != str(key):
+            raise RuntimeError("inference_baseline_scope")
+        prior = _history_id(db, kind, pid, mid, key)
+        previous = [] if prior is None else db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (prior,)).fetchall()
+    else:
+        previous = db.execute(
+            "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
+            "AND json_extract(meta,'$.slot')=?", (kind, pid, mid, slot)).fetchall()
     if previous:
         witnesses = [dict(row, inserted=False) for row in previous]
     else:
@@ -212,3 +243,5 @@ def verify_tx(db, witness):
             "AND project_id IS :project_id AND message_id IS :message_id AND content IS :content "
             "AND model IS :model AND meta IS :meta AND created_at IS :created_at", witness).fetchone() is None):
         raise RuntimeError("inference_baseline_unverified")
+    if witness is not None:
+        verify_unique_tx(db, witness)
