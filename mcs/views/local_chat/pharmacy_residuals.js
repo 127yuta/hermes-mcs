@@ -1,10 +1,10 @@
 "use strict";
-Object.assign(HC_ERRORS, {
+hc.registerModule("pharmacy", {errors: {
   residual_conflict: "同じ訪問に「残薬なし」と残薬の明細があります。薬歴と薬ごとの数量を確認してください。",
   residual_duplicate: "この薬はすでに記録されています。残薬の記録と活用先を確認してください。",
   residual_days_unavailable: "服用日程から日数に換算できません。使った数量を確認してください。",
   residual_recounted: "新しい残薬の記録があります。最新の数量を確認してください。"
-});
+}});
 const RESIDUAL_ACTIONS = {unknown: "未定", continue: "継続使用", adjust: "調整", return: "返納",
   disposal_consult: "廃棄相談", take_back: "持ち帰り"};
 const RESIDUAL_REASONS = {"": "未記入", forgot: "飲み忘れ", stopped: "中止", prn: "頓服", surplus: "余り", other: "その他"};

@@ -682,7 +682,7 @@ async function checkUnjudgedVisitReportAndViewerLink() {
       // 閲覧のみの非薬剤師でも、根拠なしの訪問報告書は「未判定」と既存文書検索導線を表示する
       hc.staff = [{staff_id: 1, active: true, name: "合成 事務", qualifications: ["core.clerk"]}];
       hc.resident = false;
-      hc.meta = {...hc.meta, write_level: "read_only"};
+      hc.meta = {...hc.meta, write_level: "read_only", modules: [{name: "pharmacy"}]};
       const noEvidence = {...version(21), kind: "pharmacy.visit_report", evidence: {}};
       const draftPanel = review.draft(noEvidence, () => true);
       h.host.append(draftPanel);

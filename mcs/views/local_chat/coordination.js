@@ -173,7 +173,7 @@ function externalEntry(patient, row, data, organizations, reload, visits) {
     return entry;
   }
   const actions = recordActions(`${kind}の操作`, reload);
-  const accompany = hc.meta.modules.map(module => hc.modules[module.name]?.accompany).find(Boolean);
+  const accompany = hc.enabledModules().map(module => module.accompany).find(Boolean);
   let join;
   if (!shared && row.kind === "house_call" && accompany && !past) {
     join = adder("同行の訪問を予定する", () => accompanyForm(patient, row, org, accompany, async () => {

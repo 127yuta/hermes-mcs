@@ -815,14 +815,7 @@ function csvSafeCell(value) {
 
 // What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
-const AUDIT_FIELDSETS = {standard: "基本", address: "住所あり", contact: "連絡先あり", document: "書面",
-  patient: "患者向け", message: "連絡文", facility: "施設向け", organization: "関係機関向け"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
-const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧",
-  "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
-  "schedule-organization": "訪問予定表", document: "文書", "contact-text": "相手に伝える文面"};
-// A text to copy is recorded as print before the clipboard is used.
-const AUDIT_COPIES = {"contact-text": rows => `文面: ${rows}行`};
 function auditOutput(row) {
   const copy = AUDIT_COPIES[row.report] || hcAuditOutputs.copies[row.report];
   const contributed = hc.meta?.known_reports?.[row.report];

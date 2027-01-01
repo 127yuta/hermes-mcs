@@ -82,7 +82,7 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   if (!scoped) panels.set("changed", ["変更一覧", reload => {
     hc.outputSection = "changed"; return changedSchedules(month, schedule, reload);
   }]);
-  for (const module of hc.meta.modules || []) {
+  for (const module of hc.enabledModuleDeclarations()) {
     const reports = hc.modules[module.name]?.reportOutputs;
     if (reports) panels.set("reports", ["報告", () => {
       hc.outputSection = "reports";

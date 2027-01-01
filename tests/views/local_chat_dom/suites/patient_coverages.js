@@ -122,7 +122,7 @@ async function checkKnownOverlapIsNotSent(h) {
 async function checkPendingAndFailureAreNotEmpty(h) {
   h.page = answer([], {pending: true});
   const waiting = await h.open();
-  assert.match(content(waiting), pharmacyLoaded ? /薬局の記録の移行が済んでいません。薬局を有効にすると登録できます。/ : /以前の記録の移行が済んでいない/);
+  assert.match(content(waiting), /以前の記録の移行が済んでいない/);
   assert.doesNotMatch(content(waiting), /未登録/);
   assert.equal(find(waiting, node => ["button", "input", "select", "textarea"].includes(node.tagName)), null, "nothing can be entered");
   h.page = new Error("合成の読取り失敗");

@@ -340,7 +340,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     } else clear();
     date = day;
     if (!canReadChangeWork() || document.hidden) return;
-    const memory = boardPlace(), selected = hc.patient, range = careScopeGuard();
+    const memory = boardPlace(), selected = hc.patient, range = careScopeGuard(), permission = careOperatorReadGuard();
     if (!memory.changes?.range() || memory.changes.day !== day) {
       memory.changes = {day, range, owner: "all", offset: 0};
     }
@@ -350,6 +350,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       origin = null;
     }
     const read = reads.begin(() => range() && selected === hc.patient && box.isConnected && !document.hidden);
+    const responseCurrent = () => permission() && read.current();
     current = read.current;
     // Suppress only the notification caused by our own refresh of the contact list.
     // A later answer supersedes this GET even while the worklist is still in flight.
@@ -358,7 +359,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     try {
       const [result] = await Promise.all([
         readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal), finished]);
-      if (!read.current()) return;
+      if (!responseCurrent()) return;
       if (place.offset && !result.items.length) {
         place.offset = 0;
         return load(day, true);
@@ -369,7 +370,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
         box.querySelector(".today-work-filters")?.querySelector('[aria-pressed="true"]')?.focus();
       }
     } catch (error) {
-      if (!read.current()) return;
+      if (!responseCurrent()) return;
       if (changeWorkDenied(error)) return deny();
       if (keep && hasEditors(box)) {
         shortcuts.forEach(({slot}) => slot.replaceChildren());

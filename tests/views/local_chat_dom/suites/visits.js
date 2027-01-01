@@ -2183,7 +2183,7 @@ async function checkRecordFromSchedule() {
     visitTimesSetup(run);
     Object.assign(model, {readOnly: false, scope: "all", patient: 4});
     model.meta.write_level = "clinical_draft";
-    const current = sandbox.careScopeGuard();
+    let current = sandbox.careScopeGuard();
     current.workTarget = {patient: 4, visit: 41, section: "records", back: {date: visit.visit_date, created: 123}, current};
     const open = async () => {
       const card = sandbox.pharmacyVisitRecords(4, current, async () => ({records: [], limits}), () => {});
@@ -2235,7 +2235,7 @@ async function checkRecordFromSchedule() {
     for (const [created, interrupt, mismatch] of [[126, false], [127, false], [127, true], [127, "changed"],
       [127, false, {record_id: 15}], [127, true, {version: 2}], [127, true, {visit_status: "cancelled"}]]) {
       const turn = sandbox.careScopeGuard();
-      turn.workTarget = {...current.workTarget, prescription: 7, order: 9};
+      turn.workTarget = {...current.workTarget, prescription: 7, order: 9, current: turn};
       const records = [], writes = [];
       let offline = false;
       const read = async path => {
@@ -2326,9 +2326,12 @@ async function checkRecordFromSchedule() {
     // Opening an existing entry, then editing or confirming it, also changes the working visit.
     model.meta.write_level = "clinical_confirm";
     model.staff[0].qualifications = ["pharmacy.pharmacist"];
+    const selectedTarget = current.workTarget;
+    current = sandbox.careScopeGuard();
+    current.workTarget = {...selectedTarget, current};
     for (const confirm of [false, true]) {
       const turn = sandbox.careScopeGuard();
-      turn.workTarget = {...current.workTarget, order: 9, prescription: 7};
+      turn.workTarget = {...current.workTarget, order: 9, prescription: 7, current: turn};
       const draft = row => ({patient_id: 4, visit_id: row.visit_id, visit_date: row.visit_date,
         visit_created_at: row.created_at, visit_version: row.version, visit_kind: row.kind, visit_status: row.status,
         record_id: row.visit_id + 100, created_at: 999, version: 1, status: "draft", patient_specific: "合成"});
@@ -5225,7 +5228,7 @@ async function checkVisitCauseRecordPicker() {
     home.scope = "mine";
     home.actor = 1;
     home.scopeResolved = {patients: [4], projects: []};
-    home.meta = {...home.meta, modules: [{name: "pharmacy"}],
+    home.meta = {...home.meta, modules: [{name: "pharmacy"}, {name: "clinic"}],
       visit_causes: {"core.cause.rx_change": "処方の変更", "core.cause.phone": "電話", "core.cause.mcs_post": "MCS の投稿"},
       visit_cause_targets: {
         "core/visit": {label: "訪問", causes: ["core.cause.rx_change", "core.cause.phone"]},

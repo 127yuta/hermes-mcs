@@ -420,7 +420,7 @@ async function checkDispensingBoard() {
   try {
     const pharmacist = {staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]};
     Object.assign(model, {actor: 1, scope: "all", staff: [pharmacist], readOnly: false, resident: false,
-      meta: {...model.meta, write_level: "clinical_confirm"},
+      meta: {...model.meta, write_level: "clinical_confirm", modules: [{name: "pharmacy"}]},
       patients: [], people: []});
     mountDispensingBoard(shell, root);
     sandbox.hcScreen = () => () => true;
@@ -844,7 +844,8 @@ async function withDispensingDraft(test) {
     page: () => ({items: [rx(23), rx(24)], more: false}), write: () => ({record: {...row}})};
   document.body.append(root);
   try {
-    Object.assign(model, {actor: 1, scope: "all", enabled: true, readOnly: false, meta: {...model.meta, write_level: "clinical_confirm"},
+    Object.assign(model, {actor: 1, scope: "all", enabled: true, readOnly: false,
+      meta: {...model.meta, write_level: "clinical_confirm", modules: [{name: "pharmacy"}]},
       staff: [{staff_id: 1, active: true, name: "合成 職員", qualifications: ["pharmacy.pharmacist"]}], patients: [], people: []});
     mountDispensingBoard(shell, root);
     sandbox.readPatientRows = async () => [{patient_id: 17, name: "合成 花子", status: "active"}];
@@ -1588,7 +1589,6 @@ async function checkPharmacyWorkflow() {
       const dayBoard = sandbox.el("section", null, "day-visits", entries);
       root.append(dayBoard);
       model.day = day;
-      model.meta = {...model.meta, modules: [{name: "pharmacy"}]};
       model.modules = {pharmacy: {visitWork: {dayFlow: sandbox.pharmacyDayFlow, supportsFlow: sandbox.pharmacyWorkVisit}}};
       const link = sandbox.dayChartLink(sandbox.el("button"), {...visit, created_at: origin.created});
       const other = sandbox.dayChartLink(sandbox.el("button"), {...visit, created_at: origin.created + 1});

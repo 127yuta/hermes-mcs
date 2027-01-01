@@ -485,7 +485,7 @@ function registerCore(patientId, data, current, readPart, sections) {
 function registerView(patientId, data, current) {
   const {work, read: readPart, prepare} = registerReads(patientId, data, current);
   const sections = {
-    coverage: !hc.meta.modules.some(({name}) => hc.modules[name]?.showsCoverages),
+    coverage: !hc.enabledModules().some(module => module.showsCoverages),
     received: Boolean(hc.meta.received_kinds),
   };
   // Build only the index labels for the unopened register. Its clinical records
@@ -496,7 +496,7 @@ function registerView(patientId, data, current) {
     ["病名", "アレルギー・副作用歴", "入院・外泊・休止", "患者の都合"],
     ["訪問", "繰り返しの訪問", "他の事業所の訪問", "会議"],
   ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart, sections);
-  const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
+  const parts = hc.enabledModuleDeclarations().filter(module => hc.modules[module.name]?.patient).map(module => {
     const entry = hc.modules[module.name];
     return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work,
       prepare && data.register_entry)];

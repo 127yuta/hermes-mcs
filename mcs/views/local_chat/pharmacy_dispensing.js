@@ -1,9 +1,9 @@
 "use strict";
-Object.assign(HC_ERRORS, {
+hc.registerModule("pharmacy", {errors: {
   order_exists: "この処方・種別の指図は作成済みです。調剤ボードで既存の指図を開いてください。",
   same_person_audit: "入力や一包化を担当していない薬剤師が監査してください。",
   audit_incomplete: "監査が完了していません。監査を終えてからセットに進んでください。"
-});
+}});
 
 // The board returns its section directly. Visit and report reads also identify the selected prescription.
 function rxWorkInstructionNotice(row, section) {
