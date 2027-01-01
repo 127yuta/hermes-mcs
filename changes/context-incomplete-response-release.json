@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "概況の作成で不完全な応答を受けたときのメモリーを解放",
+  "summary": "概況の作成中にモデルから不完全な応答が返ったとき、失敗した処理のデータが次のメモリー回収まで残る問題を修正しました。失敗の分類と再試行の時刻は変わりません。",
+  "upgrade": "追加の操作や再解析は不要です。",
+  "meaning_contract": "unchanged",
+  "details": ["応答のエラーを組み立てる処理を分け、例外が処理中のデータを循環参照しないようにしました。"],
+  "refs": ["mcs/patients/patient_context_quality_controller.py"]
+}

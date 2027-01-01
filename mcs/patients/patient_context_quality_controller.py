@@ -1785,6 +1785,25 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         patient_context_quality_receipts._quality_release(ledger, pid, st.identity["input_key"], st.claim)
 
 
+def _incomplete_response_error(response, scan_err):
+    """Return before raising: the traceback must not retain its own exception and the scan unit."""
+    error = ValueError("patient_context_incomplete_response")
+    if scan_err is not None:
+        # Classify only the last body response, after any format downgrades.
+        status = response.get("status") if response else None
+        if response is None and scan_err.get("kind") == "transport":
+            error.local_scan_reason = "local_transport"
+        elif status == 429:
+            error.local_scan_reason = "local_rate_limit"
+        elif type(status) is int and 500 <= status < 600:
+            error.local_scan_reason = "local_server"
+        elif type(status) is int and 400 <= status < 500:
+            error.local_scan_reason = "local_rejected"
+        else:
+            error.local_scan_reason = "local_protocol"
+    return error
+
+
 def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None, schema=None, schema_name="patient_context_scan", call_metrics=None, split=0, before_send=None):
     if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
@@ -1923,21 +1942,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")
     if acceptance is not None and acceptance != "empty":
-        error = ValueError("patient_context_incomplete_response")
-        if provider is None and schema_name == "patient_context_scan":
-            # Classify only the last body response, after any format downgrades.
-            status = response.get("status") if response else None
-            if response is None and err.get("kind") == "transport":
-                error.local_scan_reason = "local_transport"
-            elif status == 429:
-                error.local_scan_reason = "local_rate_limit"
-            elif type(status) is int and 500 <= status < 600:
-                error.local_scan_reason = "local_server"
-            elif type(status) is int and 400 <= status < 500:
-                error.local_scan_reason = "local_rejected"
-            else:
-                error.local_scan_reason = "local_protocol"
-        raise error
+        scan_err = err if provider is None and schema_name == "patient_context_scan" else None
+        raise _incomplete_response_error(response, scan_err)
     if provider is None:
         # Summary: object → fact_ids. Scan and repair: object → new → item → details → detail.
         depth = 2 if schema_name == "patient_context_summary" else 5

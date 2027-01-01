@@ -1,10 +1,12 @@
 """Local scan, repair and overview answers must have one unambiguous interpretation."""
+import gc
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
 import unittest
+import weakref
 from unittest.mock import patch
 
 import extract_llm
@@ -147,6 +149,36 @@ class LocalPublication(unittest.TestCase):
 
     def view(self):
         return readiness.context_view_input(self.db, 1, cfg=self.cfg)
+
+    def test_server_error_releases_failed_unit_before_cyclic_gc(self):
+        self.seed(1, "合成の生活情報。")
+        units = []
+        work = refresh._work_unit
+
+        def observe(unit):
+            units.append(weakref.ref(unit))
+            return work(unit)
+
+        with (patch.object(refresh, "_work_unit", observe),
+              patch.object(local_llm, "admitted_chat", lambda *args, **kwargs: {"status": 500})):
+            enabled = gc.isenabled()
+            gc.disable()
+            try:
+                outcome = refresh.run_due(self.ledger, self.cfg, deadline=time.monotonic() + 600,
+                                          admit=lambda: True, record_status_enabled=False)
+                self.assertEqual((outcome["status"], outcome["lane"], outcome["reason"]),
+                                 ("failed", "B", "patient_context_incomplete_response"))
+                self.assertEqual(len(units), 1)
+                self.assertIsNone(units[0]())
+            finally:
+                if enabled:
+                    gc.enable()
+        scan, _ = state._latest(self.db, state.SCAN, 1, 1)
+        self.assertEqual((scan["same_reason"], scan["attempts"], scan["next_try"]),
+                         ("local_server", 1, self.now + 600))
+        self.assertFalse(self.db.in_transaction)
+        self.now = scan["next_try"]
+        self.step("B")
 
     def test_failed_scan_and_summary_resume_without_accepting_or_rescanning(self):
         self.seed(1, "合成の生活情報。")
