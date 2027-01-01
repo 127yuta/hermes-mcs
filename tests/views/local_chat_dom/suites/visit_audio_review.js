@@ -617,6 +617,55 @@ async function checkVa33FailureSurvivesAnotherVisitSave() {
   }
 }
 
+async function checkVa33AllRowsAcrossAutomaticRefreshAndRetry() {
+  for (const retry of [null, "もう一度読み込む", "更新"]) {
+    let reads = 0;
+    const sent = [];
+    const panel = sandbox.visitAudioReviewResumeCard({
+      visitIds: [41, 42],
+      apiFn: async () => {
+        if (++reads === 2 && retry) throw new Error("合成の読取失敗");
+        const audioA = reads === 1 || retry ? 2 : 1;
+        return {items: [41, 42].map(visit => ({
+          visit_id: visit, patient_id: visit + 1, recording_count: 2, multiple_recordings: true,
+          state: "ready_unreviewed", resume_target: {
+            audio_id: visit === 41 ? audioA : (reads === 1 ? 4 : 5), transcript_version: 1,
+          },
+        }))};
+      },
+      postFn: async (op, body) => {
+        sent.push(body.audio);
+        if (body.visit === 41) throw new Error("合成の保存失敗");
+        return {review: {version: 1}};
+      },
+    });
+    const row = id => panel.querySelector(`[data-visit-id="${id}"]`);
+    document.body.append(panel);
+    try {
+      await panel.ready;
+      const oldA = button(row(41), "確認済み");
+      if (retry) await oldA.onclick();
+      await button(row(42), "確認済み").onclick();
+      if (retry) {
+        assert.match(content(panel), /合成の読取失敗/);
+        await button(panel, retry).onclick();
+        await panel.ready;
+        assert.match(content(row(41)), /録音 #2 .*合成の保存失敗/);
+        assert.match(content(panel), /録音 #4 を確認済みとして保存しました/);
+      } else {
+        assert.match(content(row(41)), /確認対象が録音 #1/);
+        assert.equal(button(row(41), "確認済み"), null);
+      }
+      await oldA.onclick();
+      assert.equal(button(row(42), "確認済み"), null);
+      assert.match(content(row(42)), /確認対象が録音 #5/);
+      assert.deepEqual(sent, retry ? [2, 4] : [4]);
+    } finally {
+      panel.remove();
+    }
+  }
+}
+
 // ---------- VA35 (#1694) ----------
 
 async function checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio() {
@@ -1313,6 +1362,7 @@ module.exports = [
   collected("VA24-3 guardPlaybackLifecycle fold, switch, expiry, revoke, reload, demo", checkVa24GuardPlaybackLifecycle),
   collected("VA31-1 unified entry guard, zero-mic fallback and target isolation", checkVa31UnifiedEntryGuardAndZeroMicFallback),
   collected("VA32-1 audioBandMarkControl rapid tap, retry and stop summary view", checkVa32MarkControlRapidTapFailureAndStopSummary),
+  collected("VA33-4 guard every row across automatic refresh and retry", checkVa33AllRowsAcrossAutomaticRefreshAndRetry),
   collected("VA33-3 preserve failure and identify changed recording", checkVa33FailureSurvivesAnotherVisitSave),
   collected("VA33-2 prevent overlapping saves across visits", checkVa33ResumeCardSerializesVisitSaves),
   collected("VA33-1 visitAudioReviewResumeCard batch single query and state save", checkVa33ResumeCardBatchNoNPlusOneAndSave),

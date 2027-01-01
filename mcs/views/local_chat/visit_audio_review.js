@@ -1169,8 +1169,9 @@ function visitAudioReviewResumeCard({
     (typeof hc === "undefined" || hc.actor === initialActor);
   let allStaff = Boolean(includeAllStaff);
   const reads = panelReads(screenSignal);
-  // 同じ担当範囲の自動再照会では、ほかの訪問の保存結果も保持する。
-  const attempts = new Map();
+  // 保存していない訪問も、自動再照会で別の録音に切り替わり得る。
+  const rowStates = new Map();
+  let retryMessage = null;
   const scopeToggle = el("button", "", "text-button", {type: "button"});
   const refreshBtn = el("button", uniqueIds.size ? "更新" : "訪問予定を更新する", "text-button", {type: "button"});
   const body = el("div", null, "visit-audio-resume-body");
@@ -1190,7 +1191,7 @@ function visitAudioReviewResumeCard({
   async function saveState(item, nextState, btn, rowStatus, current) {
     const target = item.resume_target;
     if (!target || btn.disabled || !current() || !audioReviewNodeShown(btn)) return;
-    const attempt = {patient: item.patient_id, audio: target.audio_id, version: target.transcript_version};
+    const rowState = rowStates.get(item.visit_id);
     const focus = document.activeElement === btn && watchActionFocus(btn, {reading: true, owner: box});
     // 1件の成功で一覧全体を差し替える。別の訪問の保存結果を失わないよう再照会まで直列化する。
     const actions = [scopeToggle, refreshBtn, ...body.querySelectorAll("button")];
@@ -1212,16 +1213,15 @@ function visitAudioReviewResumeCard({
       if (!stillCurrent()) return;
       const label = nextState === "reviewed" ? "確認済み" : nextState === "unused" ? "今回は使わない" : "確認保留";
       // 次に確認する録音とその版は訪問単位の集計で決まる。保存した録音の版を流用しない。
-      attempts.set(item.visit_id, attempt);
-      box.ready = load(`録音 #${attempt.audio} を${label}として保存しました。`);
+      rowState.error = "";
+      box.ready = load(`録音 #${target.audio_id} を${label}として保存しました。`);
       await box.ready;
     } catch (error) {
       if (!current()) return;
-      attempt.error = error?.code === "version_conflict"
-        ? `録音 #${attempt.audio} は他の操作で更新されました。「更新」を押して最新状態を確認してください。`
-        : `録音 #${attempt.audio} の保存結果を確認できませんでした。${error?.message || "「更新」で最新状態を確認してください。"}`;
-      attempts.set(item.visit_id, attempt);
-      rowStatus.textContent = attempt.error;
+      rowState.error = error?.code === "version_conflict"
+        ? `録音 #${target.audio_id} は他の操作で更新されました。「更新」を押して最新状態を確認してください。`
+        : `録音 #${target.audio_id} の保存結果を確認できませんでした。${error?.message || "「更新」で最新状態を確認してください。"}`;
+      rowStatus.textContent = rowState.error;
     } finally {
       for (const action of actions) action.disabled = false;
       if (focus && focus() && stillCurrent() && audioReviewNodeShown(box)) {
@@ -1241,6 +1241,17 @@ function visitAudioReviewResumeCard({
       chip(`失敗 ${counts.failed ?? 0}件`, (counts.failed || 0) > 0 ? "warn" : "muted"),
       chip(`確認保留 ${counts.deferred ?? 0}件`, (counts.deferred || 0) > 0 ? "info" : "muted"));
 
+    // 読込みの失敗時は直前の対象を維持する。切替後は再照会を重ねても保存操作を戻さない。
+    for (const item of items) {
+      const previous = rowStates.get(item.visit_id);
+      const samePatient = previous && previous.patient === item.patient_id;
+      const audio = item.resume_target?.audio_id, version = item.resume_target?.transcript_version;
+      rowStates.set(item.visit_id, {
+        patient: item.patient_id, audio, version,
+        changed: previous && (!samePatient || previous.changed || previous.audio !== audio || previous.version !== version),
+        error: samePatient ? previous.error : "",
+      });
+    }
     const visibleItems = items.filter(item => (item.recording_count || 0) > 0 || item.state !== "none");
     if (!visibleItems.length) {
       body.replaceChildren(summaryStrip, el("p", "対象範囲に確認が必要な録音はありません。", "hc-quiet"));
@@ -1264,10 +1275,8 @@ function visitAudioReviewResumeCard({
 
       const target = item.resume_target;
       const targetLabel = target && `録音 #${target.audio_id}（版 ${target.transcript_version}）`;
-      const previous = attempts.get(item.visit_id);
-      const attempt = previous?.patient === item.patient_id ? previous : null;
-      const changed = target && attempt && (target.audio_id !== attempt.audio || target.transcript_version !== attempt.version);
-      const rowStatus = el("p", attempt?.error || "", "hc-quiet", {role: "status"});
+      const {changed, error} = rowStates.get(item.visit_id);
+      const rowStatus = el("p", error, "hc-quiet", {role: "status"});
       const rowActions = [];
       const openBtn = el("button", target ? "続きを確認する" : "訪問を開く", "button button-primary", {
         type: "button",
@@ -1332,10 +1341,12 @@ function visitAudioReviewResumeCard({
       }
       statusLine.textContent = saved;
       renderSummary(data, current);
+      retryMessage = null;
       return data;
     } catch (error) {
       if (!current()) return null;
       statusLine.textContent = saved;
+      retryMessage = saved;
       body.replaceChildren(readProblem("録音の確認状態を読み込めませんでした。", error, box.reload, current));
       return null;
     }
@@ -1343,13 +1354,17 @@ function visitAudioReviewResumeCard({
 
   function reload(toggle = false) {
     if (refreshBtn.disabled || !stillCurrent() || !audioReviewNodeShown(box)) return;
-    attempts.clear();
+    // 「もう一度読み込む」と読込失敗後の「更新」は、失敗した照会の続きとして扱う。
+    if (toggle || retryMessage === null) {
+      rowStates.clear();
+      retryMessage = null;
+    }
     if (toggle) {
       allStaff = !allStaff;
       syncToggle();
       onStaffChange?.(allStaff);
     }
-    box.ready = !uniqueIds.size && refreshSchedule ? refreshSchedule() : load();
+    box.ready = !uniqueIds.size && refreshSchedule ? refreshSchedule() : load(retryMessage ?? "");
     return box.ready;
   }
   scopeToggle.onclick = () => reload(true);
