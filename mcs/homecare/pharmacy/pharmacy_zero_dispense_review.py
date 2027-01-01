@@ -118,11 +118,17 @@ def _actuals(db, patient, rows, products):
     marks, args = in_values(sorted(products))
     for r in db.execute(f"""
         SELECT i.code_system,i.drug_code,i.item_key,i.version,v.version,v.status,
-               u.use_id,u.version,u.prescription_id,u.cancelled_at
+               u.use_id,u.version,u.prescription_id,u.cancelled_at,u.drug_system,u.drug_key
         FROM pharmacy_residual_items i LEFT JOIN visits v USING(patient_id,visit_id)
         LEFT JOIN pharmacy_residual_uses u USING(patient_id,item_key)
-        WHERE i.patient_id=? AND i.drug_code IN ({marks}) ORDER BY i.item_key,u.use_id""", (patient, *args)):
-        stock[r[0], r[1]].append(list(r)[2:])
+        WHERE i.patient_id=? AND (i.drug_code IN ({marks}) OR u.drug_key IN ({marks}))
+        ORDER BY i.item_key,u.use_id""", (patient, *args, *args)):
+        # コードのない実測でも、活用時に特定した製品には使用・取消の両方を反映する。
+        measured, used = tuple(r[:2]), tuple(r[-2:])
+        if measured[1] in products:
+            stock[measured].append(list(r)[2:-2])
+        if used != measured and used[1] in products:
+            stock[used].append(list(r)[2:])
     deliveries = adjustments.delivery_history(db, patient, {r["prescription_id"] for r in rows})
     return stock, deliveries
 
@@ -317,7 +323,8 @@ def _link(db, values, item, courses, result):
     source = courses[item["source_prescription_id"]]
     target = row["prescription_id"]
     drug = search_fold(row["target_drug"])
-    if (row["category"] != "residual" or row["status"] != "sent" or row["target_voided_at"] is not None
+    if (row["kind"] != "inquiry" or row["category"] != "residual" or row["status"] != "sent"
+            or row["target_voided_at"] is not None
             or target not in {source["prescription_id"], *(i for i, _ in result["issue_versions"])}
             or row["sent_prescription_version"] != courses[target]["version"]
             or followups._series(courses[target]) != followups._series(source)
