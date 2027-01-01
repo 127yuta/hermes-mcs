@@ -308,7 +308,7 @@ function rxGrid(record, options = {}) {
     const add = (item, state) => {
       const id = item.prescription_id ?? comparisonData.previous?.prescription_id;
       if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(item.position) || item.position < 1) return;
-      const key = id + "/" + item.position;
+      const key = [id, item.version ?? comparisonData.previous?.version, item.position].join("/");
       (state === "missing" ? absent : uncertain).add(key);
     };
     for (const item of comparisonData?.omitted_candidates || []) add(item, item.state ?? "missing");

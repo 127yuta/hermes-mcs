@@ -374,7 +374,7 @@ function rxPriorValue({key, label, before, after}) {
   return `${label} ${before} → ${after}`;
 }
 
-function rxPriorDrugNotes(data, rows, extra, changes, standalone) {
+function rxPriorDrugNotes(data, rows, extra, changes, standalone, missingReview) {
   const {marks, instruction_comparison: instructions} = data;
   const changed = new Set(), uncertain = new Set();
   let added = 0, missing = 0, unresolved = 0;
@@ -401,6 +401,8 @@ function rxPriorDrugNotes(data, rows, extra, changes, standalone) {
     }
   }
   for (const mark of marks.missing) {
+    const source = [mark.prescription_id ?? data.previous.prescription_id, mark.version ?? data.previous.version, mark.position];
+    if (missingReview?.keys.has(source.join("/"))) continue;
     const only = mark.state === "missing";
     if (only) missing++; else unresolved++;
     extra.push(only ? `前回${mark.position}行目だけ　${mark.text}` : "比較不能　" + mark.text);
@@ -430,6 +432,9 @@ function rxPriorDrugNotes(data, rows, extra, changes, standalone) {
     ["前回だけ", missing], ["前回の対応不明", unresolved]]);
   if (summary) return summary;
   if (extra.length || instructions && instructions.status !== "same") return "調製・追加指示を確認してください。";
+  if (missingReview && (missingReview.status !== "ok" || missingReview.keys.size || missingReview.held.length)) {
+    return "今回記載のある薬は比較した項目に差がありません。";
+  }
   return "薬剤・調製欄に変更なし";
 }
 
@@ -631,7 +636,7 @@ function rxPrescriptionComparison(data, options) {
   }
   if (previous) {
     parts.push(heading("前回との違い", "比較元　" + rxComparisonSource(previous)));
-    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra, changes, standalone)));
+    if (!reviewing && data.marks) parts.push(el("p", rxPriorDrugNotes(data, rows, extra, changes, standalone, options.missing)));
     else {
       // Keep the complete server wording in digest order, then show the read-only marks.
       const differences = [...(data.differences || []), ...standalone.map(({position, text}) =>

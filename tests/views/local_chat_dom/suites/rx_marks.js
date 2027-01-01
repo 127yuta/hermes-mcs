@@ -706,7 +706,101 @@ function checkComparisonWithoutInventedLinks() {
   } finally {h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1876 未取得・年をまたぐ開始日・照合不能な対象", checkEntrySummaryStates)),
+
+async function checkUnlistedTour() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const form = h.run("rxForm")(1, rxPreviousRecord(), () => {});
+  document.body.append(form);
+  try {
+    await settle();
+    button(form, "処方内容").click();
+    const previous = {prescription_id: 5, version: 2, issued_on: "2026-09-01"};
+    const candidate = (n, version = 2) => ({source_prescription_id: 5, source_prescription_version: version,
+      source_position: n, revision: "rx-" + n, state: "pending",
+      source_info: {drug_name: "合成錠F", strength: n + "mg", issued_on: "2026-09-01", institution: "合成医院"},
+      evidence: [{adjustment_id: n, version: 3, prescription_id: 6, prescription_version: 4,
+        issued_on: "2026-10-01", outcome: "not_dispensed", reason: "手持ちを確認", inquiry_id: 8, inquiry_version: 2}]});
+    const first = candidate(1), second = candidate(2);
+    const missing = {status: "ok", revision: "edition", candidates: [first, {...first}, second], unresolved: []};
+    const prior = [2, 3].map(version => ({source: {...previous, version, position: 1}, drug_name: "合成錠F", state: "not_in_current"}));
+    const data = {previous, comparison_state: "ok", marks: {lines: [], missing: [], groups: [], mixes: []},
+      entry_summary: {status: "ready", dispensing: {show_comparison: true, same_count: 4},
+        previous_only: {total_count: 2, items: prior}}, zero_dispense: missing};
+    h.writes["pharmacy/prescription.preview"] = sent => rxChecked(sent, data);
+    const summary = form.querySelector(".rx-entry-summary");
+    const draw = async () => {form.grid.changed(); h.flush(); await settle();};
+    await draw();
+    assert.match(content(summary), /前回分の確認 1件.*第3版.*今回の記載を確認 2薬/s);
+    const input = form.grid.rows()[1].inputs.amount;
+    input.focus();
+    input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    const posts = h.posts.length, snapshot = JSON.stringify(form.grid.collect());
+    const tour = summary.querySelector('[data-reason="unlisted"]');
+    tour.click();
+    assert.equal(document.activeElement.tagName.toLowerCase(), "h4");
+    assert.match(content(document.activeElement), /合成錠F.*1mg/);
+    assert.match(content(summary), /1\/2.*手持ちを確認.*照会8・第2版/s);
+    button(summary, "次へ").click();
+    assert.match(content(document.activeElement), /合成錠F.*2mg/);
+    button(summary, "元の位置へ").click();
+    assert.ok(document.activeElement === input);
+    assert.equal(h.posts.length, posts);
+    assert.equal(JSON.stringify(form.grid.collect()), snapshot);
+    missing.status = "failed";
+    await draw();
+    tour.click();
+    assert.equal(summary.querySelector('[data-reason="unlisted"]'), null);
+    assert.match(content(summary), /取得失敗/);
+    assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /手持ちを確認|変更なし/);
+    missing.status = "ok";
+    missing.candidates = [];
+    missing.unresolved = [{source_prescription_id: 5, source_prescription_version: 2, source_position: 1,
+      reason: "scope_unknown"}];
+    data.marks.missing = [{position: 1, state: "uncertain", text: "合成錠F（規格不明）"}];
+    await draw();
+    assert.match(content(summary), /前回分の確認 2件.*第2版.*合成錠F/s);
+    assert.match(content(form.querySelector(".rx-outlook")), /比較不能.*合成錠F（規格不明）/s);
+    assert.match(content(summary), /照合保留 1件.*対象範囲が不明/s);
+    assert.doesNotMatch(content(summary), /非交付|交付なし|0薬/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {form.remove(); h.restore();}
+}
+
+async function checkOutlookReadReuse() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const {form, node, open} = await require("../rx_support").rxOutlookEditor(h);
+    const {rxOutlookReply} = require("../rx_support");
+    let revision = "before", reads = 0;
+    h.writes["pharmacy/prescription.preview"] = body => {
+      if (body.next_regular_outlook) reads++;
+      const outlook = rxOutlookReply(body, {zero_dispense_status: "ok"});
+      const target = {position: null, drug_name: "合成錠G", timing: null, source_ref: {
+        source_prescription_id: 3, source_prescription_version: 2, source_position: 5}};
+      outlook.current.push({...target, text: "振替で今回で終了"});
+      outlook.details.push({...target, label: "今回で終了", classification: "ends_this_time", reference: "previous_zero_dispense",
+        reasons: ["transfer"], period_status: "ends_this_time"});
+      return rxChecked(body, {zero_dispense: {status: "ok", candidates: [], unresolved: [], revision},
+        next_regular_outlook: outlook});
+    };
+    h.flush(); await settle();
+    await open();
+    assert.match(content(node), /照合済み、確認候補なし/);
+    assert.match(content(node), /合成錠G.*今回で終了.*振替.*処方ID 3 第2版 5行目/s);
+    node.open = false;
+    await node.ontoggle();
+    await open();
+    assert.equal(reads, 1);
+    revision = "after";
+    form.grid.changed(); h.flush(); await settle();
+    assert.doesNotMatch(content(node), /照合済み、確認候補なし/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1885 行のない薬の元版を照合して入力へ戻る", checkUnlistedTour)),
+  whenPharmacy(collected("1887 見通しの開閉で再取得せず根拠変更時に失効", checkOutlookReadReuse)),
+  whenPharmacy(collected("1876 未取得・年をまたぐ開始日・照合不能な対象", checkEntrySummaryStates)),
   whenPharmacy(collected("1876 単独の調製印の変更を比較・移動先・登録前に表示", checkStandalonePreparation)),
   whenPharmacy(collected("1876 包装の今回値と包外解除の根拠を対象薬に表示", checkEntryMethodValues)),
   whenPharmacy(collected("1876 前回だけの調製と追加指示は対応の確定した薬に表示", checkRemovedPreparationBasis)),
