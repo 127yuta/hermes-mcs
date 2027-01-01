@@ -155,6 +155,30 @@ def test_wishes_and_conditions_are_not_completed_use():
         assert state.project([taken, denial])["groups"]["conflict"] == [taken["id"], denial["id"]]
 
 
+def test_request_for_use_or_nonuse_does_not_establish_either_polarity():
+    taken, denial = _med(1), _med(2, _DENIAL)
+    for tail in ("服用しないことを希望します", "服用することを希望します",
+                 "内服しないよう希望しています", "使用することを希望します。明日は通院します",
+                 "服用しないことを希望していますが、今朝は服用しました",
+                 "投与しないことを希望します。明日からは投与します"):
+        request = _med(3, f"本人は本日合成薬Aを{tail}。")
+        assert state.project([request])["groups"]["unknown"] == [request["id"]], tail
+        for actual in (taken, denial):
+            for order in permutations([actual, request]):
+                groups = state.project(order)["groups"]
+                assert groups["current"] == [actual["id"]]
+                assert groups["unknown"] == [request["id"]] and not groups["conflict"]
+
+
+def test_later_wish_does_not_cancel_a_direct_report():
+    for tail, other in (("服用していませんが、明日は服用することを希望します", _med(1)),
+                        ("服用しない。明日の往診を希望します", _med(1)),
+                        ("服用しましたが、明日は服用しないことを希望します", _med(1, _DENIAL))):
+        report = _med(2, f"本人は本日合成薬Aを{tail}。")
+        for order in permutations([report, other]):
+            assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], tail
+
+
 def _dose(mid, amount, predicate):
     body = f"本人は本日合成薬Aを{amount}{predicate}。"
     item = {"name": "合成薬A", "evidence": body, "dose": amount}
@@ -165,7 +189,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
     actual = _dose(1, "5mg", "服用中です")
     for predicate in ("服用希望", "の服用を希望しています", "服用したい", "服用したくない",
                       "内服したいと希望しています", "使用した場合", "投与したとき",
-                      "服用したかった", "服用したつもり", "服用したことはありません"):
+                      "服用したかった", "服用したつもり", "服用したことはありません",
+                      "服用しないことを希望します", "内服することを希望しています"):
         unconfirmed = _dose(2, "10mg", predicate)
         assert ("actual_dose", "10mg") in state.dependency_values(unconfirmed)
         for order in permutations([actual, unconfirmed]):

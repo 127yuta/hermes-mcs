@@ -644,7 +644,7 @@ def _unconfirmed_use(fact):
     from extract_schema import RX_DOSE, RX_PARTICLE
 
     t = fact["temporal"]
-    if t.get("action") or t.get("corrections") or t.get("negated") is True:
+    if t.get("action") or t.get("corrections"):
         return False
     name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
     quote = fact.get("evidence") or ""
@@ -653,6 +653,12 @@ def _unconfirmed_use(fact):
     tail = quote.partition(name)[2]
     verb = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?(服用|内服|使用|投与)", tail)
     if not verb:
+        return False
+    # Polarity sees しない even inside a request. Bind 希望 to this verb
+    # before accepting a denial, without searching a later clause or day.
+    if re.match(r"(?:する|しない)(?:ことを?|ように?)[ \t　]*希望", tail[verb.end():]):
+        return True
+    if t.get("negated") is True:
         return False
     if use_unconfirmed(tail[verb.start(1):]):
         return True

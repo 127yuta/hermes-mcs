@@ -86,7 +86,10 @@ REVIEWED = {
     # use the same patient linkage, artifact order and checks, including empty heads.
     # Clinical corrections and medication comparisons do not apply to overview
     # categories. The overview keeps its original target order and selection.
-    'summary': {1: 'd9bbcb276c49ae4cdd63735cb9d1c822748e9ce1a9d1625adc9e41f262e3caf4'},
+    # Requests for use or nonuse are checked by _unconfirmed_use only for
+    # medications. No overview category enters it, including medication_management.
+    # Summary selection, saved facts and their temporal view remain unchanged.
+    'summary': {1: '31d24c39843532a17c62086c25dbd0e77e3717859c3aac6512fb9668e7caa86b'},
 }
 
 
