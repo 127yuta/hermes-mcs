@@ -145,10 +145,10 @@ def test_new_version_returns_only_carried_or_changed_recipients(tmp_path, permit
                      values={"told_on": "2027-01-02", "confirmed_on": "2027-01-02"})
     # 版2の確認で、開いている宛先だけが再確認へ戻る。薬局は回答不要で閉じているので対象外。
     office.actor = ids.clerk
-    second = office.saved("clinic/order.register",
-                          values={"patient_id": ids.patient, "series_id": order["series_id"],
-                                  "valid_until": "2027-12-31"},
-                          request_key=_key("nv4"))
+    office.saved("clinic/order.register",
+                 values={"patient_id": ids.patient, "series_id": order["series_id"],
+                         "valid_until": "2027-12-31"},
+                 request_key=_key("nv4"))
     office.actor = ids.doctor
     office.saved("clinic/order.confirm", series=order["series_id"], version_no=2)
     # 看護は閉じていないので再確認待ち、薬局は閉じているので対象外（無関係な相手への再確認0）。
@@ -241,10 +241,10 @@ def test_communication_subject_uses_the_current_confirmed_version(tmp_path, perm
                  values={"confirmed_by": "合成 看護", "confirmed_role": "看護師", "confirmed_on": today})
     (item,) = office.read("communications", patient=ids.patient)["items"]
     assert item["state"] == "current"
-    second = office.saved("clinic/order.register",
-                          values={"patient_id": ids.patient, "series_id": order["series_id"],
-                                  "valid_until": "2027-12-31"},
-                          request_key=_key("cs2"))
+    office.saved("clinic/order.register",
+                 values={"patient_id": ids.patient, "series_id": order["series_id"],
+                         "valid_until": "2027-12-31"},
+                 request_key=_key("cs2"))
     office.actor = ids.doctor
     office.saved("clinic/order.confirm", series=order["series_id"], version_no=2)
     subjects2 = clinic_orders.communication_subjects(office.db, "clinic.order", {ids.patient})
