@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import cloud_inference
 import cloud_policy
+import cloud_request_guard
 import cloud_usage_tally
 import inference_baseline
 from anthropic_client import AnthropicError
@@ -37,8 +38,7 @@ from patient_context_artifacts import quality_kind
 
 COMMAND = "ops.patient_context_reset"
 ROUTE = "patient_context"
-# A send younger than this may still be on the wire (cloud_observation's 10-minute bucket).
-IN_FLIGHT_S = 600
+JEV_IN_FLIGHT_S = 600
 BACKUP_PREFIX = "patient-context-reset-"
 # The CLI takes the backup just before the receipt transaction; an older copy is not this reset's.
 BACKUP_MAX_AGE_S = 3600
@@ -116,8 +116,8 @@ def _window_start(cfg):
     return until_epoch(settings["window_start"])
 
 
-def _carryover(accounting, window_start):
-    """Totals by day, period side, provider and settlement for the reservations about to be removed.
+def _carryover(accounting, window_start, now):
+    """Return the spending totals and whether any reservation still needs its individual receipt.
 
     Each total is dated at its latest reservation, so its day and its side of the period start
     stay exact. Moving the period start afterwards, in either direction, can count a whole group
@@ -125,18 +125,24 @@ def _carryover(accounting, window_start):
     never less (fail closed), and stays exact until the start is moved.
     """
     groups = {}
+    in_flight = False
     for rid, (meta, row) in accounting.reservations.items():
         maximum = cloud_policy._reserve_valid(meta, row)
         results = accounting.results.get(rid)
         cost, settled = cloud_policy._settled(meta, maximum, results) if results else (maximum, False)
+        # A timeout result can still be unsettled. Use the same deadline as request recovery
+        # before replacing any unresolved reservation with a total that cannot be settled.
+        if not settled and not cloud_request_guard._result_stale(row, meta, now):
+            in_flight = True
         provider = cloud_policy._price_definition(meta["model"], meta["price_version"])["provider"]
         at = row["created_at"]
         key = (cloud_policy._periods(at)[0], window_start is not None and at >= window_start,
                provider, bool(settled))
         latest, requests, total = groups.get(key, (at, 0, Decimal(0)))
         groups[key] = (max(latest, at), requests + 1, total + cost)
-    return [{"at": at, "provider": provider, "requests": requests, "cost_usd": str(total), "settled": settled}
-            for (_day, _side, provider, settled), (at, requests, total) in sorted(groups.items())]
+    entries = [{"at": at, "provider": provider, "requests": requests, "cost_usd": str(total), "settled": settled}
+               for (_day, _side, provider, settled), (at, requests, total) in sorted(groups.items())]
+    return entries, in_flight
 
 
 def _amounts(value):
@@ -246,16 +252,15 @@ def _work_refusal(db, cfg, now, generations):
     return None
 
 
-def _accounting_refusal(db, now, accounting, quality):
+def _accounting_refusal(db, now, cloud_in_flight, quality):
     if cloud_usage_tally.usage_report(SimpleNamespace(db=db))["pricing_unverified"]:
         return "accounting_unverified"
     # Count every accounting row: a partial count is not evidence that none is unreadable.
     if cloud_usage_tally.evidence_hold_counts(db, now=now, scan_limit=1 << 62)["unattributable_accounting_rows"] != 0:
         return "accounting_unverified"
-    if any(rid not in accounting.results and row["created_at"] > now - IN_FLIGHT_S
-           for rid, (_meta, row) in accounting.reservations.items()):
+    if cloud_in_flight:
         return "cloud_in_flight"
-    if any("quality_result" not in meta and created_at > now - IN_FLIGHT_S for _id, created_at, meta in quality):
+    if any("quality_result" not in meta and created_at > now - JEV_IN_FLIGHT_S for _id, created_at, meta in quality):
         return "jev_in_flight"
     return None
 
@@ -269,8 +274,8 @@ def _plan(db, cfg, now, stop):
         refusal = _work_refusal(db, cfg, now, generations)
         quality = _quality_usage(db)
         accounting = _accounting(db)
-        refusal = refusal or _accounting_refusal(db, now, accounting, quality)
-        carryover = _carryover(accounting, _window_start(cfg))
+        carryover, cloud_in_flight = _carryover(accounting, _window_start(cfg), now)
+        refusal = refusal or _accounting_refusal(db, now, cloud_in_flight, quality)
     except stop:
         raise
     except _UNVERIFIED as error:
