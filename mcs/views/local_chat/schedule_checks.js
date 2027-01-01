@@ -12,7 +12,8 @@ const CHECK_RULES = {
   workflow_overdue: "工程の期限を過ぎている", workflow_soon: "工程の期限が近い", workflow_missing: "月ごとの工程の記録が見つからない",
   visit_contact: "訪問前の連絡の確定が記録されていない",
   duty_gap: "当番の決まっていない日がある", duty_consecutive: "同じ職員の当番が続きすぎる",
-  duty_overlaps_leave: "当番が休みと重なる"
+  duty_overlaps_leave: "当番が休みと重なる",
+  shift_off_visit: "休みの割当の日の訪問", shift_no_cover: "必要な資格の出勤者がいない日の訪問"
 };
 
 // An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.
@@ -77,6 +78,8 @@ function checkExplanation(item, data) {
     case "duty_gap": return `${d.label || d.kind}の当番が決まっていません。`;
     case "duty_consecutive": return `${d.days}日続いています（事業所の上限 ${d.limit}日）。`;
     case "duty_overlaps_leave": return "この日は休みの予定が入っています。";
+    case "shift_off_visit": return "この日は勤務の表で休みの割当です。";
+    case "shift_no_cover": return `この資格の出勤者がいません: ${(d.codes || []).join("、")}`;
     default: return moduleCheckExplanation(item, data) || countExplanation(item.detail);
   }
 }

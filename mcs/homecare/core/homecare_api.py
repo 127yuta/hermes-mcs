@@ -65,6 +65,7 @@ from mcs_util import payload_hash, positive
 import datetime
 import homecare_availability
 import homecare_duty
+import homecare_shifts
 import homecare_check_results
 import homecare_checks
 import homecare_contacts
@@ -604,6 +605,15 @@ def _read_duties(db, params, ctx):
             "phone": homecare_duty.phone(db, ctx.registry),
             "consecutive_limit": homecare_duty.consecutive_limit(db, ctx.registry),
             "month": f"{year:04d}-{month_no:02d}"}
+
+
+def _read_shifts(db, params, ctx):
+    """The shift month grid: kinds, corrections and the resolved state of every member's day (#656)."""
+    today = params.get("month") or visits.site_today()
+    year, month_no = (int(part) for part in str(today)[:7].split("-"))
+    grid = homecare_shifts.month(db, year, month_no)
+    grid["month"] = f"{year:04d}-{month_no:02d}"
+    return grid
 
 
 def _read_duty_now(db, params, ctx):
@@ -1508,6 +1518,7 @@ READS = {
     "schedule-checks": homecare_registry.read(_read_schedule_checks, subject="office"),
     "availability": homecare_registry.read(_read_availability, subject="reference"),
     "duties": homecare_registry.read(_read_duties, subject="office"),
+    "shifts": homecare_registry.read(_read_shifts, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
@@ -1777,6 +1788,7 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "staff.update", "identity.create", "identity.end", "duty.create", "duty.end", "session.signout",
     "duty-assignment.create", "duty-assignment.update", "duty-assignment.end",
     "duty-kind.create", "duty-kind.update", "duty-kind.end", "duty-swap.request", "duty-swap.decide",
+    "shift.set", "shift.clear", "shift-kind.create", "shift-kind.update", "shift-kind.end", "shift-kind.seed",
     "session.revoke_staff", "session.revoke", "passkey.revoke", "team.assign", "notification.read",
     "notification.mark-unread", "notification.read-all", "notification.dismiss", "notification.undismiss",
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
@@ -2212,6 +2224,38 @@ def _write_duty_kind_update(db, body, op, ctx):
 def _write_duty_kind_end(db, body, op, ctx):
     return {"record": homecare_duty.end_kind(db, body.get("code"),
                                              expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_shift_set(db, body, op, ctx):
+    with transaction(db):
+        record = homecare_shifts.set_tx(db, _id(body.get("staff_id")), body.get("date"), body.get("values") or {},
+                                        expected_version=body.get("expected_version"), actor=body.get("actor"))
+    return {"record": record}
+
+
+def _write_shift_clear(db, body, op, ctx):
+    with transaction(db):
+        homecare_shifts.clear_tx(db, _id(body.get("staff_id")), body.get("date"),
+                                 expected_version=body.get("expected_version"), actor=body.get("actor"))
+    return {"record": {"staff_id": _id(body.get("staff_id"))}}
+
+
+def _write_shift_kind_create(db, body, op, ctx):
+    return {"record": homecare_shifts.create_kind(db, body.get("values") or {}, actor=body.get("actor"))}
+
+
+def _write_shift_kind_seed(db, body, op, ctx):
+    return {"record": {"created": len(homecare_shifts.seed_default_kinds(db, actor=body.get("actor")))}}
+
+
+def _write_shift_kind_update(db, body, op, ctx):
+    return {"record": homecare_shifts.update_kind(db, body.get("code"), body.get("values") or {},
+                                                  expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_shift_kind_end(db, body, op, ctx):
+    return {"record": homecare_shifts.end_kind(db, body.get("code"),
+                                               expected_version=body.get("expected_version"), actor=body.get("actor"))}
 
 
 def _write_duty_swap_request(db, body, op, ctx):
@@ -3009,6 +3053,12 @@ WRITES = {
     "duty-assignment.update": homecare_registry.write(_write_duty_assignment_update, level="nonclinical_write"),
     "duty-assignment.end": homecare_registry.write(_write_duty_assignment_end, level="nonclinical_write"),
     "duty-kind.create": homecare_registry.write(_write_duty_kind_create, level="nonclinical_write"),
+    "shift.set": homecare_registry.write(_write_shift_set, level="nonclinical_write"),
+    "shift.clear": homecare_registry.write(_write_shift_clear, level="nonclinical_write"),
+    "shift-kind.create": homecare_registry.write(_write_shift_kind_create, level="nonclinical_write"),
+    "shift-kind.update": homecare_registry.write(_write_shift_kind_update, level="nonclinical_write"),
+    "shift-kind.end": homecare_registry.write(_write_shift_kind_end, level="nonclinical_write"),
+    "shift-kind.seed": homecare_registry.write(_write_shift_kind_seed, level="nonclinical_write"),
     "duty-kind.update": homecare_registry.write(_write_duty_kind_update, level="nonclinical_write"),
     "duty-kind.end": homecare_registry.write(_write_duty_kind_end, level="nonclinical_write"),
     "duty-swap.request": homecare_registry.write(_write_duty_swap_request, level="nonclinical_write"),
