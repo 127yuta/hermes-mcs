@@ -203,7 +203,9 @@ def line_day_reason(line, period, proposed_days=None):
     if line.get("line_kind") != "regular" or not line.get("daily_quantity") or not line.get("quantity_unit"):
         return "quantity"
     supplements = (line.get("direction") or {}).get("supplements", ())
-    if any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements):
+    usage = schedule_text.compact_note(line.get("usage") or "")
+    if (any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements)
+            or schedule_text.other_condition(usage, line.get("ended_on"))):
         return "schedule"
     if any(item["kind"] == "5" for item in supplements):
         return "unconfirmed"
