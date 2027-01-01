@@ -10,7 +10,7 @@ const {visitParts} = require("./visit_parts");
 // ---------- 波2b (A2-6〜A2-20, #1067・#1070・#1071): periods, the visit flow and the comparison, each run through collectCheck ----------
 // A wall-clock time in Japan, as the datetime field writes it, and the epoch second it names.
 function a2bJstField(offsetSeconds) {
-  const text = new Date(Date.now() + offsetSeconds * 1000 + 9 * 3600e3).toISOString().slice(0, 16);
+  const text = new Date(sandbox.Date.now() + offsetSeconds * 1000 + 9 * 3600e3).toISOString().slice(0, 16);
   return {text, ts: Math.floor(Date.parse(`${text}:00+09:00`) / 1000)};
 }
 const a2bToggle = key => a1Col(key).querySelector(".chat-visit-toggle");
