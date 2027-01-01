@@ -1167,7 +1167,8 @@
      "kv",
      "panelReads",
      "readProblem",
-     "reviewField"
+     "reviewField",
+     "watchActionFocus"
     ],
     "homecare_registry.js": [
      "careScopeGuard",
@@ -3800,6 +3801,9 @@
     "staff.js": [
      "localAIAllowed",
      "staffCanManage"
+    ],
+    "search_all.js": [
+     "openRegisterSearchHit"
     ]
    },
    "needs_at_load": {
@@ -6189,6 +6193,7 @@
     "ops.js": [
      "opsAvailable",
      "opsPost",
+     "requestStatusLabel",
      "requestStatuses",
      "requestSummaryRow"
     ]
