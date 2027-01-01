@@ -863,6 +863,8 @@ def _rescan_due(db, pid, cfg, source, scan, route, now=None):
     if hidden is None or _retry_signal_changed(hidden, cfg):
         return {"lane": "B", "hidden": hidden, "restart": True}
     state = hidden.get("rescan_state")
+    if hidden.get("quality_state") in ("unknown", "deferred"):
+        patient_context_refresh_sources._restore_source_quality_hold(db, pid, cfg, source, hidden)
     if state not in ("scanning", "complete", "failed") or not _ready(hidden, now, cfg):
         return None
     if state == "failed":
@@ -1022,9 +1024,17 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         return prior_source_failure
     # An estimate reads no key and counts a due question as work. Carry only scheduling
     # evidence to the worker; every actual send still checks its live scope and budget.
-    reasks = set()
+    reasks, rescan_reasks = set(), set()
     reask_due = False
+    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
     if not estimate:
+        # A unit the cloud refused before sending waits: its source stays unfinished, and
+        # its lane goes on with the next source.
+        snapshot["_cloud_scan"] = cloud_scan
+        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
+        snapshot["_cloud_waiting"] = waiting_scans
+        snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
+            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
         for key, scan in zip(required_keys, scans):
             if _needs_source_reask(scan):
                 reasks.add(key)
@@ -1033,9 +1043,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                 # The hold can expire before selection. Do not displace another
                 # source until a pass has actually checked the judge's availability.
                 reasks.add(key)
+        rescan_reasks = {key for key, target in snapshot["_rescan_targets"].items()
+                         if target["lane"] == "C" and _needs_source_reask(target["hidden"])}
     snapshot["_source_reasks"] = frozenset(reasks)
     recheck = {"summary": False, "source": False}
-    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
+    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due or rescan_reasks):
         try:
             from types import SimpleNamespace
             import semantic_jev
@@ -1060,6 +1072,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
     snapshot["_source_recheck"] = recheck["source"]
+    if rescan_reasks and not recheck["source"]:
+        targets = snapshot["_rescan_targets"]
+        for key in rescan_reasks:
+            del targets[key]
+        snapshot["_rescan_pending"]["C"] = any(t["lane"] == "C" for t in targets.values())
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
     quality_changed = False
     if quality_required and meta.get("quality_audit_key"):
@@ -1104,21 +1121,12 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
-    if not estimate:
-        # A unit the cloud refused before sending waits: its source stays unfinished above, and
-        # its lane goes on with the next source.
-        snapshot["_cloud_scan"] = cloud_scan
-        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
-        snapshot["_cloud_waiting"] = waiting_scans
     pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg)
                and not _overview_waits(db, pid, cfg, snapshot, other_waits),
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
                         for key, scan in zip(required_keys, required_scans)),
                "C": any(_audit_due(snapshot, key, scan, now, cfg) for key, scan in zip(required_keys, scans))}
     if not estimate:
-        snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
-            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
         snapshot["unfinished"] = snapshot["unfinished"] or bool(waiting_rescans)
     return snapshot, progress, pending
 

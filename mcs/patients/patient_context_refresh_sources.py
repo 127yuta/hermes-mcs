@@ -510,16 +510,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
                    else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
-        # A deferral waits by its retry time alone, unless it is held until a stated time.
-        if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
-                or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
-            scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
-                _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
-                                          unknown=scan["quality_state"] in ("unknown", "deferred"))
-                and not _reask_due(scan))
-            # A released unknown keeps its state: it is still reported until it is checked again.
-            if not scan["_quality_held"] and scan["quality_state"] != "unknown":
-                scan["quality_state"] = None
+        _restore_source_quality_hold(db, pid, cfg, by_key[key], scan)
         if (check_quality and quality_required and scan.get("audited")
                 and (cfg is None or not _source_quality_verified(db, pid, by_key[key], route, cfg, scan,
                     scan_proof=(db, pid, _source_sig(by_key[key]), route, changes, scan, hydrate_ids.get(key, []))))):
@@ -718,6 +709,20 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
     if scan.get("complete") and not context_plan.ranges_complete(ranges, source.get("body_length", 0)):
         scan.update(complete=False, audited=False, held=True, failure="patient_context_chunk_proof_invalid")
     return scan
+
+
+def _restore_source_quality_hold(db, pid, cfg, source, scan):
+    """Restore a hold against this scan's own completed chunks, including hidden rescans."""
+    # A deferral waits by its retry time alone, unless it is held until a stated time.
+    if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
+            or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
+        scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
+            _source_quality_state_key(db, pid, cfg, source, scan["_chunks_sig"],
+                                      unknown=scan["quality_state"] in ("unknown", "deferred"))
+            and not _reask_due(scan))
+        # A released unknown keeps its state: it is still reported until it is checked again.
+        if not scan["_quality_held"] and scan["quality_state"] != "unknown":
+            scan["quality_state"] = None
 
 
 def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False):

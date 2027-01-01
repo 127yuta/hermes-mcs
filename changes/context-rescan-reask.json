@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "患者まとめの再走査で回答待ちの資料を繰り返し選ぶ問題を修正",
+  "summary": "資料を再走査した後、品質確認の回答が届かなくても、他の資料の確認を進めます。同じ質問の再照会は、初回の送信から6時間以上が経ち、判定器を利用できるときに1回だけ行います。",
+  "upgrade": "追加操作は不要です。設定や既定値に変更はありません。",
+  "details": [
+    "通常の走査と同じ条件で再照会の待ち時間と上限を判定し、待っている間は公開済みのまとめと走査済みの区間を維持します。",
+    "別の処理が回答を保存した場合は、同じ質問を再送せずにその回答を使います。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_sources.py"
+  ],
+  "meaning_contract": "unchanged"
+}
