@@ -45,17 +45,23 @@ _UNACQUIRED = frozenset(("unacquired", "incomplete", "acquisition_incomplete"))
 
 
 def _fact_entry(fact):
-    """事実1件の可否と理由。非公開の版にだけある事実は入力に含めないこと（存在自体を返さない）。"""
+    """事実1件の可否と理由。非公開の版にだけある事実は入力に含めないこと（存在自体を返さない）。
+
+    ``usable`` は手動参照の可否、``auto_usable`` は自動採用の可否。時計不明や保留では
+    自動採用だけが閉じ、公開済みの事実は原本として手動参照できる（#2079）。"""
     if not isinstance(fact, dict) or not isinstance(fact.get("key"), str):
         return None
     published = bool(fact.get("published"))
     superseded = bool(fact.get("superseded_in_progress"))
     if not published:
         # 公開版にない事実は利用できない。生成中の版にあっても採用しない。
-        return {"key": fact["key"], "usable": False, "reason": "not_published"}
+        return {"key": fact["key"], "usable": False, "auto_usable": False, "manual_reference": False,
+                "reason": "not_published"}
     if superseded:
-        return {"key": fact["key"], "usable": True, "reason": "published_update_pending"}
-    return {"key": fact["key"], "usable": True, "reason": "published"}
+        return {"key": fact["key"], "usable": True, "auto_usable": True, "manual_reference": True,
+                "reason": "published_update_pending"}
+    return {"key": fact["key"], "usable": True, "auto_usable": True, "manual_reference": True,
+            "reason": "published"}
 
 
 def usability(config, coverage, *, published=None, generating=False, facts=(),
@@ -95,6 +101,7 @@ def usability(config, coverage, *, published=None, generating=False, facts=(),
             "created_at": visit.get("created_at"),
             "version": visit.get("version"),
             "evaluation_time": evaluation_time,
+            "source_version": published,
         }
     entries = [entry for entry in (_fact_entry(fact) for fact in facts) if entry]
     base = {
@@ -111,8 +118,14 @@ def usability(config, coverage, *, published=None, generating=False, facts=(),
 
     # 閲覧可能範囲・時計・設定の健全性を先に確定する。不明なまま先へ進まない。
     if scope_lost:
-        return done("indeterminate", "scope_lost")
+        # 範囲外では事実・件数・旧リンクを返さない。利用可と読める断片を残さないため、
+        # 事実の列は空・件数の鍵は省略・照合鍵も外す（#2079）。
+        return {"state": "indeterminate", "reason": "scope_lost", "facts": [],
+                "update_pending": False, "next_process_time_known": False, "resolution_key": None}
     if not clock_known:
+        # 時計不明では自動採用を閉じるが、公開済みの事実は原本の手動参照に残す。
+        entries = [{**entry, "auto_usable": False} for entry in entries]
+        base["facts"] = entries
         return done("indeterminate", "clock_unknown")
     if not isinstance(config, dict) or config.get("invalid"):
         return done("indeterminate", "config_invalid")
@@ -129,6 +142,8 @@ def usability(config, coverage, *, published=None, generating=False, facts=(),
                         coverage)
         return done("processing", coverage)
     if coverage in _HELD:
+        entries = [{**entry, "auto_usable": False} for entry in entries]
+        base["facts"] = entries
         return done("held", coverage)
     if coverage in _EMPTY:
         return done("acquired_empty", coverage)
@@ -150,3 +165,23 @@ def usability(config, coverage, *, published=None, generating=False, facts=(),
         return done("stopped", coverage)
     # dependency_gap・quality_unknown・その他の未知の状態は、待機の完了にも利用可にも読み替えない。
     return done("indeterminate", coverage)
+
+
+def authorized(config, coverage, *, scope, **kwargs):
+    """認可済みの範囲検査を先に要求する一括読取の境界（#2079）。
+
+    ``scope`` は呼出側が患者・職員・有効職種・許可範囲・目的・部屋と入居履歴を検査した結果で、
+    ``{"patient_id", "staff_id", "purpose", "verified": True}`` を持つ。検査が欠けた入力は
+    範囲外と同じ空の答えを返す（失敗は閉じる）。この関数自体は読取だけで、監査以外の書込みをしない。
+    同一の進行中リクエスト（resolution_key）だけが結果を共有し、職員の交代や別訪問では再認可する。
+    """
+    verified = (isinstance(scope, dict) and scope.get("verified") is True
+                and type(scope.get("patient_id")) is int and type(scope.get("staff_id")) is int
+                and isinstance(scope.get("purpose"), str) and scope["purpose"])
+    if not verified:
+        return {"state": "indeterminate", "reason": "scope_lost", "facts": [],
+                "update_pending": False, "next_process_time_known": False, "resolution_key": None}
+    result = usability(config, coverage, **kwargs)
+    result["scope"] = {"patient_id": scope["patient_id"], "staff_id": scope["staff_id"],
+                       "purpose": scope["purpose"]}
+    return result
