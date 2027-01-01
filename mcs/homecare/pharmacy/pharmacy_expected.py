@@ -676,6 +676,47 @@ def expected_after(lines, issued_on, *, instructions=None):
     return expected.isoformat() if expected else None
 
 
+def expectation_periods_many(db, patient_ids):
+    """The office report's current end-of-dosing expectations for many patients.
+
+    Every returned entry is one effective, non-temporary prescription of the patient's latest issue day.
+    ``end_date`` is the inclusive last dosing day of that document; ``patient_end_date`` is the one day the
+    patient's reading uses (the longest counted end of the whole issue day). Old versions, temporary issues and
+    voided rows are not entries. A latest issue day one of whose prescriptions cannot be read is listed under
+    ``uncomputable`` instead of being silently measured as zero; a prescription with only uncounted kinds is
+    simply no current expectation.
+    """
+    histories = _effective_many(db, patient_ids)
+    answer = {"entries": [], "uncomputable": []}
+    for patient_id, rows in histories.items():
+        if not rows:
+            continue
+        latest = rows[-1]
+        latest_rows = [row for row in rows if row["issued_on"] == latest["issued_on"]]
+        expected, basis = _next_detail(rows)
+        documents = []
+        unreadable_rows = []
+        for row in latest_rows:
+            counted = _counted_ends(row["lines"], row["issued_on"])
+            if counted is None:
+                unreadable_rows.append(row)
+                continue
+            if not counted:
+                continue
+            end = max(item["end"] for item in counted).isoformat()
+            documents.append({"patient_id": patient_id, "target_id": row["prescription_id"],
+                              "version": row["version"], "base_date": row["issued_on"], "end_date": end,
+                              "patient_end_date": basis["end"] if basis else end})
+        if expected is not None and documents:
+            answer["entries"].extend(documents)
+        elif unreadable_rows:
+            answer["uncomputable"].extend(
+                {"patient_id": patient_id, "target_id": row["prescription_id"],
+                 "version": row["version"], "base_date": row["issued_on"]}
+                for row in unreadable_rows)
+    return answer
+
+
 def expected_next(db, patient_id):
     """The day after the last countable end on the latest non-voided, non-temporary issue day.
 

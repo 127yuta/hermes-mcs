@@ -320,7 +320,7 @@ def system(r,db,stamp):
           ("スタンプ操作",kinds["mcs_stamp_operation_v1"]))
 
 
-def build(view,path,parsed):
+def build(view,path,parsed,enabled_modules=None):
     from contextlib import closing
     import homecare_store
     import office_report_homecare as hc
@@ -370,7 +370,7 @@ def build(view,path,parsed):
                                     r.sections.pop(key)
                     now.collect("記録・報告書の残り", hc.current_documents, db)
                     if kind in ("","staff"):
-                        now.collect("予定・処方",hc.forecast,db,today)
+                        now.collect("予定・処方",hc.forecast,db,today,enabled_modules)
         except (sqlite3.Error,OSError,ValueError):
             now.missing.append("訪問台帳")
     else:
