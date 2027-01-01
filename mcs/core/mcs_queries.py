@@ -1693,16 +1693,15 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
     scope = patient_context_scope(db, pid)
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='karte_summary' "
                       "AND project_id=? ORDER BY +artifact_id DESC", (pid,))
-    latest = True
-    for row in rows:
+    # Only the project's newest row can be current, even after switching back to an older karte.
+    for index, row in enumerate(rows):
         meta = loads_dict(row[2]) or {}
         if not scope or not karte_summary_bound(meta, scope["karte_id"]):
             continue
         source_key = "karte:" + str(row[0])
-        current_record, latest = latest, False
         if isinstance(mid, str) and mid != source_key:
             continue
-        source = karte_source_record(row, pid, historical=not current_record)
+        source = karte_source_record(row, pid, historical=index != 0)
         yield {**source, "items": extract_context(source["body_text"]) if hydrate else []}
 
 

@@ -44,8 +44,12 @@ def karte_summary_bound(meta, karte_id) -> bool:
             and type(karte_id) is int and meta["karte_id"] == karte_id)
 
 
-def karte_summary_current(db, project_id: int) -> dict | None:
-    """Newest stored 連携サマリー content plus fetched_at; None if never fetched."""
+def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:
+    """Read the newest stored summary, optionally requiring the patient's current ID.
+
+    Storage readers omit karte_id. An explicit None means no linked karte.
+    Never search older rows for a match after a change of karte.
+    """
     row = karte_summary_row(db, project_id)
     if not row:
         return None
@@ -54,7 +58,7 @@ def karte_summary_current(db, project_id: int) -> dict | None:
         meta = json.loads(row["meta"] or "{}")
     except (ValueError, TypeError, RecursionError):
         return None
-    if not isinstance(content, dict):
+    if not isinstance(content, dict) or (karte_id is not ... and not karte_summary_bound(meta, karte_id)):
         return None
     content["fetched_at"] = (meta.get("fetched_at")
                              if isinstance(meta, dict) else None)
