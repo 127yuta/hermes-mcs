@@ -308,8 +308,13 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     if (!line || typeof key !== "string" || !key || targets.length !== 1) return null;
     // Only the server's destination=line binds an opaque key to a displayed row.
     const drug = targets[0].effective_instruction;
-    if (drug ? !["drug_name", "drug_code", "code_system", "rp_no", "timings"].every(k => rxEqual(line[k], drug[k])) :
-        !linked) return null;
+    if (!drug && !linked) return null;
+    if (drug) {
+      // The diff projection omits empty arrays, including unspecified dose times.
+      const {timings = []} = drug;
+      if (!["drug_name", "drug_code", "code_system", "rp_no"].every(k => rxEqual(line[k], drug[k])) ||
+          !rxEqual(line.timings === undefined ? [] : line.timings, timings)) return null;
+    }
     return {line, target: targets[0]};
   };
   const inquiry = item => "照会 " + item.inquiry_id;
