@@ -1204,7 +1204,7 @@ async function checkModuleSearchKinds() {
       const hit = {source, patient_id: 3, [name]: 37};
       await run("searchHitAction")(hit)();
       assert.equal(opened.at(-1), "patients:edit:" + source);
-      assert.equal(run("searchHitKey")(hit), "3:" + name + ":37");
+      assert.equal(run("searchHitKey")(hit), JSON.stringify(["module-record", "pharmacy", source, "3:" + name + ":37"]));
     }
     assert.equal(run("searchHitKey")({source: "cooperation", patient_id: 3, case_id: 1, contact_id: 2}), null);
     assert.notEqual(run("searchHitKey")({source: "work", patient_id: 3, work_item_id: 4}),
@@ -1228,7 +1228,7 @@ async function checkRegisterSearch() {
     Object.assign(hc, {mode: "patients", actor: 8, patient: 3, patientIdentity: {patient_id: 3}});
     const hit = {source: "prescriptions", patient_id: 3, prescription_id: 37};
     const select = () => run("searchHitAction")(hit)();
-    const row = item => register(el("details", null, "demo", el("summary", "同じ処方元")), item, "prescription_id");
+    const row = item => register(el("details", null, "demo", el("summary", "同じ処方元")), item, "prescription_id", "pharmacy");
     const page = (data, ready = undefined, read = undefined) => {
       const list = el("div");
       const more = run("historyPages")(list, {items: data, more: Boolean(read)}, row, read,
@@ -2069,6 +2069,104 @@ async function checkSummarySearchRetention() {
   }
 }
 
+
+// Search-target metadata belongs to the occupation that registered the kind. Two professions can use the
+// same numeric field without one row opening as the other's work, and collision registration fails explicitly.
+async function checkSearchTargetDeclarations() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const old = {meta: hc.meta, mode: hc.mode, page: hc.page, actor: hc.actor, patient: hc.patient,
+    patientIdentity: hc.patientIdentity, setScreen: sandbox.setScreen};
+  const names = ["synthetic_clinic", "synthetic_nursing", "synthetic_collision_a", "synthetic_collision_b"];
+  try {
+    hc.registerModule("synthetic_clinic", {search: {
+      clinic_search_orders: {label: "診療指示", section: "orders",
+        records: {order_id: "診療指示"}, target: {name: "診療指示", version: true, lines: true, reload: true}},
+      clinic_search_notes: {label: "指示メモ", section: "notes", records: {note_id: "指示メモ"}}}});
+    assert.throws(() => hc.registerModule("synthetic_nursing", {search: {clinic_search_orders: {label: "看護指示",
+      section: "orders", records: {order_id: "看護指示"}}}}), /two modules/);
+    hc.registerModule("synthetic_nursing", {search: {nursing_search_orders: {label: "看護指示", section: "orders",
+      records: {order_id: "看護指示"}, target: {name: "看護指示", version: true, lines: true, reload: true}}}});
+    hc.registerModule("synthetic_collision_a", {search: {reverse_collision_orders: {label: "甲", section: "orders",
+      records: {order_id: "甲"}}}});
+    assert.throws(() => hc.registerModule("synthetic_collision_b", {search: {reverse_collision_orders: {label: "乙",
+      section: "orders", records: {order_id: "乙"}}}}), /two modules/);
+    hc.registerModule("synthetic_collision_b", {search: {reverse_collision_orders_back: {label: "乙", section: "orders",
+      records: {order_id: "乙"}}}});
+    assert.throws(() => hc.registerModule("synthetic_collision_a", {search: {reverse_collision_orders_back: {label: "甲",
+      section: "orders", records: {order_id: "甲"}}}}), /two modules/);
+
+    Object.assign(hc, {mode: "patients", actor: 8, patient: 3, patientIdentity: {patient_id: 3},
+      meta: {...hc.meta, modules: [{name: "synthetic_clinic"}, {name: "synthetic_nursing"}]}});
+    const el = run("el"), register = run("registerRecord"), openHit = run("openRegisterSearchHit");
+    const hit = {source: "clinic_search_orders", patient_id: 3, order_id: 9};
+    const nursingHit = {source: "nursing_search_orders", patient_id: 3, order_id: 9};
+    assert.notEqual(run("searchHitKey")(hit), run("searchHitKey")(nursingHit));
+    const page = () => {
+      const clinic = register(el("details", null, "clinic-row", el("summary", "診療指示")),
+        {patient_id: 3, order_id: 9}, "order_id", "synthetic_clinic");
+      const nursing = register(el("details", null, "nursing-row", el("summary", "看護指示")),
+        {patient_id: 3, order_id: 9}, "order_id", "synthetic_nursing");
+      const list = el("div", null, "", nursing, clinic);
+      const section = run("registerCard")("指示", [list], null);
+      section.dataset.registerSection = "orders";
+      hc.page = el("div", null, "", section);
+      sandbox.setScreen = (screen, options) => {
+        section.querySelector("h3").focus();
+        return options.onShown("edit");
+      };
+      return {clinic, nursing, section};
+    };
+
+    // The rows arrive in the opposite registration order and share patient, field and ID. Only the declaring module's row opens.
+    let current = page();
+    await openHit(hit, "orders");
+    assert.equal(current.clinic.open, true);
+    assert.equal(Boolean(current.nursing.open), false);
+    assert.equal(document.activeElement, current.clinic.firstElementChild);
+
+    // A kind without a target declaration keeps the existing unqualified row registration.
+    const note = register(el("details", null, "note-row", el("summary", "指示メモ")), {patient_id: 3, note_id: 4}, "note_id");
+    const noteSection = run("registerCard")("指示メモ", [el("div", null, "", note)], null);
+    noteSection.dataset.registerSection = "notes";
+    hc.page = el("div", null, "", noteSection);
+    sandbox.setScreen = (screen, options) => {
+      noteSection.querySelector("h3").focus();
+      return options.onShown("edit");
+    };
+    await openHit({source: "clinic_search_notes", patient_id: 3, note_id: 4}, "notes");
+    assert.equal(note.open, true);
+
+    // No row of the owning occupation is never filled in by the other occupation's same-numbered row.
+    current = page();
+    current.clinic.remove();
+    await openHit(hit, "orders");
+    assert.match(content(current.section), /検索した診療指示を特定できませんでした/);
+    assert.doesNotMatch(content(current.section), /処方/);
+    assert.equal(Boolean(current.nursing.open), false);
+
+    current = page();
+    current = page();
+    current.clinic.registerVersion = 2;
+    await openHit(hit, "orders", {expectedVersion: 3});
+    assert.match(content(current.section), /選んだ診療指示の版を確認できません/);
+    assert.doesNotMatch(content(current.section), /選んだ処方の版/);
+    assert.equal(Boolean(current.clinic.open), false);
+
+    current = page();
+    current.clinic.registerVersion = 3;
+    current.clinic.openRegisterLine = () => false;
+    await openHit(hit, "orders", {expectedVersion: 3, line: 2});
+    assert.match(content(current.section), /選んだ診療指示の行を確認できません/);
+    assert.doesNotMatch(content(current.section), /選んだ処方の行/);
+    assert.equal(Boolean(current.clinic.open), false);
+  } finally {
+    for (const name of names) delete hc.modules[name];
+    sandbox.setScreen = old.setScreen;
+    Object.assign(hc, {meta: old.meta, mode: old.mode, page: old.page, actor: old.actor, patient: old.patient,
+      patientIdentity: old.patientIdentity});
+  }
+}
+
 module.exports = [
   direct(checkOpenMcsMissingKeepsTarget),
   direct(checkDirectPatientTargets),
@@ -2080,6 +2178,7 @@ module.exports = [
   direct(checkCareThreadSearch),
   direct(checkModuleSearchKinds),
   direct(checkRegisterSearch),
+  direct(checkSearchTargetDeclarations),
   direct(checkPatientScope),
   direct(checkTodayScreen),
   direct(checkTodayCountFromList),

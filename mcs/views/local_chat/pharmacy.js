@@ -649,7 +649,8 @@ hc.registerModule("pharmacy", {
   // the visit's work, or an office-wide "screen".
   search: {
     prescriptions: {label: "処方", section: "prescriptions", records: {prescription_id: "処方"},
-      titleLabel: "処方薬", shortcut: true},
+      titleLabel: "処方薬", shortcut: true,
+      target: {name: "処方", version: true, lines: true, reload: true}},
     records: {label: "訪問記録", section: "records", records: {record_id: "訪問記録"}},
     reports: {label: "報告書", section: "reports", workspace: true, records: {report_id: "報告書", document_id: "報告書"}},
     plans: {label: "指導計画", section: "plans", records: {plan_id: "指導計画"}},

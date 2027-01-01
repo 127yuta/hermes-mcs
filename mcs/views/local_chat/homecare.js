@@ -239,11 +239,15 @@ function registerRecordKey(row, field) {
   return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(row.patient_id) && row.patient_id > 0
     ? [row.patient_id, field, id].join(":") : null;
 }
-hcNav.registerRecord = function(node, row, field) {
+hcNav.registerRecord = function(node, row, field, owner = null) {
   const key = registerRecordKey(row, field);
   // expandRow returns a fragment containing the summary row and its editor.
   const entry = node.firstElementChild?.matches("tr") ? node.firstElementChild : node;
-  if (key && entry) entry.dataset.registerRecord = key;
+  if (key && entry) {
+    entry.dataset.registerRecord = key;
+    if (owner) entry.dataset.registerModule = owner;
+    else delete entry.dataset.registerModule;
+  }
   return node;
 }
 hcNav.registerCard = function(title, nodes, ready, actions = []) {

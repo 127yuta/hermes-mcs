@@ -4843,6 +4843,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const send = async approved => {
     const {op, body, checked} = approved;
     const request = dispensingReads?.beginRequest(body);
+    // The next period confirmation uses the returned lines. A partial receipt cannot replace the draft.
+    const matchesLines = record => Array.isArray(record.lines) && record.lines.length > 0 &&
+      record.lines.length === body.values.lines.length &&
+      record.lines.every((line, index) => line?.drug_name === body.values.lines[index].drug_name);
     const matchesPeriod = record => {
       if (!current) return body.confirm_periods ? rxPeriodConfirmed(record, approved.actor) :
         record.period_confirmed_by == null && record.period_confirmed_at == null;
@@ -4858,7 +4862,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     showState();
     try {
       const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, (record, response) =>
-        rxMatchesReview(record, checked) && (!grid.onetime || grid.onetime.matches(record, body.onetime)) &&
+        matchesLines(record) && rxMatchesReview(record, checked) && (!grid.onetime || grid.onetime.matches(record, body.onetime)) &&
           (!body.values.regular_copy || record.copied_from === body.values.copied_from &&
           record.copy_origin?.kind === "previous_do" && record.copy_origin.source_version === body.expected_source_version) && (!body.dispensing_link ||
           rxDispensingReceipt(response.dispensing_source, record, body.dispensing_link)) && (!body.read || record.entry_method === "read" &&

@@ -296,7 +296,9 @@ async function focusRegisterHit(section, record, current) {
       field === "file_id" && section.querySelector(".read-problem")) return;
   if (!active()) return;
   const selector = field === "file_id" ? '[data-file-id="' + record.id + '"]' : '[data-register-record="' + key + '"]';
-  let matches = section.querySelectorAll(selector);
+  const ownedRows = rows => record.module && record.target ?
+    [...rows].filter(node => node.dataset.registerModule === record.module) : rows;
+  let matches = ownedRows(section.querySelectorAll(selector));
   let older = false, unavailable = false;
   const history = !matches.length && section.querySelector('[data-history-field="' + field + '"]');
   if (history) {
@@ -306,7 +308,7 @@ async function focusRegisterHit(section, record, current) {
     catch {unavailable = true;}
     finally {pending.remove();}
     if (!active()) return;
-    matches = section.querySelectorAll(selector);
+    matches = ownedRows(section.querySelectorAll(selector));
   }
   // Mark the description of a photo or paper, beside its buttons. Search never opens the file.
   const found = matches.length === 1 ? matches[0] : null, candidate = field === "file_id" ? found?.firstElementChild : found;
@@ -315,7 +317,7 @@ async function focusRegisterHit(section, record, current) {
   if (record.field !== "document_id" && record.expectedVersion != null && (!Number.isSafeInteger(record.expectedVersion) ||
       record.expectedVersion < 1 || candidate?.registerVersion !== record.expectedVersion)) {
     heading.parentNode.after(searchHitHeading(heading,
-      "選んだ処方の版を確認できません。移動元に戻り、表示を更新してください。", false));
+      `選んだ${record.targetName}の版を確認できません。移動元に戻り、表示を更新してください。`, false));
     return;
   }
   const work = record.workTarget;
@@ -325,11 +327,12 @@ async function focusRegisterHit(section, record, current) {
   const line = record.line != null && hit?.openRegisterLine?.(work, record.line);
   if (record.line != null && !line) {
     heading.parentNode.after(searchHitHeading(heading,
-      "選んだ処方の行を確認できません。移動元に戻り、表示を更新してください。", false));
+      `選んだ${record.targetName}の行を確認できません。移動元に戻り、表示を更新してください。`, false));
     return;
   }
   const missing = unavailable ? "以前の記録を読み込めませんでした。" : record.caption ?
-    record.caption + "を現在の一覧で確認できませんでした。" : "この一覧で検索した記録を特定できませんでした。";
+    record.caption + "を現在の一覧で確認できませんでした。" : record.target ?
+    `この一覧で検索した${record.targetName}を特定できませんでした。` : "この一覧で検索した記録を特定できませんでした。";
   const target = hit?.matches("details") ? hit.querySelector("summary") :
     hit?.matches("tr") ? hit.querySelector(".hc-toggle") : hit || heading;
   const caption = record.caption || "検索した" + label;
@@ -371,14 +374,19 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
     options.workTarget = {patient, section, current: careRangeGuard()};
   } else if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
+    const declaredTarget = kind?.target || null;
+    const target = declaredTarget || {};
+    if ((expectedVersion != null && !target.version) || (line != null && !target.lines)) return;
     const current = careScopeGuard(), intent = scopeRequest, generation = state.generation;
-    const prescription = field === "prescription_id";
-    const active = () => current() && (!(sheet || workspace || line != null || prescription) || intent === scopeRequest) &&
-      (!prescription || generation === state.generation && scopeAllowsPatient(patient)) &&
+    const reload = Boolean(target.reload);
+    const active = () => current() && (!(sheet || workspace || line != null || reload) || intent === scopeRequest) &&
+      (!reload || generation === state.generation && scopeAllowsPatient(patient)) &&
       hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = kind?.records[field] || careSearchLabels()[item.source];
-    const record = {key, field, label, id: item[field], caption, openDocument, workTarget, expectedVersion, line};
+    const record = {key, field, label, patient, id: item[field], version: expectedVersion, caption, openDocument,
+      workTarget, expectedVersion, line, module: kind?.module, source: item.source, target: declaredTarget,
+      targetName: target.name || label};
     options.onShown = tab => {
       if (tab !== options.tab || !active()) return;
       const card = hc.page?.querySelector('[data-register-section="' + options.section + '"]');
@@ -395,7 +403,7 @@ function openRegisterSearchHit(item, section, {caption, openDocument, workTarget
       }
       return focusRegisterHit(card, record, active).catch(error => {if (active()) fail(error);});
     };
-    if (prescription) options.onShown.retryRegisterHit = card => {
+    if (reload) options.onShown.retryRegisterHit = card => {
       if (!active() || !card.isConnected) return;
       focusRegisterSection(card);
       return focusRegisterHit(card, record, active);
@@ -499,7 +507,11 @@ function searchHitState(item) {
 // Use only numeric record identifiers, never titles or text. Positions can change on a fresh read.
 function searchHitKey(item) {
   const field = searchRegisterField(item);
-  if (field) return registerRecordKey(item, field);
+  if (field) {
+    const key = registerRecordKey(item, field), kind = moduleSearchKinds()[item.source];
+    // The short-lived return key names the declaring occupation and kind, not only the numeric compatibility key.
+    return key && kind?.module ? JSON.stringify(["module-record", kind.module, item.source, key]) : key;
+  }
   const id = {patients: "patient", rooms: "project", chat: "message", attachments: "attachment",
     attachment_ocr: "artifact", messages: "message", tasks: "task", notifications: "notification",
     requests: "request", visits: "visit", files: "file", facilities: "facility",
