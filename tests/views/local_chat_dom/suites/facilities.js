@@ -2506,6 +2506,31 @@ async function checkFacilityBoard() {
   back.onclick();
   assert.deepEqual(moves.pop(), ["facilities", {chartReturn: true}]);
   assert.equal(headingReturns(11).length, 0, "the way back ends with the next screen change");
+  // An edit in progress is not discarded silently by the move to a chart: the choice is asked first (#593).
+  {
+    const editor = new Element("input"), priorPage = run("hc").page;
+    document.body.append(editor);
+    run("hc").page = document.body;  // the click target is a detached fragment; the guard only reads containment in hc.page
+    sandbox.trackEditor(editor, true, "合成の編集");
+    const priorReview = sandbox.reviewAction;
+    let question = null;
+    try {
+      sandbox.reviewAction = options => (question = options, false);
+      await card.querySelector('.board-person[data-patient-id="11"]').onclick();
+      assert.ok(question, "the move asks before discarding an edit");
+      assert.match(question.description, /失われます/);
+      assert.equal(moves.length, 0, "canceling stays on the board");
+      sandbox.reviewAction = () => true;
+      await card.querySelector('.board-person[data-patient-id="11"]').onclick();
+      chartMove(11);
+      assert.match(run("JSON.stringify(hc.facilityView.back)"), /"patient_id":11/);
+    } finally {
+      sandbox.reviewAction = priorReview;
+      sandbox.trackEditor(editor, false);
+      editor.remove();
+      run("hc").page = priorPage;
+    }
+  }
   // An unlinked resident's row says what to do next and opens that chart's 登録内容.
   const guide = card.querySelector(".facility-row-guide");
   assert.equal(content(guide).trim(), "登録内容を開く");
