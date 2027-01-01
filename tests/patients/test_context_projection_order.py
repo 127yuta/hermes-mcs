@@ -287,6 +287,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "飲まないといけません", "飲まなくてはいけません", "飲む必要があります",
                       "服用しないといけません。訪問時間を変更しました",
                       "服用しないといけません。この薬の配達時間を変更しました",
+                      "服用しないといけません。この薬の配達時間を午後に変更しました",
+                      "服用しないといけません。同薬の配送日程を来週へ変更しました",
                       "服用しないといけません。その薬の配達を中止しました",
                       "服用しないといけません。デイサービスは中止しました"):
         unconfirmed = _dose(2, "10mg", predicate)
@@ -315,13 +317,14 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                  _dose(7, "10mg", "服用しないといけません。同薬を中止しました"),
                  _dose(8, "10mg", "服用しないといけません。同薬の服用を中止しました"),
                  _dose(9, "10mg", "服用しないといけません。当該薬は明日から中止します"),
-                 _dose(10, "10mg", "服用しないといけません。同剤5mgへ変更しました")):
+                 _dose(10, "10mg", "服用しないといけません。同剤5mgへ変更しました"),
+                 _dose(11, "10mg", "服用しないといけません。同薬の配達を待ち用量を変更しました")):
         assert state._unconfirmed_use(kept) is False, kept["evidence"]
     changed = _dose(5, "10mg", "に変更しました")
     for order in permutations([actual, changed]):
         assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order]
     for field in ("服用量", "投与量", "用量", "処方内容", "服用回数"):
-        changed = _dose(11, "10mg", f"服用しないといけません。同薬の{field}を変更しました")
+        changed = _dose(12, "10mg", f"服用しないといけません。同薬の{field}を変更しました")
         for order in permutations([actual, changed]):
             assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], field
 

@@ -660,8 +660,11 @@ def _unconfirmed_use(fact):
         sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
         # Preserve ambiguous medication references. Only discount a reference
         # that explicitly attaches the action to delivery (この薬の配達時間).
+        # A destination or a time can intervene before the verb. Do not
+        # cross a clause boundary or a second object to find that verb.
         delivery_action = re.compile(
-            rf"[ \t　]*の(?:配達|配送)(?:日時|日|時刻|時間帯?|予定|先)?(?:を|は|も|が)?[ \t　]*(?:{_ACTION.pattern})")
+            r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
+            rf"(?:[をはもが][^を、，,。．！？!?;；\n]*|の?[ \t　]*)(?:{_ACTION.pattern})")
         if _ACTION.search(sentence) or any(
                 not delivery_action.match(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
             return False
