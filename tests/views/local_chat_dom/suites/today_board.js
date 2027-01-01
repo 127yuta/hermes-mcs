@@ -70,15 +70,23 @@ async function withBoard(check, attrs = {}) {
     sandbox.setScreen = async (key, options) => {h.moves.push([key, options]);};
     await check(h);
   } finally {
-    run("Date").now = realNow;
-    run("closingSession = false");
-    if (!("chartOrigin" in before)) delete home.chartOrigin;
-    if (!("assignmentRevision" in before)) delete home.assignmentRevision;
-    if (!("receiptBacklogPlaces" in before)) delete home.receiptBacklogPlaces;
-    Object.assign(home, before);
-    Object.assign(sandbox, saved);
-    Object.assign(document, {title, documentElement});
-    document.activeElement = focused;
+    // #1982 「今日」の試験は自分の開いた画面を世代の終了とDOMの除去で片付けてから、時計と元の画面を復元する。
+    // 残った予定行が次の試験の時計の差で日またぎと判定され、訪問前の読取回数に混ざるのを防ぐ。成功・例外のどちらでも行う。
+    try {
+      run("hcTurn")();
+      for (const node of [...document.querySelectorAll(".hc-today")]) node.remove();
+      for (const node of [...document.querySelectorAll(".today-visit-line")]) node.remove();
+    } finally {
+      run("Date").now = realNow;
+      run("closingSession = false");
+      if (!("chartOrigin" in before)) delete home.chartOrigin;
+      if (!("assignmentRevision" in before)) delete home.assignmentRevision;
+      if (!("receiptBacklogPlaces" in before)) delete home.receiptBacklogPlaces;
+      Object.assign(home, before);
+      Object.assign(sandbox, saved);
+      Object.assign(document, {title, documentElement});
+      document.activeElement = focused;
+    }
   }
 }
 // The ordered board as the server answers it: filters narrow the rows, the totals stay those of the whole board.

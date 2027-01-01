@@ -521,6 +521,12 @@ async function checkPrescriptionOriginalPages() {
     assert.equal(reads(), 2);
     await open.onclick();
     assert.equal(rows().length, 0);
+    // #1976: reopening the panel restores the last page instead of restarting the pagination.
+    await open.onclick();
+    assert.match(content(panel), /6〜10 \/ 11件/);
+    assert.match(content(rows()[0]), /番号 6/);
+    await open.onclick();
+    assert.equal(rows().length, 0);
     h.answers["hc/files"] = () => {throw new Error("合成の失敗");};
     await open.onclick();
     h.answers["hc/files"] = {items: [{...files[0], patient_id: 2, title: "別患者"}]};
@@ -529,8 +535,21 @@ async function checkPrescriptionOriginalPages() {
     h.answers["hc/files"] = {items};
     await button(panel, "もう一度読み込む").onclick();
     assert.equal(rows().length, 5);
+    assert.match(content(panel), /6〜10 \/ 11件/);
+    // #1976: five documents added at the head shift the positions, but the anchor document stays on the restored page.
+    const grown = [20, 19, 18, 17, 16].map(id => ({patient_id: 1, file_id: id, kind: "document", title: "合成の新書類", added_at: 1796000100 + id, format: "pdf"}));
+    await open.onclick();
+    h.answers["hc/files"] = {items: [...grown, ...items]};
+    await open.onclick();
+    assert.match(content(panel), /11〜15 \/ 16件/);
+    assert.match(content(rows()[0]), /番号 6/);
+    // #1976: when the anchor document is withdrawn, the position falls back to the last numeric page within range.
+    await open.onclick();
+    h.answers["hc/files"] = {items: items.filter(row => row.file_id !== 6)};
+    await open.onclick();
+    assert.match(content(panel), /6〜10 \/ 10件/);
     h.model.patient = 2;
-    older().onclick();
+    button(panel, "新しい書類").onclick();
     assert.equal(rows().length, 0);
     assert.match(content(panel), /患者情報を確認できません/);
     await open.onclick();

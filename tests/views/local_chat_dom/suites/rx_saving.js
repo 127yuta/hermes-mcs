@@ -831,8 +831,9 @@ async function checkNextRegularSave() {
       await form.onsubmit({preventDefault() {}});
       assert.equal(h.reviews.length, 0);
       assert.equal(amount.getAttribute("aria-invalid"), "true");
-      assert.ok(document.activeElement === form.querySelector(".form-problems"));
-      const required = content(document.activeElement);
+      // #1977: a single fixable field takes the focus directly instead of the summary.
+      assert.ok(document.activeElement === amount);
+      const required = document.activeElement.getAttribute("aria-label");
       assert.match(required, /用量|1日量/);
       h.type(form, "1", amount);
       h.writes["pharmacy/prescription.preview"] = body => rxChecked(body, body.next_regular_outlook ?

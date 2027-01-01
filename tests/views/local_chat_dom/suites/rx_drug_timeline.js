@@ -2193,7 +2193,15 @@ async function checkDrugTimelineDayWindowSpans() {
   // A sound one-day window is 100%.
   assert.equal(ratios({from: "2026-01-10", to: "2026-01-10"}, "2026-01-10", "2026-01-10").span, 100);
 
-  const h = dtHarness(Array.from({length: 8}, () => dtData()));
+  const spanned = () => {
+    const data = dtData();
+    // A course still running in November, so the narrowed windows have bars of their own.
+    for (const row of data.rows) for (const item of row.items) {
+      if (item.mark === "period" && item.end === "2026-09-19") item.end = "2026-11-15";
+    }
+    return data;
+  };
+  const h = dtHarness(Array.from({length: 8}, spanned));
   try {
     button(h.box, "年表を開く").onclick();
     await settle();

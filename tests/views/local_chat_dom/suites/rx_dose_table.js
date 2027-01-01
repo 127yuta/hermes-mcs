@@ -3018,7 +3018,92 @@ async function checkBlankFormMasterTimings() {
   } finally {h.restore();}
 }
 
+
+// 期間で見る (#1821): the timing table gains a collapsed period view. Opening and closing it
+// changes neither the timing filters nor the inputs, and no write or read is caused.
+function checkPeriodViewOpensAndReturns() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2};
+    const lines = [rxElectronicLine("合成甲", {entry, amount: "2", timings: ["morning", "evening"],
+        portions: ["1", "1"], started_on: "2026-12-01", ended_on: "2026-12-07"}),
+      rxElectronicLine("合成乙", {entry, amount: "1", timings: ["morning"],
+        portions: ["1"], started_on: "2026-12-01", ended_on: "2026-12-14"})];
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups: [], instructions: [], mixes: [], issued_on: "2026-12-01"});
+    const before = JSON.stringify(rx);
+    const panel = h.run("rxDoseTable")(() => rx);
+    panel.open = true;
+    panel.ontoggle();
+    const view = findAll(panel, node => String(node.className).split(" ").includes("rx-period-view"))[0];
+    assert.ok(view, "the period view is present");
+    assert.ok(!view.open, "collapsed by default");
+    const summary = view.querySelector("summary");
+    assert.equal(content(summary), "期間で見る");
+    view.open = true;
+    view.dispatchEvent(new StubEvent("toggle"));
+    const grid = view.querySelector(".rx-period-grid");
+    assert.ok(grid, "the period table is drawn on first open");
+    const text = content(grid);
+    assert.match(text, /合成甲/);
+    assert.match(text, /2026年12月1日/);
+    assert.match(text, /2026年12月7日/);
+    assert.match(text, /朝・夕|朝/);
+    // closing and reopening keeps the timing table and causes no write
+    view.open = false;
+    view.dispatchEvent(new StubEvent("toggle"));
+    assert.ok(panel.querySelector(".rx-dose-grid"), "the timing table is still in place");
+    assert.equal(JSON.stringify(rx), before, "the expansion never edits the prescription");
+    assert.equal(h.created().length + h.updated().length, 0, "no write");
+  } finally {h.restore();}
+}
+
+// #2039 期間の表は時点の表の「この薬だけ」の選択と同じ対象に同期する。
+function checkPeriodViewSyncsSelection() {
+  const h = rxWorkspaceHarness();
+  try {
+    const entry = {code: "1012040400000000", name: "１日２回朝夕食後　服用", per_day: 2};
+    const lines = [rxElectronicLine("合成甲", {entry, amount: "2", timings: ["morning", "evening"],
+        portions: ["1", "1"], started_on: "2026-12-01", ended_on: "2026-12-07"}),
+      rxElectronicLine("合成乙", {entry, amount: "1", timings: ["morning"],
+        portions: ["1"], started_on: "2026-12-01", ended_on: "2026-12-14"})];
+    const rx = rxPreviousRecord({lines, rp_numbers: [1, 2], prep_groups: [], instructions: [], mixes: [], issued_on: "2026-12-01"});
+    const panel = h.run("rxDoseTable")(() => rx);
+    panel.open = true;
+    panel.ontoggle();
+    const view = findAll(panel, node => String(node.className).split(" ").includes("rx-period-view"))[0];
+    view.open = true;
+    view.dispatchEvent(new StubEvent("toggle"));
+    let grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.match(content(grid), /合成乙/);
+    // 「この薬だけ」を選ぶと、期間の表も同じ1薬だけになる。再度の薬選択は要らない。
+    const only = findAll(panel, node => String(node.className).split(" ").includes("rx-dose-only"))[0];
+    only.onclick();
+    grid = view.querySelector(".rx-period-grid");
+    assert.ok(grid, "期間の表は描き直される");
+    assert.match(content(grid), /合成甲/);
+    assert.doesNotMatch(content(grid), /合成乙/, "選択した薬だけが期間の表に残る");
+    // 解除すると全対象へ復帰する。
+    only.onclick();
+    grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.match(content(grid), /合成乙/);
+    // 一度閉じてから選択を変えて開き直しても、以前の薬が残らず描き直される。
+    view.open = false;
+    view.dispatchEvent(new StubEvent("toggle"));
+    only.onclick();
+    view.open = true;
+    view.dispatchEvent(new StubEvent("toggle"));
+    grid = view.querySelector(".rx-period-grid");
+    assert.match(content(grid), /合成甲/);
+    assert.doesNotMatch(content(grid), /合成乙/, "閉じている間の選択変更も開き直しで反映される");
+    assert.equal(h.created().length + h.updated().length, 0, "開閉と同期だけでは書込がない");
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1821 checkPeriodViewOpensAndReturns", checkPeriodViewOpensAndReturns)),
+  whenPharmacy(collected("2039 checkPeriodViewSyncsSelection", checkPeriodViewSyncsSelection)),
   whenPharmacy(collected("1722 編集・最終確認・履歴で時点ごとの期間、用法補足、組の薬数を照合する", checkDoseScheduleReview)),
   whenPharmacy(collected("1722 同じ時点の指示の間を埋めず、ほかの時点の服用を残す", checkDoseScheduleGaps)),
   whenPharmacy(collected("1722 暦日数の境界と起点不明を時点別に判定し、期間要確認の薬を重複して数えない", checkDosePeriodBounds)),

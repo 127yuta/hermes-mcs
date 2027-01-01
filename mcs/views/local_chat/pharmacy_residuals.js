@@ -70,6 +70,8 @@ function residualCount(patient, visit, row, current, counted) {
   const status = el("div", null, "record-result", {role: "status"});
   const root = el("div", null, "visit-task-form residual-counter", {},
     el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
+  // #1978 処方行からの移動先として、この薬の計数欄を処方行の薬と同じ鍵で見つけられるようにする。
+  root.dataset.drugKey = JSON.stringify([row.code_system || "", row.drug_code || row.drug_name]);
   root.dataset.autosave = "true";
   residualStepper(root, quantity, name);
   const active = visitAutosaveGuard(root, status, current);
@@ -1819,7 +1821,7 @@ function visitResiduals(visit, current, inDraft = false) {
         page.items.some(item => item.patient_id !== patient || item.visit_id !== visit.visit_id)) throw new Error();
     return page.check;
   };
-  const box = el("details", null, "hc-details", el("summary", "薬ごとに残薬を数える"));
+  const box = el("details", null, "hc-details visit-residuals", el("summary", "薬ごとに残薬を数える"));
   box.ontoggle = () => {
     if (!box.open || box.children.length > 1) return;
     const counts = el("div");

@@ -104,6 +104,30 @@ async function checkVisibleInputDestination() {
     await submit(form);
     assert.match(content(form.querySelector(".form-problems")), /薬剤名を入力/);
     assert.equal(name.getAttribute("aria-invalid"), "true");
+    // #1977: a single fixable field takes the focus directly on save confirmation.
+    focused(name);
+    assert.equal(h.created().length + h.reviews.length, 0);
+  } finally {h.restore();}
+}
+
+// #1977 保存前の確認で不足が1欄なら入力欄へ直接移動し、2件以上なら要約の巡回を保つ。
+async function checkSingleFieldSaveJump() {
+  const h = rxWorkspaceHarness();
+  try {
+    const form = h.run("rxForm")(1, null, () => assert.fail("a confirmation never registers"));
+    await settle();
+    const name = form.grid.rows()[0].inputs.drug_name, date = form.querySelector('[name="issued_on"]');
+    visit(date);
+    assert.equal(status(form), "要入力2件");
+    await submit(form);
+    assert.ok(!form.querySelector(".form-problems").hidden);
+    assert.ok(form.querySelector(".form-problems").contains(document.activeElement), "two missing fields keep the summary");
+    assert.notEqual(document.activeElement, name);
+    h.type(form, "2026-11-01", date);
+    assert.equal(status(form), "要入力1件");
+    await submit(form);
+    focused(name);
+    assert.match(content(form.querySelector(".form-problems")), /薬剤名を入力/);
     assert.equal(h.created().length + h.reviews.length, 0);
   } finally {h.restore();}
 }
@@ -1914,7 +1938,7 @@ module.exports = [
   whenPharmacy(collected("1793 60薬の原本差と要入力", () => checkMixedAttention(60, [1, 2, 3, 4, 5, 60]))),
   ...[checkReasonRequiredInterleave, checkReasonTour, checkSharedDaysReason, checkReasonFields, checkPreviousReason, checkRequiredNeighbours, checkOptionalJumpKeepsPosition, checkRequiredGuards,
   checkCopiedInstructionNeighbours, checkPackExclusionDestination,
-  checkVisibleInputDestination, checkClearedFrequency, checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
+  checkVisibleInputDestination, checkSingleFieldSaveJump, checkClearedFrequency, checkManualDrugFields, checkCorrectionServerCount, checkCorrectionRevalidation,
   checkCorrectionConversion, checkReadConversion, checkCorrectionSupplementDose, checkSupplementUnitDependencies,
   checkIndependentDoseErrors,
   checkCorrectionComment, checkCorrectionRemainingDays, checkReadAdvisoryInstruction, checkCopiedInstructionCount,

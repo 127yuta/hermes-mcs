@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問の残り仕事の理由を受取の確認状態と指図の一部対応でさらに分け、未対応の処方が残る調剤を済みにしない",
+  "summary": "在宅訪問の残り仕事で、受取が未確認のときに調剤を「対象なし」と断定しないようになりました。また入力済みの処方の一部にだけ指図があるときは「一部の指図がまだ」と表示し、指図のない処方が残る訪問では調剤を「済み」にしません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_visit_run.py",
+    "mcs/views/local_chat/pharmacy_visit_run.js"
+  ]
+}

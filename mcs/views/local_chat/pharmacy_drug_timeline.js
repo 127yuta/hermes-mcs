@@ -73,14 +73,16 @@ function dtSpanWindow(state, unit, count, end) {
 function dtTrimData(data, win) {
   const cut = JSON.parse(JSON.stringify(data));
   for (const row of cut.rows) {
-    row.items = row.items.filter(item => axisInside(win, item.start || item.issued_on, item.end) ||
+    // Mirror the server's extraction: a course issued inside the window belongs to it even when its
+    // intake starts after it, and a one-day mark is inside only on its own day, never open-ended.
+    row.items = row.items.filter(item => axisInside(win, item.start || item.issued_on,
+        item.end || (item.mark === "point" ? item.start || item.issued_on : null)) ||
+      win.from <= item.issued_on && item.issued_on <= win.to ||
       (item.start_unknown && item.issued_on <= win.to && (!item.recorded_end || item.recorded_end >= win.from)));
     row.gaps = (row.gaps || []).filter(gap => gap.from <= win.to && gap.to >= win.from);
   }
-  cut.visits = (cut.visits || []).filter(visit => win.from <= visit.visit_date && visit.visit_date <= win.to);
-  cut.inquiries = (cut.inquiries || []).filter(inquiry => win.from <= dtSentOn(inquiry) && dtSentOn(inquiry) <= win.to);
-  cut.prep_changes = (cut.prep_changes || []).filter(change => win.from <= change.date && change.date <= win.to);
-  cut.causes = (cut.causes || []).filter(cause => !cause.date || (win.from <= cause.date && cause.date <= win.to));
+  // Visits, inquiries, dispensing changes and causes are read with their own margin around the
+  // window because the change candidates need them; dropping them here would unlist those candidates.
   return cut;
 }
 const dtSpanText = (start, end) => end && end !== start ? `${dayLabel(start)}〜${dayLabel(end)}` : dayLabel(start);
@@ -484,8 +486,9 @@ function dtKeys(grid) {
     const at = all.findIndex(row => row.includes(event.target));
     if (at < 0) return;
     const row = all[at], index = row.indexOf(event.target);
-    const near = other => other && other.reduce((best, mark) =>
-      Math.abs(dtDays(mark.dataset.start, event.target.dataset.start)) < Math.abs(dtDays(best.dataset.start, event.target.dataset.start)) ? mark : best);
+    // #1849 上下移動の近さは両端を含む表示日数ではなく暦日の差で測る。同日が必ず第一候補になり、等距離では並び順の先を固定で選ぶ。
+    const gap = mark => Math.abs(Math.round((Date.parse(mark.dataset.start) - Date.parse(event.target.dataset.start)) / 86400000));
+    const near = other => other && other.reduce((best, mark) => gap(mark) < gap(best) ? mark : best);
     const next = {ArrowLeft: row[index - 1], ArrowRight: row[index + 1], Home: row[0], End: row[row.length - 1],
       ArrowUp: near(all[at - 1]), ArrowDown: near(all[at + 1])}[event.key];
     if (event.key in {ArrowLeft: 1, ArrowRight: 1, Home: 1, End: 1, ArrowUp: 1, ArrowDown: 1}) {
@@ -636,6 +639,7 @@ function dtOnDay(view) {
       go.onclick = () => show(hit);
       return go;
     };
+    const seen = new Set();
     for (const row of view.data.rows) {
       for (const item of view.bars.get(row)) {
         const {line} = dtLine(view, item);
@@ -653,10 +657,16 @@ function dtOnDay(view) {
           // A dosing day of the expansion is a confirmed plan at its slots; any other day inside the
           // period is range inclusion only, so an alternate day's rest is never read as a dose.
           const doses = !item.start_substituted && item.day_points?.[day]?.filter(([, kind]) => kind === "dose").map(([timing]) => timing);
-          if (!item.instructionOnly && !item.parts && doses?.length) {
+          if (doses?.length) {
             for (const timing of doses) {
               if (!timed.has(timing)) timed.set(timing, []);
-              timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+              // 重なる印（指定日と隔日など）が同じ服用を二重に並べないよう、同じ薬・同じ処方の同じ時点は一度だけ出す。
+              // 別の薬や別の処方は用量や根拠が異なり得るためすべて残す。
+              const seenKey = row.key + " " + item.prescription_id + " " + timing;
+              if (!seen.has(seenKey)) {
+                seen.add(seenKey);
+                timed.get(timing).push(entry(`${text}（${dtSpanText(item.start, item.end)}）`, item, opens));
+              }
             }
           } else if (item.instructionOnly) uncertain.push(entry(`${name}（${dtPeriodDetail(item)}）`, item, opens));
           else if (item.parts) covered.push(entry(`${name}　${dtPartText(item, day)}`, item, opens));
@@ -839,7 +849,7 @@ function dtChanges(view) {
           if (hit && !view.printing) {
             const jump = el("button", "年表のこの場所を表示", "text-button");
             jump.type = "button";
-            jump.onclick = () => hit.showDetail();
+            jump.onclick = () => {view.revealTimeline?.(); hit.showDetail();};
             change.append(" ", jump);
           }
           if (rx.version) change.append(dtChangeReasons(view, item, rx.version, box));
@@ -1216,6 +1226,9 @@ function dtBody(view, reload) {
     ["changes", "変化のあった回", [dtChanges(view)]],
     ["compare", "回ごとに比べる", [dtCompare(view)]],
   ], "timeline", {label: "年表の表示"});
+  // A jump out of the change list opens the detail in the timeline panel: reveal it first,
+  // or the press would update a panel the reader cannot see.
+  view.revealTimeline = () => panels.select("timeline");
   return [...nodes, panels.node];
 }
 function drugTimeline(patientId, current, readPart = api) {

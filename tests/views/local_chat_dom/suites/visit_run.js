@@ -992,6 +992,51 @@ async function checkCandidateAutosave() {
   });
 }
 
+// #1978 訪問中の処方行の入口から、その薬の残薬の計数欄へ直接移動する。
+async function checkResidualJumpFromSheet() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
+  const rx = {patient_id: 3, issued_on: "2026-12-19",
+    lines: [{drug_name: "合成薬A", quantity_unit: "錠", drug_code: "111"}, {drug_name: "合成薬B", drug_code: "222"}]};
+  try {
+    hc.actor = 1;
+    sandbox.api = async route => {
+      if (route === "hc/pharmacy/prescriptions") return {items: [rx]};
+      return {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version: 0}};
+    };
+    sandbox.reviewAction = async () => true;
+    sandbox.hcPost = async () => {throw new Error("no writes in this test");};
+    const record = document.createElement("div");
+    record.className = "visit-run-record";
+    const sheet = sandbox.visitPrescriptionSheet(rx);
+    const box = sandbox.visitResiduals(visit, () => true, true);
+    record.append(sheet, box);
+    document.body.append(record);
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    const counters = box.querySelectorAll(".residual-counter");
+    assert.equal(counters.length, 2, "both medicines have a counter");
+    const jumps = sheet.querySelectorAll(".rx-residual-jump");
+    assert.equal(jumps.length, 2, "every prescription row offers the jump");
+    assert.match(jumps[1].getAttribute("aria-label"), /合成薬B/);
+    jumps[1].click();
+    for (let step = 0; step < 5; step++) {
+      await runTimers();
+      if (document.activeElement === counters[1].querySelector('[name="quantity"]')) break;
+    }
+    await settle();
+    const target = counters[1].querySelector('[name="quantity"]');
+    assert.ok(document.activeElement === target, "the jump focuses the matching medicine quantity field");
+    assert.notEqual(document.activeElement, counters[0].querySelector('[name="quantity"]'), "the other medicine is not focused");
+    record.remove();
+  } finally {
+    Object.assign(sandbox, old);
+    hc.actor = actor;
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("hidden drafts pause and revalidate the same inference", checkDraftVisibility)),
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
@@ -1005,6 +1050,7 @@ module.exports = [
   whenPharmacy(collected("autosave acknowledges only the candidate sources it stored", checkCandidateAutosave)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
+  whenPharmacy(collected("the prescription row jumps straight to that medicine's residual counter", checkResidualJumpFromSheet)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
   whenPharmacy(collected("a lost residual write cannot take over a different operator's count", checkRunResidualAuthor)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),

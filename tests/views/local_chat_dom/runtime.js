@@ -186,8 +186,14 @@ class IntersectionObserverMock {
 function ioFire(target, isIntersecting, test = () => true) {
   for (const observer of [...ioInstances]) if (observer.targets.has(target) && test(observer.options)) observer.callback([{isIntersecting, target}], observer);
 }
+// The fixtures are written against the end of 2026. Pin the clock so the contracts do not depend on the day they run.
+const PINNED_NOW = Date.UTC(2026, 11, 31, 3, 0, 0);
+class PinnedDate extends Date {
+  constructor(...args) {args.length ? super(...args) : super(PINNED_NOW);}
+  static now() {return PINNED_NOW;}
+}
 const sandbox = {document, Node: Element, Event: StubEvent, URLSearchParams, Option, location: {}, fetch: () => new Promise(() => {}), setTimeout: step => timers.push(step), clearTimeout: () => {},
-  IntersectionObserver: IntersectionObserverMock, ioIntersects: () => true,
+  IntersectionObserver: IntersectionObserverMock, ioIntersects: () => true, Date: PinnedDate,
   prompt: () => null, confirm: () => false, alert: () => {}};
 // the page keeps no patient data in browser storage; a swallowed throw is still recorded
 document.body.append(document.getElementById("site-header"), document.getElementById("sidebar"), document.getElementById("workspace"));

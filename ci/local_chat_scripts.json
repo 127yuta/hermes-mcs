@@ -6782,6 +6782,7 @@
     "onsiteCanComplete",
     "onsiteDetail",
     "onsiteEditor",
+    "onsiteGroup",
     "onsiteMethods",
     "onsiteMovedVisit",
     "onsiteReferences",
@@ -7777,6 +7778,7 @@
      "careScopeGuard",
      "dayOf",
      "hc",
+     "longDay",
      "shiftDay"
     ],
     "pharmacy_parts.js": [
@@ -12031,6 +12033,7 @@
      "formProblems",
      "guardForm",
      "hasEditors",
+     "leaveEditors",
      "recordControlId",
      "trackEditor"
     ],
@@ -12044,6 +12047,7 @@
     "document_editor.js": [
      "documentConfirmation",
      "documentConfirmationBlock",
+     "documentEditor",
      "documentEditors",
      "documentHasEdits",
      "documentMatches",

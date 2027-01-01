@@ -577,9 +577,33 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         choose("replace");
         if (sameOwner() && next.isConnected) next.focus();
       };
+      // #1980 復元・置換を選ぶ前に、下書きで実際に変わる欄だけを今の入力と並べて示す。
+      // 同じ内容の欄は復元しても変わらないので出さない。欄を特定できる情報だけを載せ、本文は短く切る。
+      const shorten = value => {
+        if (typeof value === "boolean") return value ? "する" : "しない";
+        const text = String(value ?? "").replace(/\s+/g, " ").trim();
+        return text.length > 40 ? text.slice(0, 40) + "…" : text || "（空欄）";
+      };
+      const draftDiffDetails = () => {
+        if (!Array.isArray(entries) || !entries.length) return null;
+        const rows = [];
+        for (const [i, text] of entries) {
+          const field = fields[i];
+          if (!field) continue;
+          const now = field.type === "checkbox" ? Boolean(field.checked) : field.value;
+          if (now === text) continue;
+          const label = (field.closest("label")?.textContent || "").trim() || field.getAttribute("aria-label") || field.name || `欄${i + 1}`;
+          rows.push({label, draft: text, current: now});
+        }
+        if (!rows.length) return null;
+        const list = el("ul");
+        for (const row of rows) list.append(el("li", `${row.label}　下書き：${shorten(row.draft)}　今の入力：${shorten(row.current)}`));
+        return el("details", null, "editor-draft-diff", el("summary", `変わる欄を比べる（${rows.length}欄）`), list);
+      };
+      const diff = draftDiffDetails();
       refreshChoice = refresh;
       refresh();
-      display(message, el("div", null, "editor-draft-actions", restore, discard));
+      display(message, el("div", null, "editor-draft-actions", restore, discard), ...(diff ? [diff] : []));
     }
     function beforeSave() {
       if (editable()) return true;

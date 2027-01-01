@@ -534,3 +534,29 @@ def test_a_runout_reason_references_the_prescription_the_runout_was_counted_from
     assert {reason["source"]["prescription_id"] for reason in runouts} == {short["prescription_id"]}, \
         "最短で切れる行の処方を参照する。次回の参照ではない"
     assert all(reason["source"]["prescription_id"] != long_["prescription_id"] for reason in runouts)
+
+
+def test_selection_for_reads_each_computed_row_once_not_once_per_patient(monkeypatch, db):
+    """#1850 selection_for の患者ごとの参照は患者ID索引を通る。
+
+    入力を代替し、算出行の走査回数を数える。患者50人でも算出行の一覧は索引を作る一度だけ走られ、
+    患者ごとに先頭から探し直す人数分の走査にはならない。"""
+    class Counted(list):
+        iterations = 0
+        def __iter__(self):
+            type(self).iterations += 1
+            return super().__iter__()
+
+    patients = {pid: [] for pid in [(n,) for n in range(1, 51)]}
+    # sources の形: (patient_id, name) をキーに読取の一覧。空なら entries は読取だけでは増えない。
+    sources = {(n, f"合成 患者{n:03d}"): [] for n in range(1, 51)}
+    computed = Counted({"patient_id": n, "expected": None, "adjusted": None} for n in range(1, 51))
+
+    def fake_expectations(_db):
+        return computed, [], sources
+
+    monkeypatch.setattr(prep, "_expectations", fake_expectations)
+    Counted.iterations = 0
+    prep.selection_for(db, "2026-12-31", "2027-01-03")
+    assert Counted.iterations <= 2, f"算出行の走査は索引の構築だけ（実測 {Counted.iterations}、患者数 50）"
+    del patients

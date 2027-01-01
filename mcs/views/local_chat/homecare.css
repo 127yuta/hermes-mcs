@@ -7044,6 +7044,9 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 .visit-run-rx .note-group { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .visit-rx-pages { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); }
 .visit-run-rx .rx-table tr[hidden], .visit-rx-pages[hidden] { display: none; }
+/* #1978 残薬の計数への入口は訪問の記録の中だけで見せる。事前確認や履歴の表には出さない。 */
+.rx-residual-jump-cell { display: none; }
+.visit-run-record .rx-residual-jump-cell { display: block; }
 .visit-run-rx .rx-table td.rx-rp-repeat .rx-rp-value { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 .visit-run-rx .rx-table td.rx-rp-repeat::after { content: none; }
 @container (width < 46rem) {

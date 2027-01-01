@@ -947,7 +947,8 @@ _PAPER_USAGE_SCHEDULE_KINDS = {"1": "taper", "3": "alternate_day"}
 _PAPER_SCHEDULE_TEXT = (
     ("alternate_day", schedule_text.ALTERNATE_DAY),
     ("drug_holiday", re.compile(r"休薬|服薬休止|服用休止")),
-    ("taper", re.compile(r"漸減")),
+    ("taper", re.compile(r"漸減|(?:日目|日後|翌日)[^、。]{0,15}?減量")),
+    ("taper_increase", re.compile(r"漸増|(?:日目|日後|翌日)[^、。]{0,15}?増量")),
     ("alternating", re.compile(r"交互")),
 )
 
@@ -978,7 +979,23 @@ def _paper_schedule_text_kinds(text, *, dose_range=True):
         if schedule_text.has_course_limit(part):
             kinds.add(("course_text", part))
             continue
-        kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT if pattern.search(part))
+        # 過去の経過（済み・した）だけの句は今後の指示ではない。
+        # 「発熱があった場合は休薬」「発熱した場合は休薬」のように、条件の指定（場合・とき・時）に続く過去形は
+        # 今後の指示であって過去の経過ではないので、過去扱いから外す。
+        # 「あした」（明日）の「した」は過去形ではない。部分一致で未来の日程語を落とさない。
+        past_marker = re.compile(r"済み|済|(?<!あ)した(?!ら|り|場合|とき|時)|あった(?!ら|り|場合|とき|時)|ありました|していた|してた(?!ら)|繰り返し(?!たら|れば|たり)|ことがあった")
+        # 理由の接続（のため）で区切られた後続の句は、前の叙述が過去でも独立した指示になりうる
+        # （「減量済みのため翌日から休薬」）。区切りのない接続（〜済みで増量など）は一文全体を過去の叙述とみなす。
+        # 「休薬のため再診した」のように結果の句が過去の報告なら、理由の句も現在の指示ではない。
+        segments = [seg for seg in re.split(r"のため", part) if seg]
+        if segments and past_marker.search(segments[-1]):
+            forward = []
+        else:
+            forward = [seg for seg in segments if not past_marker.search(seg)]
+        for seg in forward:
+            seg_dose = re.search(r"(?:増量|減量)(?:済み|済|した)", seg)
+            kinds.update(kind for kind, pattern in _PAPER_SCHEDULE_TEXT
+                         if pattern.search(seg) and not (seg_dose and kind in ("taper", "taper_increase")))
         frequency = schedule_text.has_frequency(part, dose_range=dose_range)
         weekdays = schedule_text.has_weekdays(part)
         if frequency:
@@ -1023,14 +1040,14 @@ def _transcribed_schedule_kinds(line):
 
 
 def _confirmed_schedule_kind(rule):
-    """同じ日程の確定指示だけを転記とみなす。毎日や漸増では原文の未転記を消さない。"""
+    """同じ日程の確定指示だけを転記とみなす。毎日の指示では原文の未転記を消さない。"""
     if rule.get("kind") != "schedule" or rule.get("status") != "confirmed":
         return None
     value = rule.get("value") or {}
     pattern = value.get("pattern")
-    if pattern == "titration" and value.get("direction") == "increase":
-        return None
-    return {"cycle": "drug_holiday", "alternating": "alternating", "titration": "taper"}.get(pattern)
+    if pattern == "titration":
+        return "taper_increase" if value.get("direction") == "increase" else "taper"
+    return {"cycle": "drug_holiday", "alternating": "alternating"}.get(pattern)
 
 
 def has_untranscribed_special_schedule(target, line, schedules, *, slots, ends=()):

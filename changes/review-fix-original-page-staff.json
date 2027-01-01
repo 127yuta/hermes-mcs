@@ -1,0 +1,1 @@
+{"category": "fixed", "title": "職員を切り替えても原本一覧のページ位置が残る誤りを直す", "summary": "処方の入力で職員を切り替えても、前の職員が見ていた原本一覧のページ位置が残る誤りを直しました。職員が代わればページ位置は最初に戻ります。", "upgrade": "追加操作は不要です。", "details": [], "refs": ["mcs/views/local_chat/pharmacy_editor.js"]}

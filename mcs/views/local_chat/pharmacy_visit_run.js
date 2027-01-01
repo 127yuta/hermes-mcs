@@ -81,6 +81,11 @@ async function pharmacyVisitRun(row, current, stop) {
   function summary() {
     const names = {entry: "入力", dispensing: "調剤・監査", delivery: "配達", drug_history: "薬歴", report: "報告書"};
     const states = {none: ["なし", "muted"], open: ["まだ", ""], done: ["済み", "done"], blocked: ["中断", "warn"]};
+    // #2042 件数だけでは完了や未関連を断定できない。受取未確認・なし明記・指図未対応・対象なしを理由で示す。
+    const reasons = {receipt_unconfirmed: "受取の確認がまだ", order_partial: "一部の指図がまだ", no_receipt_declared: "受取なしと明記",
+      receipt_without_entry: "受取済み・入力はまだ", entry_partial: "一部の入力がまだ", entered: "",
+      order_not_linked: "原本は受取済み・指図は未対応", no_dispensing_target: "調剤の対象なし",
+      delivery_partial: "一部の配達がまだ", no_delivery_work: "配達の仕事なし"};
     // Report numbers can overlap. Open the visit, never an untyped report number.
     const history = run.followup.find(item => item.kind === "drug_history");
     const workTarget = {...params, date: row.visit_date, time: row.start_time, created: row.created_at, current: careRangeGuard()};
@@ -98,7 +103,9 @@ async function pharmacyVisitRun(row, current, stop) {
       drug_history: record, report: () => register("reports")};
     follow.replaceChildren();
     for (const item of run.followup) {
-      const parts = [el("span", names[item.kind]), chip(...states[item.state])];
+      const reason = reasons[item.reason];
+      const parts = [el("span", names[item.kind]), chip(...states[item.state]),
+        ...(reason ? [el("span", reason, "hc-quiet")] : [])];
       follow.append(item.state === "none" ? el("div", null, "visit-run-work", ...parts) :
         el("button", null, "button visit-run-work", {type: "button",
           onclick: () => explainPatientScope(follow, row.patient_id) || open[item.kind]()}, ...parts));
