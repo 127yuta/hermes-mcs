@@ -26,6 +26,10 @@ VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "�
                 "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
                 "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
+# Method codes the delivered-document ledger can store. A module chooses the ordered subset each of its
+# document kinds offers; the ledger keeps these labels even for a historical method no longer offered.
+DELIVERY_METHODS = {"hand": "手渡し", "bag": "薬袋に記載", "mail": "郵送", "other": "その他"}
+
 # Qualifications more than one occupation employs. Holding one is recorded once, and it exists on an installation
 # only while an enabled module names it in ``shared_qualifications``.
 SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准看護師", "core.physician": "医師"}
@@ -170,18 +174,23 @@ class ReceivedKind:
 class DeliveredKind:
     """A kind of document handed to a patient or family whose deliveries the core keeps (#1344).
 
-    ``version_setting`` names the module's own non-null integer setting. Its default must be within
+    ``methods`` is the ordered subset of core ``DELIVERY_METHODS`` this kind currently offers. ``version_setting``
+    names the module's own non-null integer setting. Its default must be within
     its bounds, which must lie in 1..2**63-1 (the default range). Zero is reserved for unversioned
     kinds and historical deliveries. For enabled kinds, changing any of ``version_triggers`` increments
     the version once per settings update, even when several kinds share it. An explicit higher
     version in the same update replaces that increment. At the upper bound the whole update fails
     if a bump is needed."""
     label: str
+    methods: tuple[str, ...]
     version_setting: str | None = None
     version_triggers: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (not isinstance(self.label, str) or not self.label
+                or not isinstance(self.methods, tuple) or not self.methods
+                or len(set(self.methods)) != len(self.methods)
+                or any(not isinstance(method, str) or method not in DELIVERY_METHODS for method in self.methods)
                 or self.version_setting is not None and not isinstance(self.version_setting, str)
                 or not isinstance(self.version_triggers, tuple)
                 or any(not isinstance(key, str) or not key for key in self.version_triggers)):
@@ -897,6 +906,9 @@ class Registry:
                    if self.known_received_kinds else {}),
                 **({"delivered_kinds": {kind: value.label for kind, value in self.known_delivered_kinds.items()}}
                    if self.known_delivered_kinds else {}),
+                **({"delivered_methods": {kind: {code: DELIVERY_METHODS[code] for code in value.methods}
+                                          for kind, value in self.delivered_kinds.items()}}
+                   if self.delivered_kinds else {}),
                 "contact_purposes": contact_texts.described(self.contact_purposes),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,

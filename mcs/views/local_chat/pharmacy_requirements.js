@@ -40,7 +40,7 @@ function buildingReview(patientId, candidate, reload) {
 }
 
 const CONTACT_DOC_KIND = "pharmacy.emergency_contact_doc";
-const CONTACT_DELIVERY_METHODS = [["hand", "手渡し"], ["bag", "薬袋に記載"], ["mail", "郵送"], ["other", "その他"]];
+const contactDeliveryMethods = doc => Object.entries(doc?.methods || hc.meta?.delivered_methods?.[doc?.doc_kind] || {});
 
 const validContactDocVersion = value => Number.isSafeInteger(value) && value > 0;
 
@@ -318,15 +318,16 @@ function contactDocDeliveryControl(patientId, doc, reload, options = {}) {
   const redeliveryLabel = options.redeliveryLabel || "新しい版の渡し直しを記録";
   const label = doc.status === "redelivery_candidate" ? redeliveryLabel : "連絡先文書の交付を記録";
   const button = el("button", label, options.buttonClass || "button", {type: "button"});
-  button.disabled = !validContactDocVersion(templateVersion) || doc.status === "version_unknown" ||
+  const deliveryMethods = contactDeliveryMethods(doc);
+  button.disabled = !validContactDocVersion(templateVersion) || doc.status === "version_unknown" || !deliveryMethods.length ||
     (doc.patient_id != null && doc.patient_id !== patientId) || (doc.doc_kind != null && doc.doc_kind !== CONTACT_DOC_KIND);
   const guard = options.guard || contactDocWriteGuard(patientId);
   button.onclick = () => !button.disabled && submit(() => {
     const today = siteToday();
     const day = el("input", null, "", {type: "date", name: "delivered_on", value: today, max: today, required: true});
-    const method = pickList(CONTACT_DELIVERY_METHODS);
+    const method = pickList(deliveryMethods);
     method.name = "method";
-    method.value = "hand";
+    method.value = deliveryMethods[0][0];
     const recipient = el("input", null, "", {type: "text", name: "recipient", maxLength: 100, placeholder: "例: 本人、家族"});
     const note = el("textarea", null, "", {name: "note", maxLength: 200, rows: 2});
     const op = "delivered-document.record", pending = contactDocResend(patientId, templateVersion);
@@ -365,7 +366,7 @@ function contactDocDeliveryControl(patientId, doc, reload, options = {}) {
           reviewField("メモ（任意・200字まで）", note),
         ],
         collect: () => day.value && /^\d{4}-\d{2}-\d{2}$/.test(day.value)
-          ? {delivered_on: day.value, method: method.value || "hand", recipient: recipient.value.trim(), note: note.value.trim()}
+          ? {delivered_on: day.value, method: method.value, recipient: recipient.value.trim(), note: note.value.trim()}
           : null,
         accept: "交付を記録",
       },

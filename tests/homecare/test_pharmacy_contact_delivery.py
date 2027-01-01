@@ -96,7 +96,7 @@ def test_new_versioned_deliveries_refuse_unknown_or_future_versions(world, versi
 def test_unversioned_kind_and_disabled_history_keep_zero(world):
     db, actor, patient, _ = world
     kind = "nursing.guide"
-    module = Module("nursing", "合成訪問看護", delivered_kinds={kind: DeliveredKind("合成の案内")})
+    module = Module("nursing", "合成訪問看護", delivered_kinds={kind: DeliveredKind("合成の案内", methods=("hand", "mail", "other"))})
     enabled, disabled = Registry([module]), Registry([], bundled=[module])
     assert _deliver(db, actor, patient, registry=enabled, kind=kind)["template_version"] == 0
     saved = _deliver(db, actor, patient, registry=enabled, kind=kind, template_version=0)
@@ -113,6 +113,67 @@ def test_unversioned_kind_and_disabled_history_keep_zero(world):
     assert reversal["template_version"] == 0
 
 
+def test_declared_delivery_methods_limit_choices_defaults_writes_and_history(world):
+    db, actor, patient, _ = world
+    kind = "clinic.note"
+    module = Module("clinic", "合成診療", delivered_kinds={
+        kind: DeliveredKind("合成の診療連絡", methods=("mail", "hand")),
+    })
+    enabled, disabled = Registry([module]), Registry([], bundled=[module])
+
+    projection = delivered_docs.for_patient(db, enabled, patient, doc_kind=kind)
+    expected_methods = {"mail": "郵送", "hand": "手渡し"}
+    assert projection["methods"] == expected_methods
+    assert projection["kinds"][kind]["methods"] == expected_methods
+    assert "bag" not in projection["methods"]
+
+    with pytest.raises(records.InvalidFields) as rejected:
+        _deliver(db, actor, patient, registry=enabled, kind=kind, method="bag")
+    assert rejected.value.fields == ["method"]
+    assert not db.execute("SELECT 1 FROM delivered_documents").fetchone()
+
+    first = _deliver(db, actor, patient, registry=enabled, kind=kind)
+    assert first["method"] == "mail"
+    with homecare_store.transaction(db):
+        delivered_docs.reverse_tx(db, enabled, first["delivery_id"], actor=actor)
+    with pytest.raises(records.InvalidFields) as rejected_after_reversal:
+        _deliver(db, actor, patient, registry=enabled, kind=kind, method="bag")
+    assert rejected_after_reversal.value.fields == ["method"]
+    replacement = _deliver(db, actor, patient, registry=enabled, kind=kind, method="hand")
+    assert replacement["method"] == "hand"
+
+    history = delivered_docs.for_patient(db, disabled, patient, doc_kind=kind)
+    assert history["methods"] == {}
+    assert history["kinds"] == {}
+    assert [(row["method"], row["method_label"]) for row in history["items"]] == [
+        ("hand", "手渡し"), ("mail", "郵送"),
+    ]
+
+
+@pytest.mark.parametrize("methods", [(), ("hand", "hand"), ("hand", "fax"), "hand", ["hand"], None])
+def test_delivered_kind_requires_a_valid_ordered_method_declaration(methods):
+    with pytest.raises(ValueError, match="malformed delivered kind"):
+        DeliveredKind("合成の案内", methods=methods)
+
+
+def test_delivered_kind_does_not_supplement_methods_when_undeclared():
+    with pytest.raises(TypeError):
+        DeliveredKind("合成の案内")
+
+
+def test_contact_document_status_exposes_the_pharmacy_method_declaration(world):
+    db, _, patient, _ = world
+    status = requirements.contact_document_status(db, REGISTRY, patient)
+    assert status["methods"] == {"hand": "手渡し", "bag": "薬袋に記載", "mail": "郵送", "other": "その他"}
+
+
+def test_a_disabled_contact_document_exposes_no_current_method_choices(world):
+    db, _, patient, _ = world
+    pharmacy = homecare_catalog.AVAILABLE["pharmacy"]
+    disabled = Registry([], bundled=[pharmacy])
+    assert requirements.contact_document_status(db, disabled, patient)["methods"] == {}
+
+
 @pytest.mark.parametrize("invalid", [
     {"default": 0}, {"default": True}, {"default": 11}, {"nullable": True}, {"min": 0},
     {"min": 2}, {"max": 2**63}, {"max": 1.5}, {"type": "str"},
@@ -122,7 +183,7 @@ def test_template_version_requires_a_positive_non_nullable_integer_setting(inval
     spec = {"label": "案内の版", "type": "int", "min": 1, "max": 10, "default": 1, **invalid}
     with pytest.raises(ValueError, match="template version"):
         Module("nursing", "合成訪問看護", settings={key: spec},
-               delivered_kinds={"nursing.guide": DeliveredKind("合成の案内", version_setting=key)})
+               delivered_kinds={"nursing.guide": DeliveredKind("合成の案内", methods=("hand", "mail", "other"), version_setting=key)})
 
 
 def test_invalid_current_version_keeps_delivery_history_without_guessing_the_first_edition(world):
@@ -397,7 +458,7 @@ def test_emergency_delivery_and_reversal_keep_cooperation_progress_consent_and_s
     _deliver(db, actor, other)
     assert pharmacy_api.sheet(db, other)["cooperation_enrollment"] is None
     kind = "nursing.guide"
-    other_module = Module("nursing", "合成訪問看護", delivered_kinds={kind: DeliveredKind("合成の案内")})
+    other_module = Module("nursing", "合成訪問看護", delivered_kinds={kind: DeliveredKind("合成の案内", methods=("hand", "mail", "other"))})
     _deliver(db, actor, pid, registry=Registry([other_module]), kind=kind)
     assert _cooperation_progress(db, pid, recorded=False, ready=False)["status"] == "before_first_visit"
     _done_visit(db, actor, pid, TODAY)
@@ -464,6 +525,7 @@ def test_second_occupation_module_uses_same_delivered_documents_ledger(db):
         delivered_kinds={
             "nursing.emergency_contact_doc": DeliveredKind(
                 "訪問看護緊急連絡先文書",
+                methods=("hand", "mail", "other"),
                 version_setting="nursing.contact_doc.version",
                 version_triggers=("nursing.contact_doc.phone",),
             ),

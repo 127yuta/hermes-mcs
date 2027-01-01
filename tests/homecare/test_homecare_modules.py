@@ -85,6 +85,16 @@ def test_a_synthetic_registry_keeps_the_order_of_its_modules(nursing):
     assert [module.name for module in registry.modules] == ["core", "nursing", "pharmacy"]
 
 
+def test_describe_exposes_only_enabled_delivered_method_declarations():
+    enabled = homecare_catalog.registry(["pharmacy"])
+    described = enabled.describe()
+    kind = "pharmacy.emergency_contact_doc"
+    assert described["delivered_methods"] == {kind: {"hand": "手渡し", "bag": "薬袋に記載", "mail": "郵送", "other": "その他"}}
+    disabled = homecare_modules.Registry([], bundled=[homecare_catalog.AVAILABLE["pharmacy"]])
+    described = disabled.describe()
+    assert kind in described["delivered_kinds"] and "delivered_methods" not in described
+
+
 def test_module_resolution_separates_shipped_permitted_and_enabled(monkeypatch, nursing):
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
     cfg = {"mcs_login_id": "u", "notify_target": "local", "homecare": {"modules": ["pharmacy", "nursing"]}}

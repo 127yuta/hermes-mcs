@@ -10496,9 +10496,9 @@
   {
    "name": "pharmacy_requirements.js",
    "provides": [
-    "CONTACT_DELIVERY_METHODS",
     "CONTACT_DOC_KIND",
     "buildingReview",
+    "contactDeliveryMethods",
     "contactDocAction",
     "contactDocAsked",
     "contactDocDeliveryControl",

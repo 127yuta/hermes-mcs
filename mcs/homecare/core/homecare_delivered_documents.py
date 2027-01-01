@@ -1,20 +1,22 @@
 """Documents handed to a patient or family: kind, template version, date, method and recipient (#1344).
 
 Counterpart to ``homecare_received_documents`` across all occupations. Each occupation declares its kinds in
-``Module.delivered_kinds`` with an optional ``version_setting`` so redelivery candidates are computed purely
-by rule (``current_template_version > latest_delivered_version``), never by inference.
+``Module.delivered_kinds`` with the ordered methods it offers and an optional ``version_setting`` so redelivery
+candidates are computed purely by rule (``current_template_version > latest_delivered_version``), never by inference.
 """
 from __future__ import annotations
 
 import json
 import time
 
+from homecare_modules import DELIVERY_METHODS
 import homecare_records as records
 import homecare_settings
 from homecare_store import Conflict, audit
 from homecare_visits import site_today
 
-METHODS = {"hand": "手渡し", "bag": "薬袋に記載", "mail": "郵送", "other": "その他"}
+# Keep the established export for history and pharmacy status reads; the canonical contract lives with the module declarations.
+METHODS = DELIVERY_METHODS
 FIELDS = ("patient_id", "doc_kind", "template_version", "delivered_on", "method", "recipient", "note")
 RECIPIENT_LIMIT = 100
 NOTE_LIMIT = 200
@@ -30,6 +32,11 @@ ACTIVE_DELIVERY_SQL = f"d.reverses IS NULL AND NOT {_REVERSED}"
 def _require_enabled(registry, doc_kind):
     if doc_kind not in registry.delivered_kinds:
         raise ValueError("module_disabled" if doc_kind in registry.known_delivered_kinds else "bad_request")
+
+
+def method_labels(declared):
+    """The ordered method choices one delivered-document kind currently offers."""
+    return {code: METHODS[code] for code in declared.methods}
 
 
 def current_template_version(db, registry, doc_kind) -> int:
@@ -60,8 +67,8 @@ def _clean(db, registry, values, today):
     elif row["delivered_on"] > today:
         bad.append("delivered_on")
     method = values.get("method")
-    row["method"] = "hand" if method in (None, "") else method
-    if not isinstance(row["method"], str) or row["method"] not in METHODS:
+    row["method"] = None if method in (None, "") else method
+    if row["method"] is not None and (not isinstance(row["method"], str) or row["method"] not in METHODS):
         bad.append("method")
     row["recipient"] = records.text_field(values, bad, "recipient", RECIPIENT_LIMIT)
     row["note"] = records.text_field(values, bad, "note", NOTE_LIMIT)
@@ -76,11 +83,16 @@ def _clean(db, registry, values, today):
         raise records.InvalidFields(sorted(set(bad)))
     kind = row["doc_kind"]
     _require_enabled(registry, kind)
+    declared = registry.delivered_kinds[kind]
+    if row["method"] is None:
+        row["method"] = declared.methods[0]
+    elif row["method"] not in declared.methods:
+        raise records.InvalidFields(["method"])
     current = current_template_version(db, registry, kind)
     if row["template_version"] is None:
         row["template_version"] = current
     # 確認中に版が進んでも、渡した旧版を残す。版0は版管理のない種類と既存の履歴専用。
-    minimum = 1 if registry.delivered_kinds[kind].version_setting else 0
+    minimum = 1 if declared.version_setting else 0
     if not minimum <= row["template_version"] <= current < 2**63:
         raise records.InvalidFields(["template_version"])
     return row
@@ -177,11 +189,14 @@ def for_patient(db, registry, patient_id, *, doc_kind=None):
             latest_by_kind[row["doc_kind"]] = entry
     kinds = {}
     summary = {}
+    methods = {}
     for kind, declared in registry.delivered_kinds.items():
         if doc_kind and kind != doc_kind:
             continue
         cur_ver = current_template_version(db, registry, kind)
-        kinds[kind] = {"label": declared.label, "current_version": cur_ver}
+        offered = method_labels(declared)
+        methods.update(offered)
+        kinds[kind] = {"label": declared.label, "current_version": cur_ver, "methods": offered}
         latest = latest_by_kind.get(kind)
         summary[kind] = {
             "label": declared.label,
@@ -189,7 +204,7 @@ def for_patient(db, registry, patient_id, *, doc_kind=None):
             "latest": latest,
             "redelivery_needed": bool(latest is not None and cur_ver > 0 and latest["template_version"] < cur_ver),
         }
-    return {"patient_id": patient_id, "items": items, "kinds": kinds, "methods": dict(METHODS), "summary": summary}
+    return {"patient_id": patient_id, "items": items, "kinds": kinds, "methods": methods, "summary": summary}
 
 
 def redelivery_candidates(db, registry, doc_kind, *, patient_ids=None, current_version=None):
