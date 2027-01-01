@@ -13,7 +13,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     latest_strength_change: "規格が変わりました", crush_recheck_required: "粉砕の指示を確認してください",
     narcotic_continuous_sc_recheck_required: "麻薬の持続皮下注射の指示を確認してください",
     comparison_unknown: "前回との違いを確認できません", invalid_date: "日付を確認できません",
-    insufficient_basis: "根拠が不足しています", previous_zero_dispense: "前回非交付のため確認のみ",
+    insufficient_basis: "根拠が不足しています", previous_zero_dispense: "前回非交付のため確認のみ", transfer: "振替",
   };
   // These reasons are already in the server's sentence, label or period status.
   const described = new Set(["same_composition_candidate", "ordinary_carry", "onetime_restore_if_same_composition",
@@ -61,6 +61,11 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     // Only share an identical next-time sentence and evidence for the same stored line.
     // An unfamiliar sentence stays intact and separate, never inferred from its label.
     const groups = [];
+    // A transfer can have a source row without being a pending follow-up.
+    const candidate = entry => entry.position == null && entry.reference === "previous_zero_dispense" &&
+      entry.classification !== "ends_this_time";
+    const match = entry => review.items.find(item => rxUnlistedKey(item) === rxUnlistedKey(entry.source_ref) &&
+      item.revision === entry.source_ref.revision);
     // Fold names only to decide when to show row labels. Matching still uses the original name.
     const repeated = new Set(), seen = new Set();
     for (const {drug} of sent) {
@@ -73,8 +78,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       if (!line?.drug_name || !line.text || !entry.label || !Array.isArray(entry.reasons) ||
           !["position", "drug_name", "timing", "source_ref"].every(key => rxEqual(entry[key], line[key]))) throw new Error();
       // A held or superseded source must not suppress another drug's valid outlook.
-      if (entry.position == null && entry.source_ref && followups && !review.items.some(item =>
-          rxUnlistedKey(item) === rxUnlistedKey(entry.source_ref) && item.revision === entry.source_ref.revision)) return;
+      if (candidate(entry) && followups && !match(entry)) return;
       const {timing, ...basis} = entry;
       const parts = line.text.match(/^([^。]+)。(次回[^。]+)$/u);
       const known = Object.hasOwn(RX_TIMINGS, timing) && parts?.[1].startsWith("今回の" + RX_TIMINGS[timing] + "は");
@@ -108,7 +112,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       }))];
       const ref = entry.source_ref;
       const key = rxUnlistedKey(ref);
-      const found = entry.position == null && key && review.items.find(item => rxUnlistedKey(item) === key);
+      const found = candidate(entry) && key && match(entry);
       const evidence = found && !shown.has(key) ? el("details", null, "rx-evidence",
         el("summary", "元の薬を確認", "text-button"), rxUnlistedEvidence(found)) : null;
       if (found) shown.add(key);

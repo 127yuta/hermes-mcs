@@ -754,8 +754,12 @@ async function checkUnlistedTour() {
     assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /手持ちを確認|変更なし/);
     missing.status = "ok";
     missing.candidates = [];
-    missing.unresolved = [{reason: "scope_unknown"}];
+    missing.unresolved = [{source_prescription_id: 5, source_prescription_version: 2, source_position: 1,
+      reason: "scope_unknown"}];
+    data.marks.missing = [{position: 1, state: "uncertain", text: "合成錠F（規格不明）"}];
     await draw();
+    assert.match(content(summary), /前回分の確認 2件.*第2版.*合成錠F/s);
+    assert.match(content(form.querySelector(".rx-outlook")), /比較不能.*合成錠F（規格不明）/s);
     assert.match(content(summary), /照合保留 1件.*対象範囲が不明/s);
     assert.doesNotMatch(content(summary), /非交付|交付なし|0薬/);
     assert.equal(h.created().length + h.updated().length, 0);
@@ -770,12 +774,19 @@ async function checkOutlookReadReuse() {
     let revision = "before", reads = 0;
     h.writes["pharmacy/prescription.preview"] = body => {
       if (body.next_regular_outlook) reads++;
+      const outlook = rxOutlookReply(body, {zero_dispense_status: "ok"});
+      const target = {position: null, drug_name: "合成錠G", timing: null, source_ref: {
+        source_prescription_id: 3, source_prescription_version: 2, source_position: 5}};
+      outlook.current.push({...target, text: "振替で今回で終了"});
+      outlook.details.push({...target, label: "今回で終了", classification: "ends_this_time", reference: "previous_zero_dispense",
+        reasons: ["transfer"], period_status: "ends_this_time"});
       return rxChecked(body, {zero_dispense: {status: "ok", candidates: [], unresolved: [], revision},
-        next_regular_outlook: rxOutlookReply(body, {zero_dispense_status: "ok"})});
+        next_regular_outlook: outlook});
     };
     h.flush(); await settle();
     await open();
     assert.match(content(node), /照合済み、確認候補なし/);
+    assert.match(content(node), /合成錠G.*今回で終了.*振替.*処方ID 3 第2版 5行目/s);
     node.open = false;
     await node.ontoggle();
     await open();

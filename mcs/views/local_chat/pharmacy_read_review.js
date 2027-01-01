@@ -622,7 +622,7 @@ function rxUnlistedReview(data) {
   for (const entry of unresolved) {
     const key = rxUnlistedKey(entry);
     if (key && keys.has(key)) return unavailable("stale");
-    if (key) keys.add(key);
+    // A hold alone has no replacement name or heading for the prior-only row.
     held.push(entry);
   }
   for (const entry of excluded) {

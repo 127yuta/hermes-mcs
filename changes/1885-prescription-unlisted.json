@@ -6,6 +6,7 @@
   "details": [
     "元の処方と版、行が同じ確認候補をまとめます。今回の別の薬と行番号が同じでも、元の処方の記録を開きます。",
     "今回記載のない薬を照合できなかった場合と、照合して候補がなかった場合を区別します。調整の対象が分からない場合は照合保留と表示します。",
+    "照合保留の薬は前回分の薬名と比較できない理由を残し、振替で今回終了する薬も次回の見通しに表示します。",
     "入力を中断している間に確認候補が変わったときは、同じ入力に戻って再照合した後に変更を知らせます。"
   ],
   "refs": ["#1774", "#1775", "#1776", "#1785", "#1790", "#1805", "#1880", "#1885", "#1886", "#1887", "mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_read_focus.js", "mcs/views/local_chat/pharmacy_read_matches.js", "mcs/views/local_chat/pharmacy_read_review.js", "mcs/views/local_chat/pharmacy_registration.js", "mcs/views/local_chat/pharmacy_rp_table.js", "tests/views/local_chat_dom/suites/rx_marks.js"]
