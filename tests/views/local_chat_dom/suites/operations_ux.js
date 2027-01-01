@@ -3394,6 +3394,7 @@ async function checkOperationsRequestPagination() {
       source_message_id: 900 + id, title: `合成の依頼${id}`, assignee: "合成 担当", due_date: id > 100 ? null : "2027-01-05",
       status: id % 5 ? "open" : "in_progress", updated_at: 1793491200 + id, source_state: "ok"};
   });
+  let waitHolds = null;
   let count = 0, items = [], failFirst = false, failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
     completeTarget = false;
   const rebuild = () => {
@@ -3406,6 +3407,7 @@ async function checkOperationsRequestPagination() {
     run('hc.mode = "operations"; hc.enabled = true; hc.resident = true; hc.readOnly = false; hc.csrf = "op-csrf"; hc.actor = 4; hc.user = {staff_id: 4, admin: false}; hc.staffAdmin = false; hc.scope = "all"; hc.scopeResolved = null');
     sandbox.fetch = async route => {
       fetched.push(route);
+      if (route === "api/ops/notification-holds" && waitHolds) await waitHolds;
       if (!route.startsWith("api/ops/requests-all")) return reply({items: [], more: false});
       const qs = new URLSearchParams(route.split("?")[1] || "");
       const cursor = qs.get("cursor");
@@ -3521,11 +3523,37 @@ async function checkOperationsRequestPagination() {
     assert.equal(document.activeElement.dataset.projectId, "210");
     assert.match(content(document.activeElement), /元の依頼/);
 
-    // Retrying an interrupted return resumes at the failed segment and focuses the original row,
-    // even if it was in the middle of the page rather than the first item appended.
     const restore = {tab: "requests", scope: "all", user: home.user, actor: home.actor,
       readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
       requestId: 150, projectId: 100, status: "in_progress", pagesLoaded: 3, requestIndex: 149};
+    // An administrator waits for holds before the requests card mounts. Respect actions during that wait.
+    home.staffAdmin = true;
+    home.user = {...restore.user, admin: true};
+    for (const action of ["focus", "wheel", "idle"]) {
+      fetched.length = 0;
+      document.activeElement = document.body;
+      waitHolds = new Promise(resolve => {release = resolve;});
+      const returning = open({opsReturn: {...restore, user: home.user}});
+      await tick();
+      assert.deepEqual(fetched, ["api/ops/notification-holds"]);
+      if (action === "focus") document.getElementById("refresh").focus();
+      if (action === "wheel") {
+        for (const listener of [...(listeners.wheel || [])]) listener({type: "wheel", target: document.body});
+      }
+      const active = document.activeElement;
+      release();
+      waitHolds = null;
+      await returning;
+      assert.deepEqual(cursors().slice(1), [null, "c2", "c3"]);
+      assert.match(content(rows()[149]), /元の依頼/);
+      assert.ok(document.activeElement === (action === "idle" ? rows()[149] : active),
+        `admin return must respect ${action} during the holds read`);
+    }
+    home.user = restore.user;
+    home.staffAdmin = false;
+
+    // Retrying an interrupted return resumes at the failed segment and focuses the original row,
+    // even if it was in the middle of the page rather than the first item appended.
     for (const first of [false, true]) {
       fetched.length = 0;
       failFirst = first;

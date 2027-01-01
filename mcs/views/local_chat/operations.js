@@ -519,12 +519,18 @@ async function showOperations(options = {}) {
   hcMain(box);
   box.replaceChildren(el("p", "読込中…", "empty"));
   const candidateReturn = options?.opsReturn;
-  const validReturn = candidateReturn && opsSameOperator(candidateReturn) && candidateReturn.scope === hc.scope
+  let validReturn = candidateReturn && opsSameOperator(candidateReturn) && candidateReturn.scope === hc.scope
     ? candidateReturn : null;
   let data = null, holdsError = null;
   if (hc.staffAdmin) {
+    // The requests card cannot watch the reader until this earlier admin read has settled.
+    const finish = validReturn?.requestId != null && validReturn.allowFocus !== false
+      ? watchActionFocus(document.activeElement, {reading: true}) : null;
     try {data = await operationsGet("api/ops/notification-holds");}
     catch (error) {holdsError = error;}
+    finally {
+      if (finish && !finish()) validReturn = {...validReturn, allowFocus: false};
+    }
   }
   if (!current()) return;
   let nodes;
