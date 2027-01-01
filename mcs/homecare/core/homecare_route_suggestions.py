@@ -1,5 +1,6 @@
 """訪問の仮案を組み、確認された案だけを同じ入力で再計算して一括登録する。"""
 from datetime import date
+import json
 import time
 
 import homecare_local_route as planner
@@ -259,6 +260,20 @@ def _run(db, body, op, ctx, settings, background, saving):
     now = visits.site_now()
     deadline = time.monotonic() + 5
     with store.read_snapshot(db):
+        if saving:
+            # The review digest binds the exact operations, so its batch is the answer to this very request.
+            # A resend after a lost response finds it here instead of failing on the inputs it itself changed.
+            candidates.context(db, body, ctx, now)
+            prior = batches._existing(db, "core.route:" + body["review"])
+            if prior is not None:
+                original = json.loads(prior["source_json"]) if prior["source_json"] else {}
+                if (prior["actor_staff_id"] != body["actor"] or original.get("date") != body["date"]
+                        or original.get("staff") != body["staff"] or original.get("review") != body["review"]):
+                    raise records.InvalidFields(["review"])
+                if prior["status"] != "confirmed" or any(
+                        item["current_version"] != item["after_version"] for item in prior["items"]):
+                    raise store.Conflict("batch_stale")
+                return {"ok": True, "batch_id": prior["batch_id"], "count": len(prior["items"]), "reused": True}
         data = _inputs(db, body, ctx, settings, now)
         if not saving:
             overview = visit_map.overview(db, ctx.registry, settings, data["items"])
@@ -283,8 +298,9 @@ def _run(db, body, op, ctx, settings, background, saving):
                                                        "placed": result["placed"], "mode": controls["mode"]})
         if saving:
             saved = batches.apply_tx(db, ctx.registry, "core.route", operations, actor=actor,
-                                     source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
-            return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
+                                     source={"date": body["date"], "staff": body["staff"], "review": result["review"]},
+                                     request_key="core.route:" + result["review"])
+            return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations), "reused": False}
     cutoff = data["draft"]["cutoff"]
     return {**result, "visit_default": data["draft"]["minutes"].public(), "map": visit_map.draw(overview, settings), "from_previous": bool(data.get("start_point")),
             "as_of": planner._clock(cutoff) if cutoff else None}
