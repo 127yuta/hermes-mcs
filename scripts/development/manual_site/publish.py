@@ -395,10 +395,16 @@ def uploaded_version(script, version_id):
     raise Refused("new Worker version unavailable")
 
 
+class UnconfirmedSwitch(Refused):
+    """The CLI could not return a usable receipt for a traffic switch."""
+
+
 def cf(stage, action, *args):
     """Pin this job to the manual. Cloudflare writes use only the shared CLI."""
     require((stage / cf_cli.CONFIG).read_bytes() == config(), "different manual configuration")
     reply = cf_cli.run(stage, action, *args)
+    if action == "switch" and reply.code is None:
+        raise UnconfirmedSwitch("missing switch receipt")
     require(reply.code == 0, "unconfirmed Cloudflare CLI result")
     return reply.data
 
@@ -408,11 +414,16 @@ def check_worker_version(details, version_id, expected):
             "Worker does not match the manual")
 
 
-def live(stage, expected):
-    versions = cf(stage, "status")["versions"]
+def _active_version(deployment):
+    versions = deployment["versions"]
     require(len(versions) == 1 and versions[0]["percentage"] == 100, "missing or split deployment")
     active = versions[0]["version_id"]
     require(UUID.fullmatch(active), "invalid Worker version")
+    return active
+
+
+def live(stage, expected):
+    active = _active_version(cf(stage, "status"))
     check_worker_version(cf(stage, "version", active), active, expected)
     return active
 
@@ -451,7 +462,15 @@ def deliver(stage, plan, digest, *, confirm_source, target, read_upload, write):
     check_worker_version(read_upload(uploaded), uploaded, candidate)
     require(recheck() == (current, before), "deployment changed during upload")
     print(f"Switching to manual version {uploaded}", flush=True)
-    write("switch", uploaded)
+    try:
+        write("switch", uploaded)
+    except (UnconfirmedSwitch, subprocess.TimeoutExpired):
+        # The newest two deployments must show this exact transition. Keep
+        # the original intent receipt and never repeat or undo the switch.
+        print("Switch receipt unavailable. Checking deployment history.", flush=True)
+        history = cf(stage, "history")
+        require(len(history) >= 2 and _active_version(history[0]) == uploaded
+                and _active_version(history[1]) == before, "switch history not confirmed")
     require(live(stage, candidate) == uploaded, "switch not confirmed")
     # Propagation can take time. Repeat only the public read, never the write.
     for delay in (0, 5, 15, 30, 60):
