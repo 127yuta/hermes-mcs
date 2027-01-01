@@ -148,6 +148,12 @@ def current_message_read_scope(db):
         anchor.close()
 
 
+def _selected_artifact_blocked_sql(inference_target):
+    newer = _newer_marked_extract('a', 'm', inference_target)
+    return ("EXISTS (SELECT 1 FROM messages m WHERE a.kind='extract_llm' AND m.message_id=a.message_id "
+            f"AND (a.project_id IS NULL OR a.project_id=m.project_id) AND EXISTS ({newer}))")
+
+
 def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_VERSION,
                                   material=False, adverse_review=True, allow_partial=False):
     """Check a marked extraction against its exact retained progress witness.
@@ -163,22 +169,29 @@ def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_V
         return False
     db.execute('SAVEPOINT selected_artifact_proof')
     try:
-        row = db.execute("SELECT kind, CASE WHEN kind='extract_llm' AND ("
+        # Fold the newer-marked check into material reads. Keep the full
+        # message SQL below exact for the quality witness's updated_seen filter.
+        fields = ("kind, CASE WHEN kind='extract_llm' AND ("
             "CASE WHEN json_valid(content) THEN json_type(content,'$.__mcs_internal_proof_v1') IS NOT NULL ELSE 0 END "
             "OR CASE WHEN json_valid(meta) THEN json_type(meta,'$.internal_proof_version') IS NOT NULL "
-            "OR json_type(meta,'$.internal_proof_hash') IS NOT NULL ELSE 0 END) THEN 1 ELSE 0 END marked "
-            "FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
-        if row is None:
-            return False
-        if row['kind'] == 'extract_llm':
-            newer = _newer_marked_extract('a', 'm', inference_target)
-            blocked = db.execute('SELECT 1 FROM artifacts a JOIN messages m ON m.message_id=a.message_id '
-                'AND (a.project_id IS NULL OR a.project_id=m.project_id) WHERE a.artifact_id=? '
-                f'AND EXISTS ({newer})', (artifact_id,)).fetchone()
-            if blocked:
+            "OR json_type(meta,'$.internal_proof_hash') IS NOT NULL ELSE 0 END) THEN 1 ELSE 0 END marked")
+        source = "FROM artifacts a WHERE a.artifact_id=?"
+        if material:
+            blocked = _selected_artifact_blocked_sql(inference_target)
+            row = db.execute(f"SELECT {fields}, {blocked} AS blocked {source}", (artifact_id,)).fetchone()
+            if row is None or row['blocked']:
                 return False
-        if not row['marked'] and not material:
-            return True
+        else:
+            # Non-LLM reads need neither a message nor a valid inference target.
+            row = db.execute(f"SELECT {fields} {source}", (artifact_id,)).fetchone()
+            if row is None:
+                return False
+            if row['kind'] == 'extract_llm':
+                blocked = _selected_artifact_blocked_sql(inference_target)
+                if db.execute(f"SELECT 1 {source} AND {blocked}", (artifact_id,)).fetchone():
+                    return False
+            if not row['marked']:
+                return True
         if _proof_read_active.get():
             return False
         selected = db.execute('SELECT a.content,a.meta,a.model,m.* FROM artifacts a JOIN messages m '
