@@ -6,7 +6,6 @@ import sqlite3
 import sys
 import time
 import uuid
-from contextlib import suppress
 from time import monotonic
 
 from mcs_queries import bound_karte_meta, karte_summary_current, karte_summary_row
@@ -36,7 +35,7 @@ class LedgerKarteSummaryMixin:
         payload=None is the unregistered form and is stored as
         empty=true/comment=null so 空 (fetched, nothing registered) stays
         distinct from 未取得 (never fetched). An unchanged summary (same
-        sha256 and karte_id) writes no new artifact — only the newest row's
+        bound karte, sha256 and stored text) writes no new artifact — only the newest row's
         fetched_at moves. Either way the project's due flag is cleared."""
         p = payload or {}
         user = p.get("user") or {}
@@ -52,16 +51,10 @@ class LedgerKarteSummaryMixin:
         sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
         now = time.time()
         row = karte_summary_row(self.db, project_id)
-        unchanged = None
-        if row:
-            with suppress(ValueError, TypeError, RecursionError):
-                meta = json.loads(row["meta"] or "{}")
-                # karte_id too: readers bind the newest row to patients.karte_id
-                if (isinstance(meta, dict) and meta.get("sha256") == sha
-                        and meta.get("karte_id") == karte_id):
-                    meta["fetched_at"] = now
-                    unchanged = (json.dumps(meta, ensure_ascii=False), row["artifact_id"])
-        if unchanged is not None:
+        meta = bound_karte_meta(row["meta"], karte_id) if row else None
+        if meta is not None and meta.get("sha256") == sha and row["content"] == text:
+            meta["fetched_at"] = now
+            unchanged = (json.dumps(meta, ensure_ascii=False), row["artifact_id"])
             self._karte_summary_write(project_id, lambda: self.db.execute(
                 "UPDATE artifacts SET meta=? WHERE artifact_id=?", unchanged), source_changed=False)
             return False

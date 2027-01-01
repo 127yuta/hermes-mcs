@@ -109,7 +109,7 @@ def _karte_row(db, project_id):
 def _format_karte_block(row, posted_at):
     if not row or mcs_queries.bound_karte_meta(row[1], row[0]) is None:
         return ""
-    ks = loads_dict(row[2]) or {}
+    ks = mcs_queries.karte_summary_block(loads_dict(row[2])) or {}
     comment = ks.get("comment")
     if not isinstance(comment, str) or not comment.strip():
         return ""

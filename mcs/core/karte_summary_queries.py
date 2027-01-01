@@ -13,12 +13,28 @@ def karte_summary_row(db, project_id: int):
         "ORDER BY +artifact_id DESC LIMIT 1", (project_id,)).fetchone()
 
 
+def _valid_karte_body(content) -> bool:
+    """Legacy summaries may omit empty when a comment is present."""
+    if not isinstance(content, dict):
+        return False
+    empty = content.get("empty", False)
+    comment = content.get("comment")
+    return (empty is True and comment is None
+            or empty is False and isinstance(comment, str))
+
+
+def _updater_text(content, key):
+    updater = content.get("updater")
+    value = updater.get(key) if isinstance(updater, dict) else None
+    return value if isinstance(value, str) else None
+
 
 def karte_source_record(row, project_id, *, historical=False):
     """Shape one immutable Karte original and anchor only timezone-aware source timestamps."""
     content = loads_dict(row['content']) or {}
-    body = content.get('comment')
-    posted = content.get('updated_at')
+    valid = _valid_karte_body(content)
+    body = content.get('comment') if valid else None
+    posted = content.get('updated_at') if valid else None
     timestamp = None
     if isinstance(posted, str):
         try:
@@ -30,11 +46,12 @@ def karte_source_record(row, project_id, *, historical=False):
     return {'message_id': 0, 'source_key': 'karte:' + str(row['artifact_id']),
             'source_artifact_id': row['artifact_id'], 'historical': historical,
             'project_id': project_id, 'body_text': body if isinstance(body, str) else '',
-            'body_state': 'full' if isinstance(body, str) or content.get('empty') is True else 'partial',
-            'empty': content.get('empty') is True, 'content_hash': payload_hash(content),
+            'body_state': 'full' if valid else 'partial',
+            'empty': valid and content.get('empty') is True, 'content_hash': payload_hash(content),
             'source': 'karte_summary', 'body_length': len(body) if isinstance(body, str) else 0,
             'posted_at': posted, 'posted_at_ts': timestamp, 'first_seen': 0,
-            'sender_name': (content.get('updater') or {}).get('name')}
+            'sender_name': _updater_text(content, 'name') if valid else None}
+
 
 def karte_summary_bound(meta, karte_id) -> bool:
     """Whether a stored 連携サマリー belongs to the patient's current karte: both IDs are the same integer.
@@ -70,20 +87,20 @@ def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:
                 else bound_karte_meta(row["meta"], karte_id))
     except (ValueError, TypeError, RecursionError):
         return None
-    if not isinstance(content, dict) or (karte_id is not ... and meta is None):
+    if not _valid_karte_body(content) or (karte_id is not ... and meta is None):
         return None
     content["fetched_at"] = (meta.get("fetched_at")
                              if isinstance(meta, dict) else None)
     return content
 
 
-def karte_summary_block(content: dict) -> dict:
+def karte_summary_block(content: dict | None) -> dict | None:
     """The read-model shape one stored 連携サマリー content maps to —
     shared by the patient rollup and the 🧾 summary line so the two
     never drift on the same artifact."""
-    updater = content.get("updater") \
-        if isinstance(content.get("updater"), dict) else {}
+    if not _valid_karte_body(content):
+        return None
     return {"comment": content.get("comment"),
             "updated_at": content.get("updated_at"),
-            "updater_profession": updater.get("profession"),
-            "empty": bool(content.get("empty"))}
+            "updater_profession": _updater_text(content, "profession"),
+            "empty": content.get("empty", False)}

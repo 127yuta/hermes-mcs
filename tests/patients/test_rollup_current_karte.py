@@ -1,11 +1,12 @@
 """Only the newest original bound to the linked karte can supply a current memo."""
 from contextlib import closing
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 from ledger import Ledger
-from mcs_contract import UnreadPatient
+from mcs_contract import Message, UnreadPatient
 import mcs_queries
 import rollup
 
@@ -22,7 +23,7 @@ class RollupCurrentKarte(unittest.TestCase):
             disease="", station_name="", url="", karte_id=karte_id))
 
     def store(self, karte_id, text):
-        self.ledger.karte_summary_store(1, karte_id, {
+        return self.ledger.karte_summary_store(1, karte_id, {
             "comment": "生活環境：" + text, "updated_at": "2026-01-01T09:00:00+09:00",
             "user": {"profession": "合成職種", "name": "合成記入者"}})
 
@@ -126,3 +127,102 @@ class RollupCurrentKarte(unittest.TestCase):
         self.check_current(None)
         self.assertEqual(self.sources(), [])
         self.assertEqual(extract_llm_context._karte_block(self.db, 1, original["posted_at"]), "")
+
+    def check_refetch(self, kind, value):
+        from semantic_scheduler_state import _sched_state, _sched_write
+
+        def rows():
+            return [tuple(row) for row in self.db.execute(
+                "SELECT artifact_id,content,meta FROM artifacts WHERE kind='karte_summary' "
+                "AND project_id=1 ORDER BY artifact_id")]
+
+        self.link(1)
+        text = "合成本文。"
+        self.assertTrue(self.store(1, text))
+        aid, raw, meta = rows()[-1]
+        if kind == "id":
+            meta = meta.replace('"karte_id": 1', '"karte_id": ' + value)
+            self.assertIsNone(mcs_queries.bound_karte_meta(meta, 1))
+        else:
+            raw = json.dumps({**json.loads(raw), kind: value}, ensure_ascii=False, sort_keys=True)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET content=?,meta=? WHERE artifact_id=?", (raw, meta, aid))
+        before = rows()
+        _sched_write(self.ledger, {"source_epoch": 0})
+        self.assertTrue(self.store(1, text))
+        self.assertFalse(self.store(1, text))
+        after = rows()
+        self.assertEqual(after[:-1], before)
+        self.assertEqual(_sched_state(self.ledger)["source_epoch"], 1)
+        self.assertIsNotNone(mcs_queries.bound_karte_meta(after[-1][2], 1))
+        self.assertEqual(self.sources()[0]["source_artifact_id"], after[-1][0])
+        self.check_current(text)
+
+    def test_refetch_boolean_id(self):
+        self.check_refetch("id", "true")
+
+    def test_refetch_float_id(self):
+        self.check_refetch("id", "1.0")
+
+    def test_refetch_duplicate_id(self):
+        self.check_refetch("id", '2,"karte_id":1')
+
+    def test_refetch_updater_string(self):
+        self.check_refetch("updater", "合成")
+
+    def test_refetch_updater_array(self):
+        self.check_refetch("updater", ["合成"])
+
+    def test_refetch_contradictory_empty(self):
+        self.check_refetch("empty", True)
+
+    def test_refetch_matching_hash_with_different_stored_body(self):
+        self.check_refetch("comment", "合成の別本文")
+
+    def test_unreadable_updater_preserves_body_without_guessing_author(self):
+        import extract_llm_context
+
+        self.link(1)
+        self.store(1, "合成本文。")
+        row = mcs_queries.karte_summary_row(self.db, 1)
+        for updater in ("合成", ["合成"], {"profession": ["合成"], "name": 1}):
+            with self.subTest(updater=updater):
+                content = {**json.loads(row["content"]), "updater": updater}
+                with self.db:
+                    self.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                                    (json.dumps(content), row["artifact_id"]))
+                source, = self.sources()
+                self.assertIsNone(source["sender_name"])
+                self.assertEqual(source["body_state"], "full")
+                self.assertEqual(source["body_text"], content["comment"])
+                block = mcs_queries.karte_summary_block(content)
+                self.assertIsNone(block["updater_profession"])
+                self.assertIn(content["comment"], extract_llm_context._karte_block(
+                    self.db, 1, content["updated_at"]))
+
+    def test_contradictory_empty_summary_is_partial_and_other_sources_survive(self):
+        import extract_llm_context
+
+        self.link(1)
+        self.ledger.save_messages([Message(
+            message_id=11, project_id=1, parent_id=None, sender_id=2, sender_name="合成投稿者",
+            sender_type="user", profession="", organization="", posted_at="2026-01-02T09:00:00+09:00",
+            body_html="生活環境：合成投稿。", body_state="full", is_unread=False, reply_count=0)])
+        self.store(1, "合成履歴。")
+        self.store(1, "合成矛盾。")
+        row = mcs_queries.karte_summary_row(self.db, 1)
+        content = {**json.loads(row["content"]), "empty": True}
+        with self.db:
+            self.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                            (json.dumps(content), row["artifact_id"]))
+        sources = list(mcs_queries.patient_context_sources(self.db, 1, cfg={}))
+        chat, broken, previous = sources
+        self.assertEqual(chat["message_id"], 11)
+        self.assertIn("合成履歴。", previous["body_text"])
+        self.assertEqual((broken["body_state"], broken["body_text"], broken["body_length"]),
+                         ("partial", "", 0))
+        self.assertFalse(broken["empty"])
+        self.assertEqual(broken["items"], [])
+        self.assertIsNone(mcs_queries.karte_summary_block(content))
+        self.assertEqual(extract_llm_context._karte_block(self.db, 1, content["updated_at"]), "")
+        self.check_current(None)

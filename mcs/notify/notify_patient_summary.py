@@ -268,9 +268,10 @@ def _karte_summary_reading(db, project_id) -> tuple[str, dict | None]:
         c = json.loads(row["content"])
     except (ValueError, TypeError, RecursionError):
         return "unknown", None
-    if not isinstance(c, dict) or bound_karte_meta(row["meta"], row["karte_id"]) is None:
+    block = karte_summary_block(c)
+    if block is None or bound_karte_meta(row["meta"], row["karte_id"]) is None:
         return "unknown", None
-    return "stored", karte_summary_block(c)
+    return "stored", block
 
 
 def _karte_summary_line(ks) -> str:
