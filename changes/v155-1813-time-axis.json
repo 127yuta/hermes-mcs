@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "薬の年表と症状の目盛の座標計算の内部整理",
+  "summary": "薬の年表と症状・観察の表示内容、期間、位置、件数は変わりません。両画面が使う目盛の座標計算を同じ責務の共有処理へ集約し、暦日の両端を含む範囲と時刻精度を持つ瞬間を別の型として扱う境界を内部に明確化しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "暦日はUTC変換せず、描画用の右端は内部だけで翌日境界へ展開します。時点不明を0時として扱わない境界は従来どおりです。",
+    "範囲の切取・位置・画面外継続と端の判定を共有化しましたが、処方・見込み・日程の決定の移動や表示の変更はありません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_time_axis.js",
+    "mcs/views/local_chat/pharmacy_drug_timeline.js",
+    "mcs/views/local_chat/pharmacy_symptoms.js"
+  ],
+  "meaning_contract": "unchanged"
+}

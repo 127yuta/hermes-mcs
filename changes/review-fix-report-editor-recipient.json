@@ -1,0 +1,1 @@
+{"category": "fixed", "title": "宛先一覧の「開いて直す」で要修正の報告書が開かない誤りを直す", "summary": "訪問の報告書の宛先一覧で、確定を止めている文書を「開いて直す」から開いても入力欄が現れない誤りを直しました。宛先の照合を表示名ではなく区分とIDの組で行います。", "upgrade": "追加操作は不要です。", "details": [], "refs": ["mcs/views/local_chat/pharmacy_report_set.js"]}

@@ -1410,6 +1410,8 @@ function rxReadFocus(form, source, problems, rail, {equal, navigation, refreshPr
     finder?.(issues);
     if (marked || (jump && issues.length)) mark(jump);
     if (jump && comparison && issues.length) focus(issues[0]);
+    // #1977 保存前の確認で直せる不足が1欄だけなら、要約ではなくその入力欄へそのまま移動する。複数・競合なら要約と巡回を保つ。
+    else if (jump && issues.length === 1 && !issues[0].pharmacistTarget) focus(issues[0]);
     return issues.length > 0;
   };
   function move(reverse) {

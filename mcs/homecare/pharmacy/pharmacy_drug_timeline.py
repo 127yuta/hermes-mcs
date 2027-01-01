@@ -17,6 +17,7 @@ import homecare_outputs
 from homecare_store import Conflict, transaction
 import homecare_visits
 import pharmacy_change_causes as change_causes
+import pharmacy_dose_schedule as dose_schedule
 import pharmacy_copy
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
@@ -24,6 +25,7 @@ import pharmacy_inquiries as inquiries
 import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
+import pharmacy_schedule_projection as schedule_projection
 
 MAX_DAYS = 731
 # Visits this many days around the window are returned too, so a change near its edge still lists its near visits;
@@ -435,6 +437,37 @@ def _revision(payload):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def _day_points(courses, inst_by_rx, start, end):
+    """窓内の服用予定を行ごとの日別時点へ射影して返す（#1817）。展開できない行は載せず、
+    日付の一覧は従来どおり期間の包含だけで示す。射影は表示を変えず、点数の合計を処方全体と混ぜない。"""
+    points = {}
+    for course in courses.values():
+        lines = course.get("lines") or []
+        if not lines:
+            continue
+        try:
+            plans = dose_schedule.expand_prescription_schedules(
+                lines, instructions=inst_by_rx.get(course["prescription_id"]), groups=course.get("prep_groups"),
+                medication_changes=course.get("medication_changes"))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+        for line, plan in zip(lines, plans):
+            position = line.get("position")
+            if position is None or line.get("line_kind") != "regular":
+                continue
+            try:
+                cut = schedule_projection.cut_window(schedule_projection.time_points(plan), start, end)
+            except (ValueError, TypeError, KeyError):
+                continue
+            by_date = {}
+            for point in cut["points"]:
+                by_date.setdefault(point["date"], []).append([point["timing"], point["kind"]])
+            # 時点のない射影は従来の包含表示と同じなので載せない。日別の根拠がある行だけを区別する。
+            if by_date:
+                points[(course["prescription_id"], position)] = by_date
+    return points
+
+
 def timeline(db, patient_id, *, start=None, end=None, today=None):
     """The patient's drug rows for one window, read in a constant number of queries however long the history."""
     get(db, "patient", patient_id)
@@ -521,6 +554,17 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     rows.sort(key=lambda row: row["_newest"], reverse=True)
     for row in rows:
         del row["_newest"]
+    day_points = _day_points(courses, inst_by_rx, start, end)
+    for row in rows:
+        for item in row["items"]:
+            found = day_points.get((item["prescription_id"], item["position"]))
+            if found:
+                # 表示中の期間の外へ射影しない。別の処方で止めた薬は表示の終わりで切れ、
+                # 中止後の日を服用の予定にしない。
+                if item.get("start") and item.get("end"):
+                    found = {day: points for day, points in found.items() if item["start"] <= day <= item["end"]}
+                if found:
+                    item["day_points"] = found
     causes = _causes(db, patient_id, drawn)
     # Visits and inquiries near every listed change, by the day its prescription was issued: a course issued
     # in May and changed there is read with May's visits even in a window from July.

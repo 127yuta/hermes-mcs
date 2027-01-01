@@ -354,17 +354,20 @@ def _resolve_timings(item: dict, direction: dict | None, entry: dict | None, rea
     return slots, source, checks, rules
 
 
+def _pick_date(vals, reasons: list[str], conflict: str, invalid: str):
+    """同じ期間境界の別名だけを1つに寄せ、形式や衝突は理由として残す。"""
+    raw = [v for v in vals if v is not None and v != ""]
+    if any(not isinstance(v, str) for v in raw):
+        return _add(reasons, invalid)
+    cand = _add(reasons, conflict) if len(set(raw)) > 1 else (raw[0] if raw else None)
+    return _add(reasons, invalid) if cand and not calendar_date(cand) else cand
+
+
+def _positive_days(raw, reasons: list[str]):
+    return _add(reasons, "invalid_days") if raw is not None and (type(raw) is not int or raw < 1) else raw
+
+
 def _resolve_dates(item: dict, reasons: list[str], max_days: int):
-    def pick(vals, conflict, invalid):
-        raw = [v for v in vals if v is not None and v != ""]
-        if any(not isinstance(v, str) for v in raw):
-            return _add(reasons, invalid)
-        cand = _add(reasons, conflict) if len(set(raw)) > 1 else (raw[0] if raw else None)
-        return _add(reasons, invalid) if cand and not calendar_date(cand) else cand
-
-    def pos(raw):
-        return _add(reasons, "invalid_days") if raw is not None and (type(raw) is not int or raw < 1) else raw
-
     start_basis = item.get("start_basis")
     if start_basis in ("issued_on", "issue_day_substituted", "issue_date"):
         _add(reasons, "issue_day_not_start")
@@ -373,16 +376,16 @@ def _resolve_dates(item: dict, reasons: list[str], max_days: int):
     elif start_basis is not None and start_basis not in START_BASES:
         _add(reasons, "invalid_start_basis")
         start_basis = None
-    raw_start = pick((item.get("starts_on"), item.get("started_on")), "start_conflict", "invalid_starts_on")
+    raw_start = _pick_date((item.get("starts_on"), item.get("started_on")), reasons, "start_conflict", "invalid_starts_on")
     starts_on = None if ({"start_unknown", "issue_day_not_start", "invalid_start_basis", "start_conflict"} & set(reasons)) else raw_start
     if not raw_start and not ({"start_conflict", "invalid_starts_on", "start_unknown", "issue_day_not_start", "invalid_start_basis"} & set(reasons)):
         _add(reasons, "issue_day_not_start" if item.get("issued_on") else "start_missing")
-    explicit_end = pick((item.get("ends_on"), item.get("ended_on")), "end_conflict", "invalid_ends_on")
+    explicit_end = _pick_date((item.get("ends_on"), item.get("ended_on")), reasons, "end_conflict", "invalid_ends_on")
     days_kind = item.get("days_kind")
     if days_kind is not None and (not isinstance(days_kind, str) or days_kind not in DAYS_KINDS):
         days_kind = _add(reasons, "invalid_days_kind")
-    counts = {kind: pos(item.get(kind)) for kind in DAYS_KINDS}
-    if (gdays := pos(item.get("days"))) is not None and "invalid_days_kind" not in reasons and (days_kind is not None or not explicit_end):
+    counts = {kind: _positive_days(item.get(kind), reasons) for kind in DAYS_KINDS}
+    if (gdays := _positive_days(item.get("days"), reasons)) is not None and "invalid_days_kind" not in reasons and (days_kind is not None or not explicit_end):
         bucket = days_kind or "consecutive_days"
         if counts[bucket] not in (None, gdays):
             _add(reasons, "days_conflict")
@@ -469,6 +472,7 @@ def expand_drug_schedule(item: dict, *, instructions=None, lines=None, groups=No
     matched = _matching_instructions(item, instructions, reasons, lines=lines, groups=groups, position=position)
     basis = {"prescription_id": item.get("prescription_id"), "prescription_version": item.get("prescription_version"),
              "position": position if position is not None else item.get("position"), "rp_no": item.get("rp_no"),
+             "institution": item.get("institution"), "line_key": item.get("line_key"),
              "start_basis": item.get("start_basis"), "days_kind": item.get("days_kind"), "end_derivation": "none", "timing_source": "none"}
 
     def excluded(reason):

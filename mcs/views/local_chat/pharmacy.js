@@ -191,6 +191,72 @@ function expectedTable(rows, shown, uncomputable, none, noneAmongComputed, colum
   }
   return result;
 }
+// One in-range reason of the holiday row: the kind word and its own day. ``first_date`` is the row's
+// ordering key, never a stand-in for the runout or the next-prescription day.
+const HOLIDAY_REASON = {next: "次回処方見込み", runout: "薬切れ見込み"};
+function holidayReasonLine(reason) {
+  const word = HOLIDAY_REASON[reason.kind] || reason.kind;
+  const line = el("p", null, "rx-holiday-reason", el("span", word, "hc-quiet"), " ", el("strong", longDay(reason.date)));
+  if (reason.corrected) line.append(" ", el("span", "薬剤師が補正", "hc-quiet"));
+  return line;
+}
+// Where a day falls against the holiday band: before it, inside it, or after it.
+function holidayBand(day, prep) {
+  if (!isDayValue(day)) return "";
+  if (day < prep.start) return "休みの前";
+  if (day > prep.end) return "休みの後";
+  return "休みの期間内";
+}
+// The row detail compares the holiday band with both days and the planned visits. The next-prescription
+// expectation keeps its own provenance; a runout-only row is never forced into that shape.
+function holidayRowDetail(row, prep) {
+  const detail = el("details", null, "rx-holiday-detail", el("summary", "休みの期間と予定を比較"));
+  const lines = [];
+  for (const reason of row.reasons) {
+    lines.push(el("p", `${HOLIDAY_REASON[reason.kind] || reason.kind} ${longDay(reason.date)}（${holidayBand(reason.date, prep)}）`));
+  }
+  const nextDay = row.adjusted || row.expected;
+  const inRange = row.reasons.some(reason => reason.kind === "next");
+  if (nextDay && !inRange) {
+    lines.push(el("p", `次回処方見込み ${longDay(nextDay)}（期間外・${holidayBand(nextDay, prep)}）`));
+  }
+  if (row.expected) {
+    const provenance = el("div", null, "rx-holiday-provenance", ...expectedNextNodes(row));
+    lines.push(provenance);
+  }
+  const visits = row.visits_in_period || [];
+  if (visits.length) {
+    const list = el("ul", null, "rx-holiday-visits");
+    for (const visit of visits) {
+      list.append(el("li", `訪問予定 ${longDay(visit.visit_date)}${visit.start_time ? " " + visit.start_time : ""}`));
+    }
+    lines.push(list);
+    const runoutBefore = row.reasons.some(reason => reason.kind === "runout" &&
+      visits.some(visit => reason.date < visit.visit_date));
+    if (runoutBefore) lines.push(el("p", "訪問より前に薬が切れる見込みです。", "visit-caution"));
+  } else {
+    lines.push(el("p", "期間内の訪問予定はありません。", "hc-quiet"));
+  }
+  detail.append(...lines);
+  return detail;
+}
+function holidayReasonRow(row, prep) {
+  const line = el("tr", null, "rx-estimate-row", {role: "row"});
+  const name = pharmacyPatientCell(row);
+  name.setAttribute("role", "cell");
+  const reasons = el("td", null, "rx-estimate-date", {role: "cell"}, ...row.reasons.map(holidayReasonLine));
+  const nextDay = row.adjusted || row.expected;
+  if (nextDay && !row.reasons.some(reason => reason.kind === "next")) {
+    reasons.append(el("p", null, "rx-holiday-outside", el("span", "次回処方見込み", "hc-quiet"), " ",
+      longDay(nextDay), " ", el("span", "（期間外）", "hc-quiet")));
+  }
+  const visits = (row.visits_in_period || []).map(({visit_date, start_time}) =>
+    el("time", [dayLabel(visit_date), start_time].filter(Boolean).join(" "), "",
+      {dateTime: [visit_date, start_time].filter(Boolean).join("T")}));
+  const tail = el("span", null, "rx-estimate-visits", ...(visits.length ? visits : [el("span", "期間内の訪問予定なし", "hc-quiet")]), holidayRowDetail(row, prep));
+  line.append(name, reasons, el("td", null, "rx-estimate-extra", {role: "cell"}, el("span", "訪問 ", "hc-quiet", {"aria-hidden": "true"}), tail));
+  return line;
+}
 function holidayPrepCard(current, options = {}) {
   const box = el("div");
   const period = holidayPeriod(options);
@@ -217,20 +283,31 @@ function holidayPrepCard(current, options = {}) {
     const now = turn;
     const done = node => {status.textContent = ""; box.replaceChildren(node);};
     try {
-      const {prep} = await api("hc/pharmacy/holiday-prep", {start: start.value, end: end.value});
+      const {prep} = await api("hc/pharmacy/holiday-prep", {start: start.value, end: end.value, detail: "reasons"});
       if (turn !== now || !current() || !box.isConnected) return;
       if (!prep || prep.start !== start.value || prep.end !== end.value || !Array.isArray(prep.patients) || !Array.isArray(prep.uncomputable)) {
         done(readProblem("休日準備を読み込めませんでした。", null, load));
         return;
       }
       pharmacyHolidayPeriod = {start: prep.start, end: prep.end};
-      const rows = rowTable(["患者", "次回処方の見込み", "期間内の予定"], {label: "休日準備"});
+      // Rows of the extended read carry every in-range reason. Without them the answer is the old shape:
+      // it cannot say why a patient is listed, and never reads as an all-clear.
+      const detailed = prep.patients.every(row => Array.isArray(row.reasons) && typeof row.first_date === "string");
+      if (!detailed) {
+        const legacy = el("div");
+        legacy.append(el("p", "理由つきの休日準備を読み込めませんでした。期間内の候補かどうか、薬切れか次回処方かはここでは分かりません。処方歴で確認してください。", "visit-caution"));
+        const rows = rowTable(["患者", "次回処方の見込み", "期間内の予定"], {label: "休日準備"});
+        for (const row of prep.patients) {
+          rows.body.append(expectedRow(row, el("span", "訪問予定を読み込めていません", "hc-quiet"), "訪問 ", "hc-quiet"));
+        }
+        legacy.append(expectedTable(rows, prep.patients.length, prep.uncomputable, "この期間に見込み日が来る患者はいません。",
+          "この期間に見込み日が来る患者はいません。ただし", 3));
+        done(legacy);
+        return;
+      }
+      const rows = rowTable(["患者", "該当する理由", "期間内の予定"], {label: "休日準備"});
       for (const row of prep.patients) {
-        const visits = (row.visits_in_period || []).map(({visit_date, start_time}) =>
-          el("time", [dayLabel(visit_date), start_time].filter(Boolean).join(" "), "",
-            {dateTime: [visit_date, start_time].filter(Boolean).join("T")}));
-        rows.body.append(visits.length ? expectedRow(row, el("span", null, "rx-estimate-visits", ...visits), "訪問 ") :
-          expectedRow(row, "期間内の訪問予定なし", "", "hc-quiet"));
+        rows.body.append(holidayReasonRow(row, prep));
       }
       done(expectedTable(rows, prep.patients.length, prep.uncomputable, "この期間に見込み日が来る患者はいません。",
         "この期間に見込み日が来る患者はいません。ただし", 3));

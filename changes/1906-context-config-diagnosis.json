@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "患者コンテキストの設定読取を一本化",
+  "summary": "患者コンテキストの設定（extract.patient_context）の読取を一本化し、省略・旧設定のみ・新旧併存・明示停止・設定不正を区別して診断できるようにしました。旧設定の停止を新しい空の設定が上書きする配置では、設定の確認時に警告が出ます。生成・公開の許可判定は従来どおりで、動作は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "設定の診断は参照専用で、設定の補完や有効化には使いません。",
+    "extract.patient_context_nightly でだけ停止し、空の extract.patient_context が併存する配置は、停止を続ける場合 patient_context.enabled=false の明示が必要です。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_state.py", "mcs/core/mcs_config.py"],
+  "meaning_contract": "unchanged"
+}

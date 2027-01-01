@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問終了前の用件を最新の確認欄に合わせる",
+  "summary": "訪問中の画面を開いた後に届いた現地確認の用件を表示し、職員の切替や読取失敗で以前の用件が残らないようにしました。",
+  "upgrade": "追加操作は不要です。訪問の終了条件や閲覧権限は変わりません。",
+  "details": ["確認欄を作り直した場合も、新しい欄に移動します。"],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
+}

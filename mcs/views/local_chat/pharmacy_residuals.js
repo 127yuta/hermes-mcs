@@ -380,6 +380,8 @@ function residualCount(patient, visit, row, current, counted) {
   root.append(measurement);
   const time = measurement.querySelector('[name="counted_at"]'), stock = measurement.querySelector('[name="stock_ref"]');
   stock.maxLength = 80;
+  // #1978 処方行からの移動先として、この薬の計数欄を処方行の薬と同じ鍵で見つけられるようにする。
+  root.dataset.drugKey = JSON.stringify([row.code_system || "", row.drug_code || row.drug_name]);
   root.dataset.autosave = "true";
   const explainQuantity = residualStepper(root, quantity, name);
   residualUnitNotice(root, row);
@@ -2490,7 +2492,7 @@ function visitResiduals(visit, current, inDraft = false) {
         page.items.some(item => item.patient_id !== patient || item.visit_id !== visit.visit_id)) throw new Error();
     return page.check;
   };
-  const box = el("details", null, "hc-details", el("summary", "薬ごとに残薬を数える"));
+  const box = el("details", null, "hc-details visit-residuals", el("summary", "薬ごとに残薬を数える"));
   box.ontoggle = () => {
     if (!box.open || box.children.length > 1) return;
     const counts = el("div");

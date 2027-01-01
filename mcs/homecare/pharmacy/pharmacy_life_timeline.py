@@ -136,10 +136,9 @@ def _day_slots(line, issued_on, day, *, unreadable_targets=False):
         yield "unknown", reason or "対象期間未確認", None, None
 
 
-def _orders(db, patient, day):
-    ids = [r[0] for r in db.execute(f"""SELECT prescription_id FROM pharmacy_prescriptions
-        WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND issued_on<=?""", (patient, day))]
-    for rx in prescriptions.courses_by_id(db, ids, positions=True).values():
+def _order_rows(courses, day):
+    """読み出した有効処方を選択日の行へ投影する。DB参照や生活記録の結合は行わない。"""
+    for rx in courses.values():
         for number, original in enumerate(rx["lines"], 1):
             line = expected.scheduled_line(original, rx.get("instructions"), position=number)
             for slot, reason, start, end in _day_slots(line, rx["issued_on"], day,
@@ -149,6 +148,12 @@ def _orders(db, patient, day):
                            day=day, timing=slot, scene=_SCENES.get(slot, slot), reason=reason, start=start, end=end,
                            drug_key=drug_key(line), **{k: line[k] for k in (
                                "drug_name", "drug_code", "code_system", "usage", "dose", "dosage", "direction")})
+
+
+def _orders(db, patient, day):
+    ids = [r[0] for r in db.execute(f"""SELECT prescription_id FROM pharmacy_prescriptions
+        WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND issued_on<=?""", (patient, day))]
+    yield from _order_rows(prescriptions.courses_by_id(db, ids, positions=True), day)
 
 
 def compare(db, patient, day, ctx):

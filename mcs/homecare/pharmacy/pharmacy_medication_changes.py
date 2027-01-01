@@ -9,9 +9,9 @@ from homecare_store import Conflict, in_values
 from mcs_util import canonical, positive
 import pharmacy_instructions as instructions
 from pharmacy_paper_lifecycle import registered_codes, traced_lines
+from pharmacy_schedule_projection import SLOTS
 import pharmacy_staff
 
-SLOTS = ("waking", "morning", "noon", "evening", "bedtime")
 _ROLES = ("continue", "new", "temporary", "bridge", "unknown")
 _STOP = ("stop", "hold")
 # 転院は薬の増減や中止と別の補助記録。薬剤師が対象薬と発効日を明示したときだけ保存する。

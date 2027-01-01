@@ -286,14 +286,78 @@ def _digest_iter(items):
 _facts_sig = context_artifacts.facts_signature
 
 
+def _settings_shape(value):
+    """有効な設定辞書ならそのまま、それ以外は None。enabled・publication 以外のキーや真偽値でない値は不正。"""
+    if (not isinstance(value, dict) or set(value) - {"enabled", "publication"}
+            or any(type(v) is not bool for v in value.values())):
+        return None
+    return value
+
+
+def config_diagnosis(cfg):
+    """患者コンテキストの設定読取の一本化（#1906）。省略・旧設定のみ・新旧併存・明示停止・設定不正を区別する。
+
+    返すのは読取の診断だけで、生成や公開の許可は従来どおり ``options`` の解決に従う。
+    旧設定だけが停止の時に新しい空辞書が加わると停止の意思が見えなくなるため、その併存を
+    ``legacy_stop_shadowed`` として明示する。診断は設定の補完・有効化には使わない。"""
+    if not isinstance(cfg, dict):
+        # 設定そのものが読めない時は省略ではなく不正として閉じる（従来どおり）。
+        return {"source": "invalid", "invalid": True, "effective": {"enabled": False, "publication": False},
+                "stopped_explicitly": False, "legacy_stop_shadowed": False, "legacy": None, "current": None}
+    ext = cfg.get("extract", {})
+    if not isinstance(ext, dict):
+        return {"source": "invalid", "invalid": True, "effective": {"enabled": False, "publication": False},
+                "stopped_explicitly": False, "legacy_stop_shadowed": False, "legacy": None, "current": None}
+    has_new = "patient_context" in ext
+    has_old = "patient_context_nightly" in ext
+    raw_new, raw_old = ext.get("patient_context"), ext.get("patient_context_nightly")
+    new_shape = _settings_shape(raw_new) if has_new else None
+    old_shape = _settings_shape(raw_old) if has_old else None
+    invalid = (has_new and new_shape is None) or (has_old and old_shape is None)
+    if not has_new and not has_old:
+        source = "omitted"
+    elif has_new and has_old:
+        source = "both"
+    elif has_new:
+        source = "current"
+    else:
+        source = "legacy_only"
+    chosen = new_shape if has_new else old_shape
+    if chosen is None and (has_new or has_old):
+        effective = {"enabled": False, "publication": False}
+    else:
+        base = chosen or {}
+        effective = {k: base.get(k, True) for k in ("enabled", "publication")}
+    legacy_stop_shadowed = bool(
+        has_new and new_shape is not None and not new_shape
+        and old_shape is not None and old_shape.get("enabled") is False)
+    # #2036 生成と公開の停止を別々に診断する。解決（``options``）の新旧優先規則は変えず、
+    # 側面ごとに指定元・明示停止・実効値と、旧側の停止が引き継がれなかった理由を分離する。
+    aspects = {}
+    for key in ("enabled", "publication"):
+        old_stop = bool(has_old and old_shape is not None and old_shape.get(key) is False)
+        explicit_true_new = bool(has_new and new_shape is not None and new_shape.get(key) is True)
+        # 新しい辞書があると旧側は丸ごと読まれない。そこで旧側の停止が実効値に残らない時は引き継がれなかったと診断する。
+        not_carried = bool(has_new and not invalid and old_stop and effective.get(key) is not False)
+        aspects[key] = {
+            "source": ("current" if has_new else "legacy") if (has_new or has_old) else "default",
+            "explicitly_stopped": chosen is not None and chosen.get(key) is False,
+            "explicitly_enabled": chosen is not None and chosen.get(key) is True,
+            "effective": effective.get(key),
+            "legacy_stop_not_carried": not_carried,
+            # 新側の明示的な有効指定と、省略による既定値での上書きを区別する。意図は推測せず指定の差だけを返す。
+            "legacy_loss_reason": ("new_explicit_true" if explicit_true_new else "new_omitted") if not_carried else None,
+        }
+    return {"source": source, "invalid": invalid, "effective": effective,
+            "stopped_explicitly": chosen is not None and chosen.get("enabled") is False,
+            "legacy_stop_shadowed": legacy_stop_shadowed,
+            "aspects": aspects,
+            "legacy": old_shape if has_old else None, "current": new_shape if has_new else None}
+
+
 def options(cfg):
     """Enabled by default; explicit opt-out and malformed settings stay closed."""
-    ext = cfg.get("extract", {}) if isinstance(cfg, dict) else None
-    opt = ext.get("patient_context", ext.get("patient_context_nightly", {})) if isinstance(ext, dict) else None
-    if (not isinstance(opt, dict) or set(opt) - {"enabled", "publication"}
-            or any(type(v) is not bool for v in opt.values())):
-        return {"enabled": False, "publication": False}
-    return {k: opt.get(k, True) for k in ("enabled", "publication")}
+    return dict(config_diagnosis(cfg)["effective"])
 
 
 def workday_window(now):

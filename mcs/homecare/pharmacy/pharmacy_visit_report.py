@@ -304,36 +304,98 @@ def _same_day_regulars(db, rx, skip=()):
     return len([prescription_id for prescription_id in _same_day_ids(db, rx) if prescription_id not in skip])
 
 
+def _comparison_courses(db, prescription_ids):
+    """処方ごとの統合をたどった処方元と比べる相手の候補、それぞれの同じ日の定期の処方。
+
+    外せるのは選ばれた処方なので、比べる相手は選ばれていない最初の1件までを残す。
+    処方ごとに照会を繰り返さず、対象患者の処方の見出しと処方元の統合をそれぞれ1回で読み、`_previous`・
+    `_same_day_ids` と同じ選択規則（NULL の扱い・統合の1段目だけ・同じ並び）を読んだ値だけで計算する（#1911）。
+    読み終わりまで台帳に書き込まないので、読んだ範囲は同じスナップショットのまま。"""
+    picked, courses = set(prescription_ids), []
+    if not prescription_ids:
+        return courses
+    patients = [row[0] for row in db.execute(
+        "SELECT DISTINCT patient_id FROM pharmacy_prescriptions WHERE prescription_id IN "
+        f"({','.join('?' * len(prescription_ids))})", tuple(prescription_ids)).fetchall()]
+    rows = [dict(row) for patient_id in patients for row in db.execute(
+        "SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at "
+        "FROM pharmacy_prescriptions WHERE patient_id=? ORDER BY issued_on,prescription_id",
+        (patient_id,)).fetchall()]
+    by_id = {row["prescription_id"]: row for row in rows}
+    merges = {row["source_id"]: row["merged_into"]
+              for row in db.execute("SELECT source_id,merged_into FROM pharmacy_rx_sources").fetchall()}
+
+    def key_of(rx):
+        # sources.key_of と同じ、統合の1段目だけ。
+        source_id = rx["source_id"]
+        if source_id is None:
+            return None
+        return merges.get(source_id) or source_id
+
+    def coalesce_key(rx):
+        # _same_day_ids の COALESCE(merged_into, source_id) と同じ。統合表に無い処方元は自分自身。
+        source_id = rx["source_id"]
+        return merges.get(source_id) or source_id
+
+    def same_day(rx):
+        # `_same_day_ids` と同じ: 取り消していない定期で同じ日、処方元は COALESCE の一致。自分も数える。
+        key = key_of(rx)
+        if key is None or rx["prescription_kind"] != "regular":
+            return []
+        return sorted(row["prescription_id"] for row in rows
+                      if row["patient_id"] == rx["patient_id"] and row["voided_at"] is None
+                      and row["prescription_kind"] == "regular" and row["issued_on"] == rx["issued_on"]
+                      and coalesce_key(row) == key)
+
+    def partner(rx, skip):
+        # copying.partner_id と同じ: 臨時・処方元なしは無し。比べる相手は source_id が key そのものか、
+        # key に統合された処方元（`_previous` の照合と同じで、COALESCE の一致ではない）。
+        if rx["prescription_kind"] == "temporary" or not rx["source_id"]:
+            return None
+        key = key_of(rx)
+        if key is None:
+            return None
+        best = None
+        for row in rows:
+            if row["patient_id"] != rx["patient_id"] or row["voided_at"] is not None:
+                continue
+            kind, pid = row["prescription_kind"], row["prescription_id"]
+            if kind is None or kind == "temporary" or pid == rx["prescription_id"] or pid in skip:
+                continue
+            if row["issued_on"] is None or (row["issued_on"], pid) >= (rx["issued_on"], rx["prescription_id"]):
+                continue
+            if row["source_id"] != key and merges.get(row["source_id"]) != key:
+                continue
+            if best is None or (row["issued_on"], pid) > best[0]:
+                best = ((row["issued_on"], pid), pid)
+        return None if best is None else best[1]
+
+    for prescription_id in prescription_ids:
+        rx, partners = by_id[prescription_id], []
+        while len(partners) <= len(picked):
+            found = partner(rx, partners)
+            if found is None:
+                break
+            partners.append(found)
+            if found not in picked:
+                break
+        courses.append([prescription_id, key_of(rx), same_day(rx),
+                        [[found, same_day(by_id[found])] for found in partners]])
+    return courses
+
+
 def _selection(db, visit_id):
     """この訪問で選んだ処方と保険（選び方の結果）。(患者, 訪問日, 内容) か None。
 
-    内容は、選び方（state・前の訪問の日・処方の番号）、処方ごとの統合をたどった処方元と比べる相手の候補（外せるのは
-    この訪問で選ばれた処方なので、選ばれていない最初の1件までの並び）とそれぞれの同じ日の定期の処方、その日の保険。"""
+    内容は、選び方（state・前の訪問の日・処方の番号）、比較の周辺（courses）、その日の保険。"""
     row = db.execute("SELECT patient_id,visit_date FROM visits WHERE visit_id=?", (visit_id,)).fetchone()
     if row is None:
         return None
     chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
     ids = chosen.pop("prescription_ids")
-    picked, courses = set(ids), []
-
-    def head(prescription_id):
-        return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
-                          "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
-
-    for prescription_id in ids:
-        rx, partners = head(prescription_id), []
-        while len(partners) <= len(picked):
-            partner = copying.partner_id(db, rx, skip=partners)
-            if partner is None:
-                break
-            partners.append(partner)
-            if partner not in picked:
-                break
-        courses.append([prescription_id, sources.key_of(db, rx), _same_day_ids(db, rx),
-                        [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
     coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
     return row["patient_id"], row["visit_date"], {
-        **chosen, "prescriptions": ids, "courses": courses,
+        **chosen, "prescriptions": ids, "courses": _comparison_courses(db, ids),
         "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
@@ -386,6 +448,11 @@ def _instruction_report_lines(previous, rx):
     return [f"複雑指示 {ref}：{entry['summary']}" for entry in report_summary["items"]]
 
 
+def _uncompared_prescription_changes(rx, reason):
+    """比較できない処方の見出し・理由・複雑指示の行。"""
+    return [f"処方日 {rx['issued_on']} の前回との違い", reason, *_instruction_report_lines(None, rx)]
+
+
 def _prescription_lines(db, reading, prescription_id, items, skip=()):
     """選んだ処方1件の (前回との違いの行, 一覧の行, 内容を載せたか)。違いを載せるときは、比べた前回の処方も根拠に
     固定する。skip は薬剤師が外した処方で、比べる相手にも同じ日の件数にも入れない。"""
@@ -398,16 +465,14 @@ def _prescription_lines(db, reading, prescription_id, items, skip=()):
             unreadable = [f"処方日 {issued_on} の処方は、用法を読めない行があるため載せていません。"]
         return unreadable, unreadable, False
     listed = copying.document_lines(rx)
-    head = f"処方日 {issued_on} の前回との違い"
     if rx["prescription_kind"] == "":
         # 区分が未入力の処方は定期と決め込まない。一覧にも区分が未入力と分かる行を添える。
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, UNKNOWN_KIND, *inst_notes], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
+        return (_uncompared_prescription_changes(rx, UNKNOWN_KIND),
+                [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True)
     same_day = _same_day_regulars(db, rx, skip)
     if same_day > 1:
-        inst_notes = _instruction_report_lines(None, rx)
-        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。", *inst_notes],
-                listed, True)
+        reason = f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"
+        return _uncompared_prescription_changes(rx, reason), listed, True
     selection = copying.select_comparison(db, rx, skip=skip)
     changes = copying.diff_lines(rx, selection)
     if "prescription_changes" in items and (partner := copying.partner_reference(selection)):
@@ -420,13 +485,13 @@ def _prescription_lines(db, reading, prescription_id, items, skip=()):
         return changes, listed, True
     before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
     if previous["prescription_kind"] != "regular":
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。", *inst_notes], listed, True
+        reason = f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。"
+        return _uncompared_prescription_changes(rx, reason), listed, True
     previous_same_day = _same_day_regulars(db, previous, skip)
     if previous_same_day > 1:
-        inst_notes = _instruction_report_lines(None, rx)
-        return [head, f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
-                      "どれと比べるかを決められず、前回との違いは載せていません。", *inst_notes], listed, True
+        reason = (f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
+                  "どれと比べるかを決められず、前回との違いは載せていません。")
+        return _uncompared_prescription_changes(rx, reason), listed, True
     marks = _mark_changes(previous, rx)
     inst_notes = _instruction_report_lines(previous, rx)
     if marks or inst_notes:

@@ -4214,6 +4214,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- The original document, shown only when asked for (design 3.16).
   let originalTurn = 0;
+  // 同じフォームが生きている間だけ、最後に開いていたページを先頭の書類で覚える。閉じて開き直したときに最初から送り直さない。
+  let originalPageAnchor = null, originalPageOffset = 0;
   originalButton.setAttribute("aria-expanded", "false");
   const loadOriginal = async () => {
     const turn = ++originalTurn, scope = rxWriteScope(form, patientId);
@@ -4246,6 +4248,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const show = offset => {
         if (!samePatient()) return;
         const files = documents.slice(offset, offset + size);
+        originalPageOffset = offset;
+        if (files.length) originalPageAnchor = files[0].file_id;
         const rows = files.map(row => {
           const name = row.taken_on ? `${row.title}　作成・撮影 ${row.taken_on}` : row.title;
           const meta = `登録 ${fmt(row.added_at, registered)}　番号 ${row.file_id}`;
@@ -4274,7 +4278,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
           el("span", `${range} / ${documents.length}件`, "hc-quiet", {role: "status"}),
           page("古い書類", end, end === documents.length)));
       };
-      show(0);
+      let startOffset = 0;
+      if (originalPageAnchor != null) {
+        const index = documents.findIndex(row => row.file_id === originalPageAnchor);
+        // 先頭に書類が増えても同じ書類が見えるページへ。取り下げで見つからなければ最後の位置を件数に合わせる。
+        startOffset = index >= 0 ? Math.floor(index / size) * size
+          : Math.min(originalPageOffset, Math.max(0, (Math.ceil(documents.length / size) - 1) * size));
+      }
+      show(startOffset);
     } catch {
       if (samePatient()) original.replaceChildren(readProblem("原本を読み込めませんでした。", null, () => {
         if (samePatient()) return loadOriginal();
@@ -4354,6 +4365,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     grid.clearDispensingDays();
     refreshProblems();
     closeOriginal();
+    // 職員が代われば前の職員のページ位置は引き継がない。
+    originalPageAnchor = null;
+    originalPageOffset = 0;
     sourcePicker.hidden = true;
     sourcePicker.replaceChildren();
     sourceTurn++;

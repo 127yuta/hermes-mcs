@@ -180,6 +180,55 @@ async function resumeVisitStage() {
   });
 }
 
+// #1979 訪問を終える手前に、現地でしか確かめられない未解決の用件だけを1行で知らせる。
+async function onsiteReminder() {
+  await withVisit(async ({hc, patient, visit, data}) => {
+    hc.modules = {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}};
+    hc.meta.modules = [{name: "pharmacy"}];
+    hc.meta.visit_purposes = {};
+    hc.meta.visit_kinds = {};
+    const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);
+    const host = sandbox.el("div", null, "", start), parts = visitParts();
+    document.body.append(host);
+    sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? data : {items: []};
+    try {
+      await start.onclick();
+      parts.keep(host.querySelector(".visit-voice"));
+      const tap = async label => {await button(host, label).onclick(); await settle();};
+      const previousConnectionMode = globalThis.connectByParent;
+      globalThis.connectByParent = true;
+      try {await tap("訪問中へ");}
+      finally {globalThis.connectByParent = previousConnectionMode;}
+      const reminder = host.querySelector(".visit-onsite-reminder");
+      assert.ok(reminder, "the reminder sits in front of the finish button");
+      assert.equal(reminder.hidden, false);
+      assert.match(reminder.textContent, /寝室の予備袋　1件/);
+      assert.doesNotMatch(reminder.textContent, /電話で聞く|同席できる日/, "phone-able and undecided items stay out");
+      reminder.click();
+      await settle();
+      const panel = host.querySelector(".onsite-checks");
+      assert.ok(panel.contains(document.activeElement), "the reminder moves focus to the pending item");
+      assert.match(content(document.activeElement), /寝室の予備袋/);
+      panel.refreshActorRead();
+      assert.equal(reminder.hidden, true);
+      assert.equal(reminder.textContent, "");
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reminder.hidden, false);
+      // 確認できるものが無くなれば行は消え、終了の操作はそのまま進む。
+      sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? {...data, items: [], missing: []} : {items: []};
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reminder.hidden, true);
+      assert.equal(reminder.textContent, "");
+      assert.ok(button(host, "訪問を終える"), "nothing blocks finishing the visit");
+    } finally {
+      try {await button(host, "閉じる")?.onclick();}
+      finally {host.remove(); parts.close();}
+    }
+  });
+}
+
 async function fallbackRefresh() {
   await withVisit(async ({patient, visit, data}) => {
     const fallback = sandbox.el("div"), original = sandbox.el("div", "未確認の申し送り");
@@ -519,6 +568,7 @@ module.exports = [
   whenPharmacy(collected("onsite state originals retain scope and retire all stale evidence on denial", scopedStateOriginal)),
   whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
   whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
+  whenPharmacy(collected("the finish step announces only what must be checked on site", onsiteReminder)),
   whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
   whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),
   whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),

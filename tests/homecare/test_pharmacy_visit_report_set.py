@@ -8,6 +8,7 @@ import homecare_links
 import homecare_organizations as organizations
 import homecare_records
 import homecare_store
+import homecare_testkit
 import pharmacy_copy as copying
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report_set as report_set
@@ -22,7 +23,7 @@ OFFICE = "合成 薬局"
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     monkeypatch.setattr(copying, "generic_resolver", lambda: None)
-    db = homecare_store.connect(tmp_path / "homecare.db", REGISTRY.modules)
+    db = homecare_testkit.connect(tmp_path / "homecare.db")
     made = World(db)
     made.setting("core.office.name", OFFICE)
     made.setting("pharmacy.report.document_form", True)

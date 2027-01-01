@@ -4976,6 +4976,8 @@
     "focusDayVisit",
     "focusScheduleEntry",
     "gridCardButton",
+    "gridInterval",
+    "gridOverlaps",
     "gridVisitTime",
     "heldVisitStaff",
     "isCalendarDay",
@@ -6810,6 +6812,7 @@
     "onsiteCanComplete",
     "onsiteDetail",
     "onsiteEditor",
+    "onsiteGroup",
     "onsiteMethods",
     "onsiteMovedVisit",
     "onsiteReferences",
@@ -7806,6 +7809,7 @@
      "careScopeGuard",
      "dayOf",
      "hc",
+     "longDay",
      "shiftDay"
     ],
     "pharmacy_parts.js": [
@@ -10108,6 +10112,31 @@
    }
   },
   {
+   "name": "pharmacy_time_axis.js",
+   "provides": [
+    "axisClipRange",
+    "axisContinues",
+    "axisCovers",
+    "axisDayCount",
+    "axisDayWindow",
+    "axisInside",
+    "axisPlace",
+    "axisRatios",
+    "axisShiftWindow",
+    "axisValidWindow"
+   ],
+   "needs": {
+    "homecare_registry.js": [
+     "dayOf",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "isDayValue"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_drug_timeline.js",
    "provides": [
     "DT_COMPARE_COLUMNS",
@@ -10130,6 +10159,7 @@
     "DT_UNKNOWN",
     "RX_SCHEDULE_DERIVATION",
     "drugTimeline",
+    "dtAnchor",
     "dtBands",
     "dtBar",
     "dtBody",
@@ -10140,6 +10170,7 @@
     "dtCauseLines",
     "dtCauseName",
     "dtChangeReasons",
+    "dtChangeUnits",
     "dtChanges",
     "dtCompare",
     "dtContextMark",
@@ -10156,6 +10187,7 @@
     "dtGap",
     "dtGapLabel",
     "dtGrid",
+    "dtHitOf",
     "dtInquiriesCut",
     "dtInquiriesReach",
     "dtInquiryCandidate",
@@ -10198,7 +10230,9 @@
     "dtSentOn",
     "dtSource",
     "dtSpanText",
+    "dtSpanWindow",
     "dtTextLines",
+    "dtTrimData",
     "dtUnknownReason",
     "dtUnknownStart",
     "dtUsage",
@@ -10249,11 +10283,13 @@
     ],
     "pharmacy_parts.js": [
      "INQUIRY_STATE",
+     "isDayValue",
      "rxPatient",
      "rxProfession"
     ],
     "pharmacy_lines.js": [
      "RX_IX_SCHED_PATTERNS",
+     "RX_TIMINGS",
      "rxInstructionDose",
      "rxInstructionLine",
      "rxInstructionSchedule",
@@ -10280,6 +10316,16 @@
     "pharmacy_change_reasons.js": [
      "rxChangeReasons"
     ],
+    "pharmacy_time_axis.js": [
+     "axisClipRange",
+     "axisCovers",
+     "axisDayCount",
+     "axisDayWindow",
+     "axisInside",
+     "axisRatios",
+     "axisShiftWindow",
+     "axisValidWindow"
+    ],
     "search_all.js": [
      "openRegisterSearchHit"
     ]
@@ -10287,6 +10333,9 @@
    "needs_at_load": {
     "homecare_registry.js": [
      "HC_ERRORS"
+    ],
+    "pharmacy_time_axis.js": [
+     "axisDayCount"
     ]
    }
   },
@@ -12099,6 +12148,7 @@
      "formProblems",
      "guardForm",
      "hasEditors",
+     "leaveEditors",
      "recordControlId",
      "trackEditor"
     ],
@@ -12112,6 +12162,7 @@
     "document_editor.js": [
      "documentConfirmation",
      "documentConfirmationBlock",
+     "documentEditor",
      "documentEditors",
      "documentHasEdits",
      "documentMatches",
@@ -12547,12 +12598,17 @@
    "name": "pharmacy.js",
    "provides": [
     "EPISODE_TAB",
+    "HOLIDAY_REASON",
     "careHoldsCard",
     "expectedNextNodes",
     "expectedRow",
     "expectedTable",
+    "holidayBand",
     "holidayPeriod",
     "holidayPrepCard",
+    "holidayReasonLine",
+    "holidayReasonRow",
+    "holidayRowDetail",
     "missingStartsCard",
     "officeDayInput",
     "officeListCut",

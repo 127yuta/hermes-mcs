@@ -215,18 +215,18 @@ async function checkDrugTimelineEmptyAndFailed() {
     assert.equal(h.requests[1].params.to, "2026-06-30");
     assert.equal(marks(h.box).length, 5);
     const span = find(h.box, node => node.tagName === "select");
-    span.value = "12";
+    span.value = "month:12";
     span.onchange();
     await settle();
     assert.match(content(h.box), /年表を読み込めませんでした。[\s\S]*合成の失敗/);
     assert.equal(marks(h.box).length, 5, "the last timeline stays drawn");
-    assert.equal(span.value, "6", "the period shown goes back to the one drawn");
+    assert.equal(span.value, "month:6", "the period shown goes back to the one drawn");
     assert.equal(document.activeElement, span);
     await button(h.box, "もう一度読み込む").onclick();
     await settle();
     assert.deepEqual(h.requests[3].params, {patient: 1, from: "2025-07-01", to: "2026-06-30"},
       "the retry asks for the selected year, not the six months kept on screen");
-    assert.equal(span.value, "12");
+    assert.equal(span.value, "month:12");
     assert.equal(content(h.box.querySelector(".dt-failure")), "");
   } finally {h.leave();}
 }
@@ -1234,6 +1234,124 @@ async function checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged() {
   }
 }
 
+
+// The sample's own change is stripped so a check counts only the courses it adds.
+function dtWithoutChanges(data) {
+  for (const rx of data.prescriptions) rx.course_changes = [];
+  for (const row of data.rows) for (const item of row.items) {
+    item.changes = null; item.added = false; item.switched_from = null;
+  }
+  data.causes = [];
+  return data;
+}
+
+
+// The day list separates the expansion's confirmed doses by slot from range inclusion: a rest day of an
+// alternate-day course and a substituted start are never read as a confirmed plan (#1817).
+async function checkDrugTimelineDayListsDosesBySlot() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]));
+  const points = {};
+  for (const d of ["2026-07-01", "2026-07-02", "2026-07-03"]) points[d] = [["morning", "dose"], ["evening", "dose"]];
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-03", {comparison: "ok", day_points: points}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const dayInput = find(h.box, node => node.tagName === "input" && node.getAttribute("type") === "date");
+    dayInput.value = "2026-07-02";
+    dayInput.onchange();
+    const dayBox = find(h.box, node => String(node.className).split(" ").includes("dt-day"));
+    const heads = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(heads.includes("朝の服用の予定"), "the morning dose is its own section: " + heads.join(","));
+    assert.ok(heads.includes("夕の服用の予定"), "the evening dose is its own section");
+    assert.ok(!heads.includes("服用期間がかかる薬"), "a fully scheduled day is not repeated as range inclusion");
+    dayInput.value = "2026-07-04";
+    dayInput.onchange();
+    assert.ok(content(dayBox).includes("この日に服用期間がかかる薬の記録は見つかりません。"), "outside the period nothing is listed");
+  } finally {h.leave();}
+}
+
+// A rest day of an alternate-day course keeps the range inclusion but is never a confirmed dose,
+// and a substituted start is not counted into the plan (#1817).
+async function checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]), dtRx(14, "2026-06-28", [dtLine(2, "合成薬B錠", "1")]));
+  const points = {"2026-07-01": [["morning", "dose"]], "2026-07-02": [["morning", "rest"]], "2026-07-03": [["morning", "dose"]]};
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-03", {comparison: "ok", day_points: points}));
+  const row2 = dtRow(DT_B, "合成薬B錠", [dtItem(14, 1, "2026-07-01", "2026-07-03", {comparison: "ok", start_substituted: true,
+    drug_key: DT_B, drug_name: "合成薬B錠",
+    day_points: {"2026-07-01": [["morning", "dose"]], "2026-07-02": [["morning", "dose"]], "2026-07-03": [["morning", "dose"]]}})]);
+  data.rows.push(row2);
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const dayInput = find(h.box, node => node.tagName === "input" && node.getAttribute("type") === "date");
+    dayInput.value = "2026-07-02";
+    dayInput.onchange();
+    const dayBox = find(h.box, node => String(node.className).split(" ").includes("dt-day"));
+    const heads = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(!heads.includes("朝の服用の予定"), "the rest day has no confirmed morning dose");
+    assert.ok(heads.includes("服用期間がかかる薬"), "the rest day stays range inclusion");
+    assert.ok(!heads.includes("眠前の服用の予定") && !content(dayBox).includes("の服用の予定"),
+      "the substituted start is never a confirmed plan");
+    dayInput.value = "2026-07-01";
+    dayInput.onchange();
+    const heads2 = findAll(dayBox, node => node.tagName === "h4").map(node => node.textContent);
+    assert.ok(heads2.includes("朝の服用の予定"), "the dosing day is a confirmed plan");
+  } finally {h.leave();}
+}
+
+// Two changed courses are moved through one at a time from the change list: the buttons stop at both ends,
+// the position is spoken, and each change opens the same detail the timeline mark opens (#1815).
+async function checkDrugTimelineChangeNavigation() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]),
+    dtRx(14, "2026-09-05", [dtLine(2, "合成薬A錠", "2")]));
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-14", {comparison: "ok", changes: ["六月の変更"]}),
+    dtItem(14, 2, "2026-09-06", "2026-09-20", {comparison: "ok", changes: ["九月の変更"]}));
+  const h = dtHarness([data]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    const nav = find(changes, node => String(node.className).split(" ").includes("dt-change-nav"));
+    assert.ok(nav, "two changes have the navigation");
+    const entries = findAll(changes, node => node.className === "dt-change");
+    assert.equal(entries.length, 2);
+    assert.ok(content(nav).includes("1 / 2 件目の変化"), "the position starts at the first");
+    const back = button(nav, "前の変化へ"), next = button(nav, "次の変化へ");
+    assert.equal(back.disabled, true, "no wrap at the start");
+    assert.equal(next.disabled, false);
+    next.onclick();
+    assert.ok(content(nav).includes("2 / 2 件目の変化"), "moving speaks the new position");
+    assert.equal(document.activeElement, entries[1], "the move focuses the next change in the list order");
+    assert.equal(next.disabled, true, "no wrap at the end");
+    back.onclick();
+    assert.ok(content(nav).includes("1 / 2 件目の変化"));
+    const jump = button(changes, "年表のこの場所を表示");
+    assert.ok(jump, "a change reaches the timeline detail");
+    jump.onclick();
+    assert.ok(content(h.box).includes("九月の変更"), "the detail the mark opens is shown");
+  } finally {h.leave();}
+}
+
+// One change or none has no navigation to press (#1815).
+async function checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween() {
+  const data = dtWithoutChanges(dtData({visits: [], inquiries: [], prep_changes: [], causes: []}));
+  data.prescriptions.unshift(dtRx(10, "2026-06-28", [dtLine(1, "合成薬A錠", "1")]));
+  data.rows[0].items.unshift(dtItem(10, 1, "2026-07-01", "2026-07-14", {comparison: "ok", changes: ["六月の変更"]}));
+  const h = dtHarness([data, dtData({rows: [], prescriptions: [], causes: []})]);
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const changes = find(h.box, node => node.className === "dt-changes");
+    assert.equal(findAll(changes, node => String(node.className).split(" ").includes("dt-change-nav")).length, 0,
+      "a single change has no extra operation");
+  } finally {h.leave();}
+}
+
 // A course drawn in the window is a column even when issued before it; visits just outside are listed, not drawn.
 async function checkDrugTimelineWindowEdges() {
   const data = dtData({visits: [dtVisit(9, "2026-06-25", "done")]});
@@ -1994,6 +2112,240 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
   });
 }
 
+// #1813: the shared axis geometry keeps every edge finite -- no zero-width, negative or NaN ratio --
+// across same-day, year-crossing, leap-day, month-end, single-day-overlap, fully-outside and reversed input.
+// Moments never enter this geometry: the axis places inclusive calendar dates only, and a day-precision
+// record is not a midnight moment, so the two cannot be mixed here by mistake.
+function checkTimeAxisSharedGeometry() {
+  const place = vm.runInContext("axisPlace", sandbox);
+  const inside = vm.runInContext("axisInside", sandbox);
+  const ratios = vm.runInContext("axisRatios", sandbox);
+  const days = vm.runInContext("axisDayCount", sandbox);
+  const clip = vm.runInContext("axisClipRange", sandbox);
+  const view = {from: "2026-12-15", to: "2027-01-14"};
+  for (const [start, end] of [["2027-01-14", "2027-01-14"], ["2026-12-31", "2027-01-01"], ["2026-12-15", "2027-01-14"],
+      ["2026-12-01", "2026-12-31"], ["2026-12-20", "2027-01-05"]]) {
+    const placed = place(view, start, end);
+    assert.ok(placed, `${start}..${end}`);
+    for (const key of ["from", "span"]) assert.ok(Number.isFinite(placed[key]) && placed[key] >= 0, `${key} of ${start}..${end}`);
+    assert.ok(placed.span > 0, `span of ${start}..${end}`);
+  }
+  // A year-crossing range counts both endpoint days, never one.
+  assert.equal(days("2026-12-31", "2027-01-01"), 2);
+  // 2028 is a leap year: its February has 29 days and a one-day range on 2/29 spans exactly one of them.
+  const leap = {from: "2028-02-01", to: "2028-02-29"};
+  assert.equal(days("2028-02-01", "2028-02-29"), 29);
+  const onLeap = place(leap, "2028-02-29", "2028-02-29");
+  assert.equal(onLeap.first, "2028-02-29");
+  assert.ok(Math.abs(onLeap.span - 100 / 29) < 1e-9, "one day of 29");
+  // Month-end clipping: a band crossing the window end continues after it and clips exactly at the edge.
+  const band = place(view, "2027-01-10", "2027-02-10");
+  assert.equal(band.last, "2027-01-14");
+  assert.equal(band.continues.before, false);
+  assert.equal(band.continues.after, true);
+  const prior = place(view, "2026-11-01", "2026-12-20");
+  assert.equal(prior.first, "2026-12-15");
+  assert.equal(prior.continues.before, true);
+  assert.equal(prior.continues.after, false);
+  // A single overlapping day is inside; fully outside and reversed ranges are not.
+  assert.equal(inside(view, "2026-12-15", "2026-12-15"), true);
+  assert.equal(place(view, "2027-02-01", "2027-02-10"), null);
+  assert.equal(place(view, "2026-11-01", "2026-11-30"), null);
+  assert.equal(inside(view, "2027-01-05", "2027-01-01"), false);
+  // The edge geometry alone still yields finite ratios for the open-ended input callers place unconditionally.
+  const edges = clip(view, "2026-12-20", null);
+  assert.equal(edges.first, "2026-12-20");
+  assert.equal(edges.last, "2026-12-20");
+  const ratio = ratios(view, edges.first, edges.last);
+  assert.ok(Number.isFinite(ratio.from) && Number.isFinite(ratio.span) && ratio.span > 0);
+}
+
+// --- #1814. Day-count windows: the anchor, the move, the reuse and the reversed input ---
+async function checkDrugTimelineDayWindowSpans() {
+  const win7 = vm.runInContext("axisDayWindow", sandbox);
+  const shiftWin = vm.runInContext("axisShiftWindow", sandbox);
+  const validWin = vm.runInContext("axisValidWindow", sandbox);
+  const place = vm.runInContext("axisPlace", sandbox);
+  const ratios = vm.runInContext("axisRatios", sandbox);
+  const long = vm.runInContext("longDay", sandbox);
+  // Windows cross the sandbox boundary, so compare their days rather than the object itself.
+  const eq = (got, from, to) => {assert.equal(got.from, from); assert.equal(got.to, to);};
+  // The chosen day keeps floor((count-1)/2) days before it: 7 days around 1/10 are 1/7〜1/13.
+  eq(win7("2027-01-10", 7), "2027-01-07", "2027-01-13");
+  eq(win7("2027-01-10", 14), "2027-01-04", "2027-01-17");
+  eq(win7("2027-01-10", 28), "2026-12-28", "2027-01-24");
+  // The year end, a leap February and an anchor on the first day of the year all stay exact.
+  eq(win7("2027-01-02", 7), "2026-12-30", "2027-01-05");
+  eq(win7("2028-02-28", 7), "2028-02-25", "2028-03-02");
+  eq(win7("2027-12-31", 7), "2027-12-28", "2028-01-03");
+  // Moving shifts both edges by exactly the count: next of 1/7〜1/13 is 1/14〜1/20.
+  eq(shiftWin({from: "2027-01-07", to: "2027-01-13"}, 1, 7), "2027-01-14", "2027-01-20");
+  eq(shiftWin({from: "2027-01-07", to: "2027-01-13"}, -1, 7), "2026-12-31", "2027-01-06");
+  // A reversed window is invalid, and it is a separate case from a reversed target range.
+  assert.ok(!validWin({from: "2026-01-11", to: "2026-01-10"}), "reversed window");
+  assert.ok(validWin({from: "2026-01-10", to: "2026-01-11"}), "sound window");
+  const reversed = {from: "2026-01-11", to: "2026-01-10"};
+  assert.equal(place(reversed, "2026-01-01", "2026-01-15"), null, "a reversed window holds no days");
+  assert.equal(place({from: "2026-01-01", to: "2026-01-31"}, "2026-01-15", "2026-01-01"), null, "a reversed target never overlaps");
+  // Geometry on a reversed window still cannot yield NaN or infinite ratios.
+  const odd = ratios(reversed, "2026-01-01", "2026-01-15");
+  assert.ok(Number.isFinite(odd.from) && Number.isFinite(odd.span), "finite ratios on a reversed window");
+  // A sound one-day window is 100%.
+  assert.equal(ratios({from: "2026-01-10", to: "2026-01-10"}, "2026-01-10", "2026-01-10").span, 100);
+
+  const spanned = () => {
+    const data = dtData();
+    // A course still running in November, so the narrowed windows have bars of their own.
+    for (const row of data.rows) for (const item of row.items) {
+      if (item.mark === "period" && item.end === "2026-09-19") item.end = "2026-11-15";
+    }
+    return data;
+  };
+  const h = dtHarness(Array.from({length: 8}, spanned));
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    assert.equal(h.requests.length, 1);
+    assert.deepEqual(h.requests[0].params, {patient: 1, from: "2026-07-01", to: "2026-12-31"});
+    const rangeOf = () => find(h.box, node => node.className === "dt-range")?.textContent || "";
+    const span = find(h.box, node => node.tagName === "select");
+    const date = find(h.box, node => node.tagName === "input" && node.type === "date");
+    // Choosing a day inside the shown range, then a day-count window centers on that day.
+    date.value = "2026-11-10";
+    date.onchange();
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-11-07")}〜${long("2026-11-13")}`, "7日は選択日を挟む");
+    assert.equal(h.requests.length, 1, "the wider read already covers the narrower window: nothing is read again");
+    assert.ok(marks(h.box).length > 0, "the narrower window is cut out of the wider answer, bars and all");
+    // Next moves both edges by the count itself, never re-centered on the anchor.
+    button(h.box, "次の期間").onclick();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-11-14")}〜${long("2026-11-20")}`, "next of 11/7〜11/13 is 11/14〜11/20");
+    // Re-selecting the same period reads nothing again.
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    assert.equal(h.requests.length, 1, "re-selecting the same period reads nothing");
+    // Round trip 7日→28日→6か月 with the chosen day kept: the wider answers come from the copy already read.
+    span.value = "day:28";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-10-28")}〜${long("2026-11-24")}`, "28日は選択日を挟む");
+    assert.equal(h.requests.length, 1, "28日は取得済みの範囲で足りる");
+    span.value = "month:6";
+    span.onchange();
+    await settle();
+    assert.equal(rangeOf(), `${long("2026-07-01")}〜${long("2026-12-31")}`, "6か月に戻る");
+    assert.equal(h.requests.length, 1, "6か月も重複して読まない");
+    const kept = find(h.box, node => node.tagName === "input" && node.type === "date");
+    assert.equal(kept.value, "2026-11-10", "the chosen day survives the round trip");
+    // Moving past the copied range reads exactly the window asked for, no wider.
+    span.value = "day:7";
+    span.onchange();
+    await settle();
+    for (let step = 0; step < 7; step++) {
+      button(h.box, "次の期間").onclick();
+      await settle();
+    }
+    assert.equal(h.requests.length, 2, "one read once the window leaves the copied range");
+    assert.deepEqual(h.requests[1].params, {patient: 1, from: "2026-12-26", to: "2027-01-01"}, "移動した窓だけを読む");
+    assert.equal(rangeOf(), `${long("2026-12-26")}〜${long("2027-01-01")}`);
+  } finally {h.leave();}
+}
+
+
+
+// --- #1816. 患者・職員の切替と二重クリック: 旧版の印刷0、遅延応答の破棄 ---
+async function checkDrugTimelinePrintDropsStaleTargets() {
+  let finishPrint, finishRead;
+  const h = dtHarness([() => new Promise(resolve => {finishRead = () => resolve({timeline: dtData()});}), dtData()]);
+  const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+  const posts = [];
+  let previews = 0;
+  sandbox.hcPost = (op, body) => {posts.push([op, body]); return new Promise(resolve => {
+    finishPrint = () => resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});
+  });};
+  sandbox.showPrintPreview = () => {previews++;};
+  const model = vm.runInContext("hc", sandbox);
+  try {
+    button(h.box, "年表を開く").onclick();
+    // 患者切替のあとに旧患者の読取応答が遅れて届く: 描画しない。
+    model.patient = 2;
+    finishRead();
+    await settle();
+    assert.equal(h.box.querySelector(".dt-body")?.textContent.includes("合成薬A") || false, false, "旧患者の遅延応答は描画しない");
+    model.patient = 1;
+    finishRead = null;
+    // 読み直して印刷を開始し、印刷の応答前に患者を切り替える: 紙面を出さない。
+    h.box.refresh();
+    await settle();
+    const print = button(h.box, "印刷");
+    const pending = print.onclick();
+    assert.equal(posts.length, 1);
+    model.patient = 2;
+    finishPrint();
+    await pending;
+    assert.equal(previews, 0, "患者を切り替えたあとの印刷応答は破棄する");
+    // 職員の切替（ログアウト・権限喪失）でも破棄する。
+    model.patient = 1;
+    const staff = vm.runInContext("hc", sandbox);
+    const beforeActor = staff.actor;
+    const pending2 = print.onclick();
+    assert.equal(posts.length, 2);
+    staff.actor = 99;
+    finishPrint();
+    await pending2;
+    assert.equal(previews, 0, "職員が変わったあとの印刷応答は破棄する");
+    staff.actor = beforeActor;
+    // 二重クリック: 印刷の飛行中は二度目を送らない。
+    const first = print.onclick();
+    await print.onclick();
+    assert.equal(posts.length, 3, "二重クリックは一度だけ記録する");
+    finishPrint();
+    await first;
+    assert.equal(previews, 1);
+  } finally {
+    model.patient = 1;
+    sandbox.hcPost = originalPost;
+    sandbox.showPrintPreview = originalPreview;
+    h.leave();
+  }
+}
+
+// --- #1816. 短期の対象範囲をそのまま印刷に渡す ---
+async function checkDrugTimelinePrintsTheShownWindow() {
+  const h = dtHarness([dtData(), dtData()]);
+  const originalPost = sandbox.hcPost, originalPreview = sandbox.showPrintPreview;
+  const posts = [];
+  sandbox.hcPost = (op, body) => {posts.push([op, body]);
+    return Promise.resolve({timeline: dtData(), patient_name: "合成 花子", printed_on: "2026-12-24"});};
+  sandbox.showPrintPreview = () => {};
+  try {
+    button(h.box, "年表を開く").onclick();
+    await settle();
+    const readWindow = [h.requests[0].params.from, h.requests[0].params.to];
+    await button(h.box, "印刷").onclick();
+    await settle();
+    assert.equal(posts[0][1].from, readWindow[0], "印刷は表示している期間の始めを送る");
+    assert.equal(posts[0][1].to, readWindow[1], "印刷は表示している期間の終わりを送る");
+    // 期間を変えると印刷の対象も変わる。
+    await button(h.box, "前の期間").onclick();
+    await settle();
+    const secondWindow = [h.requests[1].params.from, h.requests[1].params.to];
+    assert.notEqual(secondWindow[0], readWindow[0]);
+    await button(h.box, "印刷").onclick();
+    await settle();
+    assert.equal(posts[1][1].from, secondWindow[0], "期間変更後の印刷は新しい期間を送る");
+    assert.equal(posts[1][1].to, secondWindow[1]);
+  } finally {
+    sandbox.hcPost = originalPost;
+    sandbox.showPrintPreview = originalPreview;
+    h.leave();
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineMaterialHasTheServersShape", checkDrugTimelineMaterialHasTheServersShape)),
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyWhenOpened", checkDrugTimelineReadsOnlyWhenOpened)),
@@ -2016,12 +2368,18 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineDoesNotPrintAcrossReads", checkDrugTimelineDoesNotPrintAcrossReads)),
   whenPharmacy(collected("1425 checkDrugTimelineKeepsOpenInquiry", checkDrugTimelineKeepsOpenInquiry)),
   whenPharmacy(collected("1425 checkDrugTimelinePrintStaysWithOperator", checkDrugTimelinePrintStaysWithOperator)),
+  whenPharmacy(collected("1816 checkDrugTimelinePrintDropsStaleTargets", checkDrugTimelinePrintDropsStaleTargets)),
+  whenPharmacy(collected("1816 checkDrugTimelinePrintsTheShownWindow", checkDrugTimelinePrintsTheShownWindow)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinsAndRemovesDrugs", checkDrugTimelineJoinsAndRemovesDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineFillsKeepTheirWidthAndTheServersLane", checkDrugTimelineFillsKeepTheirWidthAndTheServersLane)),
   whenPharmacy(collected("1425 checkDrugTimelineNamesEachCourseAndItsState", checkDrugTimelineNamesEachCourseAndItsState)),
   whenPharmacy(collected("1425 checkDrugTimelineEmptyWindowStillListsJoins", checkDrugTimelineEmptyWindowStillListsJoins)),
   whenPharmacy(collected("1425 checkDrugTimelineRedrawsAfterAPrescriptionChange", checkDrugTimelineRedrawsAfterAPrescriptionChange)),
   whenPharmacy(collected("1425 checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged", checkDrugTimelineJoinIsPressedOnceAndRefusedWhenRowsChanged)),
+  whenPharmacy(collected("1817 checkDrugTimelineDayListsDosesBySlot", checkDrugTimelineDayListsDosesBySlot)),
+  whenPharmacy(collected("1817 checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans", checkDrugTimelineDayRestsAndSubstitutedStartsAreNotPlans)),
+  whenPharmacy(collected("1815 checkDrugTimelineChangeNavigation", checkDrugTimelineChangeNavigation)),
+  whenPharmacy(collected("1815 checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween", checkDrugTimelineChangeNavigationAbsentWhenNothingToMoveBetween)),
   whenPharmacy(collected("1425 checkDrugTimelineWindowEdges", checkDrugTimelineWindowEdges)),
   whenPharmacy(collected("1425 checkDrugTimelineDrawsTwentyDrugs", checkDrugTimelineDrawsTwentyDrugs)),
   whenPharmacy(collected("1425 checkDrugTimelineUnreadableUsageIsNamed", checkDrugTimelineUnreadableUsageIsNamed)),
@@ -2040,4 +2398,7 @@ module.exports = [
   whenPharmacy(collected("1425 checkDrugTimelineReadsOnlyTheRequestedCandidates", checkDrugTimelineReadsOnlyTheRequestedCandidates)),
   whenPharmacy(collected("1425 checkDrugTimelineExpiresNearReads", checkDrugTimelineExpiresNearReads)),
   whenPharmacy(collected("drug timeline and residuals on actor switch", checkDrugTimelineAndResidualsOnActorSwitch)),
+  whenPharmacy(collected("1813 checkTimeAxisSharedGeometry", checkTimeAxisSharedGeometry)),
+  whenPharmacy(collected("1814 checkDrugTimelineDayWindowSpans", checkDrugTimelineDayWindowSpans)),
+
 ];

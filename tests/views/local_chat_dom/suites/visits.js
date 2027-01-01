@@ -4867,6 +4867,79 @@ async function checkFirstOperatorKeepsInput() {
   }
 }
 
+
+// --- #1843. 時間表の重なり: 終端を含めない判定と両方向の到達 ---
+async function checkTimeGridOverlaps() {
+  const run = code => vm.runInContext(code, sandbox);
+  const visit = (id, start, minutes, attrs = {}) => ({visit_id: id, patient_id: id, patient_name: "合成 患者" + id,
+    start_time: start, status: "planned", kind: "pharmacy.visit", visit_date: "2026-06-16", version: 1,
+    staff_id: 1, staff_name: "合成 職員", planned_minutes: minutes, ...attrs});
+  // 13:00〜14:00 と 14:00 開始は重ならない。13:35 開始は重なる。
+  const first = visit(1, "13:00", 60), touching = visit(2, "14:00", 30), cutting = visit(3, "13:35", 30);
+  // 接するだけの2件: 13:00〜13:30 と 13:30〜14:00 は重ならない。
+  let pairGrid = sandbox.timeGrid("2026-06-16", [first, touching], [], []);
+  document.body.append(pairGrid);
+  assert.equal(pairGrid.querySelectorAll(".time-grid-overlap-link").length, 0,
+    "14:00 開始は 13:00〜14:00 と接するだけで重ならない");
+  pairGrid.remove();
+  let grid = sandbox.timeGrid("2026-06-16", [first, cutting], [], []);
+  document.body.append(grid);
+  const linkOf = key => grid.querySelector(`[data-grid-key="visit:${key}"]`);
+  const overlapOf = key => {
+    const cell = linkOf(key)?.closest("td");
+    return cell ? [...cell.querySelectorAll(".time-grid-overlap-link")].map(node => content(node)) : [];
+  };
+  assert.equal(overlapOf(1).length, 1, "13:35 開始とは重なる");
+  assert.equal(overlapOf(3).length, 1, "重なりは両方向に出る");
+  assert.match(overlapOf(1)[0], /13:35/);
+  assert.match(overlapOf(1)[0], /合成 患者3/);
+  assert.match(overlapOf(3)[0], /13:00〜14:00/);
+  // 文字一覧とタップで相手へ到達し、予定の操作（詳細を開く等）を誤発火しない。
+  const jump = linkOf(3).closest("td").querySelector(".time-grid-overlap-link");
+  const before = document.activeElement;
+  let stopped = true;
+  jump.onclick({stopPropagation: () => {}, preventDefault: () => {}});
+  assert.equal(document.activeElement, linkOf(1), "タップで重なった相手の予定へ移る");
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 2, "重なった2件だけ");
+  grid.remove();
+  // 担当が違えば重なりにしない。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 4, staff_id: 2, staff_name: "合成 別職員"}], [], []);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 0, "担当違いは重なりにしない");
+  grid.remove();
+  // 同行は同行する職員の列で重なる。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 5, staff_id: 2, staff_name: "合成 同行", joined: true},
+    {...first, visit_id: 6, staff_id: 2, staff_name: "合成 同行"}], [], []);
+  document.body.append(grid);
+  const companionCell = grid.querySelector('[data-grid-key="visit:5:2"]')?.closest("td") ||
+    grid.querySelectorAll("td")[2];
+  assert.ok(grid.querySelectorAll(".time-grid-overlap-link").length >= 2, "同行先の列でも重なる");
+  grid.remove();
+  // 取消・所要不明・終日は重なりに数えない。所要不明は空白を空き時間と読ませないよう示す。
+  grid = sandbox.timeGrid("2026-06-16", [first, {...cutting, visit_id: 7, status: "cancelled"},
+    {...cutting, visit_id: 8, planned_minutes: null}], [],
+    [{event_id: 1, staff_id: 1, staff_name: "合成 職員", title: "終日の予定", all_day: 1}]);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 0, "取消と所要不明は重なりに数えない");
+  assert.match(content(linkOf(8)), /所要時間は未定/);
+  assert.doesNotMatch(content(linkOf(1)), /所要時間は未定/);
+  grid.remove();
+  // 日またぎ: 23:50〜翌00:20 と 23:55 開始は重なる。
+  grid = sandbox.timeGrid("2026-06-16", [visit(1, "23:50", 30), visit(2, "23:55", 30)], [], []);
+  document.body.append(grid);
+  assert.equal(grid.querySelectorAll(".time-grid-overlap-link").length, 2, "日またぎの区間も重なる");
+  grid.remove();
+  // 会議は出席者の列で訪問と重なる。開始だけの実績は予定の比較に変換しない。
+  const meeting = {meeting_id: 1, kind: "care_conference", start_time: "13:15", end_time: "14:00",
+    staff_ids: [1], patient_name: null, patient_id: null, staff_id: 1};
+  grid = sandbox.timeGrid("2026-06-16", [{...first, actual_start_time: "13:05"}], [], [], [meeting]);
+  document.body.append(grid);
+  const overlaps = grid.querySelectorAll(".time-grid-overlap-link");
+  assert.ok(overlaps.length >= 2, "会議と訪問の重なり");
+  assert.match(content(grid), /13:15〜14:00/);
+  grid.remove();
+}
+
 // ---------- N07: why one appointment changed, and what one bulk operation did ----------
 const HISTORY = "hc/history/visit", BATCH = "hc/history/batch";
 const deferred = () => {let resolve, reject; const promise = new Promise((done, fail) => {resolve = done; reject = fail;}); return {promise, resolve, reject};};
@@ -5136,6 +5209,7 @@ const checkDayVisitHistory = () => withVisitHistory(async h => {
 });
 
 module.exports = [
+  collected("1843 checkTimeGridOverlaps", checkTimeGridOverlaps),
   collected("N07 a changed visit on the day", checkDayVisitHistory),
   collected("N07 one visit's history is read on request", checkOneVisitHistory),
   collected("N07 a change saved between two pages", checkVisitHistoryMoves),

@@ -346,7 +346,10 @@ def _read_holiday_prep(db, params, ctx):
     start, end = params.get("start") or "", params.get("end") or ""
     if not calendar_date(start) or not calendar_date(end) or start > end:
         raise ValueError("bad_request")
-    prep = pharmacy_holiday_prep.due_during(db, start, end)
+    detail = params.get("detail")
+    if detail not in (None, "", "reasons"):
+        raise ValueError("bad_request")
+    prep = (pharmacy_holiday_prep.due_during_detail if detail == "reasons" else pharmacy_holiday_prep.due_during)(db, start, end)
     homecare_links.drop_out_of_scope(db, ctx.allowed, prep["patients"], prep["uncomputable"])
     return {"prep": prep}
 

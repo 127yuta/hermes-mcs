@@ -1684,6 +1684,50 @@ function revealTimeCell(button, block = "nearest") {
   if (button.offsetHeight + 8 > scroll.clientHeight - corner.offsetHeight) block = "start";
   button.scrollIntoView({block, inline: "nearest"});
 }
+// 予定と実績の時間区間。予定は予定のまま比較し、実績や表示上の00:00に変換しない（#1843）。
+// 終端は含めない: 13:30 に終わる予定と 13:30 に始まる予定は重ならない。分精度で比較する。
+function gridInterval(item) {
+  const start = slotMinute(item.start_time);
+  if (!Number.isInteger(start)) return null;
+  if (item.visit_id) {
+    // 訪問は確定した所要時間がある予定だけ。実績・取消・所要不明は重なりに数えない。
+    if (item.status !== "planned" || !Number.isInteger(item.planned_minutes) || item.planned_minutes <= 0) return null;
+    return {start, end: start + item.planned_minutes};
+  }
+  const end = slotMinute(item.end_time);
+  if (!Number.isInteger(end) || end <= start) {
+    // 日をまたぐ明示の終了だけを翌日として読む。終了と開始が同じ区間は重なりを生じない。
+    if (!Number.isInteger(end) || !item.end_next_day || end >= start) return null;
+    return {start, end: end + 1440};
+  }
+  return {start, end};
+}
+// 職員別の重なり判定。区間・枠への配置と分け、終端を含めない判定を共用する。
+function gridOverlaps(entries) {
+  const byColumn = new Map();
+  for (const item of entries) {
+    const column = item.staff_id ?? "none";
+    if (!byColumn.has(column)) byColumn.set(column, []);
+    byColumn.get(column).push(item);
+  }
+  const partners = new Map();
+  for (const list of byColumn.values()) {
+    const timed = list.map(item => [item, gridInterval(item)]).filter(([, span]) => span);
+    for (let i = 0; i < timed.length; i++) {
+      for (let j = i + 1; j < timed.length; j++) {
+        const [a, as] = timed[i], [b, bs] = timed[j];
+        if (as.start < bs.end && bs.start < as.end) {
+          if (!partners.has(a.gridKey)) partners.set(a.gridKey, []);
+          if (!partners.has(b.gridKey)) partners.set(b.gridKey, []);
+          partners.get(a.gridKey).push(b);
+          partners.get(b.gridKey).push(a);
+        }
+      }
+    }
+  }
+  return partners;
+}
+
 // Preserve the actual start time within each half-hour row, including early and late appointments.
 // A meeting takes the time of everyone attending, so it appears once in each attendee's column. Null meetings are unread.
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
@@ -1723,6 +1767,7 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
     for (const half of ["00", "30"]) slots.set(`${String(hour).padStart(2, "0")}:${half}`, []);
   }
   entries.sort((a, b) => (a.start_time || "").localeCompare(b.start_time || ""));
+  const overlaps = gridOverlaps(entries);
   for (const item of entries) {
     const time = item.start_time;
     const key = item.all_day ? "" : !time ? "未定" : time.slice(0, 3) + (time.slice(3) < "30" ? "00" : "30");
@@ -1749,6 +1794,7 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
         dayChartLink(link, item);
       } else link = el("span", null, "time-grid-event");
       link.gridKey = item.gridKey;
+      link.dataset.gridKey = item.gridKey;
       if (item.actual) link.append(el("b", "予定 " + (time || "時刻未定"), "time-grid-range"),
         el("span", item.actual, "visit-actual-time"));
       else if (time) link.append(el("b", time, "time-grid-range"));
@@ -1756,6 +1802,31 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
       if (item.gridState?.length) link.append(el("span", null, "time-grid-state",
         item.gridState.map(text => el("span", text))));
       cells.get(column).append(link);
+      // 所要不明は空白を空き時間と読ませないよう示す。時刻未定・取消は重なりに数えず状態で区別する。
+      if (!item.all_day && Number.isInteger(slotMinute(item.start_time)) && !item.actual && !gridInterval(item) &&
+          (item.visit_id ? item.status === "planned" : !item.end_time)) {
+        link.append(el("span", item.visit_id ? "所要時間は未定" : "終了は未定", "time-grid-open-end"));
+      }
+      const others = overlaps.get(item.gridKey);
+      if (others?.length) {
+        // 重なった相手へ文字一覧とタップで到達する。開く操作そのものは各行の予定に任せ、誤発火しないよう伝播を止める。
+        const list = el("span", null, "time-grid-overlap", el("span", "重なり:"));
+        for (const other of others) {
+          const when = other.gridTime || [other.start_time, other.end_time].filter(Boolean).join("〜") ||
+            (other.all_day ? "終日" : "時刻未定");
+          const jump = el("button", `${when} ${other.label}`, "time-grid-overlap-link", {type: "button"});
+          jump.onclick = event => {
+            event.stopPropagation();
+            event.preventDefault();
+            const target = table.querySelector(`[data-grid-key="${other.gridKey}"]`);
+            if (!target) return;
+            target.scrollIntoView({block: "nearest"});
+            target.focus({preventScroll: true});
+          };
+          list.append(jump);
+        }
+        cells.get(column).append(list);
+      }
     }
     body.append(tr);
   }

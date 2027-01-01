@@ -116,9 +116,49 @@ def _shown(db, registry, document_id, *, allowed, today):
 
 
 def _prescription_rows(db, ids):
-    return [dict(db.execute("SELECT prescription_id,version,issued_on,institution,department,prescription_kind "
-                            "FROM pharmacy_prescriptions WHERE prescription_id=?", (row_id,)).fetchone())
-            for row_id in ids]
+    """載る処方の行。処方ごとの照会を繰り返さず、見出しは束縛変数の上限（500）ごとの1読みで揃える（#1911）。
+
+    日・施設・科・区分が同じ行は見た目で区別しにくいので、版と内訳数と、同じ組のほかの処方に無い薬の名前を
+    添える。薬の名前は規格を含む記入のままで、詳細を開かなくても区別できる範囲に限る。"""
+    if not ids:
+        return []
+    rows = []
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        rows.extend(dict(row) for row in db.execute(
+            "SELECT prescription_id,issued_on,institution,department,prescription_kind,version "
+            f"FROM pharmacy_prescriptions WHERE prescription_id IN ({','.join('?' * len(chunk))})",
+            tuple(chunk)).fetchall())
+    order = {prescription_id: index for index, prescription_id in enumerate(ids)}
+    rows.sort(key=lambda row: order[row["prescription_id"]])
+    groups = {}
+    for row in rows:
+        key = (row["issued_on"], row["institution"], row["department"], row["prescription_kind"])
+        groups.setdefault(key, []).append(row)
+    duplicates = [row for group in groups.values() if len(group) > 1 for row in group]
+    if not duplicates:
+        return rows
+    dup_ids = [row["prescription_id"] for row in duplicates]
+    names = {prescription_id: [] for prescription_id in dup_ids}
+    for start in range(0, len(dup_ids), 500):
+        chunk = dup_ids[start:start + 500]
+        for line in db.execute(
+                f"SELECT prescription_id,drug_name FROM pharmacy_prescription_lines "
+                f"WHERE prescription_id IN ({','.join('?' * len(chunk))}) ORDER BY prescription_id,position",
+                tuple(chunk)).fetchall():
+            names[line["prescription_id"]].append(line["drug_name"])
+    for group in groups.values():
+        if len(group) <= 1:
+            continue
+        common = None
+        for row in group:
+            own = set(names[row["prescription_id"]])
+            common = own if common is None else common & own
+        for row in group:
+            own = names[row["prescription_id"]]
+            row["line_count"] = len(own)
+            row["identity"] = sorted(set(own) - common)
+    return rows
 
 
 def _request(record, visit, recipient):

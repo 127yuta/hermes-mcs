@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "休み前まとめの内部抽出で薬切れの参照先を修正",
+  "summary": "画面の表示は変わりません。期間内の見込み日を選ぶ内部の判定で、薬切れの根拠が次回処方の処方ではなく薬切れ日を数えた処方を指すように直しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "同じ処方元で届く日と切れる日の根拠が別の処方のとき、それぞれの処方を参照します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_holiday_prep.py",
+    "mcs/homecare/pharmacy/pharmacy_expected.py"
+  ],
+  "meaning_contract": "unchanged"
+}
