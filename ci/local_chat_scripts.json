@@ -3710,6 +3710,9 @@
      "rowTable",
      "tabbedPanels"
     ],
+    "homecare_registry.js": [
+     "hc"
+    ],
     "app_runtime.js": [
      "ageText",
      "api",

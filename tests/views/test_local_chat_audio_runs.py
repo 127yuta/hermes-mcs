@@ -13,6 +13,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import homecare_audio_approval as audio_approval
 import homecare_audio_registry as audio_registry
 import homecare_catalog
@@ -385,3 +387,14 @@ def test_runs_cancel_ownership_states_and_safe_history(tmp_path, monkeypatch):
     serialized = json.dumps(status_body, ensure_ascii=False)
     assert str(env.root) not in serialized
     assert "work_dir" not in serialized
+
+
+def test_runs_change_stops_before_acting_when_the_access_log_cannot_be_written(tmp_path, monkeypatch):
+    env = _setup_office(tmp_path, monkeypatch, benchmark_enabled=True)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    handler._audit = lambda op, kind, **fields: False
+    monkeypatch.setattr(runs, "_do_inspect", lambda *args: pytest.fail("acted without an access log"))
+
+    runs.change(handler, {"action": "inspect"})
+
+    assert handler.responses == [(503, {"error": "access_log_unavailable"})]

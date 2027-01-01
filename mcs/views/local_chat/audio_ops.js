@@ -320,7 +320,9 @@ const _audioOpsModule = (() => {
       }
       return await api(path, {}, {signal});
     }
-    async function post(route, body, {signal = null} = {}) {
+    async function post(route, payload, {signal = null} = {}) {
+      // サインインの無いローカル起動では、サーバーは本文の操作者で権限を確かめる。
+      const body = typeof hc !== "undefined" && hc.actor ? {...payload, actor: hc.actor} : payload;
       try {
         if (typeof postFn === "function") {
           return normalizePostReply(await postFn(route, body, {signal}));

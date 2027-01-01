@@ -1187,6 +1187,11 @@ def change(
         handler._error(400, "bad_request")
         return
 
+    # 操作を記録できないときは、状態を変える前に止める。
+    if handler.server.tailnet_host and not handler._audit("command", "audio_switch", outcome="submit"):
+        handler._error(503, "access_log_unavailable")
+        return
+
     now_ts = time.time() if now is None else float(now)
     homecare_path = Path(handler.server.homecare)
 
