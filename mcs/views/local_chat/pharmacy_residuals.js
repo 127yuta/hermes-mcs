@@ -2056,13 +2056,18 @@ function residualCorrectionFacts(data, line, previous, reference) {
     }
   }
   for (const entry of movements) {
+    const source = el("details", null, "rx-estimate-source", el("summary", "残薬の記録元"),
+      el("p", [entry.visit_date, "明細 " + entry.item_key, "第" + entry.version + "版", entry.storage].filter(Boolean).join(" ・ ")));
+    // 予定と使える量を上の手持ちの行で示した薬は、記録元だけを足す。
+    if (!entry.taken_at && (allocation || otherPlans)) {
+      facts.push(source);
+      continue;
+    }
     const state = entry.taken_at ? "持ち帰り済み " + amount(entry.taken_quantity, entry.unit) :
       "他の処方で予定 " + amount(entry.reserved_quantity, entry.unit);
     const available = entry.remaining == null ? null : residualAvailable(entry);
     const balance = available == null ? "" : " ・ 今回使える量 " + amount(available, entry.unit);
-    facts.push(el("p", state + balance, "hc-caution"), el("details", null, "rx-estimate-source",
-      el("summary", "残薬の記録元"), el("p", [entry.visit_date, "明細 " + entry.item_key, "第" + entry.version + "版",
-        entry.storage].filter(Boolean).join(" ・ "))));
+    facts.push(el("p", state + balance, "hc-caution"), source);
   }
   const usageStart = facts.length;
   if (byName) add("使用量", amount(record.used_quantity, record.unit), "服用日数未確認", "使用記録" + record.use_id);

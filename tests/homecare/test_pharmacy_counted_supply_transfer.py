@@ -130,14 +130,13 @@ class CountedSupplyTransfer(TestCase):
         self.assertEqual(used["remaining"], 0)
         self.assertEqual(self.next_starts(rx), BOTH)
 
-    def test_an_unlinked_inquiry_does_not_explain_usage_by_day_count_alone(self):
+    def test_the_selected_item_explains_usage_when_the_inquiry_names_none(self):
         rx, item = self.prior_course(linked=False)
         self.use(rx, item, days=7)
         self.link_record(rx, 21)
         a, b = self.evidence(rx)["reconciliation"]["lines"]
-        self.assertEqual(a["reasons"], ["residual_item_unconfirmed"])
-        self.assertEqual(b["reasons"], [])
-        self.assertEqual(self.next_starts(rx), B_ONLY)
+        self.assertEqual((a["reasons"], b["reasons"]), ([], []))
+        self.assertEqual(self.next_starts(rx), BOTH)
 
     def test_a_different_dispensing_period_cannot_confirm_the_chosen_supply(self):
         rx, item = self.prior_course()

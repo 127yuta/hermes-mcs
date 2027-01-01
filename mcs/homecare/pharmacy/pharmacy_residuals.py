@@ -236,8 +236,14 @@ def attach_reservations(db, patient, rows, *, prescription=None):
     unconfirmed, destinations = set(), {}
     reserved = reservations.reserved_quantities(db, patient, rows, unconfirmed=unconfirmed, destinations=destinations)
     if prescription is not None:
-        unconfirmed = set()
-        reserved = reservations.reserved_quantities(db, patient, rows, exclude=prescription, unconfirmed=unconfirmed)
+        own_unconfirmed = set()
+        others = reservations.reserved_quantities(db, patient, rows, exclude=prescription, unconfirmed=own_unconfirmed)
+        # availability と同じく、コードのない現物は自処方の予約も解放しない。
+        for key in (row["item_key"] for row in rows if row["drug_code"]):
+            reserved[key] = others.get(key, Decimal(0))
+            unconfirmed.discard(key)
+            if key in own_unconfirmed:
+                unconfirmed.add(key)
     for row in rows:
         amount = reserved.get(row["item_key"], Decimal(0))
         available = row["available_quantity"]
