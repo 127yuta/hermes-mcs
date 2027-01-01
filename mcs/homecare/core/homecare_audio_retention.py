@@ -244,16 +244,17 @@ def after_rollback(db, newer, *, staged=False):
 
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if not {"audio_consents", "visit_audio_refusals", "visit_audio"} <= tables & newer_tables:
-        return False
-    registry = _core_registry()
     with transaction(db):
+        # 会議は録音機能の導入前から存在する。旧版でも会議ごとの拒否を失わないか先に確認する。
+        meeting_refused = consent.carry_meeting_refusals(db, newer)
+        if not {"audio_consents", "visit_audio_refusals", "visit_audio"} <= tables & newer_tables:
+            return False
+        registry = _core_registry()
         patients, refused = consent.carry_withdrawals(db, newer)
         for patient_id, actor in patients:
             discard_tx(db, reason="revoked", patient_id=patient_id, actor=actor, allow_inactive_actor=True)
         for visit_id, actor in refused:
             discard_tx(db, reason="refused", visit_id=visit_id, actor=actor, allow_inactive_actor=True)
-        meeting_refused = consent.carry_meeting_refusals(db, newer)
         for meeting_id, actor in meeting_refused:
             discard_tx(db, reason="refused", meeting_id=meeting_id, actor=actor, allow_inactive_actor=True)
         diar_patients = diarization.carry_withdrawals(db, newer)

@@ -117,3 +117,22 @@ class AudioConsentRollback(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "homecare_consent_actor_missing"):
             self.carry()
         self.assertIsNone(consent.latest(self.db, self.patient))
+
+    def test_rollback_cannot_lose_a_refusal_for_an_existing_meeting(self):
+        meeting = self.db.execute(
+            "INSERT INTO patient_meetings(patient_id,kind,meeting_date,created_at,updated_at) VALUES(?,?,?,1,1)",
+            (self.patient, "core.discharge_conference", visits.site_today()),
+        ).lastrowid
+        self.db.backup(self.newer)
+        self.newer.execute("INSERT INTO meeting_audio_refusals VALUES(?,?,?,2)", (meeting, self.patient, self.actor))
+        self.newer.row_factory = None
+        legacy = self.ledger()
+        self.db.backup(legacy)
+        legacy.execute("DROP TABLE meeting_audio_refusals")
+        with self.assertRaisesRegex(RuntimeError, "homecare_meeting_audio_refusal_unsupported"):
+            retention.after_rollback(legacy, self.newer, staged=True)
+        self.assertFalse(legacy.in_transaction)
+        self.assertTrue(retention.after_rollback(self.db, self.newer, staged=True))
+        self.assertTrue(audio.meeting_refused(self.db, meeting))
+        self.assertTrue(retention.after_rollback(self.db, self.newer, staged=True))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM meeting_audio_refusals").fetchone()[0], 1)

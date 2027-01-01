@@ -902,10 +902,11 @@ def _job_write_tx(
 
 
 def _recover_orphans_tx(db, now_ts: float) -> int:
-    """v2 ジョブ台帳に属する孤立 running / 実行中工程だけを安全に回収する（v1 実行中は触らない）。"""
+    """共用の台帳ロック下で、孤立した running と実行中工程を回収する。"""
     if not _has_jobs_table(db):
         return 0
-    recovered = 0
+    # running の一意制約は v1 と v2 で共通。実行者がいないことを確認できるときだけ v1 も回収する。
+    recovered = int("ledger" in locks.held_lock_levels() and transcription.recover_v1_orphan_tx(db))
     orphans = db.execute(
         "SELECT t.audio_id,t.version,t.state,j.attempt "
         "FROM visit_transcripts t "

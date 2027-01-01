@@ -160,14 +160,18 @@ def carry_meeting_refusals(db, newer):
         raise RuntimeError("consent write outside transaction")
     db_tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     newer_tables = {row[0] for row in newer.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "meeting_audio_refusals" not in (db_tables & newer_tables) or "patient_meetings" not in db_tables:
+    if "meeting_audio_refusals" not in newer_tables or "patient_meetings" not in db_tables:
         return []
     meetings_carried = []
     for meeting_id, patient_id, actor, created_at in newer.execute(
             "SELECT meeting_id,patient_id,actor,created_at FROM meeting_audio_refusals ORDER BY meeting_id"):
-        if db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone() or \
-                db.execute("SELECT 1 FROM patient_meetings WHERE meeting_id=? AND patient_id=?",
-                           (meeting_id, patient_id)).fetchone() is None:
+        if db.execute("SELECT 1 FROM patient_meetings WHERE meeting_id=? AND patient_id=?",
+                      (meeting_id, patient_id)).fetchone() is None:
+            continue
+        # 0091 より前の台帳にも会議はある。拒否を残せないまま戻すと、再更新後に録音できてしまう。
+        if "meeting_audio_refusals" not in db_tables:
+            raise RuntimeError("homecare_meeting_audio_refusal_unsupported")
+        if db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone():
             continue
         if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
             raise RuntimeError("homecare_consent_actor_missing")

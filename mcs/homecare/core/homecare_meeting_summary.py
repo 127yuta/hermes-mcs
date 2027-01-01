@@ -528,15 +528,15 @@ def subject(db, ids):
     return row["patient_id"] if row else None
 
 
-def _clips(db, meeting_id, patient_id, consent_id=None):
+def _clips(db, meeting_id, patient_id, consent_id):
     return db.execute(
         "SELECT a.audio_id,a.created_at,a.has_gap,a.samples,a.state AS audio_state,"
         "t.version,t.state FROM visit_audio a "
         "LEFT JOIN visit_transcripts t USING(audio_id) "
-        "WHERE a.meeting_id=? AND a.patient_id=? AND (? IS NULL OR a.consent_id=?) "
+        "WHERE a.meeting_id=? AND a.patient_id=? AND a.consent_id=? "
         "AND (a.samples>0 OR a.has_gap OR a.state='recording') "
         "ORDER BY a.audio_id",
-        (meeting_id, patient_id, consent_id, consent_id),
+        (meeting_id, patient_id, consent_id),
     ).fetchall()
 
 
@@ -546,11 +546,19 @@ def has_transcript(db, meeting_id, patient_id, consent_id):
         clip["state"] == "ready" for clip in _clips(db, meeting_id, patient_id, consent_id))
 
 
+def _clip_revision(clip):
+    return [clip["audio_id"], clip["version"], clip["state"], clip["has_gap"]]
+
+
 def source_digest(db, meeting_id, patient_id):
     """要約のもとになる文字記録と契約の版。保存した要約が今の文字記録・今の検査に合っているかの照合に使う。"""
-    # 契約（指示文・検査・版）も入れる。検査を変えた後は、前の検査で作った要約を古いものとして示す。
-    return payload_hash([PURPOSE.digest(), [[clip["audio_id"], clip["version"], clip["state"], clip["has_gap"]]
-                                            for clip in _clips(db, meeting_id, patient_id)]])
+    import homecare_audio_consent as consent
+
+    holder = consent.recording_consent(db, patient_id)
+    consent_id = holder["consent_id"] if holder else None
+    clips = _clips(db, meeting_id, patient_id, consent_id) if holder else ()
+    # collect と同じ同意範囲で比較する。文字に変更がなくても、再同意前の要約は古い。
+    return payload_hash([PURPOSE.digest(), consent_id, [_clip_revision(clip) for clip in clips]])
 
 
 def collect(db, ids):
@@ -574,7 +582,7 @@ def collect(db, ids):
     rows, issues, versions = [], [], [holder["consent_id"]]
     for clip in _clips(db, meeting_id, patient, holder["consent_id"]):
         key, version = clip["audio_id"], clip["version"]
-        versions.append([key, version, clip["state"], clip["has_gap"]])
+        versions.append(_clip_revision(clip))
         if clip["has_gap"]:
             issues.append(dict(
                 audio_id=key, created_at=clip["created_at"], state="gap",
