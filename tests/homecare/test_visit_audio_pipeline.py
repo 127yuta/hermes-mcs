@@ -19,6 +19,7 @@ import homecare_audio_isolation as isolation
 import homecare_audio_locks as locks
 import homecare_audio_pipeline as pipeline
 import homecare_audio_registry as reg
+import homecare_audio_retention as retention
 from visit_audio_testkit import synthetic_engine
 import homecare_catalog
 import homecare_inference_contract as contract
@@ -1286,6 +1287,55 @@ def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(e
     assert request("audio.transcribe", audio=aid, expected_version=None)["queued"]
     job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
     assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
+
+
+@pytest.mark.parametrize("change", ["none", "model", "recording"])
+def test_idle_close_verifies_before_writing_and_rechecks_recording_and_model(env, monkeypatch, change):
+    db, root, actor = env["db"], env["root"], env["actor"]
+    visit = _new_visit(db, actor, env["patient"])
+    aid = _record_audio(db, actor, visit, stop_reason=None)
+    now = NOW_BASE + 2 + audio.IDLE_SECONDS
+    clock = SimpleNamespace(time=lambda: now)
+    for module in (approval, audio, pipeline):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare, hash_file = pipeline.prepare_intake, reg._stream_sha256_nofollow
+    checked = []
+
+    def track_hash(path):
+        assert not db.in_transaction
+        checked.append(path)
+        return hash_file(path)
+
+    @contextmanager
+    def prepare_close(conn):
+        with prepare(conn, root=root):
+            if change == "model":
+                weights = root / reg.V2_GENERATIONS_REL / "g-diar-a/asr/weights.bin"
+                replacement = weights.with_name("replacement")
+                _write_artifact(replacement, b"*" * weights.stat().st_size)
+                replacement.replace(weights)
+            elif change == "recording":
+                conn.execute("UPDATE visit_audio SET updated_at=? WHERE audio_id=?", (now, aid))
+            yield
+
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", track_hash)
+    monkeypatch.setattr(pipeline, "prepare_intake", prepare_close)
+    retention.purge(db, now=now)
+    assert not checked
+    now += 1
+    retention.purge(db, now=now)
+    assert pipeline._INTAKE_CHECKS.get() is None
+    assert len(checked) == len(set(checked))
+    assert {path.relative_to(root / reg.V2_GENERATIONS_REL).parts[0] for path in checked} == {"g-diar-a", "g-none-a"}
+    state = db.execute("SELECT state FROM visit_audio WHERE audio_id=?", (aid,)).fetchone()[0]
+    assert state == ("recording" if change == "recording" else "interrupted")
+    job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
+    if change == "none":
+        assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
+    else:
+        assert job is None
 
 
 def test_switching_off_recording_does_not_hash_models_when_stopping(env, monkeypatch):
