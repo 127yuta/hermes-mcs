@@ -238,8 +238,8 @@ class BulkReads(TestCase):
 
     def test_next_regular_outlook_later_stop_has_no_per_drug_queries(self):
         measurements = {}
-        # 1薬では中止が唯一の薬に当たり、継続する薬の根拠を読まない別の経路になる。両方がある薬数で比べる。
-        for count in (2, *SIZES[1:]):
+        # 1薬では中止が唯一の薬に当たり、継続する薬の根拠を読まない。照会数の一致は継続する薬が残る薬数で比べる。
+        for count in (SIZES[0], 2, *SIZES[1:]):
             with self.subTest(count=count):
                 with build(count, "changed1") as (db, w, previous, body, _order):
                     stop_line = dict(lines_for(1)[0], drug_name="合成中止薬", drug_code="699999999")
@@ -253,7 +253,9 @@ class BulkReads(TestCase):
                     self.assertEqual(len(first["lines"]), count)
                     measurements[count] = counts["select"], counts["total"]
                     print(f"next_regular_outlook {count:2d}薬: 応答{size}バイト 照会{counts['select']}件（初回・再読同一）")
+        only_stopped = measurements.pop(SIZES[0])
         self.assertEqual(len(set(measurements.values())), 1, f"薬数比例の照会 {measurements}")
+        self.assertLessEqual(only_stopped, measurements[2])
 
     def test_pharmacist_diff_read_has_no_writes_or_per_drug_queries(self):
         measurements = {}

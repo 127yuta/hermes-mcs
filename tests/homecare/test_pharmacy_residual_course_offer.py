@@ -98,7 +98,7 @@ class ResidualCourseOffer(TestCase):
         return prescriptions.prescription(self.db, rx["prescription_id"], for_review=True, positions=True,
                                           include_empty_instructions=True, include_instruction_state=True)
 
-    def offer(self, rx, position=1, *, inquiry=None, days=None, item_key=None, actor=None):
+    def offer(self, rx, position=1, *, inquiry=None, days=None, item_key=None, actor=None, extra=frozenset()):
         request = {"position": position}
         if item_key is not None:
             request["item_key"] = item_key
@@ -108,7 +108,7 @@ class ResidualCourseOffer(TestCase):
         before = self.db.total_changes
         result = subject.offer(self.db, current, request, actor=actor or self.actor)
         self.assertEqual(self.db.total_changes, before)
-        self.assertEqual(set(result), KEYS)
+        self.assertEqual(set(result), KEYS | extra)
         json.dumps(result, allow_nan=False)
         self.assertNotIn("合成の回答", json.dumps(result, ensure_ascii=False))
         return result
@@ -201,8 +201,11 @@ class ResidualCourseOffer(TestCase):
         inquiry = self.answered(rx)
         self.write("residual.use", item_key=item["item_key"], expected_version=item["version"],
                    prescription=rx["prescription_id"], prescription_version=rx["version"], used_quantity=4, used_at=START + "T08:02")
-        used = self.offer(rx, inquiry=inquiry, days=21)
+        # 使用済みの残薬は、他の予約と残りの数量も一緒に返す。
+        used = self.offer(rx, inquiry=inquiry, days=21,
+                          extra={"reserved_elsewhere", "used_quantity", "available_quantity"})
         self.assertEqual((used["reason"], used["periods"]), ("already_used", {}))
+        self.assertEqual((used["reserved_elsewhere"], used["used_quantity"], used["available_quantity"]), (0.0, 4.0, 16.0))
 
         self.fresh()
         rx = self.prescription()
