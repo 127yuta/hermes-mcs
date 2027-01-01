@@ -9711,6 +9711,7 @@
      "isDayValue",
      "pharmacyEvidence",
      "pharmacyReadPanel",
+     "pharmacyReferenceDenied",
      "rxPatient",
      "rxProfession"
     ],

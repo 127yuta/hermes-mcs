@@ -1354,6 +1354,34 @@ async function checkSavedMissingReview() {
       assert.equal(!!confirm, pharmacist);
       assert.equal(h.posts.length, 0);
       if (!pharmacist) continue;
+      for (const when of ["confirm", "open", "save"]) {
+        let denied = 0;
+        const panel = h.run("rxFollowupReference")(rx, candidate, () => true);
+        panel.onReferenceInvalid = () => {denied++;};
+        document.body.append(panel);
+        const refuse = () => {throw Object.assign(new Error("権限なし"), {status: 403});};
+        try {
+          if (when === "open") h.answers[path] = refuse;
+          panel.open = true;
+          await panel.ontoggle();
+          if (when !== "open") {
+            assert.match(content(panel), /合成錠F.*10mg.*合成の調整理由/s);
+            if (when === "confirm") h.answers[path] = refuse;
+            else {
+              h.review(() => "原本を照合");
+              h.writes["pharmacy/zero-dispense.review"] = () => ({ok: false, status: 403, data: {error: "forbidden"}});
+            }
+            await button(panel, "確認結果を記録").onclick();
+          }
+          assert.doesNotMatch(content(panel), /合成錠F|10mg|合成の調整理由|確認結果を記録/);
+          assert.equal(denied, 1);
+          assert.equal(h.posts.length, when === "save" ? 1 : 0);
+        } finally {
+          panel.remove();
+          h.answers[path] = list;
+          h.posts.length = 0;
+        }
+      }
       let result;
       h.review(options => {
         const select = options.controls[0].querySelector("select");

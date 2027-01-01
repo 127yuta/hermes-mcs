@@ -47,9 +47,9 @@ def _body(w, rx, item, action="confirm", **extra):
     return dict(request_key=w.key(), values={**values, **extra})
 
 
-def _sent(w, rx, drug="合成薬A"):
+def _sent(w, rx, drug="合成薬A", *, kind="inquiry"):
     draft = w.write("inquiry.save", {"values": dict(
-        patient_id=w.pid, prescription_id=rx["prescription_id"], kind="inquiry", category="residual",
+        patient_id=w.pid, prescription_id=rx["prescription_id"], kind=kind, category="residual",
         target_drug=drug, channel="phone", to_whom="合成医", rationale="合成の調整", content="合成の確認")})["record"]
     return w.write("inquiry.send", dict(id=draft["inquiry_id"], expected_version=draft["version"],
                                          prescription_version=rx["version"], sent_at="2027-01-04T10:00"))["record"]
@@ -201,6 +201,39 @@ def test_recount_invalidates_only_that_drug_and_draft_cannot_close_anything(tmp_
         inputs = review.inputs(db, w.pid, current)
         assert not inputs["confirmations"] and all(p["prescription_id"] != current["prescription_id"] for p in inputs["prescriptions"])
         assert len(inputs["adjustments"]) == 2 and not db.execute("SELECT 1 FROM pharmacy_residual_uses").fetchone()
+
+
+def test_name_only_stock_use_and_cancel_reopen_only_the_bound_product(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, _, current = _case(w, two=True)
+        counted = w.write("residual.save", {"values": dict(patient_id=w.pid, drug_name="合成薬A", quantity=7,
+                           unit="錠", reuse=True, counted_at="2026-11-01T09:00")})["record"]
+        for item in _read(w, current)["candidates"]:
+            w.write("zero-dispense.review", _body(w, current, item))
+        assert len(_read(w, current)["confirmed"]) == 2
+        target = dict(item_key=counted["item_key"], prescription=source["prescription_id"])
+        used = w.write("residual.use", dict(target, expected_version=counted["version"],
+                                             prescription_version=source["version"], used_quantity=2))["record"]
+        changed, = _read(w, current)["candidates"]
+        assert changed["source_position"] == 1
+        w.write("zero-dispense.review", _body(w, current, changed))
+        w.write("residual.cancel-use", dict(target, expected_version=used["version"], reason="合成の取消"))
+        result = _read(w, current)
+        assert [item["source_position"] for item in result["confirmed"]] == [3]
+        assert [item["source_position"] for item in result["candidates"]] == [1]
+        assert result["candidates"][0]["revision"] != changed["revision"]
+
+
+def test_residual_proposal_cannot_be_linked_as_an_inquiry(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, _, current = _case(w)
+        proposal = _sent(w, source, kind="proposal")
+        item, = _read(w, current)["candidates"]
+        with pytest.raises(InvalidFields):
+            w.write("zero-dispense.review", _body(w, current, item, "inquire",
+                                                   inquiry_id=proposal["inquiry_id"], inquiry_version=proposal["version"]))
+        assert _read(w, current)["candidates"] == [item]
+        assert not db.execute("SELECT 1 FROM pharmacy_zero_dispense_reviews").fetchone()
 
 
 def test_query_count_does_not_grow_with_drug_count(tmp_path):

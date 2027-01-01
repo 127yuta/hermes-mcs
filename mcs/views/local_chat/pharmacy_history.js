@@ -1267,8 +1267,8 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
   const permitted = () => root.isConnected && root.open && current() && scopeAllowsPatient(patient) &&
     !rx.voided_at && rx.patient_id === patient && rx.prescription_id === prescription && rx.version === version;
   const clinical = () => hc.resident && canConfirmClinical() && rxProfession();
-  const read = async signal => {
-    const data = await api("hc/pharmacy/zero-dispense-followups", {patient, prescription, version}, {signal});
+  const read = async (get, signal) => {
+    const data = await get("hc/pharmacy/zero-dispense-followups", {patient, prescription, version}, {signal});
     if (data.status === "ok" && (data.current_id !== prescription ||
         data.display_context?.patient_id !== patient || rx.issued_on && data.display_context.issued_on !== rx.issued_on ||
         !data.issue_versions?.some(([id, v]) => id === prescription && v === version))) throw new Error();
@@ -1286,10 +1286,23 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
     const scope = careOperatorReadGuard(), authorized = clinical();
     const request = reads.begin(() => permitted() && scope() && authorized === clinical());
     const valid = request.current;
+    const denied = error => {
+      if (!valid() || !pharmacyReferenceDenied(error)) return false;
+      clear();
+      root.open = false;
+      root.replaceChildren(el("summary", "閲覧権限を確認してください。"));
+      root.ontoggle = null;
+      root.onReferenceInvalid?.(error);
+      return true;
+    };
+    const get = async (...args) => {
+      try {return await api(...args);}
+      catch (error) {denied(error); throw error;}
+    };
     status.textContent = "今回の記載を照合しています…";
     const refresh = () => load(returnKey);
     try {
-      const data = await read(request.signal);
+      const data = await read(get, request.signal);
       if (!valid()) return;
       const review = rxUnlistedReview(data);
       if (review.status !== "ok") {
@@ -1325,7 +1338,7 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
           "照会先の処方か回答が変わりました。薬剤師が確認します。", "hc-caution"));
         if (item.inquiry) area.append(pharmacyEvidence("照会を見る", async () => {
           if (!valid()) return null;
-          const {items} = await api("hc/pharmacy/inquiries", {patient, id: item.inquiry.inquiry_id});
+          const {items} = await get("hc/pharmacy/inquiries", {patient, id: item.inquiry.inquiry_id});
           const row = items?.length === 1 && items[0];
           if (!valid() || row?.patient_id !== patient || row.inquiry_id !== item.inquiry.inquiry_id ||
               row.version !== item.inquiry.version || row.kind !== "inquiry" || row.category !== "residual" ||
@@ -1337,7 +1350,7 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
         if (authorized) area.append(rxZeroDispenseActions(rx, item, confirmed, data.issue_versions, {
           active: () => valid() && clinical() && area.isConnected && (!confirmed || history.open),
           unique: names.get(rxSourceFold(item.source_info.drug_name)) === 1,
-          read, refresh: () => load(rxUnlistedKey(item)), onSaved: record => {
+          read: () => read(get, request.signal), get, denied, refresh: () => load(rxUnlistedKey(item)), onSaved: record => {
             if (permitted() && scope() && clinical()) return onSaved?.(record);
           },
         }));
@@ -1352,13 +1365,17 @@ function rxZeroDispenseReview(rx, current, {focusKey = null, onSaved = null} = {
     }
   };
   root.ontoggle = () => load();
-  root.refreshActor = root.refreshActorRead = root.refreshStaff = () => {clear(); root.open = false;};
+  root.refreshActor = root.refreshActorRead = root.refreshStaff = () => {
+    clear();
+    root.open = false;
+    summary.textContent = "今回記載のない薬を確認";
+  };
   root.entryVisibility = covered => covered ? clear() : root.open && load();
   bindDisclosureEscape(root);
   return root;
 }
 
-function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, read, refresh, onSaved}) {
+function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, read, get, denied, refresh, onSaved}) {
   const {source_prescription_id, source_prescription_version, source_position, revision, source_info: source} = item;
   const {patient_id, prescription_id, version: prescription_version} = rx;
   const target = {patient_id, prescription_id, prescription_version, source_prescription_id,
@@ -1395,7 +1412,7 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
           return problems.show(issues) ? null : result;
         };
       }
-      return {op: "pharmacy/zero-dispense.review", review,
+      return {op: "pharmacy/zero-dispense.review", review, onDenied: denied,
         isStale: error => error.code === "bad_transition" ||
           error.code === "invalid_fields" && error.fields.includes("inquiry_id"),
         body: reason => ({request_key: Date.now() + "-" + key, values: {...values, reason: inquiry ? "" : reason}}),
@@ -1423,7 +1440,7 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
       for (const [prescription, version] of sources) {
         let offset = 0, revision;
         while (active()) {
-          const result = await api("hc/pharmacy/inquiries.of-prescription", {patient: patient_id, prescription, offset});
+          const result = await get("hc/pharmacy/inquiries.of-prescription", {patient: patient_id, prescription, offset});
           if (!active() || !result.items.length && result.more ||
               offset && (!revision || revision !== result.history_revision)) return null;
           revision = result.history_revision;
