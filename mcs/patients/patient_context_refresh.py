@@ -631,6 +631,10 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
                  "scan_ms": _elapsed_ms(started)}
         stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
+        if "edit_review_at" in scan_observed:
+            stats["edit_waiting"] = 1
+            if "edit_publication_age_s" in scan_observed:
+                stats["edit_publication_age_s"] = scan_observed["edit_publication_age_s"]
         if pid is not None and pid == prefer:
             stats["continued"] = 1   # the patient this worker stayed with, not the fair turn's
         selected_at = patient_context_refresh_state.time.monotonic()

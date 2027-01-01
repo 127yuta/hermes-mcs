@@ -543,17 +543,23 @@ def recorded_times(db, pid):
     error propagates."""
     import patient_context_refresh_state as state
     from mcs_util import sql_trim_whitespace
-    # Only timestamps leave SQLite. Ordering first_seen with body_text in the
+    # Keep bodies out of this query. Ordering first_seen with body_text in the
     # result used to sort every post's full text just to find one timestamp.
     row = db.execute(
         f"SELECT MAX(first_seen),MAX(CASE WHEN {_USABLE_BODY} THEN first_seen END) "
         "FROM messages WHERE project_id=?", (sql_trim_whitespace(), pid)).fetchone()
     times = {"ingested": _stored_time(row[0]), "analysis_ingested": _stored_time(row[1]),
              "generated": None, "published": None}
-    for created_at, published in db.execute(
-            "SELECT created_at, " + _field("meta", "published", "json_type") + " FROM artifacts WHERE kind IN (?,?) "
-            "AND project_id=? AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-            + " ORDER BY artifact_id DESC LIMIT 2", (state.KIND, state.LEGACY_KIND, pid)):
+    query = ("SELECT artifact_id,created_at," + _field("meta", "published", "json_type")
+             + " FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id IS NULL AND "
+             + current_meta_pred("meta", target=CURRENT_VERSION))
+    params = (state.KIND, state.LEGACY_KIND, pid)
+    heads = db.execute(query + " ORDER BY artifact_id DESC LIMIT 2", params).fetchall()
+    if len(heads) == 2 and all(row[2] == "false" for row in heads):
+        prior = state._prior_to_candidates(db, query, params, heads[-1][0])
+        if prior and prior[2] == "true":
+            heads.append(prior)
+    for _, created_at, published in heads:
         # A missing timestamp on the newest row is not evidence that an older
         # overview is the newest one. The reader accepts a JSON true only.
         if _stored_time(created_at) is None or published not in (None, "null", "true", "false"):

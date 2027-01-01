@@ -381,6 +381,13 @@ def _latest(db, kind, pid, mid=None):
     return (loads_dict(row[0]) or {}, loads_dict(row[1]) or {}) if row else ({}, {})
 
 
+def _prior_to_candidates(db, query, params, before_id):
+    """First non-private record, including an unreadable or withdrawn one. Never skip that boundary."""
+    return db.execute(query + " AND artifact_id<? AND CASE WHEN json_valid(meta) THEN "
+                      "json_type(meta,'$.published') END IS NOT 'false' ORDER BY +artifact_id DESC LIMIT 1",
+                      (*params, before_id)).fetchone()
+
+
 def _overview_rows(db, pid):
     """Return the latest candidate and its live predecessor. Never read the archive here."""
     query = ("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
@@ -391,9 +398,7 @@ def _overview_rows(db, pid):
     if len(result) == 2 and all(meta.get("published") is False for _, _, meta in result):
         # A second private candidate must not hide the current publication. Stop at
         # the first non-candidate, including a malformed record or a withdrawal.
-        prior = db.execute(query + " AND artifact_id<? AND CASE WHEN json_valid(meta) THEN "
-                           "json_type(meta,'$.published') END IS NOT 'false' ORDER BY +artifact_id DESC LIMIT 1",
-                           (*params, result[-1][0])).fetchone()
+        prior = _prior_to_candidates(db, query, params, result[-1][0])
         if prior and (meta := loads_dict(prior[2]) or {}).get("published") is True:
             result[1] = (prior[0], loads_dict(prior[1]) or {}, meta)
     return result

@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
     import _mcs_path  # noqa: F401
 
+import cloud_backlog_codes as backlog
 import patient_context_refresh as refresh
 import patient_context_refresh_selection as selection
 import test_context_ready_edit as support
@@ -49,7 +50,15 @@ class TurnYield(unittest.TestCase):
         self.assertEqual(self.case.scanned, ["合成の別患者。"])
         self.assertEqual(result.get("continuation_yielded"), 1)
         self.assertNotIn("continued", result)
+        self.assertEqual(backlog._context_pass_observation(result).get("continuation_yielded"), 1)
         self.assertEqual(self.case.ledger.__dict__[refresh._PREFER][:2], (2, 1))
+
+    def test_edit_observations_accept_only_bounded_numbers(self):
+        for field, limit in (("continuation_yielded", 1), ("edit_waiting", 1), ("edit_publication_age_s", 253402268399)):
+            for value in (True, None, -1, limit + 1, "1", [], 1.5):
+                self.assertNotIn(field, backlog._context_pass_observation({field: value}))
+            for value in (0, 1):
+                self.assertEqual(backlog._context_pass_observation({field: value}).get(field), value)
 
     def test_time_limit_is_inclusive(self):
         self.peer()

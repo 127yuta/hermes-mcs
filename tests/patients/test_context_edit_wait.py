@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
     import _mcs_path  # noqa: F401
 
+import cloud_backlog_codes as backlog
 import patient_context_refresh as refresh
 import patient_context_refresh_selection as selection
 import patient_context_refresh_state as state
@@ -32,6 +33,18 @@ class EditWait(unittest.TestCase):
         return refresh.run_due(case.ledger, case.cfg, deadline=time.monotonic() + 900,
                                admit=lambda: True, record_status_enabled=False)
 
+    def test_unknown_publication_time_does_not_borrow_the_generation_time(self):
+        case = self.case
+        artifact_id = state._shown_row(case.db, 1)[0]
+        with case.db:
+            case.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.publication_binding.published_at') "
+                            "WHERE artifact_id=?", (artifact_id,))
+        case.post(1, 32700, support.EDIT)
+        self.assertEqual([self.due(at).get("lane") for at in (32700, 32701)], ["B", "C"])
+        record = backlog._context_pass_observation(self.due(32702))
+        self.assertEqual(record.get("edit_waiting"), 1)
+        self.assertNotIn("edit_publication_age_s", record)
+
     def test_last_slot_wait_survives_restart_and_releases_at_sixty_seconds(self):
         case = self.case
         case.post(1, 32700, support.EDIT)
@@ -39,9 +52,16 @@ class EditWait(unittest.TestCase):
         wait = self.due(32702)
         self.assertEqual(wait.get("edit_review_at"), support.MIDNIGHT + 32760, wait)
         self.assertEqual(wait["reason"], "patient_context_waiting")
+        observation = backlog._context_pass_observation(wait)
+        self.assertEqual(observation.get("edit_publication_age_s"), 32702 - 21802)
+        self.assertEqual(observation.get("edit_waiting"), 1)
+        self.assertNotIn("edit_review_at", observation)
+        self.assertNotIn("project_id", observation)
         self.assertEqual(case.slots(), 3)
         case.open_ledger()
-        self.assertEqual(self.due(32759).get("edit_review_at"), support.MIDNIGHT + 32760)
+        resumed = self.due(32759)
+        self.assertEqual(resumed.get("edit_review_at"), support.MIDNIGHT + 32760)
+        self.assertEqual(backlog._context_pass_observation(resumed).get("edit_publication_age_s"), 32759 - 21802)
         self.assertEqual(selection.edit_wait_for_patient(case.db, 1, case.cfg, now=case.now),
                          {"last_edit_at": support.MIDNIGHT + 32700, "edit_review_at": support.MIDNIGHT + 32760})
         self.assertEqual(self.due(32760).get("lane"), "A")

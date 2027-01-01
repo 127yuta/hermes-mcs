@@ -9,6 +9,7 @@ import patient_context_quality_controller as controller
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_selection as selection
 import patient_context_refresh_state as state
+import patient_context_status as status
 import test_context_pending_publication as pending
 import test_context_ready_edit as resident
 
@@ -66,14 +67,29 @@ class PublicationHandoff(unittest.TestCase):
     def test_only_the_live_publication_is_considered_behind_two_candidates(self):
         f = self.local()
         prior_id, doc, meta = state._shown_row(f.db, 1)
+        before = status.recorded_times(f.db, 1)
+        self.assertIsNotNone(before["published"])
         with f.db:
             for _ in range(2):
                 f.ledger.artifact_add_tx(state.KIND, json.dumps(doc), project_id=1,
                                          meta={**meta, "published": False})
         self.assertEqual(state._shown_row(f.db, 1)[0], prior_id)
+        times = status.recorded_times(f.db, 1)
+        self.assertEqual(times["published"], before["published"])
+        self.assertGreater(times["generated"], times["published"])
         self.assertEqual(self.view(f)["coverage"]["unreflected"], 1)
         with f.db:
             f.db.execute("UPDATE messages SET body_text='訂正',content_hash='changed' WHERE message_id=2")
+        self.assertIsNone(self.view(f))
+
+    def test_recorded_publication_time_does_not_cross_an_unknown_predecessor(self):
+        f = self.local()
+        _, doc, meta = state._shown_row(f.db, 1)
+        with f.db:
+            for flag in (None, False, False):
+                f.ledger.artifact_add_tx(state.KIND, json.dumps(doc), project_id=1,
+                                         meta={**meta, "published": flag})
+        self.assertIsNone(status.recorded_times(f.db, 1)["published"])
         self.assertIsNone(self.view(f))
 
     def test_an_addition_cannot_replace_the_previous_cohort_with_a_different_subset(self):

@@ -746,6 +746,14 @@ def _mark_ready_edit(sel, db, pid, snapshot, scans, shown, whole):
         if sel.observed_out is not None:
             at = wait["edit_review_at"]
             sel.observed_out["edit_review_at"] = min(sel.observed_out.get("edit_review_at", at), at)
+            # Report the oldest last publication held up by an edit, never its patient or timestamp.
+            marker = shown[1].get(migration.BINDING)
+            published = marker.get("published_at") if isinstance(marker, dict) else None
+            if (context_quota._time(published) and 0 < published <= sel.now
+                    and marker.get("method") == migration.METHOD
+                    and type(marker.get("project_id")) is int and marker["project_id"] == pid):
+                sel.observed_out["edit_publication_age_s"] = max(
+                    sel.observed_out.get("edit_publication_age_s", 0), int(sel.now - published))
 
 
 def _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
