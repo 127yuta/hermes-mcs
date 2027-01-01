@@ -182,7 +182,10 @@ def _without_visit(db, today):
                            "GROUP BY patient_id").fetchall())
     linked = {row[0] for row in db.execute(
         "SELECT CAST(substr(cause_ref,14) AS INTEGER) FROM visits WHERE cause_ref GLOB 'prescription:*' "
-        "AND status IN ('planned','done') UNION SELECT o.prescription_id FROM pharmacy_dispensing_orders o "
+        "AND status IN ('planned','done') UNION "
+        "SELECT CAST(substr(cause_ref,30) AS INTEGER) FROM visits "
+        "WHERE cause_ref GLOB 'record:pharmacy/prescription/*' AND status IN ('planned','done') "
+        "UNION SELECT o.prescription_id FROM pharmacy_dispensing_orders o "
         "JOIN pharmacy_visit_episodes e USING(episode_id) JOIN visits v ON v.visit_id=e.visit_id "
         "WHERE o.status<>'cancelled' AND e.phase<>'cancelled' AND v.status IN ('planned','done')")}
     rows = {}

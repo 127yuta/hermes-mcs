@@ -95,6 +95,43 @@ def test_describe_exposes_only_enabled_delivered_method_declarations():
     assert kind in described["delivered_kinds"] and "delivered_methods" not in described
 
 
+def test_describe_exposes_only_enabled_visit_cause_targets_and_keeps_disabled_labels():
+    described = homecare_catalog.registry(["pharmacy"]).describe()
+    assert described["visit_cause_targets"]["core/visit"]["label"] == "訪問"
+    assert described["visit_cause_targets"]["pharmacy/prescription"] == {
+        "label": "処方", "causes": ["core.cause.rx_change"]}
+    disabled = homecare_modules.Registry([], bundled=[homecare_catalog.AVAILABLE["pharmacy"]]).describe()
+    assert "pharmacy/prescription" not in disabled["visit_cause_targets"]
+    assert disabled["known_visit_cause_targets"]["pharmacy/prescription"]["label"] == "処方"
+
+
+def _cause_target(**changes):
+    def validate(db, patient_id, target_id, version, *, self_id=None):
+        return True
+
+    values = {"label": "合成根拠", "kind": "instruction", "causes": ("core.cause.physician_order",),
+              "validate": validate}
+    return homecare_modules.VisitCauseTarget(**(values | changes))
+
+
+@pytest.mark.parametrize("target,error", [
+    (_cause_target(label=""), "malformed visit cause target"),
+    (_cause_target(kind="Instruction"), "malformed visit cause target"),
+    (_cause_target(causes=["core.cause.physician_order"]), "malformed visit cause target"),
+    (_cause_target(causes=("core.cause.unknown",)), "malformed visit cause target"),
+    (_cause_target(validate=lambda db, patient_id, target_id: True), "invalid visit cause target validation"),
+    (object(), "malformed visit cause target"),
+])
+def test_a_malformed_visit_cause_target_is_refused(target, error):
+    with pytest.raises(ValueError, match=error):
+        homecare_modules.Module("clinic", "合成診療", visit_cause_targets=(target,))
+
+
+def test_a_module_cannot_declare_the_same_visit_cause_target_kind_twice():
+    with pytest.raises(ValueError, match="visit cause target kind twice"):
+        homecare_modules.Module("clinic", "合成診療", visit_cause_targets=(_cause_target(), _cause_target(label="別")))
+
+
 def test_module_resolution_separates_shipped_permitted_and_enabled(monkeypatch, nursing):
     monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
     cfg = {"mcs_login_id": "u", "notify_target": "local", "homecare": {"modules": ["pharmacy", "nursing"]}}

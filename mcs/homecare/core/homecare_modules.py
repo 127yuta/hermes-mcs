@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from inspect import signature
 from pathlib import Path
 import re
 
@@ -271,6 +272,20 @@ class RecordRetention:
 
 
 @dataclass(frozen=True)
+class VisitCauseTarget:
+    """One kind of ledger record a visit may name as its cause.
+
+    The declaring module is the owner in the stored reference. ``validate(db, patient_id, target_id, version, *,
+    self_id=None)`` answers whether the target is the patient's current usable record of exactly that version;
+    ``version`` is None only for a legacy reference that carried none, and ``self_id`` is the visit being written.
+    Cancellation, assignment and every module-specific condition belong to this function."""
+    label: str
+    kind: str
+    causes: tuple[str, ...]
+    validate: Callable
+
+
+@dataclass(frozen=True)
 class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
@@ -396,6 +411,9 @@ class Module:
     # Rows carry the historical flat storage keys; ownership decides when they are visible and writable.
     profile_rows: tuple[dict, ...] = ()
     profile_checks: tuple[dict, ...] = ()
+    # Records a visit may name as its cause. The reference stores the declaring module as owner, so same-numbered
+    # records of two occupations never identify the same target.
+    visit_cause_targets: tuple[VisitCauseTarget, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -551,6 +569,22 @@ class Module:
             if slot in seen_rules:
                 raise ValueError(f"{self.name} declares a duplicate dated visit limit rule: {rule.name}")
             seen_rules.add(slot)
+        if not isinstance(self.visit_cause_targets, (tuple, list)):
+            raise ValueError(f"{self.name} requires a sequence of visit cause targets")
+        object.__setattr__(self, "visit_cause_targets", tuple(self.visit_cause_targets))
+        kinds = [target.kind for target in self.visit_cause_targets if isinstance(target, VisitCauseTarget)]
+        if len(set(kinds)) != len(kinds):
+            raise ValueError(f"{self.name} declares a visit cause target kind twice")
+        for target in self.visit_cause_targets:
+            malformed = (not isinstance(target, VisitCauseTarget) or not isinstance(target.label, str) or not target.label
+                         or not _LIMIT.fullmatch(target.kind) or not isinstance(target.causes, tuple) or not target.causes
+                         or not set(target.causes) <= set(VISIT_CAUSES) or not callable(target.validate))
+            if malformed:
+                raise ValueError(f"{self.name} declares a malformed visit cause target")
+            try:
+                signature(target.validate).bind(None, None, None, None, self_id=None)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{self.name} declares an invalid visit cause target validation") from error
 
     def check_audit_names(self):
         """Only a noun for the entire occupation may omit the dot and record name."""
@@ -565,6 +599,16 @@ class Module:
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
                "core.death_conference": "デスカンファレンス"}
+
+
+def _core_visit_cause_target(db, patient_id, target_id, version, *, self_id=None):
+    """The visit the core itself owns as a cause target, with assignment and cancellation fixed by its version."""
+    if self_id == target_id:
+        return False
+    row = db.execute("SELECT version,status FROM visits WHERE visit_id=? AND patient_id=?",
+                     (target_id, patient_id)).fetchone()
+    return (row is not None and row["version"] == version and row["status"] != "cancelled")
+
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
@@ -588,7 +632,10 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                   validate_report=inference_contract.retention_reported,
                   check_level=inference_contract.retention_met)},
               code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
-              contact_purposes=contact_texts.CORE_PURPOSES)
+              contact_purposes=contact_texts.CORE_PURPOSES,
+              visit_cause_targets=(VisitCauseTarget(
+                  "訪問", "visit", tuple(cause for cause in VISIT_CAUSES if cause != "core.cause.mcs_post"),
+                  _core_visit_cause_target),))
 
 inference_contract.register_contracts(CORE.inference_contracts)
 
@@ -716,6 +763,11 @@ class Registry:
         self.delivered_kinds = {kind: value for module in self.modules for kind, value in module.delivered_kinds.items()}
         self.known_delivered_kinds = {kind: value for module in self.bundled
                                       for kind, value in module.delivered_kinds.items()}
+        # A cause target may be chosen while its owner is enabled; history keeps the label afterwards.
+        self.visit_cause_targets = {f"{module.name}/{target.kind}": target
+                                    for module in self.modules for target in module.visit_cause_targets}
+        self.known_visit_cause_targets = {f"{module.name}/{target.kind}": target
+                                          for module in self.bundled for target in module.visit_cause_targets}
         # Told only while its module is enabled, named afterwards as well.
         self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
         self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
@@ -867,6 +919,10 @@ class Registry:
     def _report_names(report):
         return {"label": report.label, "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
 
+    @staticmethod
+    def _cause_targets_described(targets):
+        return {key: {"label": target.label, "causes": list(target.causes)} for key, target in targets.items()}
+
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
         # Like the two report keys, present only when some module declares it: the screen then asks for the periods.
@@ -877,6 +933,9 @@ class Registry:
                           for code, role in self.roles.items()},
                 "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
                 "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
+                "visit_cause_targets": self._cause_targets_described(self.visit_cause_targets),
+                **({"known_visit_cause_targets": self._cause_targets_described(self.known_visit_cause_targets)}
+                   if self.known_visit_cause_targets.keys() - self.visit_cause_targets.keys() else {}),
                 "visit_kinds": self.visit_kinds,
                 # Present only when a disabled module's visits may still need a name; they cannot be chosen.
                 **({"visit_kind_labels": self.visit_kind_labels} if self.visit_kind_labels.keys() - self.visit_kinds.keys()

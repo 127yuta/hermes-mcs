@@ -1,10 +1,13 @@
 """予定の変更の履歴と管理者向け監査ログの読取り: 書込みは一切しない。"""
 import datetime
 import json
+import re
 
 import homecare_links as links
+from homecare_modules import VISIT_CAUSES
 import homecare_profile_fields
 import homecare_records as records
+import homecare_visits
 from mcs_util import positive
 
 _JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -146,6 +149,23 @@ def kind_label(kind, registry=None):
     return f"{noun}の{action}" if noun and action else "その他の操作"
 
 
+def cause_ref_label(ref, registry=None):
+    """The staff-facing name of a stored visit-cause reference; an unknown form stays exactly as stored."""
+    if not isinstance(ref, str) or registry is None:
+        return ref
+    post = re.fullmatch(r"mcs:([1-9][0-9]{0,18}):([1-9][0-9]{0,18})", ref)
+    if post:
+        return f"部屋 {post[1]} の投稿 {post[2]}"
+    parsed = homecare_visits.parse_cause_target_reference(ref)
+    if parsed is None:
+        return ref
+    key = f"{parsed['owner']}/{parsed['kind']}"
+    target = registry.known_visit_cause_targets.get(key) or registry.visit_cause_targets.get(key)
+    if target is None:
+        return ref
+    return f"{target.label} {parsed['id']}（版 {parsed['version']}）"
+
+
 def field_label(key, registry=None, *, kind=None):
     """The patient profile names its own answers. Other fields use shared names before the writer's labels."""
     if kind == "patient.profile":
@@ -178,6 +198,11 @@ def _row(entry, *, visible_visits=None, registry=None):
             after = {"reverted_items": [vid for vid in after.get("reverted_items", ()) if vid in visible_visits],
                      "skipped": [item for item in after.get("skipped", ()) if item["visit_id"] in visible_visits]}
     for side in (before, after):
+        if side and entry["kind"] in ("visit.create", "visit.update"):
+            if side.get("cause") in VISIT_CAUSES:
+                side["cause"] = VISIT_CAUSES[side["cause"]]
+            if side.get("cause_ref"):
+                side["cause_ref"] = cause_ref_label(side["cause_ref"], registry)
         if side and isinstance(side.get("companions"), list):
             side["companions"] = "、".join(entry["name"] + (f"（{entry['role']}）" if entry["role"] else "")
                                           for entry in side["companions"])

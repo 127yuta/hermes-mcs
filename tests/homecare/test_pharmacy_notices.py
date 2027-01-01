@@ -246,6 +246,10 @@ def test_a_linked_visit_answers_the_prescription_whatever_its_date(world):
     db.execute("UPDATE visits SET cause='core.cause.rx_change',cause_ref=? WHERE visit_id=?",
                (f"prescription:{rx}", visit["visit_id"]))
     assert NO_VISIT not in _rules(db, "2026-12-05")
+    version = prescriptions.prescription(db, rx)["version"]
+    db.execute("UPDATE visits SET cause_ref=? WHERE visit_id=?",
+               (f"record:pharmacy/prescription/{rx}/{version}", visit["visit_id"]))
+    assert NO_VISIT not in _rules(db, "2026-12-05")
     db.execute("UPDATE visits SET cause=NULL,cause_ref=NULL WHERE visit_id=?", (visit["visit_id"],))
     with transaction(db):
         order = pharmacy_dispensing.from_registration_tx(db, prescriptions.prescription(db, rx), actor)
