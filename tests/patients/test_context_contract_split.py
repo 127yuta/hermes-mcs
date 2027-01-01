@@ -87,10 +87,13 @@ REVIEWED = {
     # Clinical corrections and medication comparisons do not apply to overview
     # categories. The overview keeps its original target order and selection.
     # Only clinical medications enter _unconfirmed_use, including its checks
-    # for conditions and direct requests such as 服用しないでほしい. None of the 26
+    # for conditions, direct requests (服用しないでほしい), obligation/necessity
+    # and non-obligation forms (服用しないといけません, 服用しないでよいです,
+    # 服用する必要があります), and medication action references. Neither a delivery time
+    # nor an adjective describing a later outcome is a medication action. None of the 26
     # overview categories take this path, including medication_management.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: '3f9cd95833f2776fbbb45dae3c78ef483802decc015b7655cfbd008eb8b13a6e'},
+    'summary': {1: 'b46f97e42c26195c692ee3c022f165fd112c0d65208696121ff792248bb3b28a'},
 }
 
 
