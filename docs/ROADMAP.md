@@ -93,7 +93,7 @@ C0〜C4・CD・Q・F各契約と、actor opt-in・人承認・no-redirect/no-pro
 | #5 | deadline・watchdog | 既存の期限/進捗/中断診断を維持。原因不明を推測で補わない |
 | #6 | 通知の重複・結果不明 | R0のB-01/B-02、続いてR1。安全な保留自体はバグとしない |
 | #7 | DB整合ガード | 監査/guard基盤あり。旧DBの観測/enforce判断とFK採否を保持 |
-| #8 | 編集履歴と命名 | hash/revisionのM1あり。本文履歴を無断拡張しない。C1前提を保持 |
+| #8 | 編集履歴と命名 | M1のハッシュと改訂番号、C1の前提を維持。未解析の中間版だけを照合用に一時保管 |
 | #9 | SQLite/runtime | 選択・配備runtime診断あり。R0で固定SDK/実起動契約を確認 |
 | #10 | 独立レビュー | 各変更とリリースの必須検証。監査の再帰連鎖を作らない |
 | #11 | 薬剤名正規化 | 辞書照会・DM-1/2/4・公式master同梱あり。R2=DM-3、R3=DM-5。採用/有効化は別 |
@@ -171,7 +171,7 @@ zaitaku-calender側の契約・ID・権限は今回の改訂で変更しない�
 | 共通CLI | [mcs_cli](../mcs/ops/mcs_cli.py)のinstall/update/setup/doctor。既存入口も保持 | 選択runtime追随の統合、実機適用・公開 |
 | #3・修復診断 | [ledger_jobs](../mcs/core/ledger/ledger_jobs.py)の取得理由コード、[repair plan](../mcs/ops/mcs_repair.py)のsnapshot件数・阻害判定 | 旧行の不明理由は保持。実API分類・取得・修復の観測は未確認 |
 | #7 | [read-only監査](../mcs/core/ledger_audit.py)と関係別guard。旧DBはshadow観測を保持 | ownerの観測証拠・有効化判断。shadow件数ゼロだけでは期間完了としない |
-| #8 | schema9の本文を持たないhash/revision履歴（M1） | 本文履歴の拡張判断、既存原文・編集の実観測 |
+| #8 | schema9の改訂台帳（M1）にはハッシュと改訂番号を保存。未解析の中間版は別表で最長24時間保管 | 元の本文が残っていない過去の改訂は未確認のまま保持 |
 | #9 | 選択runtimeと配備recoveryのPython/SQLite診断、SDK配布metadata表示 | canonical追随の統合、SDK実接続・常駐プロセス・配備受入 |
 | #11 | [drug_map](../mcs/medications/drug_map.py)の明示辞書と出典付き成分候補 | 辞書利用条件・実辞書の採用。候補を処方正本にしない |
 | #19 | [signal lifecycle](../mcs/signals/mcs_signals.py)と内部の解消・再open・抑制統計 | 人手ラベル・精度校正・privacy条件。内部統計は`human>=200`の代替ではない |
