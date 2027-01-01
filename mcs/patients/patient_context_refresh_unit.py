@@ -390,8 +390,7 @@ class _Unit:
         """Whether the pass is still admitted and still owns the generation slot it claimed, if any."""
         # Cloud sends have their own provider_current fence. A local overview
         # can lose its input or publication between the format probe and body.
-        if (self.generation_claim is not None and self.provider is None and not self.migration
-                and not self.generation_quality and not self.generation_decision["resume"]):
+        if self.generation_claim is not None and self.provider is None and not self.generation_quality:
             return self.current()
         return self.admit() and (self.generation_claim is None or context_quota.owns(
             self.ledger.db, self.pid, self.generation_claim, now=patient_context_refresh_state.time.time()))

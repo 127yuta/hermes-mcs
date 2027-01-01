@@ -1133,7 +1133,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
          extra_payload: dict | None = None,
          request_fn=None, error_out: dict | None = None,
          turn_min_s: float = 0.0, history: list | None = None,
-         system: str | None = None) -> dict | None:
+         system: str | None = None, send_allowed=None) -> dict | None:
     """One chat-completions round trip.
 
     Returns ``{"text", "finish_reason", "usage", "status"}`` on a parsed
@@ -1200,6 +1200,12 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         sent_slot = None
         try:
             with wire(endpoint, body) as outgoing:
+                # The slot and the backend switch can each block. Recheck the
+                # caller's permission after both waits, before marking a send.
+                if send_allowed is not None and not send_allowed():
+                    if error_out is not None:
+                        error_out["kind"] = "not_sent"
+                    return None
                 sent_slot = outgoing.get("id_slot")
                 _note_direct_send(outgoing)
                 try:

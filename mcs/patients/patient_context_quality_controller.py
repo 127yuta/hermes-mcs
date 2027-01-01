@@ -1883,6 +1883,16 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
             if remember_downgrade:
                 _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
 
+        def _send_allowed():
+            # A retained revision also has its own expiry and binding. Its
+            # content may no longer be readable when the GPU becomes free.
+            try:
+                if before_send is not None:
+                    before_send()
+                return admit()
+            except (patient_context_refresh_state.Deferred, sqlite3.Error, OSError):
+                return False
+
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
             if before_send is not None:
                 before_send()
@@ -1892,7 +1902,7 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                 if _sends:
                     raise patient_context_refresh_state.Deferred("patient_context_endpoint_unavailable")
                 raise _defer_before_send("patient_context_capacity_or_deadline")
-            return {"extra_payload": {"id_slot": local_llm.request_slot()}}
+            return {"extra_payload": {"id_slot": local_llm.request_slot()}, "send_allowed": _send_allowed}
 
         with local_llm.call_route(metric_route, inherit=True):
             result = local_llm.formatted_chat(
