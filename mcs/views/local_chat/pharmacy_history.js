@@ -1418,6 +1418,7 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
     }
     actions.controls.append(pharmacyEvidence("既存の照会を選ぶ", async () => {
       const choices = el("div");
+      let reviewed = false, unknown = false;
       const sources = new Map([...editions, [source_prescription_id, source_prescription_version]]);
       for (const [prescription, version] of sources) {
         let offset = 0, revision;
@@ -1431,13 +1432,19 @@ function rxZeroDispenseActions(rx, item, confirmed, editions, {active, unique, r
                 row.kind !== "inquiry" || row.status !== "sent" || row.category !== "residual" || row.target_wrong_patient ||
                 row.target_voided_at || row.reflected_wrong_patient || row.target_current_version !== version ||
                 rxSourceFold(row.target_drug) !== rxSourceFold(source.drug_name)) continue;
+            // Withdrawing releases the medicine for review, never the inquiry's history.
+            if (row.zero_dispense_reviewed === true) {reviewed = true; continue;}
+            if (row.zero_dispense_reviewed !== false) {unknown = true; continue;}
             choices.append(inquiryEntry(row, null, {readOnly: true}), perform("inquire", "照会" + row.inquiry_id + "に結ぶ", row));
           }
           if (!result.more) break;
           offset += result.items.length;
         }
       }
-      if (!choices.childElementCount) choices.append(el("p", "元の処方と今回の処方に、この薬の照会記録が見つかりません。"));
+      if (unknown) choices.append(readProblem("照会の関連付け履歴を確認できませんでした。", null, refresh));
+      else if (!choices.childElementCount) choices.append(el("p", reviewed ?
+        "関連付け済みの照会は、取り消した後も再選択できません。" :
+        "元の処方と今回の処方に、関連付けられる照会が見つかりません。"));
       return choices;
     }, refresh));
   }
