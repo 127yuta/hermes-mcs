@@ -3,6 +3,7 @@ from contextlib import closing
 import json
 import os
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import bounded_http
@@ -13,8 +14,10 @@ import patient_context_quality_controller as controller
 import patient_context_quality_receipts as receipts
 import patient_context_refresh_state as state
 import semantic_audit
+import semantic_drain_accounting as accounting
 import semantic_jev
 import semantic_local_jev
+import semantic_runtime
 
 
 def _step(ledger, pid, post, *, source=False, local=False):
@@ -139,14 +142,18 @@ def test_local_failure_and_unverified_response_do_not_change_health(tmp_path):
         assert len(ledger.artifacts('semantic_usage')) == len(ledger.artifacts('semantic_circuit')) == 2
 
 
+def _malformed(body, timeout):
+    response = json.loads(_success(body, timeout)[2])
+    response['answers']['q0']['choice'] = 'invalid'
+    return 200, {}, json.dumps(response).encode()
+
+
 def test_malformed_answer_then_payment_refusal_counts_just_one_failure(tmp_path):
     with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
         def malformed_then_refused(body, timeout):
             if len(ledger.artifacts('semantic_usage')) == 2:
                 return 402, {}, b''
-            response = json.loads(_success(body, timeout)[2])
-            response['answers']['q0']['choice'] = 'invalid'
-            return 200, {}, json.dumps(response).encode()
+            return _malformed(body, timeout)
 
         assert _step(ledger, 1, malformed_then_refused) == 'unknown'
         assert len(ledger.artifacts('semantic_usage')) == 2
@@ -171,3 +178,89 @@ def test_expired_step_and_replaced_writer_cannot_change_the_circuit(tmp_path):
         assert not ledger.artifacts('semantic_circuit')
         assert len(ledger.artifacts('semantic_usage')) == 2
         assert not ledger.db.in_transaction
+
+
+def _refusals(ledger, count):
+    for _ in range(count):
+        cloud_circuit.record_circuit_result(ledger, semantic_jev.JevError('payment_required', status=402))
+
+
+def _stopped_stage(ledger, post, *, source=False):
+    try:
+        _step(ledger, 1, post, source=source)
+    except semantic_runtime.RuntimeStale as stop:
+        return stop.stage
+    raise AssertionError('expected the new circuit stop to prevent dispatch')
+
+
+def test_other_worker_opens_while_waiting_for_reservation_or_before_post(tmp_path):
+    reserve = controller._QualityStep.reserve_locked
+    for committed in (False, True):
+        path = str(tmp_path / f'ledger-{committed}.db')
+        with closing(Ledger(path)) as ledger, closing(Ledger(path)) as other:
+            _refusals(other, 5)
+
+            def interrupted(step, body, timeout):
+                if not committed:
+                    _refusals(other, 1)
+                result = reserve(step, body, timeout)
+                if committed:
+                    _refusals(other, 1)
+                return result
+
+            def forbidden(*_):
+                raise AssertionError('sent during the cooldown')
+
+            with patch.object(controller._QualityStep, 'reserve_locked', interrupted):
+                stage = _stopped_stage(ledger, forbidden, source=committed)
+            assert stage == ('jev_attempt' if committed else 'jev_reserve')
+            usage = ledger.artifacts('semantic_usage')
+            assert len(usage) == int(committed)
+            if committed:
+                meta = json.loads(usage[0]['meta'])
+                assert meta['quality_result'] == {'answers': {}, 'invalid': [], 'not_sent': 'runtime_stale'}
+                assert semantic_runtime.patient_summary_usage_resolved(ledger.db, 1, meta)
+            assert len(ledger.artifacts('semantic_circuit')) == 6
+            assert not ledger.db.in_transaction
+
+
+def test_circuit_opened_during_a_malformed_answer_blocks_only_the_reask(tmp_path):
+    path = str(tmp_path / 'ledger.db')
+    with closing(Ledger(path)) as ledger, closing(Ledger(path)) as other:
+        def malformed(body, timeout):
+            _refusals(other, 6)
+            return _malformed(body, timeout)
+
+        assert _stopped_stage(ledger, malformed) == 'jev_attempt'
+        usage, = ledger.artifacts('semantic_usage')
+        assert json.loads(usage['meta'])['quality_result']['invalid'] == ['a' * 64]
+        assert cloud_circuit.circuit_open(ledger)
+        assert _step(ledger, 2, _success, local=True) == 'unknown'
+        assert len(ledger.artifacts('semantic_circuit')) == 6
+
+
+def test_drain_success_after_a_patient_stop_preserves_the_wait(tmp_path):
+    path = str(tmp_path / 'ledger.db')
+    with closing(Ledger(path)) as ledger, closing(Ledger(path)) as other:
+        _refusals(ledger, 5)
+
+        def post(body, timeout):
+            assert not ledger.db.in_transaction
+            assert _step(other, 2, lambda *_: (402, {}, b'')) == 'unknown'
+            assert cloud_circuit.circuit_open(ledger)
+            return 200, {}, json.dumps(dict(model=body['model'], answers={},
+                usage=dict(input_tokens=1, output_tokens=1))).encode()
+
+        client = semantic_jev.JevClient('synthetic', post_fn=post, max_attempts=1)
+        job = dict(job_id=1, project_id=1, message_id=1, created_at=0, kind=accounting.QC_JOB_KIND)
+        token = SimpleNamespace(generation=1, payload_raw='{}', attempts=0)
+        out = dict(job_metrics=[], done_by_kind={})
+        account = accounting._JobAccounting(ledger, job, client, lambda *_: None, out)
+        client.evaluate({}, {}, time.monotonic() + 60)
+        account.stop('done')
+        assert account.record(token, 'qc', 'done', {'mode': 'assist'}, reserve_fn=lambda *_: None) == 1
+        assert len(ledger.artifacts('semantic_circuit')) == 6
+        assert cloud_circuit.circuit_open(other)
+        assert not ledger.db.in_transaction
+        assert not cloud_circuit.record_circuit_result(ledger, None, reset=True)
+        assert not cloud_circuit.circuit_open(other)

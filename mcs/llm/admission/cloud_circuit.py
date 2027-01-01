@@ -196,8 +196,17 @@ def _record_cloud_circuit_result_tx(ledger, error, now=None, *, reset=False, pro
                                   write=ledger.artifact_add_tx)
 
 
+def record_jev_attempt(ledger, error, now=None) -> bool:
+    """Serialize a drain's result with patient checks, leaving a caller's transaction to its owner."""
+    if ledger.db.in_transaction:
+        return record_jev_circuit_result_tx(ledger, error, now)
+    ledger.db.execute("BEGIN IMMEDIATE")
+    with ledger.db:
+        return record_jev_circuit_result_tx(ledger, error, now)
+
+
 def record_jev_circuit_result_tx(ledger, error, now=None) -> bool:
-    """Record a patient check under its writer fence, preserving a stop begun during the call."""
+    """Record an in-flight result without clearing a stop that began while the lock was released."""
     if not ledger.db.in_transaction:
         raise RuntimeError("jev_circuit_transaction_required")
     return _record_circuit_result(ledger, error, now, write=ledger.artifact_add_tx, preserve_open=True)

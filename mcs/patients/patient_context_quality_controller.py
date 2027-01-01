@@ -1225,6 +1225,13 @@ class _QualityStep:
         if not patient_context_quality_receipts._quality_owns(self.ledger.db, self.pid, self.identity["input_key"], self.claim):
             raise semantic_runtime.RuntimeStale(stage)
 
+        # The initial skip decision can predate another worker's stop. Check
+        # under the reservation writer and again immediately before each POST,
+        # including the retry of a malformed answer. Never reject a receipt.
+        if (stage in ("jev_reserve", "jev_attempt") and not self.judge_local
+                and semantic_runtime.circuit_open(self.ledger)):
+            raise semantic_runtime.RuntimeStale(stage)
+
     def skip_blocked_status(self):
         """The status of a skip that an earlier quality failure blocks, by the problem of this input's request."""
         import semantic_runtime

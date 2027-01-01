@@ -19,7 +19,7 @@ def metrics(tmp_path, monkeypatch):
     """Record each synthetic job through the same accounting and persistence as a drain."""
     monkeypatch.setattr(jev, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda _: None))
     circuit = []
-    monkeypatch.setattr(accounting.runtime, "record_circuit_result", lambda _, error: circuit.append(error))
+    monkeypatch.setattr(accounting.cloud_circuit, "record_jev_attempt", lambda _, error: circuit.append(error))
     with closing(_seeded(tmp_path)) as ledger:
         def begin(client, status="retry"):
             job = dict(job_id=1, project_id=1, message_id=1, created_at=0, kind=accounting.QC_JOB_KIND)
