@@ -953,6 +953,18 @@ class SuggestionTest(VisitMapCase):
             self.preview(unassigned_ids=[manual["visit_id"]])
         self.assertIsNone(visits.visit(self.db, manual["visit_id"])["staff_id"])
 
+    def test_a_route_calculation_and_its_apply_never_write_a_contact(self):
+        self.assign(self.a)
+        self.save(self.a, EAST)
+        vid = self.visit(self.a, None, minutes=15, staff=False)
+        args = {"unassigned_ids": [vid], "flexible": True}
+        plan = self.preview(buffer=5, **args)
+        # A discarded calculation leaves no trace in the contact records (#1161).
+        self.assertFalse(self.db.execute("SELECT 1 FROM contact_logs").fetchone())
+        self.apply(plan, **args)
+        # Confirming the plan does not notify anyone either: a contact is always a person's own record.
+        self.assertFalse(self.db.execute("SELECT 1 FROM contact_logs").fetchone())
+
     def test_repeated_apply_returns_the_same_batch_without_writing_twice(self):
         self.assign(self.a)
         self.save(self.a, EAST)

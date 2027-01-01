@@ -418,8 +418,10 @@ def visit_contact_state(visit, rows, exempt=frozenset()):
         return "confirmed" if marked else "in_progress" if rows else "none"
     if any(decided[field] != visit[field] for field in _MOVE):
         return "confirmed" if marked else "changed"
-    if decided["staff_id"] != visit["staff_id"] or visit["start_time"] and not marked:
+    if decided["staff_id"] != visit["staff_id"]:
         return "changed"
+    # The agreed record speaks for the very time it settled: no mark is needed on top of it,
+    # so a plan that returns to what was agreed is confirmed again (#1161).
     return "confirmed"
 
 

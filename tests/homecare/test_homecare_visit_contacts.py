@@ -145,6 +145,18 @@ def test_another_member_of_staff_also_needs_a_new_contact(world):
     assert moved["time_confirmed"] == 1 and _state(db, visit) == "changed"
 
 
+def test_returning_to_the_time_the_patient_agreed_to_needs_no_new_contact(world):
+    db, actor, patient, _ = world
+    visit = _visit(db, actor, patient)
+    _contact(db, actor, visit)
+    assert _state(db, visit) == "confirmed"
+    _update(db, visit, actor, start_time="11:00")
+    assert _state(db, visit) == "changed"
+    # 約束した時刻そのものへ戻れば、用件をもう一度起こさない（#1161）
+    _update(db, visit, actor, start_time="10:00")
+    assert _state(db, visit) == "confirmed"
+
+
 @pytest.mark.parametrize("mark, state", [(0, "none"), (1, "confirmed")])
 def test_a_mark_from_before_the_records_stays_confirmed_without_one(world, mark, state):
     db, actor, patient, _ = world
