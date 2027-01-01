@@ -179,6 +179,64 @@ class RescanReask(unittest.TestCase):
         self.circuit.assert_not_called()
         self.assertEqual(len(self.sent), 1)
 
+    def test_stop_between_selection_and_reask_preserves_the_unanswered_question(self):
+        self.unanswered()
+        selected = self.plan(21600)
+        prior = selected["_rescan_targets"][1]["hidden"]
+        cloud_policy.stop(self.p.ledger)
+        stopped = self.audit(selected)
+        self.assertEqual(stopped.deferred_reason, "source_quality_deferred")
+        self.assertEqual(stopped.quality_detail, "cloud_stopped")
+        for elapsed in (21659, 21660, 21661, 21720, 22000):
+            with self.subTest(elapsed=elapsed):
+                self.assert_waiting(elapsed)
+        self.assertEqual(len(self.sent), 1)
+        cloud_policy.resume(self.p.ledger)
+        resumed = self.plan(22000)
+        hidden = resumed["_rescan_targets"][1]["hidden"]
+        self.assertEqual(hidden["quality_state"], "unknown")
+        self.assertEqual(hidden["quality_hold_key"], prior["quality_hold_key"])
+        self.assertEqual(hidden["quality_reask_at"], self.start + 21600)
+        self.assertEqual(hidden["next_try"], self.start + 21720)
+        self.assertIsNone(self.audit(resumed).source_quality_reask_at)
+        self.assert_waiting(65200)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_stop_after_another_worker_reserved_the_reask_does_not_restore_its_timer(self):
+        self.unanswered()
+        selected = self.plan(21600)
+        def compete():
+            cloud_policy.stop(self.p.ledger)
+            self.assertEqual(self.audit(selected).quality_detail, "cloud_stopped")
+        self.on_reask = compete
+        owner = self.audit(selected, save_result=False)
+        self.assertEqual(owner.deferred_reason, "source_quality_pending")
+        self.assert_waiting(21659)
+        # The owner already sent the reask. Its saved answer needs no new send.
+        recovery = self.plan(21660)
+        hidden = recovery["_rescan_targets"][1]["hidden"]
+        self.assertEqual(hidden["quality_state"], "unknown")
+        self.assertIsNone(hidden["quality_reask_at"])
+        cloud_policy.resume(self.p.ledger)
+        self.assertEqual(self.audit(recovery).result["_audited_chunk_ids"], self.ids)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_stop_after_a_saved_answer_leaves_only_the_plain_retry(self):
+        self.unanswered()
+        selected = self.plan(21600)
+        self.on_reask = lambda: None
+        owner = self.audit(selected, save_result=False)
+        self.assertEqual(owner.deferred_reason, "source_quality_pending")
+        cloud_policy.stop(self.p.ledger)
+        self.assertEqual(self.audit(selected).quality_detail, "cloud_stopped")
+        recovery = self.plan(21660)
+        hidden = recovery["_rescan_targets"][1]["hidden"]
+        self.assertEqual(hidden["quality_state"], "deferred")
+        self.assertIsNone(hidden["quality_reask_at"])
+        cloud_policy.resume(self.p.ledger)
+        self.assertEqual(self.audit(recovery).result["_audited_chunk_ids"], self.ids)
+        self.assertEqual(len(self.sent), 2)
+
     def test_competing_claim_recovers_the_answer_without_sending_again(self):
         self.unanswered()
         observed = []

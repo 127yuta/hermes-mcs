@@ -643,7 +643,26 @@ def _save_audit_hold(u, *, clock=None):
     ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
     quality = patient_context_refresh_state.quality_state(
         u.deferred_reason, patient_context_refresh_state.SOURCE_QUALITY)
-    if quality == "unknown" and getattr(u, "_source_quality_transient_unknown", False):
+    if (quality == "deferred" and not u.source_quality_unknown_held
+            and saved.get("quality_state") == "unknown" and patient_context_refresh_sources._reask_due(saved)):
+        # The judge can stop after selection. A peer may already have reasked the
+        # question: an in-flight reask stays unknown but has no further reask time.
+        import semantic_runtime
+        try:
+            identity = patient_context_refresh_sources._source_quality_capture(
+                ledger.db, pid, cfg, context_plan.source_key(source),
+                patient_context_refresh_state._quality_assessment_for_config(cfg), route=u.snapshot["route"],
+                rescan_signal_key=u.rescan_signal_key if u.rescan else None)["identity"]
+            due = semantic_runtime.patient_source_reask_at(ledger.db, pid, identity, identity["fact_ids"])
+            unresolved = due is not None or semantic_runtime.patient_summary_request_problem(
+                ledger.db, pid, identity, identity["fact_ids"], purpose="source") is not None
+        except (ValueError, KeyError, TypeError):
+            return  # An unverifiable deferral cannot release the existing hold.
+        if unresolved:
+            quality = "unknown"
+            u.source_quality_unknown_held = due is not None
+            u.source_quality_reask_at = due
+    elif quality == "unknown" and getattr(u, "_source_quality_transient_unknown", False):
         quality = "deferred"
     # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
     # until an audit of them passes; releasing the hold only lets that audit run.
