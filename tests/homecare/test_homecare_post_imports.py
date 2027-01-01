@@ -327,3 +327,61 @@ def test_a_post_that_fails_for_another_reason_does_not_stop_the_later_ones(world
 def test_a_relation_name_that_is_not_an_identifier_is_refused(field, name):
     with pytest.raises(ValueError, match="not a table name"):
         replace(SPEC, **{field: name})
+def test_a_post_reacquired_by_the_ledger_is_never_applied_twice(world):
+    """#1019 stage 3: fetching the same post again changes neither the stored event nor the records."""
+    world.patient(22)
+    world.post(1)
+    world.post(2, "合成の返事", parent=1)
+    world.scan()
+    before = (world.events(), world.orders(), world.audits())
+    with world.ledger:  # the collector rewrites the same row when it fetches the post again
+        world.ledger.execute("UPDATE messages SET posted_at_ts=?, body_text=body_text WHERE message_id IN (1,2)",
+                             (NOW + 5,))
+    assert world.scan()["done"] == 0
+    world.post(3, "合成の集計")  # a fresh patientless post shows the scan still works past the reacquired rows
+    assert world.scan()["imported"] == 1
+    first_events, first_orders = before[0], before[1]
+    assert world.events() == first_events + [(3, None, "not_patient")]
+    assert world.orders() == first_orders  # the reacquired posts added no row anywhere
+    assert world.scan()["done"] == 0
+    assert world.orders() == first_orders and world.events() == first_events + [(3, None, "not_patient")]
+
+
+def test_a_failed_application_is_never_retried_into_a_second_write(world):
+    """#1019 stage 3: a post whose application failed waits for a person; no scan applies it again."""
+    patient = world.patient(22)
+    world.post(1, "合成の指示\n適用不可")
+    world.scan()
+    assert world.orders() == []
+    for _ in range(3):  # retries of the scan, a relink batch included, never reapply the failed post
+        outcome = world.scan()
+        assert (outcome["relinked"], outcome["imported"], outcome["done"]) == (0, 0, 0)
+    assert world.events() == [(1, patient, "unlinked")] and world.orders() == []
+    failures = world.db.execute("SELECT COUNT(*) FROM audit_events WHERE kind='nursing.post.apply_failed'").fetchone()[0]
+    assert failures == 1  # the failure is audited once, not once per scan
+    homecare_links.unlink(world.db, patient, 22, actor=world.staff)  # even the room moving away and back
+    world.patient(22)                                                # must not apply the failed post to anyone
+    assert world.scan()["relinked"] == 0
+    assert world.orders() == [] and world.events() == [(1, patient, "unlinked")]
+
+
+def test_one_patients_failed_post_neither_writes_nor_mixes_into_the_other_patients_records(world):
+    """#1019 stage 3: one side's failed import leaves the other patient's records exactly as they were."""
+    first = world.patient(22)
+    world.room(33)
+    second = world.patient(33)
+    world.post(1, "合成の指示\n適用不可")           # room 22: fails inside apply after opening its case row
+    world.post(2, project=33)                       # room 33: an ordinary order
+    world.post(3, "合成の返事", parent=2, project=33)
+    outcome = world.scan()
+    assert (outcome["imported"], outcome["unlinked"]) == (3, 1)
+    assert world.events() == [(1, first, "unlinked"), (2, second, "linked"), (3, second, "linked")]
+    # Nothing of the failed post survives in either patient's records, and the other patient is unaffected.
+    assert world.orders() == [(second, 2, 3)]
+    assert world.db.execute("SELECT COUNT(*) FROM nursing_orders WHERE patient_id=?", (first,)).fetchone()[0] == 0
+    failure, = world.db.execute("SELECT after_json FROM audit_events WHERE kind='nursing.post.apply_failed'")
+    assert json.loads(failure[0])["patient_id"] == first  # the audit names only the failing post's patient
+    before = world.orders()
+    for _ in range(2):
+        world.scan()
+    assert world.orders() == before  # later scans write nothing more for either patient
