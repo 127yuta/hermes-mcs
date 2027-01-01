@@ -10,6 +10,7 @@ import json
 import time
 
 import semantic_jev as jev
+import semantic_rubric_configuration as _rubric_configuration
 import semantic_runtime as runtime
 from mcs_util import json_answer_object
 from semantic_policy import SCHEMA_VERSION
@@ -22,8 +23,9 @@ FACT_STATUSES = ("considered", "planned", "order_reported",
                  "conflicting")
 POLARITIES = ("affirmed", "negated", "uncertain")
 CLAIM_KINDS = ("reported_fact", "inference", "limitation")
-CLAIM_SECTIONS = ("medication", "status", "pharmacy", "followup",
-                  "progress", "flow", "other")
+# The claim sections come from the occupations' lightweight rubric declarations
+# (#2002); the pharmacy declaration reproduces the historical sections byte-identically.
+CLAIM_SECTIONS = _rubric_configuration.merged(None)["claim_sections"]
 
 _FACT_PROMPT = """あなたは在宅医療チャット記録の事実候補抽出器です。以下の投稿本文から、
 記載されている事実候補をJSONのみで列挙してください。推測や外部知識は禁止です。

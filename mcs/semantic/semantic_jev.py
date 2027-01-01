@@ -43,6 +43,8 @@ import random
 import sqlite3
 import sys
 import time
+
+import semantic_rubric_configuration as _rubric_configuration
 from contextlib import closing, contextmanager
 from functools import partial
 from pathlib import Path
@@ -928,6 +930,9 @@ def _p(pid, label_ja, instructions, true_c, false_c):
             "true": true_c, "false": false_c}
 
 
+_rubric = _rubric_configuration.merged(None)
+
+
 PROPOSITIONS = {
     "P01": _p("P01", "薬の開始・中止・変更の記載",
               "Evaluate only state.target.text, using state.context only "
@@ -978,20 +983,11 @@ PROPOSITIONS = {
               "This does NOT judge current urgency.",
               "An escalation event is mentioned.",
               "No escalation event is mentioned."),
-    "P08": _p("P08", "薬局への明示の依頼",
-              "Evaluate only state.target.text with state.context for "
-              "reference resolution. Does the target contain an explicit "
-              "request directed at the pharmacy/pharmacist?",
-              "The target contains an explicit request to pharmacy.",
-              "No explicit pharmacy-directed request is present."),
-    "P09": _p("P09", "薬局の回答・準備待ちの記載",
-              "Evaluate only state.target.text with state.context for "
-              "reference resolution. Does the target state that a "
-              "pharmacy-related answer, confirmation, or preparation is "
-              "being awaited?",
-              "The target says a pharmacy response/confirmation/"
-              "preparation is pending.",
-              "No pharmacy-pending state is described."),
+    # Occupation-directed propositions (the pharmacy's P08/P09) resolve from the
+    # occupations' lightweight rubric declarations (#2002), in the same positions:
+    # a request directed at the office's own occupation is never phrased with
+    # another occupation's name, and undeclared occupations add nothing.
+    **_rubric["jev_propositions"],
     "P10": _p("P10", "未解決・検討中の事項の記載",
               "Evaluate only state.target.text with state.context for "
               "reference resolution. Does the target mention an "

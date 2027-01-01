@@ -204,7 +204,12 @@ REVIEWED = {
     # Owner is added only outside the legacy pharmacy reference shape; legacy frames are unchanged.
     'patient_state_context': 'ffe08dd578400fff518f1216f5b81a639d6c99e00f1eb3baaf987b241830268b',
     'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
-    'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
+    'semantic_facts': '1479f4859b335c72d20e18e4b1da98bbd4f3e71346a0ed088b74d9fa763f4ffa',
+    # semantic_facts now resolves the mandatory rubric from the occupations' lightweight
+    # declarations (#2002): the pharmacy declaration reproduces every value byte-identically,
+    # tests/semantic/test_semantic_rubric_declarations.py pins the equality, and the
+    # meaning-contract and stored-result gates confirm the fingerprint does not move.
+    # What a page stores and how a held post ends are unchanged.
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
 }
 

@@ -14,6 +14,7 @@ import pharmacy_http
 import pharmacy_inquiries
 import pharmacy_patient_state
 import pharmacy_notify
+import pharmacy_semantic_rubric
 import pharmacy_unanswered
 import pharmacy_prescriptions
 import pharmacy_profile
@@ -303,6 +304,7 @@ MODULE = Module(
     visit_limit_rules=pharmacy_visit_limits.RULES,
     patient_state=pharmacy_patient_state.PATIENT_STATE,
     unanswered=pharmacy_unanswered.UNANSWERED,
-    notify_profession=pharmacy_notify.NOTIFY_PROFESSION)
+    notify_profession=pharmacy_notify.NOTIFY_PROFESSION,
+    semantic_rubric=pharmacy_semantic_rubric.SEMANTIC_RUBRIC)
 
 inference_contract.register_contracts(INFERENCE_CONTRACTS)

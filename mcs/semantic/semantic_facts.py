@@ -20,6 +20,8 @@ import unicodedata
 
 from mcs_util import payload_hash, text_sha256 as _text_sha256
 
+import semantic_rubric_configuration as _rubric_configuration
+
 CONTRACT_VERSION = "semantic-facts/v2"
 
 ATOM_KINDS = ("clause", "list_item", "table_row", "heading", "attachment_ref")
@@ -32,31 +34,18 @@ FACT_KINDS = (
     "other_observation",
 )
 
-# Mandatory pharmacist-rubric categories.  Extraction must produce an
+# Mandatory occupation-rubric categories (#2002).  Extraction must produce an
 # obligation for every category, and ``explicit_no_fact`` is the only way
-# an obligation closes without a fact.
-MANDATORY_CATEGORIES = (
-    "medication", "allergy_intolerance", "adverse_drug_event",
-    "adherence_administration", "symptom_state", "vital_lab",
-    "care_event", "request_pending", "preference", "other_observation",
-)
+# an obligation closes without a fact.  The values resolve from the occupations'
+# lightweight declarations; the pharmacy declaration reproduces the historical
+# pharmacist rubric byte-identically, so stored obligations never move.
+_rubric = _rubric_configuration.merged(None)
+MANDATORY_CATEGORIES = _rubric["mandatory_categories"]
 
 # Fact kind -> mandatory category.  Single source of truth for the
 # taxonomy: extraction links obligations, coverage counts, rendering,
 # and projections all read this map.
-KIND_CATEGORY = {
-    "medication_event": "medication",
-    "medication_exposure": "medication",
-    "allergy_intolerance": "allergy_intolerance",
-    "adverse_drug_event": "adverse_drug_event",
-    "adherence_administration": "adherence_administration",
-    "symptom_state": "symptom_state",
-    "vital_lab": "vital_lab",
-    "care_event": "care_event",
-    "request_pending": "request_pending",
-    "preference": "preference",
-    "other_observation": "other_observation",
-}
+KIND_CATEGORY = _rubric["kind_category"]
 
 POLARITIES = ("affirmed", "negated", "uncertain", "unknown")
 EPISTEMICS = ("asserted", "reported", "speculated", "unknown")

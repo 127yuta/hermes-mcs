@@ -1,4 +1,11 @@
-"""Detect clause-local pharmacy cues and their lexical coverage in mapped extraction fields."""
+"""Detect clause-local pharmacy cues and their lexical coverage in mapped extraction fields.
+
+所有と利用理由（#2002）: この手がかり語彙は薬局職種の所有である。利用は2か所に限る。
+抽出監査（extraction_audit）が薬局の抽出品質を句ごとに点検するため、および外部出力
+（export_schema）が薬局の出力区分の列挙を検証するためで、共通の解析・外部出力が
+診療ほかの職種の項目をここから直接足すことはない。職種を追加するときは、その職種の
+手がかりをその職種の宣言として別に置く。
+"""
 import re
 import unicodedata
 from dataclasses import dataclass
