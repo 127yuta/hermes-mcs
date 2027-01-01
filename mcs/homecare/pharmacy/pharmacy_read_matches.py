@@ -322,9 +322,24 @@ def compare_many(db, patient_id, records, *, documents=()):
     """権限を確認した1患者の入力をまとめて照合し、入力順で返す。書込み取引内ならその取引の状態を読む。
 
     records は入力中の処方（撮影時は checks も含め、必要ならサーバーが調剤日・原本の施設コードを補う）。
-    documents は同じ患者の active_for_patient の結果。応答には duplicate、matches、more_matches だけを使用する。
+    documents は同じ患者の調剤資料（documents_for で対象日に絞る）。応答には duplicate、matches、more_matches だけを使用する。
     conflicts と source_key は全競合・統合後の処方元を確認時と保存時で照合するための内部項目。
     """
+    return _compare_many(db, patient_id, records, documents=documents)[0]
+
+
+def compare_scan(db, patient_id, reads, drafts, *, projected, registered):
+    """撮影中の同じスナップショットで照合済みの比較先を使い、再撮影分と候補の調剤条件を一括で読む。"""
+    records = [from_read(draft["record"], {**read.origin(), "paper_origin": read.paper_origin()}, checks=draft["checks"])
+               for draft, read in zip(drafts, reads, strict=True)]
+    documents = documents_for(db, patient_id, records, actor=reads[0].staff_id, allowed=reads[0].allowed) if reads else ()
+    own_ids = {entry["shown"]["prescription_id"] for entry in registered.values()
+               if entry["patient_id"] == patient_id and entry["shown"]}
+    return _compare_many(db, patient_id, records, documents=documents, registered_ids=own_ids,
+                         projected=[projected.get(read.read_key, {}) for read in reads])
+
+
+def _compare_many(db, patient_id, records, *, documents, projected=None, registered_ids=()):
     import pharmacy_prescriptions as prescriptions
 
     records = list(records)
@@ -332,7 +347,7 @@ def compare_many(db, patient_id, records, *, documents=()):
             not positive(row["patient_id"]) or row["patient_id"] != patient_id) for row in records):
         raise InvalidFields(["patient_id"])
     if not records:
-        return []
+        return [], fill_basis.registered_terms(db, sorted(registered_ids))
     days = {r["dispensed_on"] for r in records if calendar_date(r.get("dispensed_on"))}
     scoped = [{**d, "facts": _facts(d["lines"])} for d in documents
               if positive(d.get("patient_id")) and d["patient_id"] == patient_id and d.get("dispensed_on") in days
@@ -341,7 +356,9 @@ def compare_many(db, patient_id, records, *, documents=()):
     scoped.sort(key=lambda d: d["read_source_id"], reverse=True)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         identities = sources.match_identities(db, map(_spelling, records))
-        projected = _paper_candidates(db, patient_id, records)
+        if projected is None:
+            # 確認・保存では撮影時の判断を使わず、その取引の有効行を確かめる。
+            projected = _paper_candidates(db, patient_id, records)
         issued = {r.get("issued_on") for r in records}
         issued.update(day for group in projected for day in group.values())
         # A notebook with no issue date can refer to a previous entry. Dated paper can cover a
@@ -355,10 +372,12 @@ def compare_many(db, patient_id, records, *, documents=()):
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)
         paper_ids = {h["prescription_id"] for selected, _ in plans for h, _ in selected if h.get("has_paper")}
-        for ident, terms in fill_basis.registered_terms(db, sorted(paper_ids)).items():
-            courses[ident]["fill"] = terms
-    return [_compare(record, selected, more, courses, scoped)
-            for record, (selected, more) in zip(inputs, plans)]
+        papers = fill_basis.registered_terms(db, sorted(paper_ids.union(registered_ids)))
+        for ident in paper_ids.intersection(papers):
+            courses[ident]["fill"] = papers[ident]
+    results = [_compare(record, selected, more, courses, scoped)
+               for record, (selected, more) in zip(inputs, plans)]
+    return results, papers
 
 
 def compare(db, patient_id, record, *, documents=()):

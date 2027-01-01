@@ -1969,6 +1969,33 @@ class TestPaperTrace(TestCase):
         assert [r.get("portion_codes") for r in moved["lines"]] == [None, ["C2", "C1"]]
         assert not paper.history_for_prescription(self.db, copied_key)
 
+    def test_scan_shares_paper_queries_without_losing_ambiguous_comparison_targets(self):
+        first = self.save(self.request("legacy", issued_on="2026-12-15"))
+        second = self.request("expiry", issued_on="2026-12-16")
+        later = self.save(second, **separate_decision(self.write("preview", second)))
+        homecare_links.link(self.db, self.pid, 11, actor=self.actor)
+        body = {"patient_id": self.pid, "symbols": [self.cases[name].symbols[0] for name in ("legacy", "refill")]}
+        queries = []
+        before = self.db.total_changes
+        self.db.set_trace_callback(queries.append)
+        try:
+            result = session.scan(self.db, REGISTRY, body, actor=self.actor, staff_id=self.actor, allowed={11})
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(sum("JOIN pharmacy_read_sources s " in " ".join(q.split()) for q in queries), 2)
+        self.assertEqual(sum("p.origin_json" in q for q in queries), 1)
+        saved, = [d for d in result["drafts"] if d["blocked"] == "already_registered"]
+        draft, = [d for d in result["drafts"] if d["read_id"]]
+        self.assertEqual(saved["duplicate"]["prescription_id"], first["prescription_id"])
+        self.assertEqual(draft["paper_conflict"], {"status": "legacy_projection_only", "requires_selection": True,
+                                                  "own": True, "shown": None})
+        self.assertEqual([m["id"] for m in draft["matches"]], [later["prescription_id"], first["prescription_id"]])
+        self.assertTrue(all(m["reason"] == "legacy_projection_only" for m in draft["matches"]))
+        self.assertEqual(draft["matches"][1]["fill"], saved["fill"])
+        with self.assertRaisesRegex(ValueError, "^project_not_allowed$"):
+            session.scan(self.db, REGISTRY, body, actor=self.actor, staff_id=self.actor, allowed={22})
+
     def test_legacy_projection_still_requires_an_audited_decision_after_date_and_source_changes(self):
         prior = self.save(self.request("legacy"))
         assert self.scan("legacy")["blocked"] == "already_registered"
@@ -2002,6 +2029,10 @@ class TestPaperTrace(TestCase):
         self.pid = patient(self.db, self.actor, birth_date="1955-01-01")["patient_id"]
         self.save(self.request("legacy"))
         self.pid = original
+        candidate = self.scan("expiry")
+        self.assertEqual(candidate["matches"], [])
+        self.assertEqual(candidate["paper_conflict"], {"status": "legacy_projection_only", "requires_selection": True,
+                                                      "own": False, "shown": None})
         blocked = self.scan("legacy")
         assert blocked["blocked"] == "check_original" and blocked["duplicate"] is None
         assert not {"registered_version", "fill", "scanned_fill"}.intersection(blocked)
