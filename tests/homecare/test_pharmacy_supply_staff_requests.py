@@ -206,13 +206,15 @@ class SupplyStaffRequests(TestCase):
                 used = self.case["entry"]["used_quantity"]
                 self.assertEqual((first["quantity"], later["quantity"], used), (7, 4, 3))
                 seen = self.visit(first["visit"])
-                old = self.record("事務", "residual.save", self.count(first["quantity"], seen))
+                old = self.record("事務", "residual.save", self.count(first["quantity"], seen,
+                                                                   counted_at=first["visit"] + "T09:00"))
                 body = self.use_body(old, record, used_quantity=used)
                 self.assertEqual(self.call("薬剤師", "residual.preview", body)["plan"]["used_quantity"], 3)
 
                 if route == "別の行":
                     new = self.record("事務", "residual.save",
-                                      self.count(later["quantity"], self.visit(first["visit"])))
+                                      self.count(later["quantity"], self.visit(first["visit"]),
+                                                 counted_at=first["visit"] + "T15:00"))
                     error = "residual_recounted"
                 else:
                     new = self.record("事務", "residual.save", self.count(later["quantity"], seen, old=old))
