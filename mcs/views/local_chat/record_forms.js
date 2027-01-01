@@ -341,7 +341,8 @@ const RECORD_NAMES = {patient: "患者情報", keyperson: "キーパーソン", 
   "patient-preferences": "患者の都合", "external-visit": "他の事業所の訪問", "external-visit.accompany": "往診同行",
   absence: "不在期間", meeting: "会議", series: "繰り返しの訪問", facility: "施設", "facility-contact": "施設の連絡先",
   staff: "職員", "staff-event": "職員の予定", "office-calendar": "休業日・祝日", "received-document": "受け取った文書",
-  communication: "伝達の記録", "communication-confirmation": "相手の確認", tag: "患者のタグ"};
+  communication: "伝達の記録", "communication-confirmation": "相手の確認", tag: "患者のタグ", duty: "当番", "duty-kind": "当番の種類",
+  "duty-swap": "当番の交代"};
 
 
 // Keep the add form mounted when a list changes. Never turn a failed read into a claim of no records.

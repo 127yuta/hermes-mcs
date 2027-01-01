@@ -1421,6 +1421,9 @@
      "visitWork",
      "visitWorkModules"
     ],
+    "duty.js": [
+     "dutyNowCard"
+    ],
     "homecare.js": [
      "pendingBadges"
     ],
@@ -5313,6 +5316,53 @@
    "needs_at_load": {
     "app_runtime.js": [
      "state"
+    ]
+   }
+  },
+  {
+   "name": "duty.js",
+   "provides": [
+    "dutyKindLabel",
+    "dutyNowCard",
+    "dutyShiftMonth",
+    "dutyTelLink",
+    "dutyTimeSpan",
+    "showDutyOffice"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "card",
+     "el",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "hc",
+     "hcMain",
+     "hcTurn",
+     "recordActions",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "app.js": [
+     "shell"
+    ],
+    "record_forms.js": [
+     "recordForm",
+     "sectionAdder"
+    ],
+    "office_screens.js": [
+     "officePage",
+     "officeScreens"
+    ],
+    "staff.js": [
+     "staffCanManage"
+    ]
+   },
+   "needs_at_load": {
+    "office_screens.js": [
+     "officeScreens"
     ]
    }
   },

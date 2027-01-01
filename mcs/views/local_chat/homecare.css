@@ -5222,3 +5222,12 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
     flex: 0 1 auto; font-size: var(--fs-sm); min-width: var(--size-44); padding: var(--space-2); width: auto; white-space: normal; text-wrap: balance;
   }
 }
+
+/* 夜間・休日の当番（#695）: 月の表（職員 × 日） */
+.table-scroll { overflow-x: auto; }
+.duty-grid { border-collapse: collapse; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.duty-grid :is(th, td) { border: 1px solid var(--line); padding: var(--space-2) var(--space-4); text-align: center; min-width: var(--size-44); }
+.duty-grid thead th { position: sticky; top: 0; background: var(--paper, Canvas); }
+.duty-grid tbody th { text-align: left; white-space: nowrap; }
+.duty-cell-editable { cursor: pointer; }
+.duty-cell-editable:is(:hover, :focus-visible) { background: var(--accent-soft); outline: none; }

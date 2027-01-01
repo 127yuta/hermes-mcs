@@ -190,7 +190,7 @@ HOMECARE_ERROR_CODES = frozenset({
     "invalid_cooperation_history", "invalid_packaging", "invalid_period", "no_applicable_rule", "not_available", "notify_level_changed", "route_busy",
     "route_plan_expired", "route_timeout", "unknown_output_kind", "urgent_already_booked", "version_conflict", "visit_settled", "visit_warnings_changed",
     "ambiguous_source", "bad_inquiry", "malformed_semantic_rubric", "notify_profession_owner_mismatch", "semantic_rubric_owner_mismatch", "semantic_rubric_proposition_duplicate", "unanswered_inquiry_kind_unknown", "unanswered_module_owner_mismatch", "unanswered_signal_type_duplicate", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
-    "invalid_evidence", "invalid_packet_target", "unreadable_lines",
+    "invalid_evidence", "invalid_packet_target", "unreadable_lines", "duty_overlap",
 })
 UPDATE_ERROR_CODES = frozenset({
     "agreed_on_required", "agreed_with_required", "developer_login_invalid", "invalid_notices_document", "model_lock_missing",

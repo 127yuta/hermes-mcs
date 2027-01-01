@@ -48,6 +48,19 @@ CORE_SCHEMA = {
         "description": "新しい様式の訪問報告書の見出しに事業所のFAX番号を表示します。空欄なら表示しません。",
         "admin_only": True, "implemented": True,
     },
+    "core.duty.phone": {
+        "topic": "事業所情報",
+        "label": "当番用の電話番号", "type": "str", "default": "", "max_length": 20,
+        "description": "夜間・休日の当番への連絡に使う事業所の番号です。「今日」と「事業所」の当番の表示に出ます。"
+                       "職員個人の番号は台帳に持たず、患者・家族へ渡す紙にもこの番号だけを使います。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.duty.consecutive_limit": {
+        "topic": "事業所情報",
+        "label": "同じ職員の当番が続く上限の日数", "type": "int", "default": 0, "min": 0, "max": 31,
+        "description": "この日数を超えて同じ職員の当番が続くと予定チェックに出ます。0 なら確かめません。",
+        "admin_only": True, "implemented": True,
+    },
     "core.office.lat": {
         "topic": "事業所情報",
         "label": "事業所の緯度", "type": "number", "default": None, "nullable": True,
