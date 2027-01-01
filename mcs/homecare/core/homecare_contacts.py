@@ -291,17 +291,43 @@ def _add(db, registry, patient_id, values, last, *, actor, inquiry=None, visit=N
     return saved
 
 
+def _open_inquiry_threads(db, patient_id, inquiry, *, versioned):
+    condition = " AND (inquiry_version=? OR inquiry_version IS NULL)" if versioned else ""
+    args = (patient_id, inquiry["inquiry_module"], inquiry["inquiry_id"], inquiry["inquiry_kind"])
+    if versioned:
+        args += (inquiry["inquiry_version"],)
+    return [row[0] for row in db.execute(
+        "SELECT DISTINCT thread_id FROM contact_logs WHERE patient_id=? AND inquiry_module=? AND inquiry_id=? "
+        "AND (inquiry_kind=? OR inquiry_kind='')" + condition, args)]
+
+
+def _open_inquiry_rows(db, patient_id, inquiry, *, versioned):
+    threads = _open_inquiry_threads(db, patient_id, inquiry, versioned=versioned)
+    return [last for last in (_last(db, thread_id) for thread_id in threads) if last and last["result"] in OPEN]
+
+
+def open_inquiry_reference(db, patient_id, inquiry):
+    """The reference carried by the inquiry's one open matter, or ``inquiry`` when none is unambiguous.
+
+    An answer correction names the ledger's current version, while the matter keeps the version sent to the window.
+    The module uses this lookup only after the ledger write itself succeeded, so a stale or wrong version never widens
+    the match; it only reuses the version the open matter already carries."""
+    rows = _open_inquiry_rows(db, patient_id, inquiry, versioned=False)
+    if len(rows) != 1:
+        return dict(inquiry)
+    row = rows[0]
+    return {"inquiry_module": inquiry["inquiry_module"],
+            "inquiry_kind": row["inquiry_kind"] or inquiry["inquiry_kind"],
+            "inquiry_id": inquiry["inquiry_id"],
+            "inquiry_version": row["inquiry_version"] if row["inquiry_version"] is not None else inquiry["inquiry_version"]}
+
+
 def _open_of_inquiry(db, patient_id, inquiry):
     """The one matter of the inquiry that still waits for a reply, matched by its composite reference.
 
     Legacy rows may not carry the inquiry's kind or version. A new row must match both; when several open matters
     claim the same reference, none is closed automatically because choosing one by arrival order is how matters are lost."""
-    threads = [row[0] for row in db.execute(
-        "SELECT DISTINCT thread_id FROM contact_logs WHERE patient_id=? AND inquiry_module=? AND inquiry_id=? "
-        "AND (inquiry_kind=? OR inquiry_kind='') AND (inquiry_version=? OR inquiry_version IS NULL)",
-        (patient_id, inquiry["inquiry_module"], inquiry["inquiry_id"], inquiry["inquiry_kind"],
-         inquiry["inquiry_version"]))]
-    rows = [last for last in (_last(db, thread_id) for thread_id in threads) if last and last["result"] in OPEN]
+    rows = _open_inquiry_rows(db, patient_id, inquiry, versioned=True)
     return rows if len(rows) == 1 else []
 
 
