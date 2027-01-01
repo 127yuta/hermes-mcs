@@ -983,7 +983,9 @@ async function checkPrescriptionProblemLinkAndConfirmation() {
     assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.update")).length, 0, "nothing is saved with a problem");
     const link = find(form, node => node.tagName === "button" && node.textContent.includes("終了日には開始日以降の日付を入力してください。"));
     assert.ok(link, "the problem is listed as a link");
-    assert.equal(rp.detail.hidden, true);
+    assert.equal(rp.detail.hidden, false, "the single invalid date is revealed immediately");
+    assert.equal(document.activeElement, rp.inputs.ended_on);
+    rp.detail.hidden = true;
     link.onclick();
     assert.equal(rp.detail.hidden, false, "the link opens the closed detail row of the rp");
     assert.equal(document.activeElement, rp.inputs.ended_on, "and moves to the field");

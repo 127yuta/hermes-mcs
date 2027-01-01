@@ -8,6 +8,7 @@
 DB・通信・時計へは触れず、入力は呼出側が認可と患者対応を確定したうえで渡す。
 非公開の版の存在・内容・件数は返さない（件数も漏らさない）。
 """
+from local_chat_vocabulary import ACQUISITION_STATES
 
 # 共通の利用可否の語彙。順序は意味を持たない。
 USABILITY_STATES = (
@@ -26,7 +27,7 @@ STATE_JA = {
     "partial": "一部利用可",
     "usable": "利用可",
     "acquired_empty": "取得済み（内容なし）",
-    "unacquired": "未取得",
+    "unacquired": ACQUISITION_STATES["not_fetched"],
     "held": "保留",
     "stopped": "停止",
     "indeterminate": "判定不能",
