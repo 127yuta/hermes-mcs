@@ -207,10 +207,21 @@ def test_same_day_regular_plus_two_requests_one_dispatch(tmp_path, permit):
 def test_handover_carries_assignee_elapsed_and_next_action(tmp_path, permit):
     office, ids = _office(tmp_path)
     office.actor = ids.clerk
+    # 元の連絡に応答を結ぶ: 受付の要請は連絡の記録を指せる。連絡の記録は追記専用なので、
+    # 合成の検査では最初の行を直接挿す（thread_id は自分自身）。
+    office.db.execute(
+        "INSERT INTO contact_logs(contact_id,thread_id,patient_id,purpose,recipient_kind,recipient_id,recipient_name,"
+        "channel,direction,result,contacted_at,actor,created_at) VALUES(1,1,?,'core.other','family',1,'合成 家族',"
+        "'phone','in','answered',?,?,0.0)", (ids.patient, NIGHT, ids.clerk))
+    office.db.commit()
     request = office.saved("clinic/request.create",
                            values=_request_values(ids.patient, assignee_id=ids.deputy, next_action="折り返しの確認",
-                                                  deadline="2026-06-11T08:00"),
+                                                  deadline="2026-06-11T08:00", contact_id=1),
                            request_key=_key("ho"))
+    assert request["contact_id"] == 1
+    # 存在しない連絡は拒否する。
+    office.refused("invalid_fields", "clinic/request.create",
+                   values=_request_values(ids.patient, contact_id=999), request_key=_key("ho2"))
     # 担当交代は版を上げて残る。
     office.actor = ids.doctor
     handed = office.saved("clinic/request.assign", id=request["request_id"], expected_version=request["version"],

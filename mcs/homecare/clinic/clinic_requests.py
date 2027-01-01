@@ -88,6 +88,9 @@ def _clean(values):
     assignee_id = values.get("assignee_id")
     if assignee_id is not None and type(assignee_id) is not int:
         bad.append("assignee_id")
+    contact_id = values.get("contact_id")
+    if contact_id is not None and type(contact_id) is not int:
+        bad.append("contact_id")
     deadline = values.get("deadline") or ""
     if deadline:
         try:
@@ -102,7 +105,7 @@ def _clean(values):
     return {"source": source, "source_ref": source_ref, "occurred_at": values["occurred_at"],
             "received_at": values["received_at"], "requester": requester.strip(), "reason": reason.strip(),
             "patient_hint": patient_hint.strip(), "next_action": next_action, "deadline": deadline,
-            "patient_id": patient_id, "assignee_id": assignee_id}
+            "patient_id": patient_id, "assignee_id": assignee_id, "contact_id": contact_id}
 
 
 def create_tx(db, registry, values, *, actor):
@@ -116,17 +119,21 @@ def create_tx(db, registry, values, *, actor):
     if assignee_id is not None and not db.execute(
             "SELECT 1 FROM staff WHERE staff_id=? AND active=1", (assignee_id,)).fetchone():
         raise records.InvalidFields(["assignee_id"])
+    contact_id = cleaned.pop("contact_id")
+    if contact_id is not None and not db.execute(
+            "SELECT 1 FROM contact_logs WHERE contact_id=?", (contact_id,)).fetchone():
+        raise records.InvalidFields(["contact_id"])
     if patient_id is not None and not db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone():
         raise ValueError("not_found")
     state = "triage" if patient_id is not None else "matching"
     now = time.time()
     request_id = db.execute(
         "INSERT INTO clinic_requests(patient_id,patient_hint,state,source,source_ref,occurred_at,received_at,"
-        "requester,reason,assignee_id,next_action,deadline,created_by,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "requester,reason,assignee_id,next_action,deadline,contact_id,created_by,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (patient_id, cleaned["patient_hint"], state, cleaned["source"], cleaned["source_ref"],
          cleaned["occurred_at"], cleaned["received_at"], cleaned["requester"], cleaned["reason"],
-         assignee_id, cleaned["next_action"], cleaned["deadline"], actor, now, now)).lastrowid
+         assignee_id, cleaned["next_action"], cleaned["deadline"], contact_id, actor, now, now)).lastrowid
     saved = _row(db, request_id)
     audit(db, actor, "clinic.request.create", request_id, None, saved)
     return saved
@@ -193,6 +200,12 @@ def assign_tx(db, registry, request_id, values, *, expected_version, actor):
             except (ValueError, TypeError):
                 raise records.InvalidFields(["deadline"]) from None
         updates["deadline"] = deadline
+    if "contact_id" in values:
+        contact_id = values["contact_id"]
+        if contact_id is not None and (type(contact_id) is not int or not db.execute(
+                "SELECT 1 FROM contact_logs WHERE contact_id=?", (contact_id,)).fetchone()):
+            raise records.InvalidFields(["contact_id"])
+        updates["contact_id"] = contact_id
     if not updates:
         raise records.InvalidFields(["values"])
     return _change(db, registry, request_id, expected_version, actor, updates=updates, verb="clinic.request.assign")
