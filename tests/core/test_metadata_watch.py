@@ -5,6 +5,7 @@ import pytest
 
 from common_testkit import ledger_fixture
 import message_observations
+from unanswered_configuration import request_signal_types
 import stamp_read
 from signal_policy import resolved_thresholds
 
@@ -41,6 +42,12 @@ OLD_SIGNAL_BRANCH = """
 
 led = ledger_fixture()
 
+
+
+def _watch_targets(*args, **kwargs):
+    """The production callers resolve the watched types from the declarations (#1201)."""
+    kwargs.setdefault("watch_types", request_signal_types())
+    return message_observations.metadata_watch_targets(*args, **kwargs)
 
 def _msg(db, mid, pid=1, ts=NOW, parent_id=None):
     db.execute("INSERT INTO messages(message_id,project_id,parent_id,posted_at_ts,body_text,"
@@ -123,7 +130,7 @@ def test_signal_branch_matches_correlated_reference(led):
 
     cutoff = NOW - resolved_thresholds(db)["fyi_max_age_d"] * DAY
     expected = [r[0] for r in db.execute(OLD_SIGNAL_BRANCH, (NOW, cutoff,))]
-    got = [r["message_id"] for r in message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW)]
+    got = [r["message_id"] for r in _watch_targets(led.db, limit=-1, now=NOW)]
     # 9's thread is 400 days old: outside the 7-day forcing window its priority
     # no longer compresses the interval to 30 minutes, so it is not due yet.
     # Every younger signal-priority post still matches the correlated reference.
@@ -132,9 +139,9 @@ def test_signal_branch_matches_correlated_reference(led):
     assert got == [1, 2, 3, 7, 8, 11, 12, 13]
     # past the last tier an open request stays watched at that tier's interval
     later = NOW - 1800 + message_observations.METADATA_REFRESH_TIERS[-1][1]
-    assert 9 not in [r["message_id"] for r in message_observations.metadata_watch_targets(
+    assert 9 not in [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=later - 1)]
-    assert 9 in [r["message_id"] for r in message_observations.metadata_watch_targets(
+    assert 9 in [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=later)]
 
 
@@ -150,10 +157,10 @@ def test_priority_posts_are_read_before_never_read_and_overdue_posts(led):
     db.execute("INSERT INTO message_metadata(message_id,source,content,checked_at) "
                "VALUES(2,'shadow','{}',?),(3,'shadow','{}',?)", (NOW - 30 * DAY, NOW - 1800))
     db.commit()
-    got = [r["message_id"] for r in message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW)]
+    got = [r["message_id"] for r in _watch_targets(led.db, limit=-1, now=NOW)]
     # before the change: [1, 2, 3]
     assert got == [3, 1, 2]
-    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+    assert [r["message_id"] for r in _watch_targets(
         led.db, limit=1, now=NOW)] == [3]
 
 
@@ -168,7 +175,7 @@ def test_priority_posts_take_at_most_half_of_a_tick(led):
     _sig(db, "open", "open", [3, 4, 5, 6, 7])
     db.commit()
     def pick(limit):
-        return [r["message_id"] for r in message_observations.metadata_watch_targets(
+        return [r["message_id"] for r in _watch_targets(
             led.db, limit=limit, now=NOW)]
     assert pick(4) == [3, 4, 1, 2]
     assert pick(6) == [3, 4, 5, 1, 2, 6]
@@ -190,7 +197,7 @@ def test_recent_threads_get_turns_without_consuming_the_backlog_or_the_other_gro
     db.commit()
 
     def pick(limit):
-        rows = message_observations.metadata_watch_targets(db, limit=limit, now=NOW)
+        rows = _watch_targets(db, limit=limit, now=NOW)
         assert {r["due_total"] for r in rows} == {16}
         return [r["message_id"] for r in rows]
 
@@ -199,7 +206,7 @@ def test_recent_threads_get_turns_without_consuming_the_backlog_or_the_other_gro
     # A new eligibility interval cannot bypass the six-hour error backoff.
     db.execute("UPDATE message_metadata SET last_error='network_error' WHERE message_id=6")
     db.commit()
-    rows = message_observations.metadata_watch_targets(db, limit=8, now=NOW)
+    rows = _watch_targets(db, limit=8, now=NOW)
     assert {r["due_total"] for r in rows} == {15}
     assert [r["message_id"] for r in rows] == [7, 8, 1, 2, 16, 14, 9, 10]
 
@@ -230,7 +237,7 @@ def test_invalid_reaction_element_does_not_abort_metadata_selectors(led, element
     db.commit()
     # This is only a fetch selector; malformed metadata stays invalid in display.
     assert get_message_metadata(db, 1)["reactions_status"] == "invalid"
-    targets = (message_observations.metadata_watch_targets(led.db, now=NOW) if selector == "watch"
+    targets = (_watch_targets(led.db, now=NOW) if selector == "watch"
                else stamp_read.reaction_actor_targets(led.db, now=NOW))
     assert [r["message_id"] for r in targets] == [1]
 
@@ -246,7 +253,7 @@ def test_old_root_and_null_ts_reply_stay_watched_when_thread_has_recent_reply(le
     _msg(db, 5, ts=None)
     db.commit()
 
-    got = [r["message_id"] for r in message_observations.metadata_watch_targets(
+    got = [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=NOW)]
     assert got == [1, 2, 3]
 
@@ -255,8 +262,8 @@ def test_old_root_and_null_ts_reply_stay_watched_when_thread_has_recent_reply(le
                "VALUES(1,'shadow','{}',?),(2,'shadow','{}',?),(3,'shadow','{}',?)",
                (NOW - 2 * 3600 + 1, NOW - 2 * 3600 + 1, NOW - 2 * 3600 + 1))
     db.commit()
-    assert message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW) == []
-    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+    assert _watch_targets(led.db, limit=-1, now=NOW) == []
+    assert [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=NOW + 1)] == [1, 2, 3]
 
 
@@ -285,8 +292,8 @@ def test_old_unacked_card_thread_stays_watched_while_acked_and_archived_do_not(l
                "SELECT message_id,'shadow','{}',? FROM messages", (NOW - last_iv + 1,))
     db.commit()
 
-    assert message_observations.metadata_watch_targets(led.db, limit=-1, now=NOW) == []
-    assert [r["message_id"] for r in message_observations.metadata_watch_targets(
+    assert _watch_targets(led.db, limit=-1, now=NOW) == []
+    assert [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=NOW + 1)] == [1, 2]
 
 
@@ -310,6 +317,6 @@ def test_watched_signal_priority_is_per_message_not_per_thread(led):
                (NOW - last_iv, NOW - last_iv, NOW - 1800, NOW - 1800))
     db.commit()
 
-    got = [r["message_id"] for r in message_observations.metadata_watch_targets(
+    got = [r["message_id"] for r in _watch_targets(
         led.db, limit=-1, now=NOW)]
     assert got == [1, 3]

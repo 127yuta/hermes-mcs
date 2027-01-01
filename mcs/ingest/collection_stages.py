@@ -14,6 +14,7 @@ import time
 from types import SimpleNamespace
 
 from mcs_contract import MCSError, SessionExpired, acquisition_code, describe_error, valid_id
+import unanswered_configuration
 from message_observations import METADATA_SHADOW_BACKOFF_S
 from health_policy import COVERAGE_STALL_S
 from mcs_util import ATTACH_DIR, loads_dict
@@ -914,7 +915,10 @@ def stage_metadata_shadow(adapter, ledger, result, deadline, *, publish=False,
              "interval_s": "tiered",
              "backoff_s": METADATA_SHADOW_BACKOFF_S}
     result["metadata_shadow"] = stats
-    targets = message_observations.metadata_watch_targets(ledger.db)
+    # Open unanswered requests of every declared occupation prioritize the re-read (#1974); the watched
+    # types come from the same declarations detection and display use, resolved by this caller (#1201).
+    watch_types = unanswered_configuration.request_signal_types()
+    targets = message_observations.metadata_watch_targets(ledger.db, watch_types=watch_types)
     stats["due"] = targets[0]["due_total"] if targets else 0
     stats["deferred"] = max(0, stats["due"] - len(targets))
     if stats["deferred"]:

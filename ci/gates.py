@@ -947,36 +947,56 @@ def gate_no_eval_import() -> list[str]:
 # The files directly under mcs/homecare/ that may join the core to the occupations' code.
 _HOMECARE_BRIDGES = {"homecare_catalog.py", "homecare_backup_tables.py"}
 # Minimal explicit allowlist for non-docstring string literals in mcs/homecare/core/
-# that legitimately mention "pharmacy" (migration compatibility and external org kinds).
-# Any "pharmacy." code literal or branch in core/ is strictly forbidden.
+# that legitimately mention an occupation (migration compatibility and external org kinds).
+# Any occupation code literal or branch in core/ is strictly forbidden. Each entry names the
+# exact literal and the file; the reason is recorded here:
+# - homecare_coverages.py: ``pharmacy``/``pharmacy_patient_coverages`` are the historical names of the
+#   coverage rows written before occupations existed; the rows must keep migrating under their old names.
+# - homecare_organizations.py: ``pharmacy`` is an external organization kind (a counterparty's type),
+#   not a reference to the occupation module.
 _HOMECARE_CORE_LITERAL_ALLOWLIST = {
     "homecare/core/homecare_coverages.py": frozenset({"pharmacy", "pharmacy_patient_coverages"}),
     "homecare/core/homecare_organizations.py": frozenset({"pharmacy"}),
 }
-_HOMECARE_PHARMACY_LITERAL = re.compile(r"(?:^|[^a-z0-9_])pharmacy(?:[._]|$)", re.IGNORECASE)
+# Compat entries in the common screens, with the reason and location recorded (#1201):
+# - summary.js: ``pharmacy`` is the tone key of a summary kind that predates occupation declarations;
+#   the shared renderer must keep reading the saved kind until the kinds move to declarations.
+_HOMECARE_JS_LITERAL_ALLOWLIST = {
+    "summary.js": frozenset({"pharmacy"}),
+}
 
 
-def gate_homecare_core_neutral() -> list[str]:
-    """Neither the core nor another occupation may depend on an occupation's implementation.
+def _occupation_literal_pattern(occupations):
+    names = "|".join(re.escape(name) for name in sorted(occupations, key=len, reverse=True))
+    return re.compile(r"(?:^|[^a-z0-9_])(?:" + names + r")(?:[._]|$)", re.IGNORECASE)
 
-    The core meets occupation modules only through _HOMECARE_BRIDGES; any other file outside core/ and eval/
-    counts as an occupation's (gate_no_eval_import covers eval/). Non-docstring string literals in core/
-    referencing ``pharmacy.``/``pharmacy_``/``pharmacy`` are also forbidden unless explicitly allowlisted."""
-    homecare = MCS / "homecare"
+
+def _homecare_occupation_names(homecare):
+    return {entry.name for entry in homecare.iterdir()
+            if entry.is_dir() and entry.name not in {"core", "eval", "__pycache__"}}
+
+
+def _homecare_neutral_python_scan(homecare):
+    """Import and literal violations under one homecare tree, with paths relative to the tree's parent.
+
+    Occupation names are read from the tree itself, so a renamed or additional occupation is scanned
+    without editing this scan. Table operations in core SQL are covered through the literal scan as long
+    as occupation tables carry the occupation's prefix, which the migration declarations enforce."""
     owners = {p: p.relative_to(homecare).parts[0] for p in _py_files(homecare)}
     modules = {p.stem: owner for p, owner in owners.items()
                if owner not in {"core", "eval", *_HOMECARE_BRIDGES}}
     names = set(modules)
+    literals = _occupation_literal_pattern(_homecare_occupation_names(homecare)) if _homecare_occupation_names(homecare) else None
     bad = []
     for path, owner in owners.items():
+        rel = path.relative_to(homecare.parent).as_posix()
         if owner == "eval" or path.parent == homecare:
             continue
         for line, name in _imports_among(path, names):
             if modules[name.split(".")[0]] != owner:
-                bad.append(f"{path.relative_to(MCS)}:{line} imports occupation module {name}")
-        if owner != "core":
+                bad.append(f"{rel}:{line} imports occupation module {name}")
+        if owner != "core" or literals is None:
             continue
-        rel = path.relative_to(MCS).as_posix()
         allowed = _HOMECARE_CORE_LITERAL_ALLOWLIST.get(rel, frozenset())
         try:
             source = _source(path)
@@ -987,10 +1007,48 @@ def gate_homecare_core_neutral() -> list[str]:
             continue
         for node in constants:
             if (isinstance(node.value, str) and id(node) not in docstrings
-                    and _HOMECARE_PHARMACY_LITERAL.search(node.value)
+                    and literals.search(node.value)
                     and node.value not in allowed):
-                bad.append(f"{rel}:{node.lineno} references pharmacy literal {node.value!r}")
+                bad.append(f"{rel}:{node.lineno} references occupation literal {node.value!r}")
     return bad
+
+
+_JS_LINE_COMMENT = re.compile(r"//[^\n]*")
+
+
+def _homecare_neutral_js_scan(views, occupations):
+    """Common screen files may not reference an occupation's assets, globals or names directly.
+
+    A file belongs to an occupation when its name is the occupation's or starts with its prefix;
+    every other file is common. Line comments are stripped before the scan."""
+    if not views.is_dir() or not occupations:
+        return []
+    literal = re.compile(r"\b(?:" + "|".join(re.escape(name) for name in sorted(occupations)) + r")\b")
+    bad = []
+    for path in sorted(views.glob("*.js")):
+        stem = path.stem
+        if stem in occupations or any(stem.startswith(name + "_") for name in occupations):
+            continue
+        allowed = _HOMECARE_JS_LITERAL_ALLOWLIST.get(path.name, frozenset())
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            stripped = _JS_LINE_COMMENT.sub("", line)
+            for match in literal.finditer(stripped):
+                if match.group(0).lower() not in allowed and match.group(0) not in allowed:
+                    bad.append(f"{path.name}:{number} references occupation name {match.group(0)!r}")
+    return bad
+
+
+def gate_homecare_core_neutral() -> list[str]:
+    """Neither the core nor another occupation may depend on an occupation's implementation.
+
+    The core meets occupation modules only through _HOMECARE_BRIDGES; any other file outside core/ and eval/
+    counts as an occupation's (gate_no_eval_import covers eval/). Non-docstring string literals in core/
+    referencing an occupation are forbidden unless explicitly allowlisted, as are references in the common
+    screens. Occupation names come from the tree, so the scan covers every registered or added occupation."""
+    homecare = MCS / "homecare"
+    return (_homecare_neutral_python_scan(homecare)
+            + ["views/local_chat/" + error
+               for error in _homecare_neutral_js_scan(MCS / "views" / "local_chat", _homecare_occupation_names(homecare))])
 
 
 # Only transport constructors are restricted. Catching HTTPException or

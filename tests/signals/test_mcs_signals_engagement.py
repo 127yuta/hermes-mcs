@@ -5,6 +5,7 @@ import pytest
 import mcs_signals
 from ops_testkit import DAY, NOW, _msg
 import message_observations
+from unanswered_configuration import request_signal_types
 from signal_detector_testkit import (
     _extract_llm as _extract_llm,
     _extract_doc as _extract_doc,
@@ -22,8 +23,15 @@ from signal_detector_testkit import (
 )
 
 
+def _watch_targets(*args, **kwargs):
+    """The production callers resolve the watched types from the declarations (#1201)."""
+    kwargs.setdefault("watch_types", request_signal_types())
+    return message_observations.metadata_watch_targets(*args, **kwargs)
+
+
 @pytest.mark.parametrize("raw", ["{broken", "[" * 1500 + "0" + "]" * 1500,
                                  "[]", "null"], ids=["malformed", "deep", "array", "null"])
+
 def test_corrupt_latest_profile_never_revives_prior_identity(led, raw):
     self_identity.record_self_profile(led.db, {
         "sender_id": 42, "organizations": ["synthetic-org"], "professions": ["看護師"]})
@@ -373,7 +381,7 @@ def test_stamp_resolved_request_stays_watched_until_cancellation(led):
     _capture(led.db, 1, [_stamp("accepted", True)])
     _ev(led, SELF_REACT_CFG)
     assert not _ph_open(led.db)
-    assert 1 in {r["message_id"] for r in message_observations.metadata_watch_targets(led.db, now=NOW)}
+    assert 1 in {r["message_id"] for r in _watch_targets(led.db, now=NOW)}
     # Simulate the actual refresh publication, not a direct replacement
     # of the capture row used by the existing lifecycle test.
     led.save_metadata_shadow(SimpleNamespace(

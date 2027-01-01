@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 import message_observations
+import unanswered_configuration
 
 NOTE = "不一致0は未読保持の証明ではありません（照合できた投稿の件数だけです）。"
 LAG_BUCKETS = ((3600, "lt_1h"), (6 * 3600, "1h_6h"), (86400, "6h_24h"),
@@ -37,7 +38,8 @@ def _lag_bucket(seconds):
 def _watch(db, now, project_id, shadow_checks):
     """Due watch-set targets on the caller-owned snapshot connection."""
     try:
-        targets = message_observations.metadata_watch_targets(db, limit=-1, now=now)
+        targets = message_observations.metadata_watch_targets(
+            db, limit=-1, now=now, watch_types=unanswered_configuration.request_signal_types())
         if project_id is not None:
             targets = [r for r in targets if r["project_id"] == project_id]
     except sqlite3.Error:

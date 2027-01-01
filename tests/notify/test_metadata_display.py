@@ -21,9 +21,16 @@ from notify_testkit import (
     led, pinned_clock,
 )
 import message_observations
+from unanswered_configuration import request_signal_types
 
 __all__ = ["led", "pinned_clock"]
 
+
+
+def _watch_targets(*args, **kwargs):
+    """The production callers resolve the watched types from the declarations (#1201)."""
+    kwargs.setdefault("watch_types", request_signal_types())
+    return message_observations.metadata_watch_targets(*args, **kwargs)
 
 def _metadata(led, mid, reactions, *, source="capture", at=NOW, error=None):
     content = {} if reactions is None else {"reactions": {
@@ -287,7 +294,7 @@ def test_shadow_watch_uses_current_ack_generation(led, pinned_clock):
             "(card_id,manifest_id,actor,command_id,created_at) VALUES(1,?,'synthetic','old-ack',?)",
             (manifest["manifest_id"], NOW),
         )
-    assert message_observations.metadata_watch_targets(led.db, now=NOW) == []
+    assert _watch_targets(led.db, now=NOW) == []
     with led.db:
         led.db.execute("UPDATE notification_cards SET source_generation=source_generation+1")
         new_manifest_id = led.db.execute(
@@ -298,14 +305,14 @@ def test_shadow_watch_uses_current_ack_generation(led, pinned_clock):
              manifest["presentation_generation"], manifest["shown"], NOW),
         ).lastrowid
     assert len(notify_task_views.unacked_view(led.db, "discord", now=NOW)["items"]) == 1
-    assert [row["message_id"] for row in message_observations.metadata_watch_targets(led.db, now=NOW)] == [100, 101]
+    assert [row["message_id"] for row in _watch_targets(led.db, now=NOW)] == [100, 101]
     with led.db:
         led.db.execute(
             "INSERT INTO notification_acknowledgements"
             "(card_id,manifest_id,actor,command_id,created_at) VALUES(1,?,'synthetic','new-ack',?)",
             (new_manifest_id, NOW),
         )
-    assert message_observations.metadata_watch_targets(led.db, now=NOW) == []
+    assert _watch_targets(led.db, now=NOW) == []
 
 
 def test_digest_counts_observation_window_not_post_time_or_shadow(led):
