@@ -436,3 +436,39 @@ def test_stats_patient_page_errors_are_not_empty_pages(db, monkeypatch):
 def test_stats_patient_page_rejects_a_missing_or_malformed_cursor(db, cursor):
     with pytest.raises(ValueError, match="^bad_request$"):
         _stats_page(db, cursor)
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_stats_patient_pages_require_the_original_reader(db, signed_in):
+    reader, other = [homecare_testkit.old_row(db, "staff", name="合成 職員") for _ in range(2)]
+    ids = _insert_stats_patients(db, 41)
+
+    def read(staff, cursor=None):
+        params = {"day": "2026-01-12"}
+        if cursor is not None:
+            params["cursor"] = cursor
+        # A query naming the original reader cannot override the signed-in member.
+        if signed_in or staff is not None:
+            params["actor"] = str(reader if signed_in else staff)
+        context = {"staff_id": staff, "auth_method": "session"} if signed_in else None
+        return homecare_api.read(db, "stats-patients" if cursor else "stats", params,
+                                 registry=REGISTRY, actor_context=context)
+
+    before = db.total_changes
+    overview = read(reader)
+    for category, page in overview["patients"]["patient_lists"].items():
+        cursor = page["next_cursor"]
+        for expected in (ids[20:40], ids[40:]):
+            with pytest.raises(ValueError, match="^stale_client$"):
+                read(other, cursor)
+            with pytest.raises(ValueError, match="^stale_client$"):
+                _stats_page(db, cursor)
+            result = read(reader, cursor)
+            assert result["category"] == category
+            assert [row["patient_id"] for row in result["items"]] == expected
+            cursor = result["next_cursor"]
+        assert cursor is None
+    anonymous = _read(db)["patients"]["patient_lists"]["no_next"]["next_cursor"]
+    with pytest.raises(ValueError, match="^stale_client$"):
+        read(reader, anonymous)
+    assert db.total_changes == before

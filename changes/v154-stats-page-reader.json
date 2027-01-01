@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "統計の患者一覧で職員が替わった後の続きを読み込まない",
+  "summary": "統計の患者一覧を開いた職員と、続きを取得する職員が異なる場合は、一覧を読み直すよう案内します。サインインしているときは、サーバーで確認した職員を使います。",
+  "upgrade": "追加の設定は不要です。更新前から開いていた一覧で続きが表示されないときは、統計を読み込み直してください。",
+  "details": ["最初の20人と、21人目以降の各ページで同じ職員かを確認します。集計条件と閲覧権限は変わりません。"],
+  "refs": ["mcs/homecare/core/homecare_stats.py", "mcs/homecare/core/homecare_api.py", "tests/homecare/test_homecare_stats.py"]
+}

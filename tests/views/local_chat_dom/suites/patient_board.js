@@ -2766,6 +2766,8 @@ async function checkStatsPatientContinuation() {
     const twentyOne = makeList(20, 21, "c0");
     assert.match(content(twentyOne), /21人のうち20人を表示しています/);
     assert.equal(continuation(twentyOne).hidden, false);
+    assert.match(content(makeList(1, null)), /1人を表示しています。総数は未取得/);
+    assert.doesNotMatch(content(makeList(0, null)), /該当する患者はいません|0人/);
 
     // 3区分とも統計APIの対象日・版・続きを受け取る。14日以上は予定ありを未対応として強調しない。
     const wiredData = statsData({revision: 7, total: 21, first: rows(1, 20), cursor: "c0"});
@@ -2808,7 +2810,11 @@ async function checkStatsPatientContinuation() {
     await more.onclick();
     assert.equal(patientRows(list).length, 20);
     assert.match(content(list), /続きの患者を読み込めませんでした/);
+    assert.equal(more.hidden, true, "失敗した続きには再試行だけを出す");
+    assert.equal(document.activeElement, list.querySelector(".read-problem").querySelector("button"));
     await list.querySelector(".read-problem").querySelector("button").onclick();
+    assert.equal(list.querySelector(".read-problem"), null);
+    assert.equal(more.hidden, false);
     assert.equal(patientRows(list).length, 40);
     assert.equal(document.activeElement.dataset.statsPatient, "21");
     assert.match(content(list), /41人のうち40人を表示しています/);
@@ -2848,7 +2854,7 @@ async function checkStatsPatientContinuation() {
     assert.equal(run("patientChartOrigin")(22), null);
 
     const statsReturn = back.returnOptions.statsReturn;
-    const renderStats = async (data, snapshot, replies = {}, failures = new Set()) => {
+    const renderStats = async (data, snapshot, replies = {}, failures = new Set(), sheet = null) => {
       const reads = [];
       sandbox.api = async (kind, params) => {
         if (kind === "hc/stats") return data;
@@ -2857,7 +2863,7 @@ async function checkStatsPatientContinuation() {
           if (failures.delete(params.cursor)) throw new Error("合成の読取失敗");
           return replies[params.cursor];
         }
-        if (kind === "hc/sheet") return {patient: {patient_id: params.patient, status: "active"}, next_visits: [{visit_id: 91}],
+        if (kind === "hc/sheet") return sheet || {patient: {patient_id: params.patient, status: "active"}, next_visits: [{visit_id: 91}],
           team: [], recent_visits: []};
         throw new Error(`unexpected ${kind}`);
       };
@@ -2893,6 +2899,7 @@ async function checkStatsPatientContinuation() {
     await statsBox().querySelector(".read-problem").querySelector("button").onclick();
     assert.equal(reads.length, 2);
     assert.equal(document.activeElement.dataset.statsPatient, "21");
+    assert.equal(statsBox().querySelector(".read-problem"), null);
 
     // 条件から外れた例では、次の患者を自動で開かず、外れた理由と更新後の件数を示す。
     reads = await renderStats(statsData({revision: 10, total: 20, first: rows(1, 20), cursor: null}), {...statsReturn, revision: 9});
@@ -2900,9 +2907,108 @@ async function checkStatsPatientContinuation() {
     assert.match(content(statsBox()), /同姓 患者（患者ID 21）は次の訪問予定が登録されたため、この一覧から外れました。現在は20人です/);
     assert.equal(opened.length, 1, "復帰時に別の患者を自動で開かない");
 
+    // 最後の1人も条件から外れた場合と、続きの再試行で非該当を確認できた場合。
+    await renderStats(statsData({revision: 12, total: 0, first: [], cursor: null}), statsReturn);
+    assert.equal(statsBox().open, true);
+    assert.equal(document.activeElement, statsBox().querySelector(".stats-return-note"));
+    assert.match(content(statsBox()), /患者ID 21.*次の訪問予定が登録された.*現在は0人です/);
+    assert.equal(statsBox().querySelector("button"), null);
+    const empty = statsData({revision: 12, total: 0, first: [], cursor: null});
+    empty.staff_load.items = [{staff_id: 31, name: "合成 職員"}];
+    const sheet = {patient: {...person(21), status: "active"}, team: [{staff_id: 31}],
+      recent_visits: [{status: "done", visit_date: "2026-10-21"}]};
+    for (const [category, reason] of [["no_team", "担当職員がいる"], ["stale", "前回の訪問から14日未満になった"]]) {
+      await renderStats(empty, {...statsReturn, category}, {}, new Set(), sheet);
+      assert.ok(content(document.activeElement).includes(`${reason}ため、この一覧から外れました。現在は0人です`));
+    }
+    assert.equal(run("statsResolutionReason")("no_team", sheet, day, [{staff_id: 32}]), null);
+    await renderStats(empty, statsReturn, {}, new Set(), {clinical_restricted: true, patient: {patient_id: 21}});
+    assert.match(content(statsBox()), /理由は確認できませんでした。現在は0人/);
+    assert.doesNotMatch(content(statsBox()), /同姓 患者|訪問予定が登録された/);
+    reads = await renderStats(statsData({revision: 13, total: 21, first: rows(1, 20), cursor: "tail"}), statsReturn,
+      {tail: {category: "no_next", day, revision: 13, total: 21, items: [person(22)], next_cursor: null}}, new Set(["tail"]));
+    await statsBox().querySelector(".read-problem").querySelector("button").onclick();
+    assert.deepEqual(reads.map(read => read.cursor), ["tail", "tail"]);
+    assert.match(content(statsBox()), /患者ID 21.*現在は21人です/);
+    assert.equal(document.activeElement, statsBox().querySelector(".stats-return-note"));
+    assert.equal(opened.length, 1);
+
+    // 旧応答に続きがないときは、21人目が条件から外れたと推測しない。
+    const legacy = statsData({revision: 14, total: 21, first: rows(1, 20), cursor: null});
+    delete legacy.patients.patient_lists;
+    delete legacy.patients.patient_list_revision;
+    await renderStats(legacy, {...statsReturn, revision: undefined});
+    assert.match(content(statsBox()), /現在も対象か確認できません/);
+    assert.equal(patientRows(statsBox()).length, 20);
+
     // 日付を跨いだら旧一覧を現在の集計へ混ぜない。
     await renderStats(statsData({revision: 10, total: 20, first: rows(1, 20), cursor: null, date: "2026-11-04"}), {...statsReturn, revision: 10});
     assert.match(content(statsBox()), /集計日が変わりました/);
+
+    // 復帰の最初の読取り、21人目の取得、0人になった理由の確認の各段階で操作を割り込ませる。
+    home.actor = 31;
+    for (const delayed of ["hc/stats", "hc/stats-patients", "hc/sheet"]) {
+      const requests = [], zero = delayed === "hc/sheet";
+      const first = zero ? empty : statsData({revision: 15, total: 21, first: rows(1, 20), cursor: "wait"});
+      const page = {category: "no_next", day, revision: 15, total: 21, items: [person(21)], next_cursor: null};
+      let finish;
+      sandbox.api = async (kind, params) => {
+        requests.push([kind, params.actor]);
+        if (kind === delayed && !finish) await new Promise(resolve => {finish = resolve;});
+        return kind === "hc/stats" ? first : kind === "hc/stats-patients" ? page : sheet;
+      };
+      const origin = document.getElementById("patient-name");
+      origin.focus();
+      const pending = run("showStats")({statsReturn});
+      await settle();
+      assert.equal(typeof finish, "function");
+      const pick = document.getElementById("panel-view").querySelector(".stats-lookup")?.querySelector("select");
+      if (delayed === "hc/stats") {
+        for (const listener of [...(listeners.wheel || [])]) listener({type: "wheel", target: origin});
+      } else {
+        if (!zero) {
+          const next = continuation(statsBox());
+          assert.equal(next.hidden, true);
+          await next.onclick();
+        }
+        pick.focus();
+      }
+      finish();
+      await pending;
+      assert.equal(document.activeElement, pick || origin, delayed);
+      assert.deepEqual(requests.filter(([kind]) => kind !== "hc/sheet"),
+        zero ? [["hc/stats", 31]] : [["hc/stats", 31], ["hc/stats-patients", 31]]);
+      if (zero) assert.match(content(statsBox()), /現在は0人です/);
+      else {
+        assert.equal(patientRows(statsBox()).length, 21);
+        assert.equal(statsBox().querySelector(".stats-return-note"), null);
+        assert.equal(requests.some(([kind]) => kind === "hc/sheet"), false);
+      }
+    }
+
+    // 読み始めた職員・範囲が変わったら、遅れた応答を連結せずフォーカスも奪わない。
+    for (const change of [{actor: 901}, {scope: "facility:1"}, {officeWide: false}]) {
+      const original = {...home}, pendingList = makeList(20, 21, "late");
+      let finish;
+      sandbox.api = () => new Promise(resolve => {finish = resolve;});
+      const pending = continuation(pendingList).onclick();
+      Object.assign(home, change);
+      const elsewhere = document.getElementById("patient-name");
+      elsewhere.focus();
+      finish({category: "no_next", day, revision: 7, total: 21, items: [person(21)], next_cursor: null});
+      await pending;
+      assert.equal(patientRows(pendingList).length, 20);
+      assert.equal(document.activeElement, elsewhere);
+      Object.assign(home, original);
+    }
+    for (const change of [{total: 22}, {revision: 8}, {day: "2026-11-04"}, {category: "no_team"}]) {
+      const changed = makeList(20, 21, "old");
+      sandbox.api = async () => ({category: "no_next", day, revision: 7, total: 21, items: [person(21)], ...change});
+      await continuation(changed).onclick();
+      assert.equal(patientRows(changed).length, 20);
+      assert.match(content(changed), /表示中に統計が変わりました/);
+      assert.equal(document.activeElement, changed.querySelector(".read-problem").querySelector("button"));
+    }
   } finally {
     if (!("chartOrigin" in before)) delete home.chartOrigin;
     Object.assign(home, before);
