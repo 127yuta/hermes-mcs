@@ -254,7 +254,10 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ids["requests"] and route != "visit-carryovers":
         return ids["requests"][route]
-    if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
+    if route == "pharmacy/zero-dispense-followups":
+        return {"patient": str(ids["patient"]), "prescription": str(ids["rx"]), "version": str(ids["rx_version"])}
+    if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription",
+                 "pharmacy/zero-dispense-adjustments"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/problem":
         return {"patient": str(ids["patient"]), "id": str(ids["problem"])}

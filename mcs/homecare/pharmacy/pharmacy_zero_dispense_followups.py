@@ -8,8 +8,9 @@ from pharmacy_sources import group_key
 
 _SOURCE = ("source_prescription_id", "source_prescription_version", "source_position")
 _RESOLVED = ("stop", "switch", "replace", "transfer")
-_CLOSED = {"cancelled", "withdrawn", "ended", "not_continuing"}
-_EVIDENCE = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version", "outcome")
+_CLOSED = {"cancelled", "withdrawn", "ended", "not_continuing", "reappeared"}
+_EVIDENCE = ("adjustment_id", "version", "prescription_id", "prescription_version", "inquiry_id", "inquiry_version", "outcome",
+             "evidence_revision")
 
 
 def _visible(rows, patient):
@@ -42,6 +43,12 @@ def _series(rx):
         return group_key(source, rx["institution"], rx["department"]), search_fold(rx["department"] or "")
 
 
+def original_read(rx):
+    """手帳だけの回や読み取れない指示を、処方原本の確認済みとして扱わない。"""
+    return (rx.get("read_source_kind") != "techo" and not rx.get("unreadable_targets")
+            and not any(line.get("unreadable_direction") for line in rx.get("lines", ())))
+
+
 def _unread(rx):
     return (rx.get("original_read") is not True or not rx.get("lines") or rx.get("unreadable_targets")
             or not calendar_date(rx.get("issued_on")))
@@ -62,15 +69,14 @@ def _basis(record, source, previous, current, inquiry):
         return "origin_unknown"
     if record.get("scope") != "linked":
         return "scope_unknown"
-    if record.get("role") == "not_continue":
-        return "not_continuing"
     if source["voided_at"] is not None or source["version"] != record["source_prescription_version"]:
         return "source_changed"
     if _unread(source) or _unread(current):
         return "unreadable"
     if record["source_position"] > len(source["lines"]):
         return "source_changed"
-    if source.get("prescription_kind") == "temporary" or record.get("role") in ("temporary", "bridge"):
+    if record.get("role") != "not_continue" and (
+            source.get("prescription_kind") == "temporary" or record.get("role") in ("temporary", "bridge")):
         end = source["lines"][record["source_position"] - 1].get("ended_on")
         return "ended" if calendar_date(end) and end < current["issued_on"] else "continuation_unknown"
     if not _edition(record, previous):
@@ -92,7 +98,13 @@ def _basis(record, source, previous, current, inquiry):
                     or inquiry.get("reflected_prescription_id") != previous["prescription_id"]
                     or inquiry.get("reflected_version") != previous["version"]):
         return "answer_changed"
-    return None if record.get("role") == "continue" else "continuation_unknown"
+    if record.get("review_issue") and record["review_issue"] != "reappeared":
+        return record["review_issue"]
+    if record.get("role") == "not_continue":
+        return "not_continuing"
+    if record.get("role") != "continue":
+        return "continuation_unknown"
+    return record.get("review_issue")
 
 
 def _product(line):
@@ -190,7 +202,7 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
     by_line, origins = _decisions(_visible(decisions, patient_id), courses)
     checked = {(_key(row), row["revision"]) for row in _visible(confirmations, patient_id)
                if row.get("revision") and row.get("cancelled_at") is None}
-    evidence, reasons = defaultdict(list), defaultdict(set)
+    evidence, reasons, closed_on = defaultdict(list), defaultdict(set), {}
     for record in sorted(records.values(), key=lambda row: row["adjustment_id"]):
         source_id = record.get("source_prescription_id")
         previous = courses.get(record.get("prescription_id"))
@@ -205,12 +217,22 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
             result["excluded" if reason in _CLOSED else "unresolved"].append({"reason": reason})
         elif reason:
             reasons[key].add(reason)
+            if reason == "not_continuing":
+                closed_on[key] = max(previous["issued_on"], closed_on.get(key, ""))
         else:
             evidence[key].append({k: record[k] for k in _EVIDENCE if k in record})
 
     for key in sorted(evidence.keys() | reasons.keys()):
         ref = dict(zip(_SOURCE, key))
         pending = reasons[key] - _CLOSED
+        if key in closed_on and key in evidence:
+            # 順序は登録番号でなく調整回の発行日。別紙間に前後関係がないときは判断を保留する。
+            dates = [courses[e["prescription_id"]]["issued_on"] for e in evidence[key]]
+            if closed_on[key] in dates:
+                pending.add("continuation_unknown")
+            evidence[key] = [e for e, date in zip(evidence[key], dates) if date > closed_on[key]]
+            if not evidence[key]:
+                del evidence[key]
         if pending or key not in evidence:
             result["unresolved" if pending else "excluded"].append(dict(ref, reason=min(pending or reasons[key])))
             continue
@@ -220,17 +242,26 @@ def evaluate(patient_id, current_id, *, prescriptions, adjustments, decisions, c
             return failed
         if bucket == "candidates":
             revision = payload_hash((patient_id, key, evidence[key], current_id, day_versions))
-            if (key, revision) in checked:
+            confirmed = (key, revision) in checked
+            if confirmed and not for_display:
                 bucket, detail = "excluded", "confirmed"
             else:
+                if confirmed:
+                    bucket = "confirmed"
+                    result.setdefault(bucket, [])
                 detail = dict(revision=revision, evidence=evidence[key])
                 if for_display:
                     # _basis と _compare を通った元の版の表示順。今回の行や別版の同名薬から補わない。
                     source = courses[key[0]]
                     line = source["lines"][key[2] - 1]
                     detail["source_info"] = dict(drug_name=line.get("drug_name"), strength=line.get("strength"),
-                                                 issued_on=source["issued_on"])
-                    detail["evidence"] = [dict(e, issued_on=courses[e["prescription_id"]]["issued_on"])
-                                          for e in evidence[key]]
+                                                 issued_on=source["issued_on"], usage=line.get("usage"),
+                                                 institution=source["institution"], department=source["department"])
+                    detail["evidence"] = [dict(e, issued_on=courses[e["prescription_id"]]["issued_on"],
+                                               reason=records[e["adjustment_id"]].get("reason")) for e in evidence[key]]
+                    inquiry = records[evidence[key][0]["adjustment_id"]].get("review_inquiry")
+                    detail["inquiry"] = inquiry
+                    detail["state"] = ("confirmed" if confirmed else "pending" if not inquiry else
+                                       "answered" if inquiry.get("answered_at") else "inquiring")
         result[bucket].append(dict(ref, reason=detail) if isinstance(detail, str) else {**ref, **detail})
     return result

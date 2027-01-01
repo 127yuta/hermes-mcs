@@ -217,6 +217,15 @@ def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_u
     return rows
 
 
+def for_review(db, patient, ids):
+    """選択した照会とその処方版だけを、一覧のページや伝達日に依存せず一括で照合する。"""
+    if not ids:
+        return {}
+    rows = _entries(db, "i.patient_id=? AND i.inquiry_id IN (SELECT value FROM json_each(?))",
+                    (patient, json.dumps(sorted(ids))), "i.inquiry_id", len(ids))
+    return {row["inquiry_id"]: row for row in rows}
+
+
 def _sent_prescription(db, item):
     """Only the unique audited prescription edition bound to this patient's communication."""
     # A valid historical edition can still belong to the wrong person. Do not read its audit payload.

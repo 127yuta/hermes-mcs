@@ -247,7 +247,9 @@ def test_inquiry_link_and_atomic_resolve(tmp_path):
         assert tuple(after) == tuple(before)
 
         body["zero_dispense_adjustments"][0]["source_position"] = 1
+        body["request_key"] = w.key()
         resolved = w.write("inquiry.resolve", body)
+        assert w.write("inquiry.resolve", body) == dict(resolved, replayed=True)
         assert len(resolved["zero_dispense_adjustments"]) == 1
         linked = resolved["zero_dispense_adjustments"][0]
         assert linked["inquiry_id"] == resolved["record"]["inquiry_id"]
@@ -332,7 +334,9 @@ def test_prescription_update_is_atomic_with_the_adjustment(tmp_path):
             w.write("prescription.update", bad)
         assert prescriptions.prescription(db, target["prescription_id"])["version"] == 1
 
+        body["request_key"] = w.key()
         updated = w.write("prescription.update", body)
+        assert w.write("prescription.update", body) == dict(updated, replayed=True)
         assert updated["record"]["version"] == 2
         saved = updated["zero_dispense_adjustments"][0]
         assert (saved["prescription_id"], saved["prescription_version"]) == (target["prescription_id"], 2)
