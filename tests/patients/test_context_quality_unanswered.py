@@ -1,0 +1,122 @@
+"""Synthetic pending overviews and source checks with a charged but unanswered question."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import sys
+import time
+import unittest
+from unittest.mock import patch
+
+if __name__ == "__main__":
+    if os.environ.get("MCS_TEST_SANDBOX") != "1":
+        raise SystemExit("Use scripts/run_tests.sh --synthetic-benchmark")
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root / "mcs"), str(root / "tests/llm")]
+    import _mcs_path  # noqa: F401
+
+import patient_context_quality_receipts as receipts
+import patient_context_refresh_sources as sources
+import patient_context_refresh_state as state
+import semantic_store
+import semantic_usage_receipts as usage
+import test_context_pending_publication as publication
+
+
+class UnansweredQuality(unittest.TestCase):
+    def setUp(self):
+        # The same paid, private overview and second source as the publication checks.
+        self.pending = publication.PendingPublication()
+        self.addCleanup(self.pending.doCleanups)
+        self.pending.setUp()
+
+    def scan(self):
+        p = self.pending
+        snapshot = sources._snapshot(p.db, 1, p.fixture.cfg, hydrate=False)
+        return sources._current_scans(p.db, 1, snapshot["sources"], snapshot["route"], cfg=p.fixture.cfg)[2]
+
+    @contextmanager
+    def other_claim(self):
+        p = self.pending
+        key = "f" * 64
+        owner = receipts._quality_claim(p.ledger, 1, key, time.monotonic() + 600, lambda *_: True)
+        self.assertIsNotNone(owner)
+        try:
+            yield
+            self.assertTrue(receipts._quality_claim_held(p.db, 1, key, owner))
+        finally:
+            receipts._quality_release(p.ledger, 1, key, owner)
+
+    def test_other_claim_before_a_question_is_sent_only_defers(self):
+        p = self.pending
+        with self.other_claim():
+            result = p.step()
+            self.assertEqual(result["quality_detail"], "claim_unavailable")
+            self.assertEqual(result["reason"], "summary_quality_deferred")
+            self.assertEqual(p.jev, p.judged)
+
+    def test_other_claim_preserves_the_due_question_until_one_reask(self):
+        p = self.pending
+        self.assertEqual(p.step()["reason"], "summary_quality_pending")
+        p.refuse_next = True
+        for _ in range(4):
+            if p.step().get("reason") == "source_quality_unknown":
+                break
+        held = self.scan()
+        self.assertFalse(sources._scan_usable(held))
+        (request,) = [row for row in p.ledger.artifacts("semantic_usage", project_id=1)
+                      if "quality_result" not in json.loads(row["meta"])]
+        due = held["quality_reask_at"]
+        self.assertEqual(due, request["created_at"] + usage.UNANSWERED_REASK_S)
+        sent = p.jev
+        # Let the overview settle without this source before its question comes due.
+        for _ in range(4):
+            if p.step().get("reason") == "patient_context_waiting":
+                break
+        p.now = due
+        with self.other_claim():
+            result = p.step()
+            self.assertEqual(result["quality_detail"], "claim_unavailable")
+            self.assertEqual(result["reason"], "source_quality_unknown")
+            waiting = self.scan()
+            self.assertEqual(waiting["quality_reask_at"], due)
+            self.assertEqual(waiting["quality_hold_key"], held["quality_hold_key"])
+            self.assertEqual(waiting["next_try"], due + 120)
+            self.assertFalse(sources._scan_usable(waiting))
+        self.assertNotEqual(p.step().get("lane"), "C")  # only 61 seconds have passed
+        self.assertEqual(p.jev, sent)
+        original = "SELECT meta FROM artifacts WHERE artifact_id=?"
+        self.assertEqual(p.db.execute(original, (request["artifact_id"],)).fetchone()[0], request["meta"])
+        self.assertEqual(p.step()["reason"], "source_quality_pending")
+        sealed = json.loads(p.db.execute(original, (request["artifact_id"],)).fetchone()[0])
+        self.assertEqual(sealed["quality_result"]["superseded"], usage.SUPERSEDED_UNANSWERED)
+        for _ in range(6):
+            if sources._scan_ready(self.scan()):
+                break
+            p.step()
+        self.assertTrue(sources._scan_ready(self.scan()))
+        self.assertTrue(sources._scan_usable(self.scan()))
+        self.assertEqual(p.jev, sent + 1)
+
+    def test_spent_daily_budget_keeps_the_summary_wait_without_a_prior_failure(self):
+        p = self.pending
+        p.refuse_next = True
+        self.assertEqual(p.step()["reason"], "summary_quality_unknown")
+        self.assertFalse(p.ledger.artifacts(state.QUALITY_FAIL))
+        sent = p.jev
+        budget = p.fixture.cfg["semantic"]["daily_request_budget"]
+        with patch.object(semantic_store, "jev_usage_today", return_value=budget):
+            self.assertEqual(p.step()["reason"], "summary_quality_unknown")
+            progress = state._latest(p.db, state.PROGRESS, 1)[0]
+            self.assertEqual(progress["quality_wait_until"] - progress["last_attempt"], 120)
+            self.assertNotEqual(p.step().get("lane"), "A")
+            self.assertEqual(p.step()["reason"], "summary_quality_unknown")
+            progress = state._latest(p.db, state.PROGRESS, 1)[0]
+            self.assertEqual(progress["quality_wait_until"] - progress["last_attempt"], 240)
+        self.assertEqual(p.jev, sent)
+        self.assertFalse(p.ledger.artifacts(state.QUALITY_SKIP))
+        self.assertEqual([row[0] for row in state._overview_rows(p.db, 1)], [p.private, p.shown])
+
+
+if __name__ == "__main__":
+    unittest.main()
