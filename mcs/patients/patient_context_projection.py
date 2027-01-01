@@ -641,28 +641,45 @@ def _unconfirmed_use(fact):
     """A requested or hypothetical use establishes neither use nor a dose."""
     from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
+    from extract_request_cues import _REQUEST_END
     from extract_schema import RX_DOSE, RX_PARTICLE
 
     t = fact["temporal"]
-    if t.get("action") or t.get("corrections") or t.get("negated") is True:
+    if t.get("action") or t.get("corrections"):
         return False
     name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
     quote = fact.get("evidence") or ""
     if not name or quote.count(name) != 1:
         return False
     tail = quote.partition(name)[2]
-    verb = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?(服用|内服|使用|投与)", tail)
-    if not verb:
-        return False
-    if use_unconfirmed(tail[verb.start(1):]):
+    lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
+    predicate = tail[lead.end():]
+    verb = re.match(r"(?:服用|内服|使用|投与)(?:は|を|も)?", predicate)
+    if verb and use_unconfirmed(predicate):
         return True
-    if not tail.startswith("した", verb.end()):
+
+    # Use the source reader's full denial, including particles (服用はしない).
+    # Polarity alone also accepts した in したい and したことはありません.
+    denial = _AXIS13_USE_DENIED.match(predicate)
+    if verb and predicate.startswith("した", verb.end()):
+        if denial or re.match(rf"し(?:た(?:い|く|かった|予定|つもり)|{CONDITION_LINK})",
+                              predicate[verb.end():]):
+            return True
+    if denial:
+        end = denial.end()
+        # Bind the request directly to nonuse, never to a later action (連絡してほしい).
+        request = re.match(rf"[ \t　]*(?:で|ように?)[ \t　]*({_REQUEST_END})", predicate[end:])
+        if request:
+            # しないでいただけです reports nonuse. しないでいただけますか asks for it.
+            return (request[1] not in ("いただけ", "頂け")
+                    or predicate.startswith(("ますか", "ませんか", "ると"), end + request.end()))
+    elif verb and (form := re.match(r"する|した|している", predicate[verb.end():])):
+        end = verb.end() + form.end()
+    else:
         return False
-    # The medication polarity reader accepts the prefix した. Only a modifier
-    # on that verb can withhold the dose. A later effect can follow actual use.
-    return (_AXIS13_USE_DENIED.match(tail, verb.start(1)) is not None
-            or re.match(rf"し(?:た(?:い|く|かった|予定|つもり|{CONDITION_TIME})|{CONDITION_LINK})",
-                        tail[verb.end():]) is not None)
+    # A later wish or condition must not suppress an actual report.
+    return re.match(rf"[ \t　]*(?:(?:ことを?|ように?)[ \t　]*希望|{CONDITION_TIME}|{CONDITION_LINK})",
+                    predicate[end:]) is not None
 
 
 def _correction_targets(facts):
