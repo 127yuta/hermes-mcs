@@ -91,14 +91,37 @@ def _scan_covered(db, seen):
                       (json.dumps(sorted(seen)),)).fetchone() is None
 
 
-def _generation_input(snapshot, facts):
+def _generation_input(snapshot, *, facts_sig):
     # A cloud route generates without the local model; a local one counts a
     # model change as a new generation against the quota.
     route = snapshot['route']
     producer = route['provider'] if route['provider'] else {'local_model': route['local_model']}
     return patient_context_refresh_state._digest([
         "patient_context_generation_v1", snapshot['source_sig'],
-        patient_context_refresh_state._facts_sig(facts), snapshot['contract'], producer])
+        facts_sig, snapshot['contract'], producer])
+
+
+def _quality_inputs(db, pid, cfg, snapshot, workday_id):
+    """Read facts and all QA input keys when a prior failure needs to be compared."""
+    if not patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
+        return None
+    owns_read = not db.in_transaction
+    if owns_read:
+        db.execute("BEGIN")
+    try:
+        return patient_context_refresh_sources._summary_quality_input_keys(db, pid, cfg, snapshot, workday_id)
+    finally:
+        if owns_read:
+            db.rollback()
+
+
+def _can_reuse_overview(db, pid, cfg, snapshot, old, meta, facts_sig, *, scan_sig=None):
+    """Prove reuse independently in the selection read and again on the claimed input."""
+    return (bool(old) and patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, snapshot)
+            and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
+            and patient_context_refresh_readiness._snapshot_reuse_route(cfg, meta, snapshot) is not None
+            and patient_context_refresh_sources._reusable_summary(
+                db, pid, old, meta, snapshot, facts_sig, scan_sig=scan_sig))
 
 
 def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
@@ -118,40 +141,26 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     except cloud_inference.CloudFallback:
         raise ValueError('patient_context_generation_unverified') from None
     workday_id, _ = patient_context_refresh_state.workday_window(now)
-    quality_input_key = None
-    if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
-        owns_read = not db.in_transaction
-        if owns_read:
-            db.execute('BEGIN')
-        try:
-            facts, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                db, pid, cfg, hydrated, workday_id)
-        finally:
-            if owns_read:
-                db.rollback()
+    read_changes = db.total_changes if db.in_transaction else None
+    inputs = _quality_inputs(db, pid, cfg, hydrated, workday_id)
+    if inputs is not None:
+        facts, _, _, quality_input_key = inputs
     else:
         facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
+        quality_input_key = None
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-    overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
-    same = (bool(old) and overview_bound
-        and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
-        and patient_context_refresh_readiness._snapshot_reuse_route(cfg, meta, hydrated) is not None
-        and patient_context_refresh_sources._reusable_summary(
-            db, pid, old, meta, hydrated, patient_context_refresh_state._facts_sig(facts)))
+    facts_sig = patient_context_refresh_state._facts_sig(facts)
+    same = _can_reuse_overview(db, pid, cfg, hydrated, old, meta, facts_sig)
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, same)
-    if quality_snapshot is not hydrated:
-        if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
-            owns_read = not db.in_transaction
-            if owns_read:
-                db.execute('BEGIN')
-            try:
-                _, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                    db, pid, cfg, quality_snapshot, workday_id)
-            finally:
-                if owns_read:
-                    db.rollback()
+    # Pinning a published route makes a shallow copy. Only an identical scope,
+    # signature and route in this same unmodified read can share the QA keys.
+    if quality_snapshot is not hydrated and not (
+            db.in_transaction and read_changes == db.total_changes and quality_snapshot == hydrated):
+        pinned = _quality_inputs(db, pid, cfg, quality_snapshot, workday_id)
+        if pinned is not None:
+            quality_input_key = pinned[3]
     quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
-    key = _generation_input(hydrated, facts)
+    key = _generation_input(hydrated, facts_sig=facts_sig)
     partial = patient_context_refresh_sources._partial_overview(meta)
     catchup = False
     if partial and not meta.get('prior_full_publication') and patient_context_refresh_sources._full_coverage(snapshot):

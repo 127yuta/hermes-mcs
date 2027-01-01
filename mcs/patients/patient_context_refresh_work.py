@@ -17,7 +17,7 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import patient_context_quality_controller
-from patient_context_refresh_selection import _generation_input
+from patient_context_refresh_selection import _can_reuse_overview, _generation_input, _quality_inputs
 from patient_context_refresh_save import _save_daily_scan_wait
 from patient_context_refresh_unit import _quality_unavailable_detail
 
@@ -81,33 +81,23 @@ def _work_overview(u):
     """Lane A: build the patient's overview from the scanned facts, reusing a current one and auditing it when required."""
     ledger, cfg, pid, snapshot, meta, workday_id, now = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id, u.now
     u.progress = patient_context_refresh_readiness._reopened(u.progress, cfg)
-    generation_plan, quality_required = u.generation_plan, u.quality_required
+    generation_plan = u.generation_plan
     u.cloud_wait_unit = patient_context_refresh_readiness._overview_wait_unit(snapshot, u.frozen_scan_sig)
     u.guard_summary_sources()
     if u.migration:
         _upgrade_publication(u)
         return
-    if patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
-        borrowed = ledger.db.in_transaction
-        if not borrowed:
-            ledger.db.execute("BEGIN")
-        try:
-            facts, total, projected, u.summary_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                ledger.db, pid, cfg, snapshot, workday_id)
-        finally:
-            if not borrowed:
-                ledger.db.rollback()
+    inputs = _quality_inputs(ledger.db, pid, cfg, snapshot, workday_id)
+    if inputs is not None:
+        facts, total, projected, u.summary_input_key = inputs
     else:
         facts, total, projected = patient_context_refresh_sources._all_facts(
             ledger.db, pid, snapshot, workday_id, projected=True, cfg=cfg)
         u.summary_input_key = None
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
-    overview_bound = patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, old_meta, snapshot)
-    route_consistent = False
-    reuse_route = None
     changed = patient_context_refresh_state._facts_sig(facts)
-    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
+    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts_sig=changed):
         raise patient_context_refresh_state.Deferred('patient_context_source_changed')
     summary_scans = patient_context_refresh_sources._current_scans(
         ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
@@ -115,31 +105,20 @@ def _work_overview(u):
     # A finished overview (quality-checked, input unchanged) is evidence on its own
     # provenance: a settings-only backend, model or profile change never reprocesses
     # it. The backend comparison still governs unfinished work and local replacement.
-    finished_overview = bool(old and old_meta.get("summary_checked") is True
-                             and patient_context_refresh_readiness._publication_route(cfg, old_meta) is not None)
+    # _can_reuse_overview checks the published route for every backend.
     same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
                     or old_meta.get("provider") == snapshot["route"]["provider"]
-                    or finished_overview
+                    or old_meta.get("summary_checked") is True
                     or not cloud_sources_ready and not old_meta.get("provider"))
-    if old and overview_bound and same_backend:
-        route_consistent = patient_context_refresh_readiness._overview_route_consistent(
-            ledger.db, pid, cfg, old_meta)
-        if route_consistent:
-            reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
-    same = (reuse_route is not None and patient_context_refresh_sources._reusable_summary(
-        ledger.db, pid, old, old_meta, snapshot, changed, scan_sig=u.frozen_scan_sig))
+    same = same_backend and _can_reuse_overview(
+        ledger.db, pid, cfg, snapshot, old, old_meta, changed, scan_sig=u.frozen_scan_sig)
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
     reused_input_key = None
-    if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
-        borrowed = ledger.db.in_transaction
-        if not borrowed:
-            ledger.db.execute("BEGIN")
-        try:
-            _, _, _, reused_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                ledger.db, pid, cfg, quality_snapshot, workday_id)
-        finally:
-            if not borrowed:
-                ledger.db.rollback()
+    if quality_snapshot is not snapshot:
+        # The worker's first read may already have ended. Recheck on the pinned route.
+        pinned = _quality_inputs(ledger.db, pid, cfg, quality_snapshot, workday_id)
+        if pinned is not None:
+            reused_input_key = pinned[3]
     restore_pass = generation_plan.get("restore_pass")
     if (same and restore_pass is None and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
             and reused_input_key is not None
@@ -229,7 +208,7 @@ def _work_overview(u):
             u.facts = facts
             changed = repaired["facts_sig"]
             projected = repaired["temporal_view"]
-        quality_policy, problems = semantic_policy.runtime_config(cfg)
+        _, problems = semantic_policy.runtime_config(cfg)
         if problems or not patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, cfg, snapshot["sources"]):
             raise patient_context_refresh_state.Deferred("summary_quality_promotion")
         meta["quality_audit_key"] = u.quality_identity["audit_key"]
@@ -273,15 +252,17 @@ def _verified_generation(u, original, old, meta, facts):
         return not old["facts"] and not meta.get("quality_audit_key")
     if not context_quota.completed_input(u.ledger.db, u.pid, key, now=u.now):
         return False
-    inputs = [old["facts"]]
-    if meta.get("quality_repair_ref"):
-        inputs.append(facts)
-    if any(key == _generation_input(original, selected) for selected in inputs):
-        return True
+    selections = (old["facts"], facts) if meta.get("quality_repair_ref") else (old["facts"],)
+    signatures = []
+    for selected in selections:
+        signature = patient_context_refresh_state._facts_sig(selected)
+        if key == _generation_input(original, facts_sig=signature):
+            return True
+        signatures.append(signature)
     if not (original["route"]["provider"] and meta.get("quality_audit_key")):
         return False
     local = patient_context_refresh_sources._on_provider(original, None)
-    return any(key == _generation_input(local, selected) for selected in inputs)
+    return any(key == _generation_input(local, facts_sig=sig) for sig in signatures)
 
 
 def _upgrade_publication(u):

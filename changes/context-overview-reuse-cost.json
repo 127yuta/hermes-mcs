@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者概況を再利用するときの重複した照合を削減",
+  "summary": "患者概況を再利用する条件や、品質確認と公開の動作は変わりません。過去の不合格記録と照合するために、同じ入力を何度も読み取る処理を減らしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["処理の対象を選ぶときと実行するときに、それぞれ最新の原典と根拠を照合します。"],
+  "refs": ["mcs/patients/patient_context_refresh_selection.py", "mcs/patients/patient_context_refresh_work.py"]
+}
