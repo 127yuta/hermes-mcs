@@ -711,6 +711,57 @@ async function checkJevSettings() {
   }
 }
 
+async function checkUnspecifiedSending() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const original = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true, csrf: "test-only"});
+    const summary = vm.runInContext("llmPolicySummary", sandbox);
+    const cloud = content(summary({state: "no_key"}, {openai: "unspecified"}));
+    assert.match(cloud, /患者コンテキストと再解析の送信先なし.*意味解析や在宅台帳.*OpenAI/s);
+    assert.doesNotMatch(cloud, /利用可能なキーなし/);
+    for (const previous of ["unspecified", "invalid_key"]) {
+      const current = previous === "unspecified" ? "saved" : "invalid", provider = "jev";
+      let saves = 0;
+      const policy = {state: "no_key", jev: {state: "local"}};
+      sandbox.api = async () => ({keys: {jev: current}, enabled: {jev: false}, stops: {},
+        other_uses: saves ? {} : {jev: previous}, policy: saves ? policy : {...policy, jev: {state: "eligible", scope_count: null}}});
+      sandbox.reviewAction = async review => {
+        assert.equal(review.fields[0][1], current === "saved" ? "未指定 → オフ" : "キー要確認 → オフ");
+        assert.equal(review.collect(), null);
+        find(review.controls.at(-1), input => input.type === "checkbox").checked = true;
+        return review.collect();
+      };
+      sandbox.csrfPost = async (path, body) => {
+        if (path.endsWith(".preview")) {
+          assert.equal(body.enabled, false);
+          return {ok: true, data: {provider, current, previous, reason: "disable", enabled: false, ticket: "test", policy}};
+        }
+        assert.equal(body.reason, "disable");
+        assert.equal(body.confirm_human, true);
+        saves++;
+        return {ok: true, data: {provider, state: "saved"}};
+      };
+      const {box, load} = sandbox.llmStatusPanel(() => true);
+      await load();
+      box.querySelector("details").open = true;
+      assert.match(content(box), /通常の意味チェックでは送信する場合があります/);
+      assert.doesNotMatch(content(box), /送信オフ|このMacで判定/);
+      if (current === "saved") assert.match(content(box), /送信設定は未指定.*送信をオンにする/s);
+      else assert.doesNotMatch(content(box), /送信設定は未指定|送信をオンにする/);
+      await button(box, "送信をオフにする").onclick();
+      assert.equal(saves, 1);
+      assert.match(content(box), /送信をオフにしました。.*このMacで判定/s);
+      assert.doesNotMatch(content(box), /一致しません|未指定|一部で送信/);
+    }
+  } finally {
+    Object.assign(sandbox, original);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkCloudSaveRefreshFocus() {
   const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
   const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
@@ -1094,6 +1145,7 @@ module.exports = [
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
   collected("LLM稼働状況: Jevの初回登録・送信切替と結果確認", checkJevSettings),
+  collected("LLM稼働状況: 送信未指定と要確認のキーを直接停止", checkUnspecifiedSending),
   collected("LLM稼働状況: 送信設定を保存した後の再取得とフォーカスの復帰", checkCloudSaveRefreshFocus),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),

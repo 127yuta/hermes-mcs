@@ -384,20 +384,70 @@ def test_only_the_selected_legacy_key_is_enabled_after_restart(key_board, provid
     env.chmod(0o600)
     initial = _read(handler)
     assert initial["enabled"] == dict.fromkeys(screen.KEYS, False)
+    assert initial["other_uses"] == dict.fromkeys(screen.KEYS, "unspecified")
     assert not initial["policy"]["providers"]
-    assert initial["policy"]["jev"]["state"] == "local"
+    assert initial["policy"]["jev"]["state"] == "eligible"
     assert env.read_text() == original
     selected = _switch(handler, provider, True)
     assert selected["enabled"] == {name: name == provider for name in screen.KEYS}
     assert selected["policy"]["providers"] == ([] if provider == "jev" else [provider])
-    assert selected["policy"]["jev"]["state"] == ("eligible" if provider == "jev" else "local")
+    assert selected["policy"]["jev"]["state"] == "eligible"
+    assert selected["other_uses"] == {name: "unspecified" for name in screen.KEYS if name != provider}
     assert env.read_text() == original + mcs_util.provider_switches()[screen.KEYS[provider]] + "=on\n"
     handler.server.llm_key_reviews = keys.Reviews()
     restored = _read(handler)
-    for field in ("keys", "enabled", "policy"):
+    for field in ("keys", "enabled", "other_uses", "policy"):
         assert restored[field] == selected[field]
     for name, key in screen.KEYS.items():
         assert mcs_util.private_env_value(key, root, require_explicit=True) == (PRIVATE if name == provider else None)
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "jev"])
+def test_unspecified_switch_can_stop_other_uses_without_enabling_patient_work(key_board, provider):
+    handler, root = key_board
+    key = screen.KEYS[provider]
+    env = root / ".env"
+    original = f"{key}={PRIVATE}\n"
+    env.write_text(original)
+    env.chmod(0o600)
+    before = _read(handler)
+    assert before["enabled"][provider] is False and before["other_uses"] == {provider: "unspecified"}
+    assert not before["policy"]["providers"]
+    assert mcs_util.private_env_value(key, root) == PRIVATE
+    assert mcs_util.private_env_value(key, root, require_explicit=True) is None
+    replace = _post(handler, keys.PREVIEW, {"provider": provider})
+    assert replace["other_uses"] == before["other_uses"] and replace["policy"] == before["policy"]
+    stop = _post(handler, keys.PREVIEW, {"provider": provider, "enabled": False})
+    assert stop["previous"] == "unspecified" and not stop["other_uses"]
+    assert env.read_text() == original and stop["reason"] == "disable"
+    assert _post(handler, keys.SAVE, _toggle_body(stop))["state"] == "saved"
+    handler.server.llm_key_reviews = keys.Reviews()
+    result = _read(handler)
+    assert result["policy"] == stop["policy"] and not result["other_uses"]
+    assert result["enabled"][provider] is False and result["keys"][provider] == "saved"
+    assert env.read_text() == original + mcs_util.provider_switches()[key] + "=off\n"
+    assert mcs_util.private_env_value(key, root) is None
+    _post(handler, keys.PREVIEW, {"provider": provider, "enabled": False}, status=409)
+    if provider == "jev":
+        assert before["policy"]["jev"]["state"] == "eligible" and result["policy"]["jev"]["state"] == "local"
+
+
+def test_ambiguous_jev_key_can_stop_but_not_enable_ordinary_checks(key_board):
+    handler, root = key_board
+    env = root / ".env"
+    env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\nexport TYPESAFE_API_KEY={PRIVATE}-duplicate\nMCS_JEV_ENABLED=on\n")
+    env.chmod(0o600)
+    before = _read(handler)
+    assert before["keys"]["jev"] == "invalid" and before["other_uses"] == {"jev": "invalid_key"}
+    assert before["policy"]["jev"]["state"] == "eligible"
+    _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": True}, status=409)
+    stop = _post(handler, keys.PREVIEW, {"provider": "jev", "enabled": False})
+    assert stop["previous"] == "invalid_key" and not stop["other_uses"]
+    assert _post(handler, keys.SAVE, _toggle_body(stop))["state"] == "saved"
+    result = _read(handler)
+    assert result["keys"]["jev"] == "invalid" and not result["other_uses"]
+    assert result["policy"]["jev"]["state"] == "local"
+    assert mcs_util.private_env_value(screen.KEYS["jev"], root) is None
 
 
 @pytest.mark.parametrize("provider,prefix", [("anthropic", "sk-ant-"), ("openai", "sk-"), ("jev", "")])
@@ -415,7 +465,8 @@ def test_key_replacement_keeps_on_only_for_an_unambiguous_key(key_board, provide
     assert initial["keys"][provider] == ("invalid" if duplicate else "saved")
     assert initial["enabled"][provider] is expected_enabled
     if duplicate:
-        assert not initial["policy"]["providers"] and initial["policy"]["jev"]["state"] == "local"
+        assert not initial["policy"]["providers"] and initial["other_uses"] == {provider: "invalid_key"}
+        assert initial["policy"]["jev"]["state"] == ("eligible" if provider == "jev" else "local")
         _post(handler, keys.PREVIEW, {"provider": provider, "enabled": True}, status=409)
     preview = _post(handler, keys.PREVIEW, {"provider": provider})
     assert preview["reason"] == ("repair" if duplicate else "replace")
