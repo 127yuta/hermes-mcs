@@ -289,8 +289,12 @@ def test_a_newer_drain_slot_does_not_restart_its_wait(world):
     host.fired = {"mcs_check": -900, "mcs_deep": -1200}
     host.tick(890)                            # minute 0's slot, started late
     _end(host, "mcs_check", 1660)             # minute 15's
+    host.tick(2401)
     _end(host, "mcs_check", 2430)             # minute 40 replaced minute 10 as the drain's slot
     assert world.started == ["mcs_check", "mcs_check", "mcs_deep"]
+    # one record per slot that was held
+    assert [f["slot"] for e, f in world.events
+            if e == "slot_deferred" and f["job"] == "mcs_deep"] == [600, 2400]
 
 
 def test_a_wedged_collection_holds_the_drain_only_for_its_limit(world):
@@ -318,3 +322,89 @@ def test_a_clock_set_back_ends_the_hold(world, running, waiting):
     assert world.started == []
     host.tick(SLOT + 40)                      # no elapsed time to judge by: the lock decides
     assert world.started == [waiting]
+
+
+def test_overtaking_is_read_from_the_saved_marks_after_the_drain_slot_moved_on(world):
+    host = world.host()
+    host.fired = {"mcs_check": 0, "mcs_deep": -1200}
+    host.tick(1190)                           # minute 10's slots, caught up at 19:50
+    _end(host, "mcs_check", 1820)             # minute 30's collection overtakes the drain
+    host.children["mcs_check"]["process"].code = 0
+    host.restarting = True
+    assert host.tick(2449) is True
+    later = world.host()
+    later.recover_inflight()
+    later.tick(2450)                          # 40:50: both have a slot at minute 40 now
+    assert world.started == ["mcs_check", "mcs_check", "mcs_deep"]
+
+
+HEALTH = ("mcs_health", [{"Minute": m} for m in range(0, 60, 5)])
+OCR = ("mcs_ocr", [{}])
+
+
+@pytest.mark.parametrize("overtaken", [False, True])
+def test_only_the_two_rivals_change_places(world, monkeypatch, overtaken):
+    host = world.host()
+    host.schedules = [CHECK, HEALTH, DEEP, OCR]
+    host.fired = {"mcs_check": 1800 if overtaken else 0, "mcs_deep": 0, "mcs_health": 0, "mcs_ocr": 0}
+    monkeypatch.setattr(host, "_held_by", lambda job, now: None)     # the order alone
+    host.tick(2400)
+    rivals = ["mcs_deep", "mcs_check"] if overtaken else ["mcs_check", "mcs_deep"]
+    assert world.started == [rivals[0], "mcs_health", rivals[1], "mcs_ocr"]
+
+
+@pytest.mark.parametrize("schedules, before_failure", [
+    ([OCR, CHECK, DEEP], []), ([CHECK, OCR, DEEP], ["mcs_check"])])
+def test_first_slot_survives_another_jobs_failed_start(world, monkeypatch, schedules, before_failure):
+    host = world.host()
+    host.schedules = schedules
+    spawn = runtime.subprocess.Popen
+
+    def failing(argv, **kw):
+        if "mcs_ocr" in argv[-1]:
+            raise OSError("synthetic")
+        return spawn(argv, **kw)
+
+    monkeypatch.setattr(runtime.subprocess, "Popen", failing)
+    host.tick(SLOT)
+    assert host.restarting and world.started == before_failure
+    for row in host.children.values():
+        row["process"].code = 0
+    assert host.tick(SLOT + 5) is True
+    later = world.host()                      # back after the slot's own minute
+    later.recover_inflight()
+    later.tick(SLOT + 90)
+    assert world.started == ["mcs_check"] + (["mcs_deep"] if before_failure else [])
+    for row in later.children.values():
+        row["process"].code = 0
+    later.tick(SLOT + 120)
+    later.tick(SLOT + 150)
+    assert world.started == ["mcs_check", "mcs_deep"]
+
+
+def test_a_slot_skipped_for_its_own_run_still_records_its_deferral_once(world):
+    host = world.host()
+    host.fired = {"mcs_check": 1800, "mcs_deep": 600}
+    host.children["mcs_deep"] = {"process": Child(), "kind": "core", "stopping_at": None,
+                                 "pending": None, "started_at": 2000}
+    for now in (2400, 2401):
+        host.tick(now)
+    _end(host, "mcs_deep", 2410)
+    host.tick(2411)
+    assert world.started == ["mcs_check"]
+    rows = [(e, f["job"], f["slot"]) for e, f in world.events if e.startswith("slot_") and f["job"] in
+            ("mcs_check", "mcs_deep") and e != "slot_catchup"]
+    assert sorted(rows) == [("slot_deferred", "mcs_check", 2400), ("slot_deferred", "mcs_deep", 2400),
+                            ("slot_skipped_running", "mcs_deep", 2400)]
+
+
+@pytest.mark.parametrize("job", ["mcs_check", "mcs_deep"])
+def test_without_saved_marks_a_surviving_run_is_not_repeated(world, job):
+    host = world.host()
+    host.schedules = [row for row in host.schedules if row[0] == job]
+    host.children[job] = {"process": Child(), "kind": "core", "pending": None,
+                          "adopted": True, "stopping_at": None}
+    host.tick(SLOT)
+    host.tick(SLOT + 61)
+    _end(host, job, SLOT + 90)
+    assert world.started == [] and host.fired[job] == SLOT

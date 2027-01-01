@@ -319,8 +319,7 @@ class Runtime(RestartCoordination):
         self.fired, self.inflight = self._load_fired()
         self.due = {}
         self.skipped = {}
-        # job -> first slot held for the other job since this one last started
-        self.held = {}
+        self.deferred = {}
         self.connector = {"state": "off", "failures": 0, "failing_since": None,
                           "last_error": None, "retry_at": None, "started_at": None}
         self.status_body = None
@@ -779,16 +778,28 @@ class Runtime(RestartCoordination):
         started = self.children.get(other, {}).get("started_at", self.started_at)
         return other if 0 <= now - started < HOLD_S[job] else None
 
-    def _last_in_order(self):
-        """Which of the two starts second when both are pending.
+    def _drain_overtaken(self):
+        """Whether a collection of a later slot started while a drain slot was pending.
 
-        The drain, unless a collection of a later slot has already started while
-        the drain's slot was held: then the drain goes next, so collections that
-        keep overrunning their slots cannot starve it."""
-        slot = self.held.get(DRAIN, self.due.get(DRAIN))
-        collected = self.fired.get(COLLECTION)
-        overtaken = slot is not None and collected is not None and collected > slot
-        return COLLECTION if overtaken else DRAIN
+        Read from the saved marks and the calendar, so it holds across a restart:
+        the newest drain slot before the last collection's has not been fired."""
+        entries = [row for row in self.schedules if row[0] == DRAIN]
+        before = latest_calendar_slots(entries, int((self.fired[COLLECTION] - 1) // 60),
+                                       CATCHUP_WINDOW_MIN, time.localtime).get(DRAIN)
+        return before is not None and before > self.fired[DRAIN]
+
+    def _due_order(self):
+        """The due jobs in calendar order, with only the two lock rivals swapped if needed.
+
+        With both pending the collection goes first, or the drain once it was overtaken."""
+        jobs = list(self.due)
+        if all(job in self.due and self.fired.get(job) is not None
+               and self.due[job] > self.fired[job] for job in (COLLECTION, DRAIN)):
+            order = (DRAIN, COLLECTION) if self._drain_overtaken() else (COLLECTION, DRAIN)
+            places = sorted(jobs.index(job) for job in order)
+            for place, job in zip(places, order):
+                jobs[place] = job
+        return jobs
 
     def _schedule(self, now):
         if self._restart_reservation is not None or self._restart_reservation_uncertain:
@@ -799,8 +810,17 @@ class Runtime(RestartCoordination):
             self.due = latest_calendar_slots(
                 self.schedules, minute, CATCHUP_WINDOW_MIN, time.localtime)
         changed = False
-        last = self._last_in_order()
-        for job, slot in sorted(self.due.items(), key=lambda row: row[0] == last):
+        fresh = {job: minute * 60 - 1 for job in (COLLECTION, DRAIN)
+                 if self.fired.get(job) is None and self.due.get(job) == minute * 60
+                 and job not in self.children and job not in self.orphan_candidates}
+        if fresh:
+            # Pending on first sight. Saved before any start: one that is held, or not
+            # reached after another job's failed start, would read as first sight again.
+            # A surviving run of the job itself may be this very slot: not repeated.
+            self.fired.update(fresh)
+            self._save_fired()
+        for job in self._due_order():
+            slot = self.due[job]
             fired = self.fired.get(job)
             current = slot == minute * 60
             if fired is None and not current:
@@ -819,14 +839,9 @@ class Runtime(RestartCoordination):
             if holder is not None:
                 # Leave the slot pending: it starts once `holder` has ended, or is
                 # caught up after a restart.
-                self.held.setdefault(job, slot)
-                if self.skipped.get(job) != slot:
-                    self.skipped[job] = slot
+                if self.deferred.get(job) != slot:
+                    self.deferred[job] = slot
                     log("slot_deferred", job=job, slot=int(slot), reason=holder)
-                if fired is None:
-                    # An unknown job past its slot would read as first sight.
-                    self.fired[job] = slot - 1
-                    changed = True
                 continue
             if not current:
                 log("slot_catchup", job=job, slot=int(slot))
@@ -843,7 +858,6 @@ class Runtime(RestartCoordination):
                 self.children[job]["unfired"] = fired if fired is not None else slot - 1
                 self.inflight[job] = self.children[job]["unfired"]
             self.fired[job] = slot
-            self.held.pop(job, None)
             changed = True
         if changed:
             self._save_fired()
