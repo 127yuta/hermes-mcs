@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "旧包の確認先を服用日と時点ごとに区別",
+  "summary": "調剤指図で、現物を確認した旧包と未確認の時点を区別できるようにしました。旧包を見ても、回収や残薬の使用は記録されません。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_order_packet_links.py"]
+}
