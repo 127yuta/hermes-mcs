@@ -78,6 +78,9 @@ MARKER_PROBE_S = 60
 SCHEDULE_FILE = "standalone-schedule.json"
 # Missed calendar slots are looked up this far back (daily jobs included).
 CATCHUP_WINDOW_MIN = 24 * 60
+# scheduled job -> scheduled job it starts after: both need run.lock for a whole
+# run, so started together the later one only spends its bounded lock wait.
+STARTS_AFTER = {"mcs_deep": "mcs_check"}
 _CODE = re.compile(r"[a-z][a-z0-9_:.-]{0,63}")
 
 
@@ -781,6 +784,18 @@ class Runtime(RestartCoordination):
                 if self.skipped.get(job) != slot:
                     self.skipped[job] = slot
                     log("slot_skipped_running", job=job, slot=int(slot))
+                continue
+            ahead = STARTS_AFTER.get(job)
+            if ahead in self.children or ahead in self.orphan_candidates:
+                # Leave the slot pending: it starts once `ahead` has ended, or is
+                # caught up after a restart.
+                if self.skipped.get(job) != slot:
+                    self.skipped[job] = slot
+                    log("slot_deferred", job=job, slot=int(slot), reason=ahead)
+                if fired is None:
+                    # An unknown job past its slot would read as first sight.
+                    self.fired[job] = slot - 1
+                    changed = True
                 continue
             if not current:
                 log("slot_catchup", job=job, slot=int(slot))
