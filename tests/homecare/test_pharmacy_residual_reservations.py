@@ -1,6 +1,8 @@
 """同一患者の二つの処方で、手持ちの予定・一部使用・取消を区別する。すべて合成。"""
 from unittest import TestCase
 
+from homecare_records import InvalidFields
+import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_residual_reservations as reservations
 import pharmacy_residuals as residuals
 import test_pharmacy_residual_course_session as session
@@ -60,6 +62,66 @@ class ResidualReservations(TestCase):
         return dict(item_key=self.stock["item_key"], expected_version=self.stock["version"],
                     prescription=rx["prescription_id"], prescription_version=rx["version"],
                     used_quantity=amount, used_at=DAY + "T11:00", line_no=1)
+
+    def recount(self, *, coded, edit=False):
+        values = dict(code_system="mhlw_medicine" if coded else "", drug_code="690000001" if coded else "",
+                      quantity=15, counted_at=DAY + "T10:30")
+        if edit:
+            values["quantity_confirmed"] = True
+            body = dict(item_key=self.stock["item_key"], expected_version=self.stock["version"], values=values)
+        else:
+            body = dict(values=dict(values, patient_id=self.pid, drug_name=session.A, unit="錠", reuse=True))
+        self.stock = self.ok("事務", "residual.save", body)["record"]
+
+    def draft(self, rx, amount):
+        request = dict(item_key=self.stock["item_key"], item_version=self.stock["version"],
+                       line_no=1, used_quantity=amount)
+        return reconciliation.read(self.db, self.pid, rx["prescription_id"], actor=self.pharmacist,
+                                   allowed={session.ROOM}, registry=session.kit.REGISTRY,
+                                   expected_version=rx["version"], draft_uses=[request])
+
+    def test_missing_code_on_the_same_stock_holds_the_reservation_even_after_an_edit(self):
+        for edit in (False, True):
+            with self.subTest(edit=edit):
+                self.setUp()
+                a, b = self.pair()
+                self.save(a)
+                self.recount(coded=False, edit=edit)
+                unconfirmed = set()
+                rows = residuals.related_items(self.db, self.pid, b[0]["prescription_id"])
+                reserved = reservations.reserved_quantities(self.db, self.pid, rows, unconfirmed=unconfirmed)
+                self.assertEqual(reserved[self.stock["item_key"]], 14)
+                self.assertIn(self.stock["item_key"], unconfirmed)
+                self.assertEqual(self.allocation(a)["reason"], "residual_allocation_unconfirmed")
+                before = self.ledger()
+                for amount in (1, 15):
+                    with self.assertRaises(InvalidFields):
+                        self.draft(b[0], amount)
+                    for op in ("residual.preview", "residual.use"):
+                        self.refused("薬剤師", op, self.use(b[0], amount), "invalid_fields")
+                self.assertEqual(self.ledger(), before)
+
+    def test_use_from_a_later_coded_count_consumes_the_original_reservation_only_once(self):
+        a, b = self.pair()
+        saved = self.save(a)
+        original = self.stock["item_key"]
+        self.recount(coded=True)
+        self.assertNotEqual(self.stock["item_key"], original)
+        self.assertEqual(self.remaining(b)[0], 1)
+        for amount in (6, 14):
+            self.stock = self.ok("薬剤師", "residual.use", self.use(saved, amount))["record"]
+            status = self.allocation(a)
+            self.assertEqual((status["item_key"], status["used_quantity"], status["outstanding_quantity"],
+                              status["available_quantity"]), (original, amount, 14 - amount, 15 - amount))
+            self.assertEqual(self.remaining(b)[0], 1)
+            self.draft(b[0], 1)
+            self.reading("薬剤師", "residual.preview", self.use(b[0], 1))
+            self.stock = self.ok("薬剤師", "residual.cancel-use", {
+                "item_key": self.stock["item_key"], "expected_version": self.stock["version"],
+                "prescription": saved["prescription_id"], "reason": "再実測後の合成取消"})["record"]
+            self.assertEqual(self.allocation(a)["outstanding_quantity"], 14)
+            self.assertEqual(self.remaining(b)[0], 1)
+        self.assertEqual(self.ok("薬剤師", "residual.use", self.use(b[0], 1))["record"]["remaining"], 14)
 
     def test_only_the_first_saved_choice_can_reserve_fourteen_of_fifteen(self):
         for reverse in (False, True):
