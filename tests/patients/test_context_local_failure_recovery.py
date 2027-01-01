@@ -208,8 +208,12 @@ class LocalFailureRecovery(unittest.TestCase):
                 "ambiguous fallback": dict(_source_meta=dict(meta, route_provider={}, local_fallback=True)),
                 "unverified source": dict(_source_meta=dict(meta, source_binding=None)),
                 "audit": dict(complete=True), "quality": dict(quality_state="held"),
+                "source quality": dict(source_quality_state="held"),
+                "refused": dict(quality_refused_sig="0" * 64),
                 "quality gate": dict(_quality_held=True), "hidden": dict(rescan_state="held"),
                 "early hold": dict(same_reason_streak=4), "unknown": dict(same_reason=None),
+                "classified hold": dict(same_reason="local_server"),
+                "missing timestamp": dict(failure_at=None),
                 "later deadline": dict(next_try=due + 1),
                 "unverified unit": dict(failure="patient_context_original_unit_unverified"),
         }.items():
@@ -224,10 +228,14 @@ class LocalFailureRecovery(unittest.TestCase):
                 if control == "paused":
                     self.step(86400)
                     self.assertEqual(self.server.calls, [])
-        self.assertEqual(self.step(86400, 500)[:3], ["failed", "B", INCOMPLETE])
+                    self.assertEqual(self.scan()["next_try"], due)
+        self.assertEqual(self.step(86400, 503)[:3], ["deferred", "B", "patient_context_endpoint_unavailable"])
+        self.assertEqual(self.scan()["next_try"], due + 60)
+        self.assertEqual(self.step(86460, 500)[:3], ["failed", "B", INCOMPLETE])
         scan = self.scan()
         self.assertEqual((scan["attempts"], scan["same_reason_streak"], scan["held"]), (6, 1, False))
-        self.step(86401)
+        self.assertEqual(scan["next_try"], due + 60 + 86400)
+        self.step(86461)
         self.assertEqual(self.server.calls, [])
 
     def test_local_same_failure_stays_held_after_restart(self):

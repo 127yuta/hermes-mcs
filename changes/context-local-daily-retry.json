@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "患者の資料を再点検するときにローカルAIへの再送が続く問題を修正",
+  "summary": "通常のローカル走査で累計5回以上失敗した資料を再点検するとき、応答が503の場合や、送信前の中断、処理枠の混雑で延期した場合は、再起動しても次の60秒間は同じ資料への要求を繰り返しません。延期は失敗回数に加えず、概況の生成枠も使いません。",
+  "upgrade": "追加操作は不要です。旧形式の保留は、通常のローカル走査で自動保留されたと確認できた場合だけ、従来の期限後に再点検します。同じ原因で5回連続した保留、手動停止、品質確認の保留は解除しません。",
+  "details": [
+    "送信前に対象資料の次回時刻を保存するため、結果の保存中に処理が止まってもすぐには再送しません。原典や入力が変わった場合は古い待機時刻を引き継ぎません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_work.py"
+  ]
+}

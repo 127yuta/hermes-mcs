@@ -730,20 +730,21 @@ def _reopened(row, cfg):
     return cleared
 
 
-def _legacy_local_scan_hold(scan, cfg):
-    """Recognize the old automatic fifth failure on a verified ordinary local scan.
-
-    Keep the cumulative backoff. The next saved local failure has a classified
-    same_reason, so it cannot use this exception again after a restart.
-    """
-    code = "patient_context_incomplete_response"
-    if (cfg is None or scan.get("held") is not True or scan.get("failure") != code
-            or scan.get("same_reason") != code or type(scan.get("same_reason_streak")) is not int
-            or scan["same_reason_streak"] != 5 or type(scan.get("attempts")) is not int or scan["attempts"] < 5
+def _daily_local_scan_retry(scan, cfg):
+    """Recognize a daily retry of a verified ordinary local scan, including old automatic holds."""
+    if (cfg is None or type(scan.get("attempts")) is not int or scan["attempts"] < 5
+            or not scan.get("failure") or type(scan.get("held")) is not bool
             or "next_try" not in scan or "failure_at" not in scan
             or scan.get("complete", False) is not False or scan.get("audited", False) is not False
-            or "rescan_state" in scan or scan.get("_quality_block") or scan.get("quality_state")
+            or "rescan_state" in scan or scan.get("_quality_block") or scan.get("_quality_held")
+            or scan.get("quality_state") or scan.get("source_quality_state")
             or scan.get("quality_hold_key") or scan.get("quality_refused_sig") or scan.get("accepted_candidate_ref")):
+        return False
+    # Only the old aggregate reason proves an automatic hold. Never infer the
+    # individual causes or reopen five consecutive failures of a classified kind.
+    code = "patient_context_incomplete_response"
+    if scan["held"] and (scan["failure"] != code or scan.get("same_reason") != code
+                         or type(scan.get("same_reason_streak")) is not int or scan["same_reason_streak"] != 5):
         return False
     # _current_scans has checked this occurrence against the live source.
     meta = scan.get("_source_meta")
@@ -762,7 +763,7 @@ def _ready(progress, now, cfg=None):
     if (progress.get("failure") or stale_hold) and _retry_signal_changed(progress, cfg):
         return True                         # a held failure may be fixed by the new code/model
     if progress.get("_quality_held") or (
-            progress.get("held") and (now is None or not _legacy_local_scan_hold(progress, cfg))):
+            progress.get("held") and (now is None or not _daily_local_scan_retry(progress, cfg))):
         return False
     if now is None:
         return True

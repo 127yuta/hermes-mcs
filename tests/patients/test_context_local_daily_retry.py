@@ -1,0 +1,180 @@
+"""Daily local scan retries across independent resident processes on a synthetic ledger."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import time
+import unittest
+
+from context_local_recovery_support import BASE, run_step, stop_child
+
+
+_DUE = 95404
+_SCAN = "patient_context_scan_v1"
+_POST = (1, 1, "本人は合成の自宅で生活しています。")
+_HOOK = "test_context_local_daily_retry."
+
+
+def _wait(path):
+    deadline = time.monotonic() + 20
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(path.name)
+        time.sleep(0.02)
+
+
+def overlap(ledger, cfg):
+    """Keep the first real worker in its model call while another resident visits."""
+    import local_llm
+    chat = local_llm.chat
+
+    def paused(*args, **kwargs):
+        assert not ledger.db.in_transaction
+        Path("claimed").touch()
+        _wait(Path("release"))
+        return chat(*args, **kwargs)
+
+    local_llm.chat = paused
+
+
+def abort_claim(ledger, cfg):
+    ledger.db.execute("CREATE TEMP TRIGGER abort_claim BEFORE INSERT ON artifacts "
+                      "WHEN NEW.kind='patient_context_scan_v1' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+
+
+def slow_reply(ledger, cfg):
+    import patient_context_refresh as refresh
+    work = refresh._work_unit
+
+    def elapsed(u):
+        result = work(u)
+        assert u.deferred_reason == "patient_context_endpoint_unavailable"
+        time.time = lambda: u.now + 20
+        return result
+
+    refresh._work_unit = elapsed
+
+
+def interrupt_save(ledger, cfg):
+    import patient_context_refresh_save as save
+    account = save._save_accounting
+
+    def written(u):
+        if u.lane == "B":
+            assert ledger.db.in_transaction and u.result["complete"]
+            stop_child()
+        return account(u)
+
+    save._save_accounting = written
+
+
+class DailyRetry(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = Path(cls.enterClassContext(TemporaryDirectory()))
+        for t, fault in ((0, "transport"), (601, 500), (1802, "protocol"), (4203, 500), (9004, "transport")):
+            step = run_step(root, t, posts=[_POST] if not t else (), fault=("B", fault), passes=1)
+            assert step["outcomes"][0]["status"] == "failed"
+        cls.seed = cls.enterClassContext(closing(sqlite3.connect(root / "ledger.db")))
+
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.db = self.enterContext(closing(sqlite3.connect(self.root / "ledger.db")))
+        self.seed.backup(self.db)
+        scan = self.scan()
+        self.assertEqual((scan["attempts"], scan["held"], scan["next_try"]), (5, False, BASE + _DUE))
+
+    def scan(self):
+        return json.loads(self.db.execute(
+            "SELECT content FROM artifacts WHERE kind=? AND project_id=1 AND message_id=1", (_SCAN,)).fetchone()[0])
+
+    def legacy(self):
+        # Previous writers stored only the common public error, even for different causes.
+        with self.db:
+            self.db.execute("UPDATE artifacts SET content=json_set(content, '$.held', json('true'), "
+                            "'$.same_reason', json_extract(content,'$.failure'), '$.same_reason_streak', 5) "
+                            "WHERE kind=?", (_SCAN,))
+
+    def generations(self):
+        return [json.loads(row[0])["state"] for row in self.db.execute(
+            "SELECT content FROM artifacts WHERE kind='patient_context_generation_v1'")]
+
+    def recovered(self, due):
+        result = run_step(self.root, due)
+        self.assertEqual([row["lane"] for row in result["outcomes"] if row["done"]], list("BCA"))
+        self.assertEqual([c for c in result["calls"] if c not in ("slots", "probe")], ["B", "A"])
+        self.assertEqual(result["patients"]["1"]["view"]["coverage"]["unreflected"], 0)
+        self.assertEqual(self.scan()["attempts"], 0)
+        self.assertEqual(run_step(self.root, due + 1)["calls"], [])
+        self.assertEqual(self.generations(), ["complete"])
+
+    def test_legacy_hold(self):
+        self.legacy()
+        self.assertEqual(run_step(self.root, _DUE - 1)["calls"], [])
+        before = self.scan()
+        for index, (fault, reason) in enumerate(((503, "endpoint_unavailable"), ("unsent", "endpoint_unsent"),
+                                                  ("busy", "turn_busy"), ("refused", "endpoint_unsent"))):
+            due = _DUE + index * 60
+            failed = run_step(self.root, due, fault=("B", fault))
+            self.assertEqual(failed["calls"].count("B"), int(fault == 503))
+            self.assertEqual(failed["outcomes"][0]["reason"], "patient_context_" + reason)
+            self.assertEqual(self.scan(), dict(before, next_try=BASE + due + 60))
+            self.assertEqual(self.generations(), [])
+            for delta in ((1, 2, 59) if not index else (59,)):
+                self.assertEqual(run_step(self.root, due + delta)["calls"], [])
+        self.recovered(due + 60)
+
+    def test_two_workers_cannot_take_the_same_mixed_failure_retry(self):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(run_step, self.root, _DUE, hook=_HOOK + "overlap", fault=("B", 503))
+            try:
+                _wait(self.root / "claimed")
+                self.assertEqual(self.scan()["next_try"], BASE + _DUE + 60)
+                self.assertEqual(run_step(self.root, _DUE)["calls"], [])
+            finally:
+                (self.root / "release").touch()
+            self.assertEqual(worker.result()["calls"].count("B"), 1)
+        self.assertEqual(run_step(self.root, _DUE + 1)["calls"], [])
+        self.recovered(_DUE + 60)
+
+    def test_failed_claim_sends_nothing_and_lost_result_keeps_the_deadline(self):
+        self.legacy()
+        before = self.scan()
+        refused = run_step(self.root, _DUE, hook=_HOOK + "abort_claim")
+        self.assertEqual(refused["calls"], [])
+        self.assertEqual(refused["outcomes"][0]["status"], "deferred")
+        self.assertEqual(self.scan(), before)
+        interrupted = run_step(self.root, _DUE, hook=_HOOK + "interrupt_save")
+        self.assertTrue(interrupted["stopped"])
+        self.assertEqual(interrupted["calls"].count("B"), 1)
+        self.assertEqual(self.scan(), dict(before, next_try=BASE + _DUE + 60))
+        self.assertEqual(run_step(self.root, _DUE + 59)["calls"], [])
+        self.recovered(_DUE + 60)
+
+    def test_edited_source_does_not_inherit_the_wait(self):
+        self.legacy()
+        run_step(self.root, _DUE, fault=("B", 503))
+        edited = run_step(self.root, _DUE + 1, posts=[(1, 1, "本人は合成の施設で暮らしています。")])
+        self.assertEqual(edited["calls"].count("B"), 1)
+        self.assertEqual(edited["patients"]["1"]["view"]["coverage"]["unreflected"], 0)
+        self.assertEqual(run_step(self.root, _DUE + 60)["calls"], [])
+
+    def test_wait_starts_when_a_slow_request_is_deferred(self):
+        before = self.scan()
+        run_step(self.root, _DUE, fault=("B", 503), hook=_HOOK + "slow_reply")
+        after = self.scan()
+        self.assertEqual(after["next_try"], BASE + _DUE + 80)
+        for key in ("attempts", "failure_at", "failure", "same_reason", "same_reason_streak", "held"):
+            self.assertEqual(after[key], before[key])
+        self.assertEqual(self.generations(), [])
+        self.assertEqual(run_step(self.root, _DUE + 79)["calls"], [])
+        self.recovered(_DUE + 80)
+
+
+if __name__ == "__main__":
+    if os.environ.get("MCS_TEST_SANDBOX") != "1":
+        raise SystemExit("Use scripts/run_tests.sh --synthetic-benchmark")
+    unittest.main()

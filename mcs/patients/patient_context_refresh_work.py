@@ -16,6 +16,7 @@ import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import patient_context_quality_controller
 from patient_context_refresh_selection import _generation_input
+from patient_context_refresh_save import _claim_daily_scan_retry
 from patient_context_refresh_unit import _quality_unavailable_detail
 
 
@@ -541,6 +542,11 @@ def _work_scan(u):
         # A past equal input is not a new dispatch right. A
         # lost checkpoint cannot infer a completed cursor.
         raise ValueError("patient_context_original_unit_unverified")
+    if (not u.rescan and u.mode == "off" and not u.cloud_requested
+            and patient_context_refresh_readiness._daily_local_scan_retry(saved, cfg)):
+        stopped = _claim_daily_scan_retry(u)
+        if stopped is not None:
+            return stopped
     u.result = u.infer(lambda backend, reset, metrics=None, comparison=False, local_guard=None: patient_context_quality_controller._scan(
         cfg, source, {} if reset else {**saved, "facts": []} if comparison else saved, workday_id, u.deadline,
         u.admit if backend else u.local_admit, local_guard=local_guard, comparison=comparison,
