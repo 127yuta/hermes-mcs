@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "ターミナルで不正なAPIキーを登録し直しても送信を再開しません",
+  "summary": "「mcs setup api-keys」で、キーが重複している、読み取れない、または未登録の提供元に送信オンの指定だけが残っている場合、キーを保存すると送信オフになります。正常なキーを差し替えた場合は送信設定を維持します。",
+  "upgrade": "正常な登録に追加操作は不要です。登録し直して送信オフになった提供元を使う場合は、送信先と費用上限を確認してから送信をオンにしてください。",
+  "details": [
+    "Jev、Anthropic、OpenAIで、exportの後ろに空白が複数ある行やタブがある行も重複として扱い、登録し直したキーを保存後に読み直します。",
+    "別の設定行と安全に切り分けられない場合は、ファイルを書き換えずに保存を中止します。"
+  ],
+  "refs": ["mcs/ops/setup/api_key_setup.py", "tests/ops/test_api_key_setup.py", "tests/llm/test_context_explicit_send.py"],
+  "meaning_contract": "unchanged"
+}

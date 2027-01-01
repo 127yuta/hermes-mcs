@@ -14,6 +14,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
     import _mcs_path  # noqa: F401
 
+import api_key_setup
 import cloud_client
 import cloud_inference
 import cloud_mode
@@ -34,6 +35,31 @@ ROUTES = ("patient_context", "reextract")
 class ExplicitContextSend(unittest.TestCase):
     def setUp(self):
         self.run_cloud = settlement.CloudSwitchSettlement()
+
+    def test_cli_repair_cannot_revive_an_ambiguous_grant(self):
+        case = self.run_cloud
+        for route, prefix in product(ROUTES, ("export ", "export   ", "export\t", None)):
+            with self.subTest(route=route, prefix=prefix), case.scenario(route, "openai"):
+                key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+                switch = mcs_util.provider_switches()[key]
+                extra = f"{prefix}{key}=synthetic-duplicate\n" if prefix else ""
+                case.env.write_text(f"{key}=synthetic-old\n{extra}{switch}=on\n")
+                case.on_post = lambda: None
+                with (patch.object(api_key_setup, "is_terminal", return_value=True),
+                      patch("builtins.input", side_effect=["2", "2", "1", "1"]),
+                      patch.object(api_key_setup.getpass, "getpass", return_value="sk-synthetic"),
+                      patch("builtins.print")):
+                    self.assertEqual(api_key_setup.run(case.env.parent), 0)
+                if prefix is None:
+                    case.ask(case.unit())
+                else:
+                    with self.assertRaises(cloud_inference.CloudFallback):
+                        case.ask(case.unit())
+                expected = int(prefix is None)
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts)),
+                                 (expected, expected))
+                self.assertIsNone(mcs_util.stored_provider_key_problem(key, case.env.parent))
+                self.assertIs(mcs_util.provider_enabled(key, case.env.parent, require_explicit=True), prefix is None)
 
     def test_a_control_character_cannot_end_an_explicit_grant(self):
         case = self.run_cloud
