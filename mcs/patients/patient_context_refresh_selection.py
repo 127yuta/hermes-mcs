@@ -647,11 +647,13 @@ def _summary_keys(snapshot, observed):
         return []
     pending_parents = observed["pending_parents"]
     scans = observed["scans"]
+    reviewing = {origin["message_id"] for origin, _ in snapshot["dependencies"].get("chat_reviews", ())}
     if not snapshot['attachment_coverage']['complete'] and not pending_parents:
         return []  # Invalid OCR settings cannot establish a complete parent.
     keys = []
     for source in snapshot['sources']:
-        if (source.get('parent_message_id') or source['message_id']) in pending_parents:
+        parent = source.get('parent_message_id') or source['message_id']
+        if parent in pending_parents or parent in reviewing:
             continue
         key = context_plan.source_key(source)
         if not context_plan.source_usable(source) or patient_context_refresh_sources._scan_publishable(scans.get(key, {})):
@@ -792,6 +794,10 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
     Each is ``(snapshot, progress, pending, source_keys, lanes)``; one scope serves all three
     lanes when both cover the same sources."""
     scopes = [(snapshot, progress, pending, source_keys, ('B', 'C'))]
+    if snapshot.get("_chat_review"):
+        # A ready displaced revision can affect another report. Resolve it before
+        # spending a slot. A held one leaves the ordinary partial scope available.
+        return [(snapshot, progress, pending, source_keys, ('B',))]
     # Same candidate, connection, read transaction, scope,
     # contract, cfg and estimate: reuse the stored read
     # _pending just made instead of reading it again.

@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "訂正が重なった投稿の途中の版を端末内で照合",
+  "summary": "抽出前に上書きされた投稿は、保全できた版を古い順に端末内で照合します。確認できた中止や撤回を考慮し、現在の概況には最新版だけを使います。",
+  "upgrade": "投稿を削除したときと、保全から24時間が過ぎたときも照合用の本文は消去対象です。既存のバックアップには所定の保存期間中、複製が残ることがあります。過去に失われた原文は復元できません。",
+  "details": [
+    "照合用の本文をクラウドに送りません。本人の部屋とカルテ、閲覧権限、原典の版を送信前と保存前に確認します。概況の生成枠は消費しません。",
+    "照合が終わった版は本文と途中経過を消去し、対象の版と照合結果の記録を残します。途中で停止した場合は確認済みの区間を再利用します。",
+    "原文が残っていない版、確認できない撤回や中止は確認済みにせず、影響のある投稿の反映を保留します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_revision_review.py",
+    "mcs/core/inference_dependency_loss.py",
+    "mcs/core/chat_revision_receipts.py",
+    "tests/patients/test_context_chat_revision_review.py",
+    "tests/patients/test_context_cloud_churn.py"
+  ]
+}

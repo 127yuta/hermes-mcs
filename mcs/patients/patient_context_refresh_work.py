@@ -9,6 +9,7 @@ from mcs_util import safe_error_code
 from inference_version import current_meta_pred
 import patient_context_plan as context_plan
 import patient_context_migration as migration
+import patient_context_revision_review as revision_review
 import patient_context_quota as context_quota
 import patient_context_selection as context_selection
 import mcs_queries as context_queries
@@ -38,6 +39,10 @@ def _work_unit(u):
     try:
         if u.lane == "A":
             _work_overview(u)
+        elif u.lane == "B" and u.snapshot.get("_chat_review"):
+            stopped = revision_review.work(u, patient_context_quality_controller._scan)
+            if stopped is not None:
+                return stopped
         else:
             stopped = _work_sources(u)
             if stopped is not None:

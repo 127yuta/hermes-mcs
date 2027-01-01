@@ -1785,7 +1785,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         patient_context_quality_receipts._quality_release(ledger, pid, st.identity["input_key"], st.claim)
 
 
-def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None, schema=None, schema_name="patient_context_scan", call_metrics=None, split=0):
+def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, local_guard=None, schema=None, schema_name="patient_context_scan", call_metrics=None, split=0, before_send=None):
     if not admit() or patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.CALL_SECONDS + patient_context_refresh_state.COMMIT_MARGIN > deadline:
         raise patient_context_refresh_state.Deferred("patient_context_capacity_or_deadline")
     prompt = json.dumps(payload, ensure_ascii=False)
@@ -1865,6 +1865,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                 _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
 
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
+            if before_send is not None:
+                before_send()
             if schema_name == "patient_context_summary" and not admit():
                 # A format downgrade already received a response. The first
                 # send, like a sent probe, keeps its generation slot.
@@ -1970,12 +1972,13 @@ def _summary(cfg, facts, deadline, admit, *, provider=None, metrics=None, source
 
 
 def _scan(cfg, source, saved, workday_id, deadline, admit, *, provider=None, metrics=None, source_repair=None,
-          evidence_out=None, replay=None, local_guard=None, comparison=False):
+          evidence_out=None, replay=None, local_guard=None, comparison=False, before_send=None):
     scan_calls = []
     def answer(payload):
         if replay is not None:
             return replay(payload)
         return _ask(cfg, payload, deadline, admit, local_guard=local_guard, **({"provider": provider} if provider else {}),
+                    **({"before_send": before_send} if before_send is not None else {}),
                     **({"evidence_out": evidence_out} if evidence_out is not None else {}),
                     schema=context_plan.scan_response_schema(), schema_name="patient_context_scan",
                     call_metrics=scan_calls, split=saved.get("split", 0) if isinstance(saved, dict) else 0)

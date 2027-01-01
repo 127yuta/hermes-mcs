@@ -10,6 +10,7 @@ import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
 import patient_context_migration as migration
+import patient_context_revision_review as revision_review
 import patient_context_artifacts as context_artifacts
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
@@ -554,6 +555,8 @@ def _save_records(u):
     failure, deferred_reason, result, saved, source = u.failure, u.deferred_reason, u.result, u.saved, u.source
     if getattr(u, "migration", None):
         return _save_migration(u)
+    if lane == "B" and snapshot.get("_chat_review"):
+        return revision_review.save_tx(u)
     adoption_writes = ([0] if lane == "C" and u.source_quality_identity is not None else None)
     adoption_before = ledger.db.total_changes
     adoption_epoch = None

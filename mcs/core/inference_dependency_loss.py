@@ -10,6 +10,7 @@ import re
 from inference_version import CURRENT_VERSION
 from karte_summary_queries import bound_karte_meta
 import original_source_keys
+import chat_revision_receipts as reviews
 
 from mcs_util import loads_dict
 import patient_context_artifacts as context_artifacts
@@ -388,6 +389,83 @@ def _verified_cloud_context(db, pid, key, scan):
     except (ValueError, TypeError, KeyError, UnicodeError, OSError, RuntimeError, OverflowError):
         return False
 
+def _collect_barriers(facts, origin, bound_facts, records):
+    import patient_context_projection as state
+    for fact in facts:
+        bound_facts[fact['id']] = (fact, origin)
+        temporal = fact.get('temporal') or {}
+        entity = state.dependency_entity(fact)
+        axes = state.dependency_axes(fact)
+        if (entity is None or not axes or temporal.get('unknown')
+                or temporal.get('period') in ('past', 'planned', 'conditional')):
+            continue
+        day = temporal.get('as_of_day') or temporal.get('event_day')
+        for axis in axes:
+            record = {'entity': entity, 'axis': axis, 'origin': origin, 'day': day,
+                      'support': _digest([state.dependency_values(fact), temporal])}
+            records.append(record)
+
+
+def _correction_targets(db, pid, bound_facts, records, gaps, *, verified=None):
+    import patient_context_projection as state
+    # Resolve only explicit, affirmed correction targets using the same exact
+    # quote/person/category relation contract as the clinical projection.
+    referenced_targets = []
+    for fact, origin in list(bound_facts.values()):
+        refs = [ref for ref in (fact.get('temporal') or {}).get('corrections', [])
+                if ref.get('affirmed') is True and type(ref.get('message_id')) is int]
+        for target_mid in {ref['message_id'] for ref in refs}:
+            referenced_targets.append(target_mid)    # fence absent targets too — an insert mid-flight must break the fence
+            target_row = db.execute('SELECT * FROM messages WHERE project_id=? AND message_id=?',
+                                    (pid, target_mid)).fetchone()
+            if target_row is None:
+                continue
+            target_source = dict(target_row)
+            target_source['_binding'] = source_binding(db, pid, target_mid)
+            candidates = {}
+            target_rows = list(db.execute('SELECT * FROM artifacts WHERE (project_id=? OR project_id IS NULL) AND message_id=? '
+                    'AND kind IN (' + ','.join('?' for _ in _SOURCE_KINDS) + ')', (pid, target_mid, *_SOURCE_KINDS)))
+            try:
+                selected_target = context_artifacts.selected_rows(db, pid, target_mid,
+                    source_binding=target_source['_binding'],
+                    source_occurrence=_context_occurrence(db, pid, target_source, target_source['_binding']),
+                    body_size=len(target_source.get('body_text') or ''))
+                target_scan = context_artifacts.selected_scan(db, pid, target_mid) if selected_target else None
+                target_meta = loads_dict(target_scan['meta']) or {} if target_scan else {}
+                target_doc = loads_dict(target_scan['content']) or {} if target_scan else {}
+                target_requires_qa = bool(target_doc.get('accepted_candidate_ref') is not None
+                    or context_artifacts.cloud_requested(target_meta))
+                for target_item in selected_target:
+                    target_requires_qa |= context_artifacts.cloud_requested(loads_dict(target_item['meta']) or {})
+                if target_requires_qa and (target_scan is None or not _verified_cloud_context(db, pid, target_mid, target_scan)):
+                    gaps.append({**origin, 'kind': 'patient_context_audit_unverified'})
+                else:
+                    target_rows.extend(selected_target)
+            except ValueError:
+                gaps.append({**origin, 'kind': 'patient_context_candidate_unavailable'})
+            for target_artifact in target_rows:
+                for candidate in _facts(target_source, target_artifact) or []:
+                    candidates[candidate['id']] = candidate
+            projection = state.project([fact, *candidates.values()])
+            for relation in projection['relations']:
+                if (relation.get('source_fact_id') != fact['id']
+                        or relation.get('type') not in ('corrects', 'retracts')):
+                    continue
+                target = candidates.get(relation.get('target_fact_id'))
+                entity = state.dependency_entity(target) if target else None
+                if entity is None:
+                    continue
+                temporal = fact['temporal']
+                for axis in state.dependency_axes(target):
+                    if verified is not None:
+                        verified.add((fact['evidence_span'][0], target_mid, relation['type'], target['evidence']))
+                    records.append({'entity': entity, 'axis': axis, 'origin': origin,
+                        'target_origin': {'message_id': target_mid, 'content_hash': target['content_hash']},
+                        'day': temporal.get('as_of_day') or temporal.get('event_day') or temporal.get('posted_day'),
+                        'support': _digest(['resolved_relation', relation['type'], state.dependency_values(target)])})
+    return referenced_targets
+
+
 def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
     """Capture validated old support in memory under the caller's writer reservation."""
     _active(db)
@@ -452,7 +530,6 @@ def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
             'kind': 'patient_context_candidate_unavailable', 'artifact_id': None})
     analysed = False
     valid_chunk_sigs = set()
-    import patient_context_projection as state
     for artifact in rows:
         meta = loads_dict(artifact['meta']) or {}
         if meta.get('invalidated'):
@@ -478,19 +555,7 @@ def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
             observed.append(origin)
         if artifact['kind'] not in ('extract_v1', *_CONTEXT_KINDS):
             analysed = True
-        for fact in facts:
-            bound_facts[fact['id']] = (fact, origin)
-            temporal = fact.get('temporal') or {}
-            entity = state.dependency_entity(fact)
-            axes = state.dependency_axes(fact)
-            if (entity is None or not axes or temporal.get('unknown')
-                    or temporal.get('period') in ('past', 'planned', 'conditional')):
-                continue
-            day = temporal.get('as_of_day') or temporal.get('event_day')
-            for axis in axes:
-                record = {'entity': entity, 'axis': axis, 'origin': origin, 'day': day,
-                          'support': _digest([state.dependency_values(fact), temporal])}
-                records.append(record)
+        _collect_barriers(facts, origin, bound_facts, records)
     audited = False
     quality_required = False
     for item in rows:
@@ -533,59 +598,7 @@ def capture_tx(db, pid, mid, *, artifact_ids=None, source_key=None):
         gaps.append({'message_id': mid, 'content_hash': source['content_hash'], 'revision': revision,
             'binding': binding, 'source_key': source_key if source_key is not None else mid,
             'kind': 'patient_context_audit_unverified', 'artifact_id': None})
-    # Resolve only explicit, affirmed correction targets using the same exact
-    # quote/person/category relation contract as the clinical projection.
-    referenced_targets = []
-    for fact, origin in list(bound_facts.values()):
-        refs = [ref for ref in (fact.get('temporal') or {}).get('corrections', [])
-                if ref.get('affirmed') is True and type(ref.get('message_id')) is int]
-        for target_mid in {ref['message_id'] for ref in refs}:
-            referenced_targets.append(target_mid)    # fence absent targets too — an insert mid-flight must break the fence
-            target_row = db.execute('SELECT * FROM messages WHERE project_id=? AND message_id=?',
-                                    (pid, target_mid)).fetchone()
-            if target_row is None:
-                continue
-            target_source = dict(target_row)
-            target_source['_binding'] = source_binding(db, pid, target_mid)
-            candidates = {}
-            target_rows = list(db.execute('SELECT * FROM artifacts WHERE (project_id=? OR project_id IS NULL) AND message_id=? '
-                    'AND kind IN (' + ','.join('?' for _ in _SOURCE_KINDS) + ')', (pid, target_mid, *_SOURCE_KINDS)))
-            try:
-                selected_target = context_artifacts.selected_rows(db, pid, target_mid,
-                    source_binding=target_source['_binding'],
-                    source_occurrence=_context_occurrence(db, pid, target_source, target_source['_binding']),
-                    body_size=len(target_source.get('body_text') or ''))
-                target_scan = context_artifacts.selected_scan(db, pid, target_mid) if selected_target else None
-                target_meta = loads_dict(target_scan['meta']) or {} if target_scan else {}
-                target_doc = loads_dict(target_scan['content']) or {} if target_scan else {}
-                target_requires_qa = bool(target_doc.get('accepted_candidate_ref') is not None
-                    or context_artifacts.cloud_requested(target_meta))
-                for target_item in selected_target:
-                    target_requires_qa |= context_artifacts.cloud_requested(loads_dict(target_item['meta']) or {})
-                if target_requires_qa and (target_scan is None or not _verified_cloud_context(db, pid, target_mid, target_scan)):
-                    gaps.append({**origin, 'kind': 'patient_context_audit_unverified'})
-                else:
-                    target_rows.extend(selected_target)
-            except ValueError:
-                gaps.append({**origin, 'kind': 'patient_context_candidate_unavailable'})
-            for target_artifact in target_rows:
-                for candidate in _facts(target_source, target_artifact) or []:
-                    candidates[candidate['id']] = candidate
-            projection = state.project([fact, *candidates.values()])
-            for relation in projection['relations']:
-                if (relation.get('source_fact_id') != fact['id']
-                        or relation.get('type') not in ('corrects', 'retracts')):
-                    continue
-                target = candidates.get(relation.get('target_fact_id'))
-                entity = state.dependency_entity(target) if target else None
-                if entity is None:
-                    continue
-                temporal = fact['temporal']
-                for axis in state.dependency_axes(target):
-                    records.append({'entity': entity, 'axis': axis, 'origin': origin,
-                        'target_origin': {'message_id': target_mid, 'content_hash': target['content_hash']},
-                        'day': temporal.get('as_of_day') or temporal.get('event_day') or temporal.get('posted_day'),
-                        'support': _digest(['resolved_relation', relation['type'], state.dependency_values(target)])})
+    referenced_targets = _correction_targets(db, pid, bound_facts, records, gaps)
     if any((fact.get('temporal') or {}).get('corrections') for fact, _ in bound_facts.values()) and not records:
         gaps.append({'message_id': mid, 'content_hash': source['content_hash'], 'revision': revision,
                      'binding': binding, 'source_key': source_key if source_key is not None else mid, 'kind': 'unresolved_dependency', 'artifact_id': None})
@@ -674,6 +687,54 @@ def karte_capture_fresh(db, pid, fence):
                for mid, binding in targets.items())
 
 
+def _loss_document(pid, item, gap):
+    origin = item['origin']
+    content = {'schema': SCHEMA, 'project_id': pid, 'origin': origin, 'gap': gap}
+    if item.get('coverage'):
+        content['coverage'] = True
+        content['audited_source'] = item.get('audited_source') is True
+    elif not gap:
+        content.update(entity=item['entity'], axis=item['axis'], day=item['day'])
+        if item.get('target_origin'):
+            content['target_origin'] = item['target_origin']
+    return content
+
+
+def review_barriers_tx(db, pid, origin, facts):
+    """Resolve each historical correction on its own. Unrelated evidence cannot clear a missing target."""
+    _active(db)
+    key = reviews.ticket(pid, origin)
+    if not key or origin.get('kind') not in reviews.REVIEWABLE:
+        raise ValueError('chat_revision_review_invalid')
+    checked = {**origin, 'kind': reviews.KIND, 'artifact_id': None}
+    records, gaps, by_id = [], [], {}
+    _collect_barriers(facts, checked, by_id, records)
+    verified = set()
+    _correction_targets(db, pid, by_id, records, gaps, verified=verified)
+    required = {(f['evidence_span'][0], ref['message_id'], ref['kind'], ref['quote'])
+                for f in facts for ref in f['temporal'].get('corrections', ()) if ref.get('affirmed') is True}
+    if gaps or not required.issubset(verified):
+        return None
+    # Do not coalesce two targets or days of a single assertion under the ordinary identity.
+    unique = {}
+    for item in records:
+        item['origin'] = {**checked, 'relation': _digest([item.get('target_origin'), item.get('day')])}
+        doc = _loss_document(pid, item, False)
+        unique[_digest(doc)] = item
+    return unique
+
+
+def commit_review_tx(db, pid, origin, gap_ids, unique, contract):
+    """Commit only opaque barriers after consuming their authenticated original in this transaction."""
+    _active(db)
+    key = reviews.ticket(pid, origin)
+    record_tx(db, {'project_id': pid, 'message_id': origin['message_id'],
+                   'records': list(unique.values()), 'gaps': []})
+    reviews.save_tx(db, pid, origin, gap_ids, unique, contract)
+    if key not in read(db, pid, source_keys=(origin['message_id'],), review_check=True)['verified_reviews']:
+        raise sqlite3.DatabaseError('chat_revision_review_unverified')
+
+
 def record_tx(db, snapshot, *, replacement_id=None, replacement_ids=(), audited_source=False):
     """Persist lost dependencies atomically; never persist quote, clinical value or support hash."""
     _active(db)
@@ -696,14 +757,7 @@ def record_tx(db, snapshot, *, replacement_id=None, replacement_ids=(), audited_
     for item, gap in entries:
         origin = item['origin']
         identity_origin = {k: v for k, v in origin.items() if k != 'artifact_id'}
-        content = {'schema': SCHEMA, 'project_id': pid, 'origin': origin, 'gap': gap}
-        if item.get('coverage'):
-            content['coverage'] = True
-            content['audited_source'] = item.get('audited_source') is True
-        elif not gap:
-            content.update(entity=item['entity'], axis=item['axis'], day=item['day'])
-            if item.get('target_origin'):
-                content['target_origin'] = item['target_origin']
+        content = _loss_document(pid, item, gap)
         identity = _digest([SCHEMA, pid, identity_origin, content.get('entity'), content.get('axis'), gap, content.get('coverage', False)])
         if db.execute('SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND '
                 "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.identity')=? END LIMIT 1",
@@ -746,11 +800,12 @@ def _valid_loss(doc):
             return False
     return True
 
-def read(db, pid, *, source_keys=None):
+def read(db, pid, *, source_keys=None, retained_chat=None, review_check=False):
     """Read persistent negative-use barriers separately from clinical facts and model inputs."""
     losses, gaps, identities, captured, covered_sources = [], 0, [], set(), set()
     pending_gaps, resolved = {}, set()
     audit_proofs = {}
+    chat_gaps, barriers, unsupported = {}, {}, set()
     coverage = {'terminal': 0, 'repairable': 0, 'reasons': {}}
     blocked_sources, unscoped_gap = set(), False
     selected = None if source_keys is None else set(source_keys)
@@ -820,6 +875,11 @@ def read(db, pid, *, source_keys=None):
             origin.get('content_hash'), origin.get('revision'), origin.get('binding')])
         if doc['gap']:
             pending_gaps[occurrence] = origin
+            if reviews.ticket(pid, origin) == occurrence:
+                if origin.get('kind') in reviews.REVIEWABLE:
+                    chat_gaps.setdefault(occurrence, []).append(expected)
+                else:
+                    unsupported.add(occurrence)
         elif doc.get('coverage') is True:
             if original_source_keys.valid(origin.get('source_key')):
                 audit_proofs[len(identities) - 1] = occurrence
@@ -831,14 +891,27 @@ def read(db, pid, *, source_keys=None):
             mark('invalid_dependency_proof', source_key=origin.get('source_key', origin.get('message_id')))
         else:
             losses.append(doc)
+            if origin.get('kind') == reviews.KIND:
+                barriers.setdefault(occurrence, []).append(_digest(doc))
     # A retained original's coverage row answers a recorded gap of the same occurrence. Without
     # such a gap it only says that an audit ran: no loss, gap or barrier changes, so the signature
     # leaves it out and a passing audit keeps the inputs bound to this signature as they were.
     identities = [identity for index, identity in enumerate(identities)
                   if index not in audit_proofs or audit_proofs[index] in pending_gaps]
+    checked = reviews.verified(db, pid, pending_gaps, chat_gaps, barriers) if chat_gaps else {}
+    available = (retained_chat(db, pid) if retained_chat and chat_gaps.keys() - checked.keys() else {})
+    queue = []
     for occurrence, origin in pending_gaps.items():
         if occurrence in resolved:
             continue
+        if occurrence in chat_gaps and occurrence not in unsupported:
+            if occurrence in checked:
+                identities.append(checked[occurrence])
+                continue
+            if occurrence in available:
+                queue.append((origin, chat_gaps[occurrence]))
+                mark('retained_chat_requires_audit', terminal=False, source_key=origin['message_id'])
+                continue
         if retained_originals.get(origin.get('source_key')) == occurrence:
             mark('retained_karte_requires_audit' if origin.get('source_key') in retained_karte
                  else 'retained_attachment_requires_audit', terminal=False,
@@ -882,5 +955,8 @@ def read(db, pid, *, source_keys=None):
     else:
         mark('dependency_schema_unavailable')
         identities.append('missing_karte_scope_schema')
+    queue.sort(key=lambda pair: (pair[0]['message_id'], pair[0]['revision']))
     return {'losses': losses, 'complete': gaps == 0, 'gaps': gaps, 'signature': _digest(identities), 'coverage': coverage,
-            'blocked_sources': sorted(blocked_sources, key=str), 'unscoped_gap': unscoped_gap}
+            'blocked_sources': sorted(blocked_sources, key=str), 'unscoped_gap': unscoped_gap,
+            **({'chat_reviews': queue} if queue else {}),
+            **({'verified_reviews': checked} if review_check else {})}

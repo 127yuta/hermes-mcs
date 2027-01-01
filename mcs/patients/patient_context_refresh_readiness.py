@@ -11,6 +11,7 @@ from mcs_util import html_to_text, loads_dict, valid_hash
 from inference_version import VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
 import patient_context_migration as migration
+import patient_context_revision_review as revision_review
 import patient_context_selection as context_selection
 import patient_context_projection as context_state
 import patient_context_quality_receipts
@@ -1226,6 +1227,11 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
                         for key, scan in zip(required_keys, required_scans)),
                "C": any(_audit_due(snapshot, key, scan, now, cfg) for key, scan in zip(required_keys, scans))}
+    if snapshot["dependencies"].get("chat_reviews"):
+        review = revision_review.due(db, pid, cfg, snapshot["dependencies"], now)
+        if review:
+            snapshot["_chat_review"] = review
+            pending.update(A=False, B=True)
     if not estimate:
         snapshot["unfinished"] = snapshot["unfinished"] or bool(waiting_rescans)
     return snapshot, progress, pending
@@ -1731,6 +1737,7 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
             or snapshot['dependencies'].get('unscoped_gap', not snapshot['dependencies']['complete'])):
         return ()
     blocked = set(snapshot['dependencies'].get('blocked_sources', ()))
+    blocked.update(revision_review.held_sources(db, pid, cfg, snapshot["dependencies"]))
     rows = {row['message_id']: row for row in db.execute(
         'SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m '
         'JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?', (pid,))}
@@ -1792,7 +1799,8 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
         coverage = snapshot["dependencies"].get("coverage", {})
         repairable = (allow_dependency_repair and coverage.get("terminal") == 0
                       and coverage.get("repairable", 0) > 0
-                      and set(coverage.get("reasons", {})).issubset({"retained_karte_requires_audit", "retained_attachment_requires_audit"}))
+                      and set(coverage.get("reasons", {})).issubset({"retained_karte_requires_audit",
+                          "retained_attachment_requires_audit", "retained_chat_requires_audit"}))
         material = source_keys is not None
         # OCR pages are judged by their own clinical extraction readiness;
         # their parent chat's pending/material state must not gate them.

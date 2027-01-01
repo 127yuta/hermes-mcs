@@ -10,6 +10,7 @@ import sqlite3
 from types import SimpleNamespace
 import initial_import_state
 import inference_dependency_loss as dependency_loss
+import patient_context_revision_review as revision_review
 import patient_context_artifacts as context_artifacts
 from mcs_util import html_to_text, loads_dict, valid_hash
 from inference_version import current_meta_pred, read_version
@@ -140,7 +141,7 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                            bool(source.get("historical"))))
         route = patient_context_refresh_state._route(cfg, pid) if route is None else route
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
-        dependencies = dependency_loss.read(db, pid, **({'source_keys': source_keys} if source_keys is not None else {}))
+        dependencies = dependency_loss.read(db, pid, source_keys=source_keys, retained_chat=revision_review.available)
         acquisition = initial_import_state.acquisition_status(db, pid)
         coverage_args = {} if pending_parents is None else {"pending_parents": pending_parents}
         if source_keys is not None:

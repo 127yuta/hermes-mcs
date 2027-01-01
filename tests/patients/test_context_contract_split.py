@@ -102,7 +102,9 @@ REVIEWED = {
     # Summary selection, saved facts and their temporal view remain unchanged.
     # Source-local meal and time cues affect dose comparison only, never stored overview selection.
     # Only unbound or ambiguous karte dependencies are excluded. Valid capture and audit are unchanged.
-    'summary': {1: 'f32f4cb174ff927511152d8ae929b5c89660356df5331005d15aa7080ebab828'},
+    # Same categories and projection. Only displaced originals with a separate, local
+    # review may resolve their own previously unverified dependency gaps.
+    'summary': {1: 'c4cb64b00b7c5b73fe7ca3bd0899f5f2443b9f273d8676c1dbef13f18d4ef2bd'},
 }
 
 

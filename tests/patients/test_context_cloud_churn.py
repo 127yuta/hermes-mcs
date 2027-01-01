@@ -90,7 +90,7 @@ class CloudChurn(unittest.TestCase):
             "content": [{"type": "text", "text": json.dumps(answer)}],
             "usage": {"input_tokens": 10, "output_tokens": 2}}).encode()
 
-    def assert_settled(self):
+    def assert_settled(self, *, historical=()):
         results = [json.loads(row["meta"]) for row in self.f.ledger.artifacts("cloud_usage_result")]
         ids = [rid for _, rid, _ in self.posts]
         self.assertEqual(len(ids), len(set(ids)))
@@ -102,7 +102,16 @@ class CloudChurn(unittest.TestCase):
         self.assertGreater(cost, 0)
         self.assertEqual(cost, Decimal(tally["settled_cost_usd"]))
         self.assertEqual(cost, Decimal(tally["providers"]["anthropic"]["cost_usd"]))
-        self.assertFalse(self.f.calls)
+        # Local traffic is allowed only for the named displaced originals. Their
+        # results must never be used for a paid response or for the new summary.
+        self.assertEqual(self.f.calls, [("B", False)] * len(historical))
+        self.assertEqual(self.f.scanned, list(historical))
+        self.assertEqual(len(self.f.ledger.artifacts("chat_revision_review_v1", 1)), len(historical))
+
+    def medical_room(self):
+        self.f.ledger.ensure_patient(1)
+        with self.f.db:
+            self.f.db.execute("UPDATE patients SET project_type='medical' WHERE project_id=1")
 
     def step(self):
         f = self.f
@@ -122,6 +131,7 @@ class CloudChurn(unittest.TestCase):
 
     def test_ten_corrections_share_the_last_overview_and_leave_the_peer_its_own_slot(self):
         f = self.f
+        self.medical_room()
         self.history(3)
         for i, text in enumerate(EDITS):
             f.post(1, 32700 + i, text)
@@ -138,7 +148,35 @@ class CloudChurn(unittest.TestCase):
         self.assertEqual(f.slots(), 4)
         view = f.published(3)
         self.assertEqual([x["evidence"] for x in view["facts"] if x["source_key"] == 1], EDITS[-1:])
-        self.assert_settled()
+        sent = [wire.scan_text(p) for pid, _, p in self.posts if pid == 1 and wire.is_scan(p)]
+        self.assertEqual(sent, [EDITS[i] for i in (0, 2, 4, 9)])
+        self.assert_settled(historical=sent[:-1])
+
+    def test_overwritten_originals_are_only_reviewed_locally_despite_cloud_grant(self):
+        self.medical_room()
+        f = self.f
+        self.history(3)
+        for i, text in enumerate(EDITS):
+            f.now = self.midnight + 32700 + i
+            f.ledger.save_messages([support.Message(1, 1, None, 1, "合成", "user", "", "",
+                "2026-10-17T22:00:00+09:00", text, "full", False, 0)])
+        self.assertEqual(extract_llm.run_pending(f.ledger, allow_cloud=False)["done"], 1)
+        self.assertEqual(self.coverage()["dependencies"]["coverage"]["repairable"], 9)
+        for remaining in reversed(range(9)):
+            self.assertEqual(self.step().get("revision_checked"), 1)
+            self.assertEqual(self.coverage()["dependencies"]["gaps"], remaining)
+            self.assertEqual(f.slots(), 3)
+            self.assertFalse(self.posts)
+        for _ in range(10):
+            if self.coverage()["complete"]:
+                break
+            self.step()
+        self.assertEqual([wire.scan_text(p) for _, _, p in self.posts if wire.is_scan(p)], EDITS[-1:])
+        self.assertEqual([len(p["reports"]) for _, _, p in self.posts if "reports" in p], [3])
+        self.assertEqual([r["evidence"] for r in f.published(3)["facts"] if r["source_key"] == 1], EDITS[-1:])
+        self.assertEqual(f.slots(), 4)
+        self.assertEqual(self.step()["done"], 0)
+        self.assert_settled(historical=EDITS[:-1])
 
     def test_split_correction_recovers_paid_answer_then_stops_at_budget_and_switch(self):
         f = self.f

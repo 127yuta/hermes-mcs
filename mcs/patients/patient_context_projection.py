@@ -396,6 +396,37 @@ def dependency_values(fact):
     return _values(fact)
 
 
+def displaced_actions_covered(body, facts):
+    """A scan with no matching quote cannot certify an explicit retraction or a drug stop.
+
+    This covers only displaced originals. Target resolution and the actual
+    negative-use barriers are checked separately against the live records.
+    """
+    relations = set()
+    stops = set()
+    for fact in facts:
+        t = fact["temporal"]
+        relations.update(tuple(ref["span"]) for ref in t.get("corrections", ()))
+        if (t.get("action") not in ("中止", "保留") or t.get("unknown")
+                or t.get("use_state") not in ("stopped", "held") or dependency_entity(fact) is None):
+            continue
+        start, end = fact["evidence_span"]
+        stops.update(m.start() for m in _ACTION.finditer(body, start, end))
+    for pattern in (_CORRECTION, _PRIOR_CORRECTION):
+        for ref in pattern.finditer(body):
+            if ref.span() not in relations:
+                return False
+            # A stop inside the target quote is not a separate, newly asserted stop.
+            stops.update(m.start() for m in _ACTION.finditer(body, *ref.span("quote")))
+    for clause in re.finditer(r"[^。．！!?？;；\n、，,]+", body):
+        for match in _ACTION.finditer(body, *clause.span()):
+            if (match.group() in ("中止", "保留") and match.start() not in stops
+                    and not patient_medication_reports.service_actions_only(clause.group(), _ACTION)
+                    and source_polarity(body, clause.start(), clause.end(), target_end=match.end()) is not True):
+                return False
+    return True
+
+
 def _dependency_barriers(losses):
     indexed = {}
     for loss in losses:

@@ -916,7 +916,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     # step all use this reading.
     # A migration cannot dispatch, supersede or shadow a paid unit. It may
     # only project verified evidence or ask the already admitted local lane.
-    mode, off_reason = (("off", None) if migrating else
+    mode, off_reason = (("off", None) if migrating or lane == "B" and snapshot.get("_chat_review") else
                         extract_llm.cloud_route_mode(ledger, cfg, "patient_context", pid))
     if role == "local" and mode == "on":
         # The cloud took this patient between its selection and now: a local lane never sends.
