@@ -492,6 +492,12 @@ async function checkMonthSearchComposition() {
     await showMonth(h, review(all, all.map((row, i) => flag("unassigned", 1000 + i, row.patient_id))));
     const {search} = filters(h), box = monthBox(h), outer = box.children[3];
     const status = box.querySelectorAll("p").find(node => node.className === "hc-quiet");
+    // Like a browser NodeList, the rows are iterable but have no array methods.
+    const findAll = outer.querySelectorAll.bind(outer);
+    outer.querySelectorAll = selector => {
+      const rows = findAll(selector);
+      return {length: rows.length, [Symbol.iterator]: () => rows.values()};
+    };
     let redraws = 0;
     const replace = outer.replaceChildren;
     outer.replaceChildren = function (...nodes) {redraws++; return replace.apply(this, nodes);};
@@ -517,6 +523,8 @@ async function checkMonthSearchComposition() {
     assert.equal(people(h).length, 40, "the open twenty-first person stays inside the rebuilt pages");
     assert.equal(people(h)[20].patientId, 21);
     assert.equal(people(h)[20].open, true);
+    assert.equal(h.moves.length, 0);
+    assert.equal(h.reads.length, 1, "filtering only uses the initial monthly review");
     search.listeners.compositionstart();
     search.value = "合成 別";
     search.listeners.input({isComposing: true});
