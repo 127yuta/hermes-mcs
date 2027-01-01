@@ -639,19 +639,27 @@ def _correction_scope(fact):
 
 def _unconfirmed_use(fact):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
-    from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
+    from clinical_scope import CONDITION_LINK, CONDITION_TIME, MEDICATION_REFERENCE, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
     from extract_request_cues import _REQUEST_END
     from extract_schema import RX_DOSE, RX_PARTICLE
 
     t = fact["temporal"]
-    if t.get("action") or t.get("corrections"):
+    if t.get("corrections"):
         return False
     name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
     quote = fact.get("evidence") or ""
     if not name or quote.count(name) != 1:
         return False
-    tail = quote.partition(name)[2]
+    before, _, tail = quote.partition(name)
+    if t.get("action"):
+        # Keep actions bound to this drug (same sentence or back-reference);
+        # ignore an unrelated action in another sentence (e.g. 訪問時間を変更しました).
+        sentence_start = max((before.rfind(mark) for mark in "。．！!;；\n"), default=-1) + 1
+        end_mark = re.search(r"[。．！!;；\n]", tail)
+        sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
+        if _ACTION.search(sentence) or MEDICATION_REFERENCE.search(quote):
+            return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
     verb = re.match(r"(?:服用|内服|使用|投与)(?:は|を|も)?", predicate)
@@ -659,6 +667,7 @@ def _unconfirmed_use(fact):
         return True
 
     obligation = r"(?:いけ(?:な|ませ|ず)|な(?:ら(?:な|ず)|りませ)|だめ|ダメ|駄目)"
+    non_obligation = r"(?:いい|よい|良い|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ)"
     advice = r"(?:ほう|方)が(?:いい|よい|良い)"
     necessity = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
 
@@ -673,14 +682,16 @@ def _unconfirmed_use(fact):
         end = denial.end()
         denied, after = predicate[:end], predicate[end:]
         # Double-negation obligation (しないといけません / しなくてはならない) and
-        # non-obligation/advice are not reports of nonuse; しないと話した still is.
+        # non-obligation/advice (しないでよいです) are not reports of nonuse;
+        # しないと話した / しないで過ごした / しないで良かった still are.
         if (denied.endswith("ない")
-                and re.match(rf"[ \t　]*(?:と[ \t　]*{obligation}|{advice}|べき|{necessity})", after)):
+                and re.match(
+                    rf"[ \t　]*(?:と[ \t　]*{obligation}|でも?[ \t　]*{non_obligation}|{advice}|べき|{necessity})",
+                    after)):
             return True
         if (denied.endswith("なく")
                 and re.match(
-                    rf"[ \t　]*(?:(?:ては|ちゃ)[ \t　]*{obligation}"
-                    r"|(?:ても?|とも)[ \t　]*(?:いい|よい|良い|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ))",
+                    rf"[ \t　]*(?:(?:ては|ちゃ)[ \t　]*{obligation}|(?:ても?|とも)[ \t　]*{non_obligation})",
                     after)):
             return True
         # Bind the request directly to nonuse, never to a later action (連絡してほしい).

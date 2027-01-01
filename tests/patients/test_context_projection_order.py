@@ -213,10 +213,14 @@ def test_obligation_and_necessity_do_not_dispute_actual_use_or_nonuse():
                  "を服用するべきです", "を服用する必要があります", "を服用する必要はありません",
                  "を服用が必要です", "の服用が必要です", "の服用の必要があります",
                  "を服用は不要です", "を服用しなくてもよい", "を服用しなくていいです",
+                 "を服用しないでよいです", "を内服しないでいいです", "を服用しないでいいと指示された",
+                 "を服用しないで良いです", "を服用しないでもいいです", "を飲まないでいいです",
                  "を服用してはいけません", "を服用してはならない", "を服用しないほうがよい",
                  "を服用したほうがよい", "を飲まないといけません", "を飲まなくてはいけません",
                  "を飲まなきゃいけない", "を飲まねばなりません", "を飲む必要があります",
-                 "を使わないといけない", "を使わないといけません", "を飲まなくてよい"):
+                 "を使わないといけない", "を使わないといけません", "を飲まなくてよい",
+                 "を服用しないといけません。訪問時間を変更しました",
+                 "を服用しないでよいです。デイサービスを中止しました"):
         obligation = _med(3, f"本人は本日合成薬A{tail}。")
         assert state.project([obligation])["groups"]["unknown"] == [obligation["id"]], tail
         for actual in (taken, denial):
@@ -241,7 +245,9 @@ def test_actual_nonuse_reports_with_to_or_node_still_dispute_use():
     taken, denial = _med(1), _med(2, _DENIAL)
     for tail in ("を服用しないので連絡した", "を服用しないと話した", "を服用しないと報告がありました",
                  "を服用しないとのことです", "を服用しないと言っています",
-                 "を内服しないで過ごした", "を服用していませんが、明日は検討します",
+                 "を内服しないで過ごした", "を服用しないで過ごした", "を服用しないで良かった",
+                 "を服用しないでよかった", "を服用しないでよくなりました",
+                 "を服用していませんが、明日は検討します",
                  "を服用していないので受診が必要です", "を服用しないため必要な対応を連絡した",
                  "を服用しないと話したが、服用しないといけません",
                  "を飲まないと話した", "を飲まないので連絡した"):
@@ -274,9 +280,12 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "服用しなくてはいけません", "服用しなくちゃいけない", "服用しなきゃいけない",
                       "服用せねばなりません", "服用すべきです", "服用するべきです",
                       "服用する必要があります", "服用する必要はありません", "服用が必要です",
-                      "の服用が必要です", "服用しなくてもよい", "服用してはいけません",
-                      "服用しないほうがよい", "服用したほうがよい",
-                      "飲まないといけません", "飲まなくてはいけません", "飲む必要があります"):
+                      "の服用が必要です", "服用しなくてもよい", "服用しないでよいです",
+                      "内服しないでいいです", "服用しないでいいと指示された",
+                      "服用してはいけません", "服用しないほうがよい", "服用したほうがよい",
+                      "飲まないといけません", "飲まなくてはいけません", "飲む必要があります",
+                      "服用しないといけません。訪問時間を変更しました",
+                      "服用しないといけません。デイサービスは中止しました"):
         unconfirmed = _dose(2, "10mg", predicate)
         assert ("actual_dose", "10mg") in state.dependency_values(unconfirmed)
         for order in permutations([actual, unconfirmed]):
@@ -284,11 +293,27 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
             assert groups["current"] == [actual["id"]] and groups["unknown"] == [unconfirmed["id"]]
             assert not groups["conflict"]
         assert unconfirmed["reported"]["dose"] == "10mg"
+    leading_other = state.clinical_state_fact(
+        _message(4, "訪問時間を変更しました。本人は本日合成薬Aを10mg服用しないといけません。"),
+        {"name": "合成薬A", "evidence": "訪問時間を変更しました。本人は本日合成薬Aを10mg服用しないといけません。",
+         "dose": "10mg"}, "medications")
+    for order in permutations([actual, leading_other]):
+        groups = state.project(order)["groups"]
+        assert groups["current"] == [actual["id"]] and groups["unknown"] == [leading_other["id"]]
+        assert not groups["conflict"]
     planned = _dose(3, "10mg", "服用しなければなりません")
     for order in permutations([actual, planned]):
         groups = state.project(order)["groups"]
         assert groups["current"] == [actual["id"]] and groups["plan"] == [planned["id"]]
         assert not groups["conflict"]
+    # Actions bound to the drug itself (same sentence or back-reference) stay protected.
+    for kept in (_dose(5, "10mg", "に変更しました"),
+                 _dose(6, "10mg", "服用しないといけないため変更しました"),
+                 _dose(7, "10mg", "服用しないといけません。同薬を中止しました")):
+        assert state._unconfirmed_use(kept) is False, kept["evidence"]
+    changed = _dose(5, "10mg", "に変更しました")
+    for order in permutations([actual, changed]):
+        assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order]
 
 
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
@@ -297,7 +322,8 @@ def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
                       "使用したところ発赤があります", "投与したため経過を観察しています",
                       "服用したと報告がありました", "服用したが眠気はありません",
                       "服用しました。受診が必要です", "服用したので受診しないといけません",
-                      "服用しないと話した", "服用しないので連絡した"):
+                      "服用しないと話した", "服用しないので連絡した",
+                      "服用しないで過ごした", "服用しないで良かった", "服用しないでよかった"):
         taken = _dose(2, "10mg", predicate)
         for order in permutations([actual, taken]):
             groups = state.project(order)["groups"]
