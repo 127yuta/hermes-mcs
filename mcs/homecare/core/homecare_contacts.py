@@ -89,10 +89,15 @@ def _recipient(kind, ident, where, role, name, phone, hours="", group=texts.GENE
     # 担当者名のない窓口は「御中」、人には「様」を付ける。
     addressee = f"{_named(where, role, name)}様" if name else f"{_named(where, role)} 御中"
     return {"kind": kind, "id": ident, "name": _named(where, role, name), "phone": phone, "hours": hours, "group": group,
-            "addressee": addressee}
+            "addressee": addressee, "role": role}
 
 
-def recipients(db, patient_id, *, today=None):
+def _site_minutes():
+    now = visits.site_now()
+    return now.hour * 60 + now.minute
+
+
+def recipients(db, patient_id, *, today=None, minutes=None):
     """Whom staff may contact about the patient: the patient, the active key persons, the contacts of the facility
     the patient lives in today, and those of the related offices linked today. Nothing is taken from posts."""
     today = today or visits.site_today()
@@ -103,8 +108,11 @@ def recipients(db, patient_id, *, today=None):
             for row in homecare_keypersons.active_ordered(db, patient_id)]
     residency = homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)
     if residency:
-        out += [_recipient("facility", row["contact_id"], residency["facility_name"], row["role"], row["name"],
-                           row["phone"], row["time_band"])
+        minutes_now = minutes if minutes is not None else _site_minutes()
+        out += [{**_recipient("facility", row["contact_id"], residency["facility_name"], row["role"], row["name"],
+                              row["phone"], row["time_band"]),
+                 "starts_at": row["starts_at"], "ends_at": row["ends_at"],
+                 "in_shift": homecare_facilities.in_shift(row, minutes_now)}
                 for row in db.execute("SELECT * FROM facility_contacts WHERE facility_id=? AND active=1 ORDER BY contact_id",
                                       (residency["facility_id"],))]
     offices = [row[0] for row in db.execute(

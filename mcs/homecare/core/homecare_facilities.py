@@ -26,7 +26,9 @@ _RESIDENT_ON_WANTED_DAY = _RESIDENCY.format(patient_id="v.patient_id", day="v.vi
 _CURRENT_OR_FUTURE = f"(r.started_on>? OR {RESIDENT_ON})"
 FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note",
                    "night_nursing", "mcs_organization")
-CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
+_CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+
+CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active", "starts_at", "ends_at")
 _POSTAL = re.compile(r"[0-9]{7}")
 _ROOM_DIGITS = string.digits + "０１２３４５６７８９"
 _ROOM_MARKS = "-‐—−/・"
@@ -530,8 +532,21 @@ def _clean_contact(db, values):
     if active not in (0, 1, True, False):
         bad.append("active")
     row["active"] = int(bool(active))
+    hours = []
+    for field in ("starts_at", "ends_at"):
+        value = values.get(field) or ""
+        if not isinstance(value, str) or (value and not _CLOCK.fullmatch(value)):
+            bad.append(field)
+            value = ""
+        hours.append(value)
+    row["starts_at"], row["ends_at"] = hours
+    if not bad and bool(row["starts_at"]) != bool(row["ends_at"]):
+        # 片方だけでは窓口の時間帯を決められない。両方あるか両方なしか。
+        bad.extend(("starts_at", "ends_at"))
+    if not bad and row["starts_at"] and row["starts_at"] == row["ends_at"]:
+        bad.extend(("starts_at", "ends_at"))
     if bad:
-        raise records.InvalidFields(bad)
+        raise records.InvalidFields(sorted(set(bad)))
     require_facility(db, row["facility_id"])
     return row
 
@@ -542,10 +557,10 @@ def create_contact(db, values, *, actor):
         records.require_actor(db, actor)
         row, now = _clean_contact(db, values if isinstance(values, dict) else {}), time.time()
         contact_id = db.execute(
-            "INSERT INTO facility_contacts(facility_id,name,role,phone,time_band,note,active,created_at,updated_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO facility_contacts(facility_id,name,role,phone,time_band,note,active,starts_at,ends_at,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (row["facility_id"], row["name"], row["role"], row["phone"], row["time_band"], row["note"],
-             row["active"], now, now)).lastrowid
+             row["active"], row["starts_at"], row["ends_at"], now, now)).lastrowid
         created = {**row, "contact_id": contact_id, "version": 1}
         homecare_store.audit(db, actor, "facility_contact.create", contact_id, None, created)
     return created
@@ -565,9 +580,9 @@ def update_contact(db, contact_id, values, *, expected_version, actor):
             raise homecare_store.Conflict("version_conflict")
         row = _clean_contact(db, {field: before[field] for field in CONTACT_FIELDS} | values)
         db.execute("UPDATE facility_contacts SET facility_id=?,name=?,role=?,phone=?,time_band=?,note=?,active=?,"
-                   "version=version+1,updated_at=? WHERE contact_id=? AND version=?",
+                   "starts_at=?,ends_at=?,version=version+1,updated_at=? WHERE contact_id=? AND version=?",
                    (row["facility_id"], row["name"], row["role"], row["phone"], row["time_band"], row["note"],
-                    row["active"], time.time(), contact_id, expected_version))
+                    row["active"], row["starts_at"], row["ends_at"], time.time(), contact_id, expected_version))
         after = dict(db.execute("SELECT * FROM facility_contacts WHERE contact_id=?", (contact_id,)).fetchone())
         homecare_store.audit(db, actor, "facility_contact.update", contact_id, before, after)
     return after
@@ -644,6 +659,49 @@ def shared_window(db, facility_id):
             continue
         shifts[role, hours] = {"role": role, "hours": hours}
     return {"phone": phone, "shifts": list(shifts.values())} if shifts else None
+
+
+def in_shift(row, minutes):
+    """Whether a contact's structured hours cover ``minutes`` of the day; None when unstructured.
+
+    Overnight windows (starts after ends) cover the end of one day and the start of the next."""
+    try:
+        start, end = row["starts_at"] or "", row["ends_at"] or ""
+    except (KeyError, IndexError):
+        return None
+    if not start or not end:
+        return None
+    if not isinstance(minutes, int) or not 0 <= minutes < 24 * 60:
+        return None
+    opens = int(start[:2]) * 60 + int(start[3:])
+    closes = int(end[:2]) * 60 + int(end[3:])
+    if opens < closes:
+        return opens <= minutes < closes
+    return minutes >= opens or minutes < closes
+
+
+def shift_change(db, patient_id, recipient, *, minutes, today=None):
+    """The in-shift alternative for an off-shift facility window, or None.
+
+    A callback crossing shift boundaries shows only the window change: the same facility's other
+    contact of the same role is offered, never a silent replacement. Patients no longer in the
+    facility and unstructured windows yield nothing."""
+    if not isinstance(recipient, dict) or recipient.get("kind") != "facility":
+        return None
+    if in_shift(recipient, minutes) is not False:
+        return None
+    today = today or visits.site_today()
+    residency = residencies_on(db, [patient_id], today).get(patient_id)
+    if not residency:
+        return None
+    rows = db.execute(
+        "SELECT * FROM facility_contacts WHERE facility_id=? AND active=1 AND contact_id<>? ORDER BY contact_id",
+        (residency["facility_id"], recipient.get("id"))).fetchall()
+    for row in rows:
+        if row["role"] == recipient.get("role") and in_shift(row, minutes) is True:
+            return {"contact_id": row["contact_id"], "role": row["role"], "name": row["name"],
+                    "phone": row["phone"], "starts_at": row["starts_at"], "ends_at": row["ends_at"]}
+    return None
 
 
 def residencies_by_date(db, patient_id, days):

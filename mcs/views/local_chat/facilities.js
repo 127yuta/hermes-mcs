@@ -598,6 +598,7 @@ function wireFacilityKind(form) {
   code.addEventListener("change", apply); apply();
 }
 const CONTACT_FORM = [["role", "役割（必須）"], ["name", "連絡先名"], ["phone", "電話番号（必須）", "tel"], ["time_band", "時間帯"],
+  ["starts_at", "勤務の開始", "time"], ["ends_at", "勤務の終了", "time"],
   ["note", "メモ"], ["active", "この連絡先を使う（外すと一覧から消えます）", "checkbox", true]];
 
 function facilityForm(facility, saved) {
@@ -672,7 +673,9 @@ function contactList(facility, reload) {
         const fields = [facilityRef(facility)];
         if (contact) fields.push(["変更する連絡先", [contact.role, contact.name, contact.phone].filter(Boolean).join("　")]);
         fields.push(["役割・氏名", [values.role, values.name].filter(Boolean).join("　")], ["電話番号", values.phone],
-          ["時間帯", values.time_band || "未指定"], ["メモ", values.note || "なし"]);
+          ["時間帯", values.time_band || "未指定"],
+          ["勤務の時間", values.starts_at && values.ends_at ? `${values.starts_at}〜${values.ends_at}` : "構造化なし"],
+          ["メモ", values.note || "なし"]);
         return reviewAction({title: hiding ? "連絡先を一覧から外しますか" : "施設の連絡先を確認", fields,
           accept: hiding ? "連絡先を一覧から外す" : contact ? "連絡先を保存" : "連絡先を登録"});
       }});
@@ -686,8 +689,10 @@ function contactList(facility, reload) {
   }
   const list = el("ul", null, "facility-rows");
   for (const contact of facility.contacts || []) {
+    const shift = contact.starts_at && contact.ends_at ? `勤務 ${contact.starts_at}〜${contact.ends_at}` : "";
+    const band = [contact.time_band, shift].filter(Boolean).join("　") || "時間帯の指定なし";
     const info = el("div", null, "resident-info", el("strong", [contact.role, contact.name].filter(Boolean).join("　")),
-      el("p", contact.phone, "facility-phone"), el("p", contact.time_band || "時間帯の指定なし", "hc-quiet"));
+      el("p", contact.phone, "facility-phone"), el("p", band, "hc-quiet"));
     if (contact.note) info.append(el("p", contact.note, "hc-note"));
     const row = el("li", null, "resident-entry", info);
     if (hc.scope === "all") {

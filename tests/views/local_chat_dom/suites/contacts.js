@@ -776,3 +776,31 @@ async function followupResumeGuard({host, posts, hc}) {
   } finally {sandbox.trackEditor(form, false);}
 }
 module.exports.push(collected("返事待ちの編集中に職員切替・通信断と範囲拒否を区別する", withContacts(followupResumeGuard)));
+// 施設の窓口の勤務帯（#571）: 時間外の窓口にはその旨だけ示し、時間内の同じ役割があれば案内する。置き換えはしない。
+async function checkShiftWindowHint({host}) {
+  const patient = {patient_id: 3, name: "合成 花子", version: 1};
+  const dayShift = {kind: "facility", id: 31, name: "見本ホーム 看護 日勤", phone: "000-3", hours: "", group: "general",
+    role: "看護", starts_at: "09:00", ends_at: "17:00", in_shift: false};
+  const nightShift = {kind: "facility", id: 32, name: "見本ホーム 看護 夜勤", phone: "000-4", hours: "", group: "general",
+    role: "看護", starts_at: "17:00", ends_at: "09:30", in_shift: true};
+  const office = {kind: "facility", id: 33, name: "見本ホーム 事務", phone: "000-5", hours: "", group: "general",
+    role: "事務", starts_at: "17:00", ends_at: "09:30", in_shift: true};
+  const recipients = [...RECIPIENTS, dayShift, nightShift, office];
+  const form = sandbox.contactForm(patient, {recipients, choices: CHOICES}, {current: () => true});
+  host.replaceChildren(form);
+  pick(form, "recipient", "facility:31");
+  const phone = () => content(form).replace(/\s+/g, " ");
+  assert.match(phone(), /時間帯の外です/);
+  assert.match(phone(), /夜勤は時間内です/, "same-role in-shift window is named");
+  assert.doesNotMatch(phone(), /事務は時間内です/, "another role is never offered");
+  assert.match(phone(), /宛先の変更は記録する人が選びます/);
+  // 時間内の窓口には何も足さない。置き換えもしない。
+  pick(form, "recipient", "facility:32");
+  assert.doesNotMatch(phone(), /時間帯の外です|時間内です/);
+  assert.equal(input(form, "recipient").value, "facility:32");
+  // 構造化のない宛先（時間外の判定なし）にも足さない。
+  pick(form, "recipient", "keyperson:4");
+  assert.doesNotMatch(phone(), /時間帯の外です/);
+}
+module.exports.push(collected("時間外の窓口には時間内の同じ役割だけ案内する", withContacts(checkShiftWindowHint)));
+
