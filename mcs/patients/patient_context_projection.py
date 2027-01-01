@@ -532,7 +532,7 @@ def _state_day(temporal):
     return temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
 
 
-def _questioned_medications(named, buckets, barriers):
+def _questioned_medications(named, buckets, barriers, originals):
     """Yield current reports still questioned by a later stop or correction."""
     def posted(fact):
         return fact["temporal"]["posted_at_ts"]
@@ -551,7 +551,8 @@ def _questioned_medications(named, buckets, barriers):
                     and not t.get("unknown") and t.get("period") == "current"
                     and t.get("posted_day") and t.get("event_day") in (None, t.get("posted_day"))
                     and (t.get("event_day") or not _WRITTEN_DATE_MARKER.search(later["evidence"]))
-                    and buckets[later["id"]] in ("current", "unknown") and not _dependency_blocked(later, barriers)):
+                    and buckets[later["id"]] in ("current", "unknown")
+                    and not _dependency_blocked(originals[later["id"]], barriers)):
                 restarts[surface[0]] = max(restarts.get(surface[0], since), posted(later))
             # A correction survives a restart. Keep dated and undated stops
             # separate: an old event posted late must not displace either.
@@ -645,6 +646,25 @@ def _use_mention(fact):
     return patient_medication_reports.mention(fact, _ACTION, schema=extract_schema)
 
 
+def _qualified_use_after(body, end):
+    import extract_schema
+
+    predicate, _ = patient_medication_reports.use_predicate(body[end:], extract_schema)
+    return patient_medication_reports.qualified_report(predicate, clinical_scope)
+
+
+def medication_use_questioned(item, body):
+    """Check the named drug's original predicate even if a stored quote ends early."""
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip() or not isinstance(body, str):
+        return False
+    quote = item.get("evidence")
+    outer = locate_quote_span(body, quote) if isinstance(quote, str) and quote.strip() else None
+    start, end = outer or (0, len(body))
+    inner = locate_quote_span(body[start:end], name, dashes=True)
+    return inner is not None and _qualified_use_after(body, start + inner[1])
+
+
 def _unconfirmed_use(fact, mention=None):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
     from extract_med_grounding import use_unconfirmed
@@ -652,14 +672,15 @@ def _unconfirmed_use(fact, mention=None):
     mention = mention or _use_mention(fact)
     if not mention:
         return False
+    if fact.get("qualified_medication_quote"):
+        return True
     # A separate service change does not alter the dose. Keep a genuine
     # drug action available for comparison even when it follows a request.
     t = fact["temporal"]
-    if not (mention.service_action or mention.instruction_changed) and (
-            t.get("action") or t.get("unknown") and _ACTION.search(fact["evidence"])):
-        return False
+    has_action = not (mention.service_action or mention.instruction_changed) and (
+        t.get("action") or t.get("unknown") and _ACTION.search(fact["evidence"]))
     return patient_medication_reports.unconfirmed_predicate(
-        mention.predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed)
+        mention.predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed, has_action=has_action)
 
 
 def _comparison_report(fact):
@@ -846,13 +867,14 @@ def project(facts, *, dependency_losses=()):
             continue
         # On one day only amounts of the same scope can disagree. Across
         # different days a newly reported regimen can replace either scope.
-        known, by_day = [], {}
+        known, by_day, uncertain = [], {}, set()
         for fact, value in rows:
+            scope = _comparison_scope(fact, axis)
             if initial_buckets[fact["id"]] == "unknown":
+                uncertain.add(scope)
                 continue
             temporal = fact.get("temporal") or {}
             day = _state_day(temporal)
-            scope = _comparison_scope(fact, axis)
             known.append((fact["id"], day, scope))
             if day is not None:
                 by_day.setdefault((day, scope), set()).add(value)
@@ -864,7 +886,7 @@ def project(facts, *, dependency_losses=()):
                 # An evening report cannot be a witness to a disputed morning dose.
                 if not timed or (day, scope) in conflicts:
                     disputed.add(fid)
-                elif day is None or multiple_days:
+                elif day is None or multiple_days or scope in uncertain:
                     buckets[fid] = "unknown"
         elif len(known) < len(rows):
             for fid, _, _ in known:
@@ -883,7 +905,7 @@ def project(facts, *, dependency_losses=()):
             buckets[fid] = "history"
         elif fid in disputed:
             buckets[fid] = "conflict"
-        elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
+        elif buckets[fid] == "current" and _dependency_blocked(by_id[fid], dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
         elif (buckets[fid] == "current" and fact["category"] == "medications"
@@ -892,7 +914,7 @@ def project(facts, *, dependency_losses=()):
             # Display reads the original state. Never apply a delivery or
             # visit's stopped/held/ongoing flag to this medication.
             buckets[fid] = "unknown"
-    for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers)):
+    for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers, by_id)):
         buckets[fact["id"]] = "unknown"
         relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})
     return {"groups": {key: [fid for fid in by_id if buckets[fid] == key]
@@ -967,5 +989,7 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
                  not re.search(r"[。．！!;；\n]\s*$", quote)
                  and not re.match(r"[ \t　]*(?:$|[。．！!;；\n])", body[span[1]:]))):
         fact["open_medication_quote"] = True
+        if name_span and _qualified_use_after(body, span[0] + name_span[1]):
+            fact["qualified_medication_quote"] = True
     fact["temporal"] = temporal
     return fact

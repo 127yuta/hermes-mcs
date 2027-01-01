@@ -526,6 +526,195 @@ def test_a_revised_instruction_alone_is_not_a_report_of_the_requested_amount():
             assert groups["unknown"] == [request["id"]]
 
 
+def _rollup_med(mid, phrase, *, name="合成薬A", speaker="本人は", when=None):
+    import rollup_builder
+
+    body = f"{speaker}本日{name}を{phrase}"
+    reports = {}
+    rollup_builder._med_states(_message(mid, body, when=when), {},
+                                {"meds": [{"name": name, "evidence": body}]}, reports)
+    report, = reports.values()
+    assert report["evidence"] == body == report["reported"]["evidence"]
+    return report
+
+
+def _rollup_groups(order):
+    import rollup_builder
+
+    groups = state.project(order)["groups"]
+    by_id = {fid: kind for kind, ids in groups.items() for fid in ids}
+    return (groups, rollup_builder._medication_rows(order, by_id, "current", 10),
+            rollup_builder._medication_rows(order, by_id, "unverified", 10))
+
+
+def test_question_or_instruction_does_not_conflict_with_confirmed_use():
+    from copy import deepcopy
+
+    taken = _rollup_med(1, "服用しています。")
+    for tail in ("服用していないか確認してください。", "服用していませんか。", "服用していませんか？",
+                 "服用しないよう指示されました。", "服用しないように指示がありました。",
+                 "内服していないことを確認してください。", "服用していない可能性があります。",
+                 "服用していないようです。", "服用していないかどうか、ご確認をお願いします。"):
+        other = _rollup_med(2, tail)
+        before = deepcopy(other)
+        for order in permutations([taken, other]):
+            groups, current, unverified = _rollup_groups(order)
+            assert not groups["conflict"] and groups["current"] == [taken["id"]], tail
+            assert groups["unknown"] == [other["id"]], tail
+            assert [r["name"] for r in current] == ["合成薬A"] and len(unverified) == 1, tail
+            assert other == before
+
+
+def test_suspected_use_and_confirmation_request_are_never_current_medications():
+    for tail in ("服用している可能性があります。", "服用中か確認してください。", "服用しているかご確認ください。",
+                 "服用している可能性が高いです。", "内服中かどうか確認をお願いします。", "服用していますか？",
+                 "服用しているかもしれません。", "服用していると思われます。"):
+        report = _rollup_med(3, tail)
+        groups, current, unverified = _rollup_groups([report])
+        assert not current and len(unverified) == 1, tail
+        assert groups["unknown"] == [report["id"]], tail
+        for order in permutations([_rollup_med(4, "服用していません。"), report]):
+            assert not _rollup_groups(order)[0]["conflict"], tail
+
+
+def test_completed_confirmation_or_separate_request_keeps_both_actual_reports():
+    for denied in ("服用していません。連絡をお願いします。", "服用していないことを確認しました。",
+                   "服用していないから連絡しました。", "服用していませんが、残薬を確認してください。"):
+        for taken in ("服用しています。", "服用しています。残薬を確認してください。", "服用しました。"):
+            reports = [_rollup_med(5, taken), _rollup_med(6, denied)]
+            for order in permutations(reports):
+                groups, current, unverified = _rollup_groups(order)
+                assert groups["conflict"] == [f["id"] for f in order], (taken, denied)
+                assert not current and len(unverified) == 2
+
+
+def test_questions_never_link_another_day_medicine_or_family_to_the_patient():
+    taken = _rollup_med(1, "服用しています。")
+    for options in ({"speaker": "家族は"}, {"name": "合成薬B"}, {"when": 86400}):
+        for tail in ("服用していませんか。", "服用していません。"):
+            other = _rollup_med(2, tail, **options)
+            for order in permutations([taken, other]):
+                groups, current, _ = _rollup_groups(order)
+                assert not groups["conflict"] and taken["id"] in groups["current"]
+                assert [r["name"] for r in current] == ["合成薬A"]
+    family = _rollup_med(3, "服用していないことを確認しました。", speaker="家族によると、本人は")
+    for order in permutations([taken, family]):
+        assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order]
+
+
+def test_dose_conflict_in_the_morning_cannot_confirm_an_uncertain_evening_dose():
+    morning = _dose(1, "5mg", "朝食後に服用しています")
+    evening = _dose(2, "10mg", "夕食後に服用しています")
+    unclear = _dose(3, "15mg", "夕食後に服用しています")
+    unclear["temporal"]["unknown"] = True
+    dispute = _dose(4, "20mg", "朝食後に服用しています")
+    for order in permutations([morning, evening, unclear, dispute]):
+        groups = state.project(order)["groups"]
+        assert groups["conflict"] == [f["id"] for f in order if f in (morning, dispute)]
+        assert groups["unknown"] == [f["id"] for f in order if f in (evening, unclear)]
+        assert not groups["current"]
+
+
+def test_matching_intake_cues_preserve_punctuation_and_time_of_day():
+    for a, b, conflict in (("朝食後に", "朝食後、", True), ("午前8時に", "午後8時に", False),
+                           ("午前8時に", "08:00に", True), ("午後8時半に", "20:30に", True),
+                           ("午後8時に", "午前8時に", False)):
+        left = _med(1, f"本人は本日{a}合成薬Aを服用しています。")
+        right = _med(2, f"本人は本日{b}合成薬Aを服用していません。")
+        for order in permutations([left, right]):
+            groups = state.project(order)["groups"]
+            assert groups["conflict" if conflict else "current"] == [x["id"] for x in order], (a, b)
+
+
+def test_a_service_predicate_does_not_erase_the_original_dependency_axis():
+    fact = _med(1, "本人は本日朝食後に合成薬Aを服用しています。訪問時間を変更しました。")
+    assert "action" in state.dependency_axes(fact)
+    loss = {"entity": state.dependency_entity(fact), "axis": "action", "day": "2026-10-02",
+            "origin": {"message_id": 2, "source_key": 2, "binding": "a" * 64, "revision": 1}}
+    result = state.project([fact], dependency_losses=[loss])
+    assert result["groups"]["unknown"] == [fact["id"]]
+    assert result["relations"] == [{"type": "source_withdrawn", "source_fact_id": fact["id"], "target_fact_id": None}]
+
+
+def test_delivery_continuation_cannot_turn_a_denial_into_ongoing_medication():
+    for tail in ("服用していませんが、配達を継続しました。", "服用していません。配達は本日も継続しました。"):
+        report = _rollup_med(1, tail)
+        _, current, unverified = _rollup_groups([report])
+        assert not current and len(unverified) == 1, tail
+        for order in permutations([report, _med(2)]):
+            assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], tail
+
+
+def test_revised_doctor_instruction_does_not_promote_a_previous_wish():
+    current = _dose(1, "5mg", "服用しています")
+    for extra in ("", "。同薬をその量で服用しました"):
+        wish = _dose(2, "10mg", "服用したいが、医師の指示で5mgに変更しました" + extra)
+        for order in permutations([current, wish]):
+            groups = state.project(order)["groups"]
+            assert groups["current"] == [current["id"]] and groups["unknown"] == [wish["id"]]
+
+
+def test_clipped_medication_quotes_cannot_drop_a_question_or_possibility():
+    for suffix in ("可能性があります。", "か確認してください。", "と思われます。"):
+        quote = "合成薬Aを服用している"
+        body = f"本人は本日{quote}{suffix}合成薬Bを服用しています。"
+        fact = state.clinical_state_fact(_message(1, body), {"name": "合成薬A", "evidence": quote}, "medications")
+        other = state.clinical_state_fact(_message(1, body),
+                                          {"name": "合成薬B", "evidence": "合成薬Bを服用しています"}, "medications")
+        groups, current, unverified = _rollup_groups([fact, other])
+        assert fact["evidence"] == quote and fact["reported"]["evidence"] == quote
+        assert groups["unknown"] == [fact["id"]] and groups["current"] == [other["id"]]
+        assert [row["name"] for row in current] == ["合成薬B"]
+        assert [row["name"] for row in unverified] == ["合成薬A"]
+
+
+def test_direct_medication_views_cannot_reconfirm_a_question_from_the_same_post():
+    import post_summary
+    import structured_view
+
+    for tail in ("服用中か確認してください。", "服用している可能性があります。", "服用していないか確認してください。",
+                 "服用しないよう指示されました。", "服用していますか？"):
+        body = f"本人は本日合成薬Aを{tail}本人は本日合成薬Bを服用しています。"
+        for quote in ("合成薬A", "合成薬Aを" + tail):
+            items = [{"name": "合成薬A", "evidence": quote, "status": "current", "action": "none"},
+                     {"name": "合成薬B", "evidence": "合成薬Bを服用しています。"}]
+            doc = {"meds": items}
+            context = (body, None, "patient")
+            assert not structured_view.med_in_patient_scope(items[0], context), (tail, quote)
+            assert structured_view.med_in_patient_scope(items[1], context)
+            meds, _ = structured_view._med_entries(doc, {"medications": [{"name": "合成薬A"}]}, context=context)
+            assert [label for label, _ in meds] == ["合成薬B"]
+            held = post_summary._unverified_quotes(body, doc)
+            assert post_summary._overlaps_unverified(body, (0, body.rfind("本人")), held)
+            assert not post_summary._overlaps_unverified(body, (body.rfind("合成薬B"), len(body)), held)
+            assert all("unverified" not in item for item in items)
+    for tail in ("服用しました。連絡をお願いします。", "服用中です。配達時間を確認してください。"):
+        body = "本人は本日合成薬Aを" + tail
+        item = {"name": "合成薬A", "evidence": body}
+        assert structured_view.med_in_patient_scope(item, (body, None, "patient"))
+        assert not post_summary._unverified_quotes(body, {"meds": [item]})
+
+
+def test_obligation_wish_and_condition_cannot_change_the_medication_list():
+    import rollup_builder
+
+    taken = _rollup_med(1, "服用しています。")
+    # The existing timeline keeps explicit conditional wording in the plan
+    # bucket. Neither that bucket nor an unconfirmed request is a dose taken.
+    for tail, target in (("服用しないといけません。", "unknown"), ("飲まなければならない。", "plan"),
+                         ("服用しないでください。", "unknown"), ("服用したくないです。", "unknown"),
+                         ("服用しない場合は連絡。", "plan")):
+        uncertain = _rollup_med(2, tail)
+        for order in permutations([taken, uncertain]):
+            groups, current, unverified = _rollup_groups(order)
+            assert not groups["conflict"] and groups["current"] == [taken["id"]], tail
+            assert groups[target] == [uncertain["id"]], tail
+            rows = {fid: key for key, ids in groups.items() for fid in ids}
+            planned = rollup_builder._medication_rows(order, rows, "planned", 10)
+            assert (len(current), len(unverified), len(planned)) == (
+                (1, 1, 0) if target == "unknown" else (1, 0, 1))
+
+
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
     actual = _dose(1, "5mg", "服用中です")
     for predicate in ("服用しました", "服用した後に眠気があります", "内服したので残薬は3錠です",

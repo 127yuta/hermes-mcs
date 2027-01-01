@@ -11,6 +11,7 @@ import clinical_labs
 from clinical_display import item_scope, lab_retracted, medication_display_fields, room_subject, selected_vitals
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 from patient_context import noncurrent_detail
+from patient_context_projection import medication_use_questioned
 from medication_queries import item_unverified
 from mcs_util import locate_quote_span, search_fold
 from semantic_render import FACT_ATTRIBUTE_LABELS
@@ -375,8 +376,9 @@ def _unverified_quotes(body, *documents):
     """A projection can omit a typed claim without clearing its source's hold."""
     quotes = {item['evidence'] for document in documents
               for key in ('requests', 'meds', 'symptoms', 'labs', 'event_records')
-              for item in _items(document, key) if isinstance(item, dict) and item_unverified(item)
-              and isinstance(item.get('evidence'), str) and item['evidence'].strip()}
+              for item in _items(document, key) if isinstance(item, dict)
+              and isinstance(item.get('evidence'), str) and item['evidence'].strip()
+              and (item_unverified(item) or key == 'meds' and medication_use_questioned(item, body))}
     return [(search_fold(quote), locate_quote_span(body, quote, dashes=True)) for quote in quotes]
 
 

@@ -94,11 +94,13 @@ REVIEWED = {
     # overview categories take this path, including medication_management.
     # The projection supplies the existing scope and dose rules to
     # patient_medication_reports only for the clinical rollup.
+    # Questions, directives and speculation are withheld only when bound
+    # to the medication in a clinical report, even with a clipped quote.
     # Service actions, revised instructions and intake times affect only
     # the comparison of clinical medication reports. Daily scope and the
     # stored temporal axes for dependency checks are preserved.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: '221d035b172e4b40095f99af2f5c3067140b085e1070c4ece2c03b9aeda6de86'},
+    'summary': {1: '12a429e941ad84707fd81567cd59b8b5ae93a0bd98b9047acf04d1bcf5bf7a95'},
 }
 
 

@@ -2,7 +2,7 @@
 import re
 from typing import NamedTuple
 
-from extract_request_cues import _REQUEST_END
+from extract_request_cues import _REQUEST_DIRECT, _REQUEST_END
 
 
 # Accept only a direct service action, a stated time or a short adverb.
@@ -15,11 +15,20 @@ _SERVICE_TIME = (
     r"|(?:服用|内服|服薬|投与|食事)(?:の|する|した|直)?(?:\d+(?:分|時間))?[前後])")
 _SERVICE_TARGET = (
     r"(?:配達|配送|訪問|往診|受診|デイサービス|送迎|面会)(?:日時|日程?|時刻|時間帯?|予定|先)?"
-    rf"(?:[をはもが][ \t　]*(?:{_SERVICE_TIME}[にへ])?(?:もう一度|再度|念のため)?|の?)"
+    rf"(?:[をはもが][ \t　]*(?:{_SERVICE_TIME}[にへも])?(?:もう一度|再度|念のため)?|の?)"
     r"[ \t　]*")
 # A complete instruction may be the antecedent of その量. A prefix alone
 # suffices to withhold a wish, but never to bind another sentence to its dose.
 _USE_VERB = r"(?:服用|内服|使用|投与)(?:は|を|も)?"
+_USE_REPORT = re.compile(
+    rf"{_USE_VERB}(?:して(?:いる|います|おります)|し(?:ました|た)|する|中(?:です)?|済み?)"
+    r"|(?:飲んで|使って|[貼塗]って)(?:いる|います)|飲んだ|使った|[貼塗]った")
+# Match only the ending of this predicate. In particular, neither から nor
+# 確認しました asks a question, and a later request may concern another fact.
+_UNCONFIRMED_END = re.compile(
+    r"[ \t　]*(?:[?？]|(?:でしょう)?か(?!ら|な[いく])|(?:という|との)?可能性|と思われ"
+    r"|よう(?:です|だ|に?(?:指示|命令|依頼|伝え|言わ|説明|勧め))"
+    rf"|(?:こと|事|の|旨)[をはの]?(?:ご)?確認{_REQUEST_DIRECT})")
 _NECESSITY = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
 _USE_DIRECTIVE = re.compile(
     rf"{_USE_VERB}(?:(?:する|[がの])?{_NECESSITY}(?:です|[がは](?:あります|ありません|ある|ない))?"
@@ -29,8 +38,9 @@ _USE_DIRECTIVE = re.compile(
 
 _INTAKE_TIME = (
     r"(?:朝|昼|夕)食(?:前|後)|就寝前|起床時|今?[朝昼夕晩夜]"
-    r"|(?<!\d)(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分|半)?|[:：][0-5]\d)")
-_BEFORE_DRUG = re.compile(rf"(?:^|本日|今日|[、，, \t　はがの])(?P<when>{_INTAKE_TIME})(?:に|は|の|分の)?[ \t　]*$")
+    r"|(?<!\d)(?:午[前後])?(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分|半)?|[:：][0-5]\d)")
+_BEFORE_DRUG = re.compile(
+    rf"(?:^|本日|今日|[、，, \t　はがの])(?P<when>{_INTAKE_TIME})(?:に|は|の|分の)?[、，,]?[ \t　]*$")
 _AFTER_DRUG = re.compile(rf"(?P<when>{_INTAKE_TIME})(?:に|は|の)?[ \t　]*(?=服用|内服|投与|使用|飲|使)")
 
 
@@ -38,9 +48,12 @@ def _occasion(value):
     """Keep patient-written occasions distinct without assigning times to meals."""
     if value is None:
         return None
-    clock = re.fullmatch(r"(\d+)(?:時|[:：])(\d+|半)?分?", value)
+    clock = re.fullmatch(r"(午[前後])?(\d+)(?:時|[:：])(\d+|半)?分?", value)
     if clock:
-        return (int(clock[1]), 30 if clock[2] == "半" else int(clock[2] or 0))
+        hour = int(clock[2])
+        if clock[1] and hour <= 12:
+            hour = hour % 12 + (12 if clock[1] == "午後" else 0)
+        return (hour, 30 if clock[3] == "半" else int(clock[3] or 0))
     return value.removeprefix("今")
 
 
@@ -51,6 +64,19 @@ class Mention(NamedTuple):
     instruction_changed: bool
 
 
+def use_predicate(tail, schema):
+    """Return the predicate bound to this medication, including an optional dose and time."""
+    lead = re.match(rf"{schema.RX_PARTICLE}{schema.RX_DOSE}{schema.RX_PARTICLE}(?:で)?", tail)
+    after = _AFTER_DRUG.match(tail, lead.end())
+    return tail[(after or lead).end():], after
+
+
+def qualified_report(predicate, scope):
+    """A question, instruction or possibility is not a report of administration."""
+    report = scope._AXIS13_USE_DENIED.match(predicate) or _USE_REPORT.match(predicate)
+    return bool(report and _UNCONFIRMED_END.match(predicate, report.end()))
+
+
 def mention(fact, action, *, schema):
     """Read only the time adjacent to this drug or its own use predicate."""
     quote = fact.get("evidence") or ""
@@ -58,22 +84,18 @@ def mention(fact, action, *, schema):
     if not fact.get("temporal") or fact["temporal"].get("corrections") or not name or quote.count(name) != 1:
         return None
     prefix, _, tail = quote.partition(name)
-    lead = re.match(rf"{schema.RX_PARTICLE}{schema.RX_DOSE}{schema.RX_PARTICLE}(?:で)?", tail)
-    predicate = tail[lead.end():]
+    predicate, after = use_predicate(tail, schema)
     before = _BEFORE_DRUG.search(prefix)
-    after = _AFTER_DRUG.match(predicate)
-    if after:
-        predicate = predicate[after.end():]
     when = _occasion((after or before)["when"]) if after or before else None
     service = changed = False
     if action.search(quote):
-        sentences = re.split(r"[。．！!?？;；\n]", quote)
+        sentences = re.split(r"[。．！!?？;；\n、，,]", quote)
         service = all(not action.search(s) if name in s else service_actions_only(s, action) for s in sentences)
         # A request followed directly by a revised instruction does not
         # report the requested amount, even if the new dose was then taken.
         directive = _USE_DIRECTIVE.match(predicate)
         changed = bool(directive and re.match(
-            rf"(?:が[、，,]?|[。．;；\n])\s*(?:医師[はが])?指示(?:量|内容)?(?:を|は|が|も)?"
+            rf"(?:が[、，,]?|[。．;；\n])\s*(?:医師[はがの])?指示(?:量|内容)?[をはがもで]?"
             rf"{schema.RX_DOSE_ONE}(?:に|へ)変更", predicate[directive.end():]))
     return Mention(predicate, when, service, changed)
 
@@ -120,8 +142,12 @@ def following_dose_report(fact, action, *, scope, schema):
     return scope.source_polarity(statement, 0, report.end(), target_end=report.start("use"), medication=True)
 
 
-def unconfirmed_predicate(predicate, *, scope, use_unconfirmed):
+def unconfirmed_predicate(predicate, *, scope, use_unconfirmed, has_action=False):
     """Separate instructions, requests and conditions from actual use or nonuse."""
+    if qualified_report(predicate, scope):
+        return True
+    if has_action:
+        return False
     verb = re.match(_USE_VERB, predicate)
     if verb and (_USE_DIRECTIVE.fullmatch(re.split(r"[。．！!;；\n]", predicate, maxsplit=1)[0].strip())
                  or use_unconfirmed(predicate)):
