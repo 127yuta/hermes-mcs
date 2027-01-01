@@ -9,6 +9,7 @@ from pharmacy_dose_schedule import expand_drug_schedule, fits_calendar_days
 import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_reservations as reservations
+import pharmacy_residual_counts as counts
 import pharmacy_residuals as residuals
 import pharmacy_schedule_text as schedule_text
 
@@ -119,7 +120,7 @@ def proposal(db, rx, item, position, *, courses, availability=None):
         return review("unit")
     if not daily or type(days) is not int or days < 1:
         return review("quantity_unknown")
-    remaining = residuals._remaining(item, item["uses"])
+    remaining = counts.remaining(item, item["uses"])
     if remaining is None:
         return review("balance_unknown")
     result["remaining_quantity"] = float(remaining)

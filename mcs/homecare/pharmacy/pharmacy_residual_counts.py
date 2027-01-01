@@ -148,6 +148,12 @@ def balance(quantity, amounts):
     return result if _precise(result) and Fraction(str(result)) == value else None
 
 
+def remaining(row, uses):
+    active = [u["used_quantity"] for u in uses if u["cancelled_at"] is None]
+    result = balance(row["quantity"], [row["taken_quantity"] or 0, *active])
+    return None if result is None else Decimal(str(result))
+
+
 def _movements(row):
     if row["taken_at"]:
         yield "taken", row["taken_at"], row["taken_quantity"]

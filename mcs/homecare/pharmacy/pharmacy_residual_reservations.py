@@ -5,7 +5,7 @@ import json
 
 from mcs_util import payload_hash
 import pharmacy_residual_adjustments as adjustments
-import pharmacy_residuals as residuals
+import pharmacy_residual_counts as counts
 
 
 def required(course):
@@ -103,7 +103,7 @@ def availability(db, rx, item):
     if "available_quantity" in item:
         balance = item["available_quantity"]
     else:
-        balance = residuals._remaining(item, item["uses"])
+        balance = counts.remaining(item, item["uses"])
     if balance is None or item.get("count_reasons"):
         return None, reserved, revision
     return max(Decimal(0), Decimal(str(balance)) - reserved), reserved, revision

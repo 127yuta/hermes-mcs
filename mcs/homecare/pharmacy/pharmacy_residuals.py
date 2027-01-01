@@ -336,12 +336,6 @@ def history(db, key, params):
     return {**page(fetch, params, size=50), "history_revision": str(current["version"])}
 
 
-def _remaining(row, uses):
-    active = [u["used_quantity"] for u in uses if u["cancelled_at"] is None]
-    result = counts.balance(row["quantity"], [row["taken_quantity"] or 0, *active])
-    return None if result is None else Decimal(str(result))
-
-
 def _attach_uses(db, rows):
     if not rows:
         return

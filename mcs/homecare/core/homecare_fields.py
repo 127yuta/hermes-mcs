@@ -2,6 +2,7 @@
 from datetime import date
 import re
 
+_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$", re.ASCII)
 
 
@@ -22,6 +23,16 @@ def calendar_date(value):
     except ValueError:
         return False
     return True
+
+
+def clock_time(value):
+    """True for an ``HH:MM`` wall-clock time from 00:00 to 23:59."""
+    return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
+
+
+def unknown_fields(values, fields):
+    """``["values"]`` when ``values`` has a key outside ``fields``: an unknown key is never echoed back."""
+    return ["values"] if any(key not in fields for key in values) else []
 
 
 def text_field(values, bad, field, limit, *, required=False):

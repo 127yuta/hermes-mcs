@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import date
 import re
 
-from homecare_records import InvalidFields, calendar_date, clock_time, text_field, unknown_fields
+from homecare_fields import InvalidFields, calendar_date, clock_time, text_field, unknown_fields
 
 # 相手の区分。医療機関として登録した関係機関の担当者だけが medical で、本人・家族・施設・ほかの機関は general。
 MEDICAL, GENERAL = "medical", "general"
