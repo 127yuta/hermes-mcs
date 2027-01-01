@@ -200,21 +200,6 @@ class CloudBacklogPool:
         # bounded reopening: they spawn only while that window is open.
         self.backlog = CloudBacklogPool(root) if context_only else None
 
-    def context_recorder_ready(self, min_age_s):
-        """Check index 0's process age and liveness, without assuming it made progress."""
-        if not self.context_only or not self.admitted or self.failed:
-            return False
-        for child in self.children:
-            if self.indices.get(child) == 0:
-                started = self.started.get(child)
-                if type(started) not in (int, float) or not 0 <= started <= time.monotonic() - min_age_s:
-                    return False
-                try:
-                    return child.poll() is None
-                except OSError:
-                    return False
-        return False
-
     def sync(self, cfg, *, ledger=None):
         """Return True only when a pass finished and no pool in the chain is
         in a failure streak; a throttled return decided nothing. The owner

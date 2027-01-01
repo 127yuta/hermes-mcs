@@ -58,11 +58,21 @@ def owner_alive():
 
 
 # Patient-context worker roles. Every context child holds ROLE_CLOUD, and every local lane
-# serving patient context holds ROLE_LOCAL, as a shared lock for as long as it serves. A
-# worker of one role probes the other role only, never its own: flock would see itself.
+# serving patient context holds ROLE_LOCAL. Only the recorder holds the additional status role.
+# A worker never probes a role it holds: flock would see itself.
 ROLE_CLOUD = "context_workers.lock"
 ROLE_LOCAL = "context_local_workers.lock"
 _ROLE_PROBE_TRIES = 100   # 5 ms apart: about half a second
+
+
+def status_worker_role():
+    """Lock leaf for the child counting work states, independent of inference settings."""
+    return "context_status_worker.lock"
+
+
+def _check_role(name):
+    if name not in (ROLE_CLOUD, ROLE_LOCAL, status_worker_role()):
+        raise ValueError("context_role_invalid")
 
 
 @contextmanager
@@ -94,8 +104,7 @@ def _role_directory(root):
 def hold_role(root, name):
     """Announce this process in one role; the fd holds it until closed. None when not held now,
     which the caller retries on its next pass."""
-    if name not in (ROLE_CLOUD, ROLE_LOCAL):
-        raise ValueError("context_role_invalid")
+    _check_role(name)
     try:
         directory = _role_directory(root)
         with _role_probe(directory, name):
@@ -114,8 +123,7 @@ def role_alive(root, name):
     """True while any process holds the role, False when none does, None when unobservable.
 
     Never call it for a role this process holds itself."""
-    if name not in (ROLE_CLOUD, ROLE_LOCAL):
-        raise ValueError("context_role_invalid")
+    _check_role(name)
     try:
         directory = _role_directory(root)
         with _role_probe(directory, name):
@@ -619,6 +627,14 @@ def _context_worker(ledger, initial, index):
     empty_streak = 0
     last_cfg_sig = None
     role = None   # this child's ROLE_CLOUD hold; local lanes see the cloud lane served through it
+    records_status = index in (None, 0)
+    status_role = None
+
+    def release_status():
+        nonlocal status_role
+        if status_role is not None:
+            fd, status_role = status_role, None
+            os.close(fd)
 
     def _check_continue():
         """Shared guard for loop head and sleep slices: returns (continue, cfg_sig, unreadable)."""
@@ -628,6 +644,7 @@ def _context_worker(ledger, initial, index):
         try:
             cfg = load_config()
         except ProviderSettingsUnreadable:
+            release_status()
             _defer(waiting, "provider_settings_unreadable")
             return True, None, True
         waiting["code"] = None
@@ -682,11 +699,18 @@ def _context_worker(ledger, initial, index):
                 if role is None:
                     # A hold that failed is retried on every pass, so a live child never stays hidden.
                     role = hold_role(HOME, ROLE_CLOUD)
+                # Advertise before the first slice, then only between slices of a live count.
+                if (records_status and role is not None and status_role is None
+                        and patient_context_refresh.status_count_ready(ledger)):
+                    status_role = hold_role(HOME, status_worker_role())
                 pass_started = time.monotonic()
                 with writer_lock.capture_writer_refusal() as diagnostic:
                     result = extract_llm_resident._background_context_refresh(
                         ledger, initial, cloud_worker=True,
-                        record_status_enabled=index in (None, 0))
+                        record_status_enabled=records_status)
+                if status_role is not None and (result.get("status") == "error"
+                                                or not patient_context_refresh.status_count_active(ledger)):
+                    release_status()
                 pass_s = max(0.0, time.monotonic() - pass_started)
                 record = _context_pass_observation(result)
                 # The whole pass as this child saw it, the time outside the unit included.
@@ -703,8 +727,11 @@ def _context_worker(ledger, initial, index):
                 if not _sleep_checked(delay, cfg_sig):
                     return
     finally:
-        if role is not None:
-            os.close(role)
+        try:
+            release_status()
+        finally:
+            if role is not None:
+                os.close(role)
 
 
 def main():

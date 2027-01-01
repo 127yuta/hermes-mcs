@@ -398,12 +398,12 @@ def _context_role(ledger, *, cloud_worker, cloud_on):
         ledger.__dict__.pop(_TAKEOVER, None)
         return "any"
     alive = cloud_backlog.role_alive(HOME, cloud_backlog.ROLE_CLOUD)
-    if alive is None and ledger.__dict__.get("_context_child_alive", False) is not None:
+    if (alive is None) != ledger.__dict__.get("_context_role_probe_unavailable", False):
         # One record when the probe becomes unavailable, not one per pass.
-        print(json.dumps({"event": "context_role_probe_unavailable", "pid": os.getpid(), "ts": time.time()}),
-              file=sys.stderr, flush=True)
-    # The local role alone cannot tell record_status whether a child was actually observed.
-    ledger.__dict__["_context_child_alive"] = alive
+        ledger.__dict__["_context_role_probe_unavailable"] = alive is None
+        if alive is None:
+            print(json.dumps({"event": "context_role_probe_unavailable", "pid": os.getpid(), "ts": time.time()}),
+                  file=sys.stderr, flush=True)
     if alive is not False:
         ledger.__dict__.pop(_CHILD_ABSENT, None)
         ledger.__dict__.pop(_TAKEOVER, None)
@@ -868,7 +868,7 @@ def _sync_context_pool(cloud_pool, led, pool_error):
     """Report each failure streak once and keep running the lane's own work."""
     try:
         if cloud_pool.sync(load_config(), ledger=led):
-            pool_error = None
+            return None
     except Exception as error:
         if pool_error != type(error).__name__:
             pool_error = type(error).__name__
@@ -876,11 +876,7 @@ def _sync_context_pool(cloud_pool, led, pool_error):
                               **cloud_backlog_codes._exception_observation(error),
                               "pid": os.getpid(), "ts": time.time()}),
                   file=sys.stderr, flush=True)
-    # Only lane 2 owns the children. Keep a live probe, never a cached positive
-    # answer: even a throttled sync can be followed by an exit before the count.
-    led.__dict__["_context_status_probe"] = (
-        getattr(cloud_pool, "context_recorder_ready", None) if pool_error is None else None)
-    return pool_error
+    return pool_error  # A throttled sync made no decision.
 
 
 
