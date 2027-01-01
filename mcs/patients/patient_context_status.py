@@ -476,31 +476,31 @@ def recorded_work_counts(db, now):
     ``age_s`` and the archived block are present only for the last two, so a missing
     or unreadable count never reads as zero. Any SQL error propagates (the caller
     shows unknown)."""
-    return recorded_work_counts_with_time(db, now)[0]
+    return recorded_work_count_row(db, now)[0]
 
 
 def recorded_work_counts_stored_at(db, now):
     """Return the valid stored work-counts row's ``created_at`` epoch seconds, or None."""
-    return recorded_work_counts_with_time(db, now)[1]
+    return recorded_work_count_row(db, now)[1]
 
 
-def recorded_work_counts_with_time(db, now):
-    """Read the count and its storage time from one row, even as other workers replace it."""
+def recorded_work_count_row(db, now):
+    """Return the validated count, storage time and row id from one read across replacements."""
     import patient_context_refresh_state as state
     empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
-    row = db.execute("SELECT content, CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END "
+    row = db.execute("SELECT content, CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, artifact_id "
                      "FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
                      + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
                      (state.WORK_COUNTS,)).fetchone()
     if row is None:
-        return {"state": "missing", **empty}, None
+        return {"state": "missing", **empty}, None, None
     validated = _validated_work_counts(row[0], now)
     if validated is None:
-        return {"state": "invalid", **empty}, None
+        return {"state": "invalid", **empty}, None, None
     computed_at, patients, counts, archived = validated
     age = max(0, int(now - computed_at))
     return ({"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
-             "age_s": age, "patients": patients, "counts": counts, "archived": archived}, _stored_time(row[1]))
+             "age_s": age, "patients": patients, "counts": counts, "archived": archived}, _stored_time(row[1]), row[2])
 
 
 def _stored_time(value):

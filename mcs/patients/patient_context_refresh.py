@@ -296,19 +296,19 @@ def record_status(ledger, cfg, *, deadline, role="any"):
     if not status_count_ready(ledger):
         return "waiting"
     wall_now = clock.time()
-    recorded, stored_at = patient_context_status.recorded_work_counts_with_time(db, wall_now)
+    recorded, stored_at, row_id = patient_context_status.recorded_work_count_row(db, wall_now)
     if stored_at is not None and not patient_context_status.valid_work_count_time(stored_at, wall_now):
         # A clock rollback must not make a future write suppress every slice.
         stored_at = None
     # Once a write was old enough for a recount, moving the wall clock back must
     # neither renew the child's turn nor discard the local rescue between slices.
     wait = count.get("worker_wait")
-    same_write = wait is not None and wait[0] == stored_at
+    same_write = wait is not None and wait[0] == row_id
     expired = same_write and clock.monotonic() >= wait[1]
-    recent = stored_at is not None and not expired and wall_now - stored_at < STATUS_RECORD_INTERVAL_S
+    recent = stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S
     if "started" not in count:
         age = recorded["age_s"]
-        if recent or (not expired and age is not None and age < STATUS_RECORD_INTERVAL_S):
+        if not same_write and (recent or age is not None and age < STATUS_RECORD_INTERVAL_S):
             return "fresh"
         # Only a local lane probes the recorder, only when starting a count.
         # A stalled child cannot extend the wait by more than one interval.
@@ -316,11 +316,11 @@ def record_status(ledger, cfg, *, deadline, role="any"):
                 and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S
                 and cloud_backlog.role_alive(HOME, cloud_backlog.status_worker_role()) is True):
             if not same_write:
-                count["worker_wait"] = (stored_at, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
+                count["worker_wait"] = (row_id, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
-    elif stored_at is not None and (stored_at > count["started"] or recent):
+    elif not same_write and stored_at is not None and (stored_at > count["started"] or recent):
         # Another worker stored a count while this worker was still counting: drop duplicate work.
         ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
         return "fresh"

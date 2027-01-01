@@ -247,6 +247,46 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.step()
         self.read.assert_not_called()
 
+    def test_rollback_after_child_exit_preserves_a_rescue_already_underway(self):
+        self.seed()
+        with patch.object(cloud_backlog, "role_alive", return_value=True):
+            self.step()
+            self.read.assert_not_called()
+        self.read.side_effect = self.slow_read
+        self.clock.monotonic.return_value += 60
+        self.now += 60
+        self.clock.time.return_value = self.now
+        self.step()
+        started = self.now
+        self.assertEqual(self.read.call_count, 1)
+        self.clock.time.return_value -= 120
+        self.step()
+        self.assertEqual(self.read.call_count, 2)
+        self.assertEqual(status.recorded_work_counts(self.db, self.clock.time())["computed_at"], started)
+
+    def test_child_exit_can_rescue_when_previous_storage_looks_a_minute_ahead(self):
+        self.seed(55 * 60 + 1800, stored_age=1800)
+        with patch.object(cloud_backlog, "role_alive", return_value=True):
+            self.step()
+            self.read.assert_not_called()
+        self.clock.monotonic.return_value += 60
+        self.now -= 31 * 60
+        self.clock.time.return_value = self.now
+        self.read.side_effect = self.slow_read
+        self.step()
+        self.assertEqual(self.read.call_count, 1)
+        self.step()
+        self.check_saved()
+
+    def test_a_replacement_at_the_same_wall_time_gets_its_own_wait(self):
+        self.hold(cloud_backlog.status_worker_role())
+        self.seed()
+        self.step()
+        self.clock.monotonic.return_value += refresh.STATUS_RECORD_INTERVAL_S
+        self.seed()
+        self.step()
+        self.read.assert_not_called()
+
     def test_exit_while_another_child_remains_never_reuses_a_positive_probe(self):
         self.hold(cloud_backlog.ROLE_CLOUD)
         self.seed(55 * 60 + 1800, stored_age=1800)
