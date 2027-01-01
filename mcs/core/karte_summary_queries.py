@@ -52,6 +52,10 @@ def _updater_text(content, key):
 def karte_source_record(row, project_id, *, historical=False):
     """Shape one immutable Karte original and anchor only timezone-aware source timestamps."""
     content = karte_summary_content(row['content'], _karte_json(row['meta']))
+    return _karte_record(row['artifact_id'], project_id, content, historical)
+
+
+def _karte_record(artifact_id, project_id, content, historical):
     valid = content is not None
     body = content.get('comment') if valid else None
     posted = content.get('updated_at') if valid else None
@@ -63,8 +67,8 @@ def karte_source_record(row, project_id, *, historical=False):
                 timestamp = parsed.timestamp()
         except (ValueError, OverflowError, OSError):
             pass
-    return {'message_id': 0, 'source_key': 'karte:' + str(row['artifact_id']),
-            'source_artifact_id': row['artifact_id'], 'historical': historical,
+    return {'message_id': 0, 'source_key': 'karte:' + str(artifact_id),
+            'source_artifact_id': artifact_id, 'historical': historical,
             'project_id': project_id, 'body_text': body if isinstance(body, str) else '',
             'body_state': 'full' if valid else 'partial',
             'empty': valid and content.get('empty') is True, 'content_hash': payload_hash(content or {}),
@@ -93,6 +97,23 @@ def bound_karte_meta(raw, karte_id) -> dict | None:
         return None
     meta = stored_karte_meta(raw)
     return meta if karte_summary_bound(meta, karte_id) else None
+
+
+def bound_karte_sources(rows, project_id, karte_id, *, source_key=None):
+    """Read newest first. Only a later linked row establishes history, even for a single-key read."""
+    seen_linked = False
+    for index, row in enumerate(rows):
+        meta = bound_karte_meta(row["meta"], karte_id)
+        if meta is None:
+            continue
+        if not seen_linked:
+            seen_linked = True
+            if index != 0:
+                continue  # The linked head is neither current nor superseded.
+        if source_key is not None and source_key != "karte:" + str(row["artifact_id"]):
+            continue
+        content = karte_summary_content(row["content"], meta)
+        yield _karte_record(row["artifact_id"], project_id, content, index != 0)
 
 
 def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:

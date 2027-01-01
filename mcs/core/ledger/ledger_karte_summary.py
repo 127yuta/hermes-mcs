@@ -201,6 +201,8 @@ class LedgerKarteSummaryMixin:
         A former karte's timestamp cannot delay the current karte's first GET.
         Keep last_seen and project_id order for missing rows and stale ties.
         """
+        if limit == 0:
+            return [], []
         now = time.time()
         missing, stale = [], []
         rows = self.db.execute("""
