@@ -32,7 +32,7 @@ DOM suite の次のコマンドは成功した。
 node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_audio,visit_transcript,visit_audio_review,pharmacy_transcript_candidates,pharmacy_transcript_followup,pharmacy_transcript_clinical,visit_run,record_checklist
 ```
 
-`tests/homecare/test_visit_audio_day_e2e.py` は `MCS_TEST_PYTHON=/home/ubuntu/.pyenv/versions/3.12.16/bin/python3.12 scripts/run_tests.sh tests/homecare/test_visit_audio_day_e2e.py -q` で試行したが、pytest のないPython環境のためテスト収集前に停止した（`No module named pytest`）。この統合では同ファイルの合格を主張しない。追加された同意撤回後の削除確認と、録音なし訪問に音声関連行・追加確認対象がないことの回帰assertionも、pytestでの実行は未確認。
+`MCS_TEST_PYTHON=<venv>/bin/python scripts/run_tests.sh tests/homecare/test_visit_audio_day_e2e.py -q` を Python 3.12.16 / pytest 9.2.0 で実行し、4 tests passed。追加された同意撤回後の削除確認と、録音なし訪問に音声関連行・追加確認対象がないことの回帰 assertion も含め、同ファイルの合成テストはすべて合格した。
 
 実機・実マイク・実モデル、承認済み合成音声による通し受入、職員実測、実ブラウザー操作は未実施。#1427 の実機受入ステータスは `incomplete` のまま維持する。
 
