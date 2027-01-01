@@ -1656,6 +1656,35 @@ async function checkConfirmedComparisonByRecipient() {
   });
 }
 
+async function checkComparedCorrectionLocksChoices() {
+  await withEditor(async h => {
+    const latest = confirmedAfterInput({observed: "合成の確定所見"});
+    const box = await openConfirmedComparison(h, "合成の未保存入力", latest);
+    const panel = box.querySelector(".document-confirmed-compare");
+    const radios = findAll(panel, node => node.name === "compare-observed");
+    assert.equal(radios.length, 2);
+    const choose = value => {for (const radio of radios) radio.checked = radio.value === value;};
+    choose("saved");
+    h.review = () => false;
+    await button(panel, "訂正する").onclick();
+    assert.ok(radios.every(radio => !radio.disabled), "cancelling reopens the choices");
+    choose("draft");
+    let release;
+    h.review = () => "合成の理由";
+    h.write = () => new Promise(resolve => {release = () => resolve({record: correctingAfterInput(latest)});});
+    const sending = button(panel, "訂正する").onclick();
+    await settle();
+    assert.ok(radios.every(radio => radio.disabled), "neither choice can change while the correction is in flight");
+    release();
+    await sending;
+    await settle();
+    assert.equal(named(box, "observed").value, "合成の未保存入力");
+    assert.equal(h.posts.length, 1);
+    h.checkDelivery(box, 2, 2);
+    box.remove();
+  });
+}
+
 async function checkComparedCorrectionProtectsProvision() {
   await withDelivery(async h => {
     const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成医院"}};
@@ -7924,6 +7953,7 @@ module.exports = [
   each(checkEditorAsksWhenBothChangedAnItem),
   each(checkEditorComparesConfirmedInput),
   each(checkConfirmedComparisonByRecipient),
+  each(checkComparedCorrectionLocksChoices),
   each(checkComparedCorrectionProtectsProvision),
   each(checkComparedCorrectionAfterCancelledScope),
   each(checkConfirmedComparisonSuperseded),

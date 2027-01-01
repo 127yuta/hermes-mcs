@@ -1066,6 +1066,8 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
     const wasInert = provisions?.inert;
     if (provisions) provisions.inert = true;
     let received = false;
+    // Keep the displayed choices in sync with the values selected for this correction.
+    for (const {radio} of differences.choices) radio.disabled = true;
     correct.disabled = true;
     feedback.textContent = "";
     try {
@@ -1089,6 +1091,7 @@ function documentConfirmedComparison({live, form, editors, removals, save, saveH
     } finally {
       if (provisions) provisions.inert = wasInert;
       if (correct.isConnected && !received && !action.controls.disabled) {
+        for (const {radio} of differences.choices) radio.disabled = false;
         correct.disabled = false;
         if (document.activeElement === document.body) correct.focus({preventScroll: true});
       }
