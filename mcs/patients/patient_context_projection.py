@@ -585,6 +585,62 @@ def _target_time(fact):
     return math.inf
 
 
+def _correction_occurrences(facts):
+    """Count matching clinical extractions of one source assertion only once."""
+    quotes = {ref["quote"] for f in facts for ref in (f.get("temporal") or {}).get("corrections", ())}
+    if not quotes:
+        return
+    copies = {}
+    for fact in facts:
+        if fact.get("evidence") not in quotes:
+            continue
+        span = fact.get("evidence_span")
+        subject = (fact.get("temporal") or {}).get("subject")
+        if (fact["category"] not in ("medications", "symptoms") or not span or not fact.get("content_hash")
+                or fact.get("reported_subject") not in (None, "unspecified", subject)
+                or fact.get("source") not in ("extract_v1", "extract_llm", "canonical_projection", "semantic_facts_v4")):
+            yield (fact,)
+            continue
+        details = tuple(sorted((d["key"], d["value"]) for d in fact.get("details", ())))
+        key = (fact["project_id"], fact["message_id"], fact.get("source_key", fact["message_id"]),
+               fact["content_hash"], tuple(span), fact["evidence"], _target_time(fact),
+               fact["category"], subject, fact.get("dose_scope"), details)
+        copies.setdefault(key, []).append(fact)
+    for rows in copies.values():
+        # Multiple assertions from the same extractor are not independent
+        # readings of a single assertion. Keep the ambiguity in that case.
+        if len({f["source"] for f in rows}) != len(rows):
+            for fact in rows:
+                yield (fact,)
+        else:
+            yield sorted(rows, key=lambda f: f["id"])
+
+
+def _correction_scope(fact):
+    """Match named targets and any specified attribute keys independently of the candidate count."""
+    entity = _entity(fact)
+    if entity is None:
+        return None
+    attrs = tuple(sorted(d["key"] for d in fact["details"] if d["key"] in _VALUE_KEYS))
+    return (entity, attrs or None)
+
+
+def _unconfirmed_use(fact):
+    """Check the completion of した independently of its medication prefix."""
+    t = fact["temporal"]
+    if t.get("action") or t.get("negated") is not False:
+        return False
+    name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
+    quote = fact.get("evidence") or ""
+    if not name or quote.count(name) != 1:
+        return False
+    tail = quote.partition(name)[2]
+    verb = re.search(r"服用|内服|使用|投与", tail)
+    # Reuse the action boundary for wishes and conditions (したい, した場合).
+    return bool(verb and tail.startswith("した", verb.end())
+                and source_polarity(tail, 0, len(tail), target_end=verb.end()) is not False)
+
+
 def project(facts, *, dependency_losses=()):
     """Return all facts with non-destructive buckets and narrowly bound relations.
 
@@ -596,22 +652,21 @@ def project(facts, *, dependency_losses=()):
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
     targets = {}
-    for old in facts:
+    for occurrence in _correction_occurrences(by_id.values()):
+        old = occurrence[0]
         subject = (old.get("temporal") or {}).get("subject")
         base = (old["project_id"], old["category"], subject)
-        entity = _entity(old)
-        attrs = tuple(sorted(d["key"] for d in old.get("details", []) if d["key"] in _VALUE_KEYS))
-        for mid in (old["message_id"], None):
-            for scope in (None, (entity, None), (entity, attrs)):
+        specific = _correction_scope(old)
+        scopes = {None, specific, (specific[0], None)} if specific else (None,)
+        for mid in {old["message_id"], None}:
+            for scope in scopes:
                 key = (*base, mid, old.get("evidence"), scope)
                 matches = targets.setdefault(key, [])
-                if any(f["id"] == old["id"] for f in matches):
-                    continue
-                matches.append(old)
+                matches.append(occurrence)
                 if len(matches) > 2:
                     # The earliest two suffice for every strict posting-time
                     # cutoff. Sort at most three, even for years of repeats.
-                    matches.sort(key=_target_time)
+                    matches.sort(key=lambda row: _target_time(row[0]))
                     matches.pop()
     for fact in facts:
         t = fact.get("temporal") or {}
@@ -634,29 +689,24 @@ def project(facts, *, dependency_losses=()):
             bucket = "current"
         buckets[fact["id"]] = bucket
         for ref in t.get("corrections", []):
-            entity = _entity(fact)
-            attrs = tuple(sorted(d["key"] for d in fact.get("details", []) if d["key"] in _VALUE_KEYS))
-            scope = (entity, None) if entity is not None else None
+            # Attribute scope belongs to the correction itself. A later
+            # report must not change which index an earlier correction uses.
+            scope = _correction_scope(fact)
             key = (fact["project_id"], fact["category"], t.get("subject"), ref["message_id"], ref["quote"], scope)
             candidates = targets.get(key, []) if ref.get("affirmed") is True and t.get("subject") in ("patient", "family", "other") else []
-            if len(candidates) > 1 and entity is not None and attrs:
-                candidates = targets.get((*key[:-1], (entity, attrs)), [])
-            if any(old["id"] == fact["id"] for old in candidates):
-                candidates = []
             # A correction must refer backwards to an existing report.
             # This also excludes circular or future-target relations without
             # discarding either source assertion.
             posted = _target_time(fact)
-            candidates = [old for old in candidates if _target_time(old) < posted < math.inf]
+            candidates = [rows for rows in candidates if _target_time(rows[0]) < posted < math.inf]
             relation = {"type": ref["kind"], "source_fact_id": fact["id"], "evidence_span": ref["span"]}
             if len(candidates) == 1:
-                old = candidates[0]
-                relation["target_fact_id"] = old["id"]
-                replaced.add(old["id"])
+                for old in candidates[0]:
+                    relations.append({**relation, "target_fact_id": old["id"]})
+                    replaced.add(old["id"])
             else:
-                relation.update(type="unresolved", target_fact_id=None)
+                relations.append({**relation, "type": "unresolved", "target_fact_id": None})
                 buckets[fact["id"]] = "unknown"
-            relations.append(relation)
     # Without a bound entity, two separate reports in the same category may
     # refer to the same state or to unrelated things. Neither reading permits
     # selecting a current state merely from their posting order.
@@ -692,7 +742,6 @@ def project(facts, *, dependency_losses=()):
                     and (day is None or None in other_days or day in other_days)):
                 buckets[fact["id"]] = "unknown"
     medication_reports, unbound_actions = _medication_reports(facts, buckets)
-    initial_buckets = dict(buckets)
     groups = {}
     for fact in facts:
         entity = _entity(fact)
@@ -701,6 +750,9 @@ def project(facts, *, dependency_losses=()):
         # Direct opposites dispute this day only, without adding a dependency
         # axis or inferring a stop. Actions and symptoms have their own axes.
         t = fact["temporal"]
+        if buckets[fact["id"]] == "current" and _unconfirmed_use(fact):
+            buckets[fact["id"]] = "unknown"
+            unbound_actions.add(fact["id"])
         if (buckets[fact["id"]] == "current" and not t.get("symptom_state")
                 and not fact.get("open_medication_quote") and not t.get("action") and type(t.get("negated")) is bool):
             groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
@@ -708,6 +760,7 @@ def project(facts, *, dependency_losses=()):
             if key in ("action", "use_state") and fact["id"] in unbound_actions:
                 continue
             groups.setdefault((entity, key), []).append((fact, value))
+    initial_buckets = dict(buckets)
     for (_, axis), rows in groups.items():
         values = {value for _, value in rows}
         if len(values) < 2:

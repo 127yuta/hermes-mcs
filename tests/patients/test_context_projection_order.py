@@ -125,3 +125,74 @@ def test_overview_compares_direct_opposites_only_for_the_same_named_item():
         groups = state.project([other, *order])["groups"]
         assert groups["current"] == [other["id"]]
         assert groups["conflict"] == [row["id"] for row in order]
+
+
+def test_named_retraction_targets_each_extraction_of_one_clinical_occurrence():
+    import rollup_builder
+
+    for category, name, text in (("medications", "合成薬A", _USE[:-1]), ("symptoms", "咳", "本人は本日咳があります")):
+        message, reports = _message(1, text), {}
+        if category == "medications":
+            rollup_builder._med_states(message, {"medications": [{"name": name}]},
+                                       {"meds": [{"name": name, "evidence": text}]}, reports)
+        else:
+            rollup_builder._symptom_ts(message, {"symptoms": [name]},
+                                       {"symptoms": [{"text": name, "evidence": text}]}, reports)
+        assert len(reports) == 2
+        body = f"投稿#1の「{text}」を撤回しました。"
+        item = {"name" if category == "medications" else "text": name, "evidence": body}
+        retract = state.clinical_state_fact(_message(2, body), item, category)
+        for order in permutations([*reports.values(), retract]):
+            result = state.project(order)
+            assert set(result["groups"]["history"]) == set(reports)
+            assert not result["groups"]["current"]
+            assert {(rel["type"], rel["target_fact_id"]) for rel in result["relations"]} == {
+                ("retracts", fid) for fid in reports}
+
+
+def test_named_retraction_does_not_merge_distinct_spans_or_revisions():
+    message = _message(1, _USE * 2)
+    item = {"name": "合成薬A", "evidence": _USE}
+    first = state.clinical_state_fact(message, dict(item, evidence_span=[0, len(_USE)]), "medications")
+    later = state.clinical_state_fact(message, dict(item, evidence_span=[len(_USE), 2 * len(_USE)]),
+                                     "medications", "extract_v1")
+    revised = state.clinical_state_fact(dict(message, content_hash="a" * 64),
+                                       dict(item, evidence_span=[0, len(_USE)]), "medications", "extract_v1")
+    retract = _med(2, f"投稿#1の「{_USE}」を撤回しました。")
+    for other in (later, revised):
+        _check_correction_orders([first, other, retract], "unresolved", None)
+
+
+def test_correction_cannot_switch_attributes_when_future_reports_arrive():
+    text = "本人は本日合成薬Aを5mg服用しています。残薬は3錠です。"
+    dose = {"drug_name": "合成薬A", "actual_dose": "5mg"}
+    first = _overview(1, text, "medication_management", drug_name="合成薬A", residual_quantity="3錠")
+    fix = _overview(2, f"前回の「{text}」を訂正しました。", "medication_management", **dose)
+    later = _overview(3, text, "medication_management", **dose)
+    _check_correction_orders([first, fix], "unresolved", None)
+    _check_correction_orders([first, fix, later], "unresolved", None)
+
+
+def test_clinical_dose_correction_cannot_replace_a_frequency_only_report():
+    text = "本人は本日合成薬Aを5mg服用しています。1日1回です。"
+    rows = []
+    for mid, attr in ((1, {"freq": "1日1回"}), (2, {"dose": "5mg"}), (3, {"dose": "5mg"})):
+        body = f"前回の「{text}」を訂正しました。" if mid == 2 else text
+        item = {"name": "合成薬A", "evidence": body, **attr}
+        rows.append(state.clinical_state_fact(_message(mid, body), item, "medications"))
+    _check_correction_orders(rows[:2], "unresolved", None)
+    _check_correction_orders(rows, "unresolved", None)
+
+
+def test_wishes_and_conditions_are_not_completed_use():
+    for make in (_med, lambda i, body: _overview(i, body, "medication_management", drug_name="合成薬A")):
+        denial = make(2, _DENIAL)
+        for tail in ("服用したい", "内服したいと希望しています", "使用した場合", "投与したとき"):
+            uncertain = make(1, f"本人は本日合成薬Aを{tail}。")
+            for pair in permutations([denial, uncertain]):
+                groups = state.project(pair)["groups"]
+                assert groups["current"] == [denial["id"]]
+                assert not groups["conflict"] and groups["unknown"] == [uncertain["id"]]
+        for tail in ("服用した", "服用しました", "服用しています"):
+            taken = make(1, f"本人は本日合成薬Aを{tail}。")
+            assert state.project([taken, denial])["groups"]["conflict"] == [taken["id"], denial["id"]]
