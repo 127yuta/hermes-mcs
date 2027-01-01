@@ -44,6 +44,7 @@ class ResidualCourseOffer(TestCase):
         self.fresh()
 
     def fresh(self):
+        self.minute = 0
         folder = Path(self.enterContext(TemporaryDirectory()))
         self.db = kit.connect(folder / "synthetic.db")
         self.addCleanup(self.db.close)
@@ -59,6 +60,9 @@ class ResidualCourseOffer(TestCase):
                                     expected_digest=prescriptions.draft(self.db, values)["digest"])
 
     def count(self, quantity=15, **fields):
+        self.minute += 1
+        if not fields.get("visit_id"):
+            fields.setdefault("counted_at", f"2027-01-04T08:{self.minute:02d}")
         return self.write("residual.save", values={
             "patient_id": self.pid, "drug_name": NAME, "quantity": quantity, "unit": "錠", "reuse": True,
             "code_system": "mhlw_medicine", "drug_code": CODE, **fields})
@@ -131,13 +135,18 @@ class ResidualCourseOffer(TestCase):
         matched = self.offer(rx, inquiry=inquiry, days=21)
         self.assertEqual((matched["inquiry_id"], matched["inquiry_version"], matched["days"], matched["periods"]),
                          (inquiry["inquiry_id"], inquiry["version"], 21, BOTH))
-        for days, end in ((14, "2027-01-17"), (24, "2027-01-27")):
-            with self.subTest(days=days):
-                other = self.offer(rx, inquiry=inquiry, days=days)
-                self.assertEqual((other["requested_days"], other["periods"]),
-                                 (21, {"shorten": {"course": _span(START, end, days),
-                                                   "supply": _span(START, end, days)}}))
-                self.assertNotEqual(other["revision"], matched["revision"])
+        short = self.offer(rx, inquiry=inquiry, days=14)
+        span = _span(START, "2027-01-17", 14)
+        self.assertEqual((short["requested_days"], short["periods"]), (21, {"shorten": {"course": span, "supply": span}}))
+        self.assertNotEqual(short["revision"], matched["revision"])
+        # 7日分を使い切らず、回答で指定した4日分だけを手持ちから充てられる。
+        part = self.offer(rx, inquiry=inquiry, days=24)
+        span = _span(START, "2027-01-27", 24)
+        self.assertEqual((part["requested_days"], part["on_hand_days"], part["remainder_quantity"]), (24, 4, 7))
+        self.assertEqual(part["periods"], {"shorten": {"course": span, "supply": span},
+                                          "residual_first": {"course": _span(START, END, 28),
+                                                             "supply": _span("2027-01-08", END, 24)}})
+        self.assertNotEqual(part["revision"], matched["revision"])
         self.assertEqual(self.offer(rx, inquiry=inquiry, days=28)["periods"], {})
 
     def test_unknown_or_ambiguous_stock_still_allows_only_shortening(self):
@@ -191,7 +200,7 @@ class ResidualCourseOffer(TestCase):
         item = self.count(20)
         inquiry = self.answered(rx)
         self.write("residual.use", item_key=item["item_key"], expected_version=item["version"],
-                   prescription=rx["prescription_id"], prescription_version=rx["version"], used_quantity=4)
+                   prescription=rx["prescription_id"], prescription_version=rx["version"], used_quantity=4, used_at=START + "T08:02")
         used = self.offer(rx, inquiry=inquiry, days=21)
         self.assertEqual((used["reason"], used["periods"]), ("already_used", {}))
 

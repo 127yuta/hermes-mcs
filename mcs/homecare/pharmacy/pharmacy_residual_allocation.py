@@ -7,8 +7,10 @@ import sys
 from homecare_records import InvalidFields, require_same_version
 from homecare_store import Conflict
 from mcs_util import positive
+import pharmacy_dispensing as dispensing
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_regimen as regimen
+import pharmacy_residual_reservations as reservations
 import pharmacy_residuals as residuals
 
 
@@ -145,7 +147,7 @@ def _use_at_origin(use, origins, row, edition):
             and origins[use["use_id"]]["prescription_digest"] == adjustments._audited_digest(edition))
 
 
-def registered(db, rx, original, items):
+def _local_uses(db, rx, original, items):
     """Keep an unresolved or cancelled use in history without assigning it to a corrected line."""
     origins = _origins(db, rx)
     targets = {line["ordinal"]: line for line in original["lines"]}
@@ -195,6 +197,145 @@ def registered(db, rx, original, items):
     return result, origins
 
 
+def _linked_uses(db, rx, courses, items):
+    """元と反映先のどちらからも、使用を記録した処方と版を保ったまま一度だけ読む。"""
+    by_prescription = defaultdict(list)
+    for number, course in enumerate(courses, 1):
+        for other, ordinal, inquiry in course.effective.get("residual_links", ()):
+            by_prescription[other].append((number, ordinal, inquiry))
+    if not by_prescription:
+        return
+    present = {u["prescription_id"] for item in items for u in item["uses"]}
+    for pid, links in by_prescription.items():
+        if pid not in present:
+            continue
+        partner = adjustments._current(db, pid)
+        if partner["patient_id"] != rx["patient_id"] or partner["void_kind"] == "wrong_patient":
+            continue
+        lines, clean, _ = adjustments._rx_rows(partner, positions=True)
+        original = dict(lines=lines, content_digest=dispensing.content_digest(clean))
+        uses, _ = _local_uses(db, partner, original, items)
+        for use in uses:
+            matches = []
+            for number, ordinal, inquiry in links:
+                line = rx["lines"][number - 1]
+                if (use["drug_system"], use["drug_key"]) not in (
+                        (line["code_system"] or "", line["drug_code"] or line["drug_name"]), ("", line["drug_name"])):
+                    continue
+                if ordinal and use["line_key"] and ordinal != use["line_no"]:
+                    continue
+                matches.append((number, ordinal, inquiry))
+            if not matches:
+                continue
+            numbers = {n for n, _, _ in matches}
+            if len(matches) != 1 or not matches[0][1] or not use["line_key"] or not use["drug_system"]:
+                use["line_key"] = None
+                if use["state"] != "cancelled":
+                    use["state"] = "recheck"
+                    use["reasons"].append("residual_allocation_unconfirmed")
+            else:
+                number, _, inquiry = matches[0]
+                use.update(line_key=courses[number - 1].effective["line_key"], inquiry_id=inquiry)
+            yield use, numbers
+
+
+def _limit(course, item):
+    """選択した手持ち分を優先し、日数に換算できない記録は確認できる総量だけで比べる。"""
+    if (reserved := reservations.required(course)) is not None:
+        return reserved
+    effective = course.effective
+    line = course.lines[-1]
+    if (not item["drug_code"] or not item["unit"] or line.get("unreadable_direction")
+            or item["unit"] != (line.get("quantity_unit") or line.get("total_unit"))
+            or effective.get("conflict") or effective.get("regimen_unconfirmed")):
+        return None
+    total = adjustments._total_quantity(line)
+    if not total:
+        return None
+    amount = Decimal(total)
+    # 減数の反映だけでは服用期間の短縮は確定しない。同じ用法の送信時総量までを比較可能とする。
+    original = effective.get("original_total_quantity")
+    if (original and not effective.get("regimen_changed") and effective.get("supply_inquiry_id")
+            and not (course.course_decision and course.course_decision["action"] == "shorten")):
+        amount = max(amount, Decimal(original))
+    return amount
+
+
+def validate_use(db, rx, row, number, amount, *, courses):
+    """下書き・試算・登録で同じ照会行、必要量、他の処方の未使用分を検査する。"""
+    course = courses[number - 1]
+    value = Decimal(str(amount))
+    limit = _limit(course, row)
+    if course.effective.get("residual_links"):
+        items = related_items(db, rx["patient_id"], rx["prescription_id"])
+        same = {row["item_key"], *row.get("related_item_keys", ())}
+        for use, targets in _linked_uses(db, rx, courses, items):
+            if number not in targets or use["state"] == "cancelled":
+                continue
+            if use["item_key"] in same:
+                raise Conflict("residual_duplicate")
+            if limit is not None and use["state"] == "active":
+                limit -= Decimal(str(use["used_quantity"]))
+    if limit is not None and value > limit:
+        raise InvalidFields(["used_quantity", f"lines.{number}.residual_overallocated"])
+    # 実測残量と差引後の小数精度は、呼出元の _plan が全入力経路で確認する。
+    available, reserved, _ = reservations.availability(db, rx, row)
+    if available is None or value > available:
+        reason = "residual_reserved" if reserved else "residual_allocation_unconfirmed"
+        raise InvalidFields(["used_quantity", f"lines.{number}.{reason}"])
+
+
+def _review_use(use, reason):
+    use["state"] = "recheck"
+    if reason not in use["reasons"]:
+        use["reasons"].append(reason)
+
+
+def registered(db, rx, original, items, *, courses):
+    """履歴を消さず、両側の同じ現物の使用や既存の超過を自動引継ぎから外す。"""
+    registered, origins = _local_uses(db, rx, original, items)
+    by_key = {item["item_key"]: item for item in items}
+    by_line = defaultdict(list)
+    for use in registered:
+        if use["state"] != "cancelled" and use["line_key"]:
+            by_line[use["line_key"]].append(use)
+    for use, numbers in _linked_uses(db, rx, courses, items):
+        registered.append(use)
+        if use["state"] == "cancelled":
+            continue
+        for number in numbers:
+            by_line[original["lines"][number - 1]["line_key"]].append(use)
+    for number, (course, line) in enumerate(zip(courses, original["lines"], strict=True), 1):
+        uses = by_line[line["line_key"]]
+        reasons = set()
+        for use in uses:
+            item = by_key[use["item_key"]]
+            limit = _limit(course, item)
+            same = {item["item_key"], *item.get("related_item_keys", ())}
+            if any(u is not use and u["item_key"] in same for u in uses):
+                _review_use(use, "residual_duplicate")
+                reasons.add("residual_duplicate")
+            if limit is not None and Decimal(str(use["used_quantity"])) > limit:
+                _review_use(use, "residual_overallocated")
+                reasons.add("residual_overallocated")
+            if "residual_allocation_unconfirmed" in use["reasons"]:
+                reasons.add("residual_allocation_unconfirmed")
+        if len(uses) > 1 and "residual_duplicate" not in reasons:
+            # 別の現物は同じ使用にまとめず、一行の代表としてどちらかを勝手に選ばない。
+            for use in uses:
+                _review_use(use, "residual_allocation_unconfirmed")
+            reasons.add("residual_allocation_unconfirmed")
+        if course.course_decision:
+            item = by_key.get(course.course_decision["item_key"])
+            assessment = reservations.assessment(db, rx, number, course, item)
+            if assessment:
+                course.effective["residual_allocation"] = assessment
+                if assessment["reason"]:
+                    reasons.add(assessment["reason"])
+        course.reasons.extend(sorted(reasons))
+    return registered, origins
+
+
 def drafts(db, rx, original, items, requests, *, courses):
     """Validate against registered uses via #436 and check duplicates within this unsaved batch."""
     by_item = {row["item_key"]: row for row in items}
@@ -208,12 +349,6 @@ def drafts(db, rx, original, items, requests, *, courses):
         row = by_item[req["item_key"]]
         require_same_version(row, req.get("item_version"))
         plan = residuals._plan(db, row, rx, req, row["uses"], courses=courses)
-        balance = row["remaining"]
-        if balance is None or _uncertain(plan["used_quantity"]):
-            raise InvalidFields(["used_quantity"])
-        remaining = Fraction(str(balance)) - Fraction(str(plan["used_quantity"]))
-        if _uncertain(float(remaining)) or Fraction(str(float(remaining))) != remaining:
-            raise InvalidFields(["used_quantity"])
         target = original["lines"][plan["line_no"] - 1]
         if row["item_key"] in seen or any(_same_product(target, other) for other in products):
             raise Conflict("residual_duplicate")

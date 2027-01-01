@@ -8,6 +8,7 @@ from homecare_store import Conflict
 from pharmacy_dose_schedule import expand_drug_schedule, fits_calendar_days
 import pharmacy_expected as expected
 import pharmacy_prescriptions as prescriptions
+import pharmacy_residual_reservations as reservations
 import pharmacy_residuals as residuals
 import pharmacy_schedule_text as schedule_text
 
@@ -86,7 +87,7 @@ def already_reduced(course, line):
     return {course.effective.get("days"), course.effective.get("original_days", days)} != {days}
 
 
-def proposal(db, rx, item, position, *, courses):
+def proposal(db, rx, item, position, *, courses, availability=None):
     """保存済みの定期内服錠1行について、残薬で足りる全日分を引いた依頼日数の案を返す。
 
     ``rx`` は権限・版・患者を確かめた現行の処方、``item`` は ``related_items`` の1件、``position`` は
@@ -124,14 +125,24 @@ def proposal(db, rx, item, position, *, courses):
     result["remaining_quantity"] = float(remaining)
     if remaining <= 0:
         return review("no_remaining")
+    if item.get("count_reasons"):
+        return review(item["count_reasons"][0])
+    available, reserved, _ = availability or reservations.availability(db, rx, item)
+    if available is None:
+        return review("balance_unknown")
+    remaining = min(remaining, available)
+    result["remaining_quantity"] = float(remaining)
+    per_day = Decimal(str(daily))
+    if reserved and remaining < per_day:
+        return review("residual_reserved")
     try:
-        residuals._plan(db, item, rx, {"line_no": position, "used_quantity": float(remaining)}, item["uses"],
+        # 現物の全量は今回の必要量を超え得る。利用の可否だけを一日分以内で確かめる。
+        residuals._plan(db, item, rx, {"line_no": position, "used_quantity": float(min(per_day, remaining))}, item["uses"],
                         courses=courses)
     except Conflict as error:
         return review(_PLAN_REASONS[str(error)])
     except InvalidFields:
         return review("quantity_unknown")
-    per_day = Decimal(str(daily))
     on_hand = int(remaining // per_day)
     requested = max(days - on_hand, 0)
     reason = course.day_reason() or next((found for found in map(course.day_reason, (on_hand, requested))
