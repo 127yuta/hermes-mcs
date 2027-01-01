@@ -413,9 +413,9 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             excluded.add(pos)
         pre.append((pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, None if ends else transfer_on, move_unverified and not ends))
     pkg_plan = _eval_packaging(_without_moves(draft), _without_moves(normal), {k: _without_moves(v) for k, v in hist.items()}, eff_def, events["void_ids"], excluded, draft_stopped=draft_stopped)
-    zd_res = zero_dispense_review
+    zd_res = zero_dispense.checked(draft, zero_dispense_review, events["void_ids"])
     if zero_dispense_inputs is not None:
-        zd_res = zero_dispense.evaluate(draft, zero_dispense_inputs) if zd_res is None else zero_dispense.failed()
+        zd_res = zero_dispense.evaluate(draft, zero_dispense_inputs, void_ids=events["void_ids"]) if zd_res is None else zero_dispense.failed()
     zd_status = zd_res["status"] if zd_res is not None else "not_requested"
     zd_refs = zero_dispense.reference_index(draft, zd_res)
     broken = {p for g in draft.get("prep_groups") or () if g.get("kind") == "one_pack" and set(g.get("positions") or ()) & excluded for p in g.get("positions") or ()}

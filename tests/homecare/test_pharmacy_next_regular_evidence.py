@@ -144,3 +144,38 @@ class DraftEvidence(TestCase):
         self.assertEqual(changed["classification"], outlook.NEEDS_RECHECK)
         self.assertIn("medication_change_recheck", changed["reasons"])
         self.assertEqual(other, outlook.evaluate(paper(35, 25, *lines))["items"][1])
+
+    def test_reuse_is_limited_to_the_same_draft_and_intact_result(self):
+        change = _item("resume", position=2, role="continue", previous=_ref(self.source))
+        draft = paper(None, 25, B, A, medication_changes=[change])
+        review = evidence.evaluate(draft, dict(self.inputs, prescriptions=[self.source, self.previous]))
+        result = outlook.evaluate(draft, zero_dispense_review=review)
+        self.assertIsNotNone(result["items"][1]["basis"]["zero_dispense_ref"])
+        for changed in (dict(draft, lines=[A, B]), dict(draft, issued_on="2026-12-26"),
+                        dict(draft, patient_id=8), dict(draft, original_read=False), dict(draft, source_key=9)):
+            failed = outlook.evaluate(changed, zero_dispense_review=review)
+            self.assertEqual(failed["summary"]["zero_dispense_status"], "failed")
+            self.assertFalse(any(row["basis"].get("zero_dispense_ref") for row in failed["items"]))
+        review["references"][0]["position"] = 1
+        self.assertEqual(evidence.checked(draft, review)["status"], "failed")
+        pending = evidence.evaluate(self.current, self.inputs)
+        other = outlook.evaluate(dict(self.current, patient_id=8), zero_dispense_review=pending)
+        self.assertNotIn(A["drug_name"], str(other))
+
+    def test_late_void_of_the_only_peer_reopens_the_missing_drug(self):
+        peer = paper(36, 25, A)
+        data = dict(self.inputs, prescriptions=[*self.inputs["prescriptions"], peer],
+                    decisions=[decision("resume", prescription_id=36, position=1)])
+        cancel = dict(ACCESS, kind="void", prescription_id=36, event_id=5, version=1)
+        unvoid = dict(cancel, version=2, cancelled_at=123)
+        before = deepcopy(data)
+        for events, expected in (([cancel], 2), ([unvoid, cancel], 1), ([cancel, unvoid], 1)):
+            result = outlook.evaluate(self.current, zero_dispense_inputs=data, latest_events=events)
+            self.assertEqual(len(result["items"]), expected)
+            if expected == 2:
+                self.assertEqual(result["items"][1]["drug_name"], A["drug_name"])
+                self.assertTrue(result["items"][1]["confirmation_only"])
+        saved = evidence.evaluate(self.current, data)
+        after = outlook.evaluate(self.current, zero_dispense_review=saved, latest_events=[cancel])
+        self.assertEqual(after["summary"]["zero_dispense_status"], "failed")
+        self.assertEqual(before, data)

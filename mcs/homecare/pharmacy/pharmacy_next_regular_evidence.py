@@ -125,9 +125,15 @@ def reference_index(draft, result):
     return {r["position"]: r for r in refs if counts[r["position"]] == 1}
 
 
-def _evaluate(draft, inputs):
+def _evaluate(draft, inputs, void_ids):
     patient = draft["patient_id"]
     rows, courses = _visible(inputs, patient)
+    if void_ids:
+        # 取消が履歴の読取りより後に届いた場合も、当該紙とその指示を照合対象から外す。
+        rows["prescriptions"] = [dict(rx, voided_at=True) if rx["prescription_id"] in void_ids else rx
+                                 for rx in rows["prescriptions"]]
+        rows["decisions"] = [d for d in rows["decisions"] if d.get("prescription_id") not in void_ids]
+        courses = followups._latest(rows["prescriptions"], "prescription_id")
     current = _current(draft, rows, courses)
     # 保存時の確認を編集案へ移植しない。発行日の移動や順序変更でも古い案の照合値を失効させる。
     rows["confirmations"] = []
@@ -161,6 +167,7 @@ def _evaluate(draft, inputs):
     for item in result["candidates"]:
         item["revision"] = payload_hash([binding, item["revision"]])
     result["revision"] = payload_hash([binding, result])
+    result["draft_revision"] = _draft_revision(draft, result)
     return result
 
 
@@ -168,9 +175,31 @@ def failed():
     return dict(status="failed", candidates=[], unresolved=[], references=[], excluded=[])
 
 
-def evaluate(draft, inputs):
+def _draft_revision(draft, result):
+    # 比較欄の再利用は同じ患者・同じ原本・同じ順序の編集案に限る。結果の部分的な差替えも検出する。
+    fields = ("patient_id", "authorized", "prescription_id", "current_version", "version", "source_key",
+              "source_id", "institution", "department", "issued_on", "prescription_kind", "original_read",
+              "read_source_kind", "unreadable_targets", "lines", "prep_groups", "mixes", "medication_changes",
+              "retained_medication_changes", "paper_origin", "copy_row_ids", "regular_copy", "copied_from")
+    return payload_hash([[draft.get(k) for k in fields], {k: v for k, v in result.items() if k != "draft_revision"}])
+
+
+def checked(draft, result, void_ids=()):
+    """入力なしでの再利用では後着の取消を再計算できないため、古い候補を返さない。"""
+    if result is None:
+        return None
+    try:
+        if (not void_ids and result.get("status") == "ok"
+                and result.get("draft_revision") == _draft_revision(draft, result)):
+            return result
+    except (TypeError, ValueError, AttributeError):
+        pass
+    return failed()
+
+
+def evaluate(draft, inputs, *, void_ids=()):
     """不完全な取得で他薬の包装・期間を消さない。"""
     try:
-        return _evaluate(draft, inputs)
+        return _evaluate(draft, inputs, void_ids)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError):
         return failed()

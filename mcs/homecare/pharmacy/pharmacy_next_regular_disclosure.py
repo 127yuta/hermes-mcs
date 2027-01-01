@@ -110,8 +110,6 @@ def _project(draft, summary, result, changes):
         if "zero_dispense_failed" in item["reasons"]:
             continue
         pos, axes = item["position"], item["axes"]
-        if pos is None and item["classification"] == outlook.ENDS_THIS_TIME:
-            continue
         if not item["drug_name"]:
             if pos is None:
                 status = "unknown"
@@ -137,7 +135,8 @@ def _project(draft, summary, result, changes):
         for timing in dict.fromkeys(timings):
             target = dict(position=stored, drug_name=item["drug_name"], timing=timing, source_ref=item["source_ref"])
             if pos is None:
-                instruction, condition = "前回非交付", "次回は自動追加せず確認"
+                instruction = "前回非交付"
+                condition = "次回の追加なし" if cls == outlook.ENDS_THIS_TIME else "次回は自動追加せず確認"
             else:
                 instruction = _instruction(draft, pos, timing, reasons, changes)
                 condition = "次回は要確認"

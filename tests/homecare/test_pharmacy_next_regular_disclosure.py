@@ -189,6 +189,14 @@ class DisclosureTest(unittest.TestCase):
         self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
         self.assertIn("前回非交付", view["current"][-1]["text"])
 
+        zd["decisions"] = [dict(patient_id=7, authorized=True, source_prescription_id=10,
+                                source_prescription_version=1, source_position=1, prescription_id=4,
+                                prescription_version=1, scope="linked", confirmation="confirmed", relation="transfer")]
+        ended = self.opened(previous=prev, zero_dispense_inputs=zd)
+        self.assertEqual(ended["details"][-1]["label"], "今回で終了")
+        self.assertIn("transfer", ended["details"][-1]["reasons"])
+        self.assertIn("次回の追加なし", ended["current"][-1]["text"])
+
     def test_late_response(self):
         old = self.slot.begin()
         latest = self.opened(tab_revision=2)
