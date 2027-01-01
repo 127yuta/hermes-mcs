@@ -257,6 +257,10 @@ function visitCausePicker(patient, cause, ref, record = null) {
   const list = el("div", null, "sheet-posts-list");
   area.append(selected, choose, remove, list);
   ref.closest(".hc-field").after(area);
+  // The stored reference itself is never typed. Put server-side refusals beside the choice control and
+  // let the input-error summary move there, rather than to the hidden text input.
+  ref.errorBox = area;
+  ref.errorFocusTarget = choose;
   let turn = 0;
   const targetEntries = () => Object.entries(hc.meta.visit_cause_targets || {})
     .filter(([, target]) => target.causes?.includes(cause.value));

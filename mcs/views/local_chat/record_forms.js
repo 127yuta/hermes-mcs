@@ -602,12 +602,12 @@ function formProblems(form, jump = null) {
   }
   function unmark(input) {
     if (!marked.has(input)) return;
-    const {box, item, message} = marked.get(input);
+    const {box, item, message, described = input} = marked.get(input);
     box.classList.remove("invalid"); input.removeAttribute("aria-invalid");
     // Other descriptions may have appeared or disappeared since validation.
-    const other = (input.getAttribute("aria-describedby") || "").split(/[ \t\n\f\r]+/).filter(id => id && id !== message.id);
-    if (other.length) input.setAttribute("aria-describedby", other.join(" "));
-    else input.removeAttribute("aria-describedby");
+    const other = (described.getAttribute("aria-describedby") || "").split(/[ \t\n\f\r]+/).filter(id => id && id !== message.id);
+    if (other.length) described.setAttribute("aria-describedby", other.join(" "));
+    else described.removeAttribute("aria-describedby");
     item.remove(); message.remove(); marked.delete(input); count();
   }
   function clear() {
@@ -658,7 +658,7 @@ function formProblems(form, jump = null) {
     if (!problems.length) return false;
     headingText = label;
     for (const problem of problems) {
-      const {input, text, prefix = "", focusWhenDisabled} = problem;
+      const {input, text, prefix = "", focusWhenDisabled, box: problemBox = null, focusTarget = null} = problem;
       // One field can fail more than one rule. Keep every explanation under
       // one target so fixing it leaves neither a stale link nor an orphaned hint.
       const existing = marked.get(input);
@@ -667,12 +667,13 @@ function formProblems(form, jump = null) {
         existing.link.textContent += " " + text;
         continue;
       }
-      const box = input.closest(".hc-field") || input.parentNode;
-      const message = el("span", text, "field-problem"), original = input.getAttribute("aria-describedby");
+      const box = problemBox || input.closest(".hc-field") || input.parentNode;
+      const described = focusTarget || input;
+      const message = el("span", text, "field-problem"), original = described.getAttribute("aria-describedby");
       const id = `hc-issue-${++recordControlId}`;
       message.id = id;
       input.setAttribute("aria-invalid", "true");
-      input.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
+      described.setAttribute("aria-describedby", [original, id].filter(Boolean).join(" "));
       box.classList.add("invalid"); box.append(message);
       const panel = input.closest(".tabbed-panel");
       const tab = panel && form.contains(panel) && panel.getAttribute("aria-labelledby");
@@ -680,13 +681,13 @@ function formProblems(form, jump = null) {
       const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
         if (open) return open(problem, link);
-        const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
+        const target = focusTarget || (input.disabled && focusWhenDisabled ? focusWhenDisabled : input);
         revealEditorField(target);
         target.focus({preventScroll: true});
         target.scrollIntoView({block: "center"});
       };
       const item = el("li", null, "", link);
-      list.append(item); marked.set(input, {box, item, message, link});
+      list.append(item); marked.set(input, {box, item, message, link, described});
     }
     count();
     if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
@@ -707,7 +708,8 @@ function recordProblems(form, spec, error, keypersons) {
     if (!input || input.disabled) continue;
     const label = title.replace(/（必須）$/, "");
     const text = recordIssueText(error, key, input, label);
-    problems.push({input, text, prefix: row ? `キーパーソン${error.batchIndex}番　` : ""});
+    problems.push({input, text, prefix: row ? `キーパーソン${error.batchIndex}番　` : "",
+      box: input.errorBox || null, focusTarget: input.errorFocusTarget || null});
   }
   return problems;
 }
