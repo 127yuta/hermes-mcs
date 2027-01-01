@@ -98,7 +98,9 @@ class Evidence(TestCase):
         inquiry, = evidence["inquiries"]
         assert inquiry["target_key"] is None and "target_drug" not in inquiry
         target, = evidence["targets"]
-        assert (target["target_key"], target["line_no"], target["date_origin"]["origin"], target["basis_recorded"]) == ("line:1", 1, "manual", True)
+        # 保存明細を欠く旧監査では、同じ位置に書かれた日付だけで由来を復元しない。
+        assert (target["target_key"], target["line_no"], target["date_origin"], target["basis_recorded"]) == (
+            "line:1", 1, "unknown_draft", False)
         assert "memo" not in target["effective_instruction"] and "old_pack_review" in evidence["unavailable_sources"]
         assert "evidence_recheck" in evidence["unavailable_sources"] and "zero_dispense_confirmations" in evidence["unavailable_sources"]
 
@@ -309,7 +311,7 @@ class RealEvidence(TestCase):
         self.w.write("dispensing.step", {"id": order_id, "expected_version": order["version"],
                                          "step": order["step"], "action": "start"})
 
-    def create_carryover(self, *, confirm=False):
+    def create_carryover(self, *, confirm=False, origins=("manual", "manual")):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
         before_lines = [_drug("A", started_on="2026-12-01", ended_on="2026-12-28"),
                         _drug("B", started_on="2026-12-01", ended_on="2026-12-28")]
@@ -324,7 +326,7 @@ class RealEvidence(TestCase):
         request.update(adopted=offer["proposals"], candidate_digest=offer["candidate_digest"])
         values["prep_groups"] = [group]
         patient_version = self.db.execute("SELECT version FROM patients WHERE patient_id=?", (self.w.pid,)).fetchone()[0]
-        params = {"read_carryover": request, "period_origins": [{"origin": "manual"}] * 2,
+        params = {"read_carryover": request, "period_origins": [{"origin": value} for value in origins],
                   "period_context": {"generation": 1, "auto_used": True}, "expected_patient_version": patient_version}
         if confirm:
             params["confirm_periods"] = True
@@ -357,6 +359,11 @@ class RealEvidence(TestCase):
         diff = self.diff(record)
         self.assertEqual(self.db.total_changes, before)
         self.assertNotIn("packaging_origin", diff["unavailable_sources"])
+        self.assertNotIn("period_origins", diff["unavailable_sources"])
+        self.assertNotIn("evidence_recheck", diff["unavailable_sources"])
+        self.assertEqual([t["evidence_recheck"] for t in diff["targets"]],
+                         [dict(packaging="unchanged", dates="manual")] * 2)
+        self.assertEqual([t["date_origin"]["origin"] for t in diff["targets"]], ["manual", "manual"])
         for position, target in enumerate(diff["targets"], 1):
             origin = target["packaging_origin"]
             self.assertIsNotNone(origin)
@@ -372,6 +379,59 @@ class RealEvidence(TestCase):
         changed = self.diff(record)
         self.assertIn("packaging_origin", changed["unavailable_sources"])
         self.assertTrue(all(target["packaging_origin"] == "basis_unrecorded" for target in changed["targets"]))
+
+    def test_period_confirmation_retains_each_registered_origin_but_an_edit_back_does_not(self):
+        _, record = self.create_carryover(origins=("manual", "manual_retype_auto"))
+        original = self.diff(record)
+        confirmed = pharmacy_prescriptions.confirm_periods(
+            self.db, record["prescription_id"], expected_version=record["version"], actor=self.w.actor, registry=kit.REGISTRY)
+        before = self.db.total_changes
+        diff = self.diff(confirmed)
+        self.assertEqual(diff, self.diff(confirmed))
+        self.assertEqual(before, self.db.total_changes)
+        self.assertEqual([t["date_origin"] for t in diff["targets"]], [t["date_origin"] for t in original["targets"]])
+        self.assertEqual([t["date_origin"]["origin"] for t in diff["targets"]], ["manual", "manual_retype_auto"])
+        self.assertNotIn("candidate_digest", json.dumps(diff))
+        changed = self.w.update(confirmed, note="合成の追記")
+        restored = self.w.update(changed, note="")
+        self.assertEqual(review.dispensing.content_digest(confirmed), review.dispensing.content_digest(restored))
+        seen = self.diff(restored)
+        self.assertIn("period_origins", seen["unavailable_sources"])
+        self.assertEqual([t["date_origin"] for t in seen["targets"]], ["unknown_draft"] * 2)
+
+    def test_duplicate_or_missing_confirmation_never_authorizes_an_origin(self):
+        _, rx = self.create_carryover(confirm=True)
+        event = self.db.execute("SELECT event_id FROM audit_events WHERE entity_id=? "
+                                "AND kind='pharmacy.prescription.confirm-periods'", (rx["prescription_id"],)).fetchone()[0]
+        for clause in (f"WHERE event_id != {event}", f"UNION ALL SELECT * FROM main.audit_events WHERE event_id={event}"):
+            with self.subTest(clause=clause):
+                self.db.execute("CREATE TEMP VIEW audit_events AS SELECT * FROM main.audit_events " + clause)
+                try:
+                    diff = self.diff(rx)
+                    self.assertIn("period_origins", diff["unavailable_sources"])
+                    self.assertTrue(all(t["date_origin"] == "unknown_draft" for t in diff["targets"]))
+                finally:
+                    self.db.execute("DROP VIEW temp.audit_events")
+
+    def test_partial_reflection_rechecks_a_changed_or_voided_destination(self):
+        from test_pharmacy_zero_dispense_adjustments import _inquiry
+
+        source = self.w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        target = self.w.create("2026-12-07", [_drug("A", days=21), _drug("B", 2)])
+        _inquiry(self.w, source, target)
+
+        def status():
+            row, = self.diff(source)["inquiries"]
+            return row["status_kind"]
+
+        self.assertEqual(status(), "partially_reflected")
+        changed = self.w.update(target, lines=[_drug("A", days=14), _drug("B", 2)], prep_groups=[], mixes=[])
+        self.assertEqual(status(), "answered_pending_decision")
+        reverted = self.w.update(changed, lines=[_drug("A", days=21), _drug("B", 2)], prep_groups=[], mixes=[])
+        self.assertEqual(status(), "partially_reflected")
+        pharmacy_prescriptions.void(self.db, reverted["prescription_id"], "wrong_patient", "",
+                                    expected_version=reverted["version"], actor=self.w.actor)
+        self.assertEqual(status(), "answered_pending_decision")
 
     def test_missing_previous_for_pending_change_does_not_prove_there_was_no_old_pack(self):
         unknown = {"role": "unknown", "relation": "unknown", "position": 1,

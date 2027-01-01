@@ -79,7 +79,7 @@ def classify_inquiry_status(inquiry) -> str:
         return "unknown"
     if st in ("draft", "withdrawn") or st in _UNRESOLVED_INQUIRIES:
         return st
-    if st == "reflected" and (inquiry.get("reflection_unverified") or inquiry.get("content_changed")):
+    if st in ("reflected", "partial") and (inquiry.get("reflection_unverified") or inquiry.get("content_changed")):
         return "answered_pending_decision"
     if st == "partial" or (st == "reflected" and inquiry.get("reflected_scope") == "partial"):
         return "partially_reflected"
@@ -292,6 +292,7 @@ def build_pharmacist_diff_view(
         tkey, lno = row.get("target_key"), row.get("line_no")
         targets.append({
             "target_key": tkey, "effective_instruction": _strip_forbidden(row.get("effective_instruction")) if allow_eff and row_ver is not None else None,
+            "evidence_recheck": _strip_forbidden(row.get("evidence_recheck")),
             "original_diff": _strip_forbidden(row.get("original_diff")), "packaging_origin": pkg, "date_origin": dt, "non_dispensed": bool(row.get("non_dispensed")),
             "residual_links": [u for u in residuals if (_pos_int(lno) and _same_id(u["line_no"], lno)) or (tkey is not None and type(u["item_key"]) is type(tkey) and u["item_key"] == tkey)],
             "unresolved_inquiries": [i for i in inquiries if i["unresolved"] and tkey is not None and type(i["target_key"]) is type(tkey) and i["target_key"] == tkey],
