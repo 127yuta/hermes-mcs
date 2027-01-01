@@ -12,7 +12,6 @@ import sqlite3
 import time
 
 import _mcs_path  # noqa: F401
-import conversation_practice
 import homecare_map_files
 import homecare_route
 import homecare_store
@@ -103,7 +102,7 @@ def _refused(status, code):
 class Gateway:
     """One disposable office, reached only through the reviewed table of operations."""
 
-    def __init__(self, root: Path, snapshot: Path, operations: dict):
+    def __init__(self, root: Path, snapshot: Path, operations: dict, modules=None, contributions=None):
         root = root.resolve()
         # Without MCS_ROOT the application means the installed ledger of this computer.
         if Path(mcs_util.HOME).resolve() != root:
@@ -112,25 +111,29 @@ class Gateway:
         self._limits = operations["limits"]
         self._allowed = frozenset(operations["allow"])
         self._large = frozenset(operations["large_body"])
-        self.homecare, self.actor, self.example = scenarios.populate(root, snapshot)
-        self._server = _Board(snapshot, None, homecare=self.homecare, modules=["pharmacy"],
+        self.modules = tuple(scenarios.default_modules() if modules is None else modules)
+        self.homecare, self.actor, self.example = scenarios.populate(root, snapshot, modules=self.modules,
+                                                                     contributions=contributions)
+        self._server = _Board(snapshot, None, homecare=self.homecare, modules=list(self.modules),
                               route_settings=homecare_route.RouteSettings(root / "route-settings.json"))
         # The visitor can move the office before the roads arrive.
+        self._conversation = self._qr_practice = None
         with closing(self._ledger()) as db:
             self._office = homecare_map_files.office(db, self._server.homecare_registry)
             db.execute("PRAGMA query_only=ON")
-            self._conversation, reason = conversation_practice.prepare(
-                db, self._server.homecare_registry, self.actor, self.example)
-            if self._conversation is None:
-                self.example["conversation_unavailable"] = reason
-            else:
-                self.example["conversation"] = dict(conversation_practice.SAMPLE)
-            self._qr_practice, qr_reason = scenarios.prepare_qr_practice(
-                db, self._server.homecare_registry, self.actor, self.example)
-            if self._qr_practice is None:
-                self.example["qr_practice_unavailable"] = qr_reason
-            else:
-                self.example["qr_practice"] = dict(scenarios.QR_SAMPLE)
+            contributions = scenarios.CONTRIBUTIONS if contributions is None else contributions
+            for name in self.modules:
+                contribution = contributions.get(name)
+                prepare = getattr(contribution, "exercises", None) if contribution is not None else None
+                if prepare is None:
+                    continue
+                for key, (exercise, reason, sample) in prepare(db, self._server.homecare_registry,
+                                                               self.actor, self.example).items():
+                    if exercise is None:
+                        self.example[f"{key}_unavailable"] = reason
+                    else:
+                        self.example[key] = sample
+                        setattr(self, "_" + key, exercise)
 
     def _ledger(self):
         return homecare_store.connect(self.homecare, self._server.homecare_registry.modules, migrate=False)

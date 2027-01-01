@@ -128,6 +128,32 @@ class PythonAssetsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown_migration_location"):
             self.collect()
 
+    def test_the_shipped_declaration_decides_the_migration_folders(self):
+        """A synthetic clinic ships when the declaration names it; SQL files alone never decide."""
+        self.write("mcs/homecare/homecare_shipped.py", 'SHIPPED = ("pharmacy", "clinic",)\n')
+        self.write("mcs/homecare/clinic/migrations/0001_new.sql", "select 1;")
+        self.write("mcs/homecare/pharmacy/migrations/0002_more.sql", "select 2;")
+        collected = self.collect()
+        self.assertIn(self.root / "mcs/homecare/clinic/migrations/0001_new.sql", collected)
+
+    def test_sql_without_a_declaration_stays_an_unknown_location(self):
+        self.write("mcs/homecare/homecare_shipped.py", 'SHIPPED = ("pharmacy",)\n')
+        self.write("mcs/homecare/clinic/migrations/0001_new.sql", "select 1;")
+        with self.assertRaisesRegex(ValueError, "unknown_migration_location"):
+            self.collect()
+
+    def test_a_declaration_without_migrations_or_with_bad_shape_is_rejected(self):
+        self.write("mcs/homecare/homecare_shipped.py", 'SHIPPED = ("pharmacy", "clinic",)\n')
+        with self.assertRaisesRegex(ValueError, "missing_or_linked"):
+            self.collect()
+        for broken in ('SHIPPED = "pharmacy"\n', 'SHIPPED = ()\n', 'SHIPPED = ("core",)\n',
+                       'SHIPPED = ("pharmacy", "pharmacy",)\n', 'shipped = ("pharmacy",)\n'):
+            with self.subTest(broken=broken):
+                self.setUp()
+                self.write("mcs/homecare/homecare_shipped.py", broken)
+                with self.assertRaisesRegex(ValueError, "invalid_shipped_declaration"):
+                    self.collect()
+
     def test_unknown_dynamic_tables_fail_without_disclosing_values(self):
         self.entry.write_text("import scenarios, app, semantic_candidate\n")
         for assign in ("", "_MODULES = unknown()\n", "_MODULES = None\n", "_MODULES = ('/outside/generated.py',)\n"):

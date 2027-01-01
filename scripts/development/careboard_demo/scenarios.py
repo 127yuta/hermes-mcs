@@ -198,29 +198,42 @@ def _admission_example(db, snapshot, today, actor, patient):
     return stays.generate(db, observed, actor=actor, **options)["made"] == 1
 
 
-def _records(db, registry, today, snapshot):
-    def register(kind, values, actor=None):
-        return records.create(db, kind, values, actor=actor, registry=registry)[kind + "_id"]
+class _Ctx:
+    """The state one demo office shares across the enabled occupations' scenario contributions."""
 
-    actor = register("staff", {"name": "デモ 薬剤師", "qualifications": ["pharmacy.pharmacist"]})
-    other = register("staff", {"name": "見本 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, actor)
-    clerk = register("staff", {"name": "デモ 事務", "qualifications": []}, actor)
-    # The fictional schedule starts on the visitor's day and has appointments every day.
-    hours = {**homecare_availability.DEFAULTS, "weekdays": "0,1,2,3,4,5,6"}
-    for pharmacist in (actor, other):
-        homecare_availability.set_tx(db, pharmacist, hours, expected_version=0, actor=actor)
+    def __init__(self, db, registry, today, snapshot):
+        self.db = db
+        self.registry = registry
+        self.today = today
+        self.snapshot = snapshot
+        self.actor = None
+        self.example = {}
+        self.sites = None
+        self.points = {}
+        self.dates = set()
+        self.patients = []
+
+    def register(self, kind, values, actor=None):
+        return records.create(self.db, kind, values, actor=actor, registry=self.registry)[kind + "_id"]
+
+
+def _common(ctx, contributions):
+    """The patients, rooms and map every enabled occupation shares, in one fixed order.
+
+    Each occupation's ``patient`` hook runs inside the same loop iteration as the patient's creation,
+    so a single-occupation office keeps the exact row order the interleaved implementation had."""
+    db, registry, today, actor = ctx.db, ctx.registry, ctx.today, ctx.actor
     with Path(__file__).with_name("kitakyushu.tsv").open(encoding="utf-8") as source:
-        sites = list(csv.DictReader(source, delimiter="\t"))
-    office = next(site for site in sites if site["role"] == "office")
-    _office(db, registry, actor, office)
-    rooms = local_chat_homecare.mcs_patients(snapshot, None)
+        ctx.sites = list(csv.DictReader(source, delimiter="	"))
+    office = next(site for site in ctx.sites if site["role"] == "office")
+    ctx.office = office
+    rooms = local_chat_homecare.mcs_patients(ctx.snapshot, None)
     result = homecare_mcs_import.sync(db, rooms, registry=registry, generation="synthetic-demo")
     if result["created"] != 3 or result["deferred"]:
         raise ValueError("the three fictional rooms must identify three patients")
     linked = dict(db.execute("SELECT project_id,registered_patient_id FROM mcs_patient_channels"))
-    points, dates, example = {}, set(), None
-    for i, (site, stay) in enumerate(_destinations(db, actor, sites)):
-        staff = actor if i % 2 == 0 else other
+    ctx.linked = linked
+    for i, (site, stay) in enumerate(_destinations(db, actor, ctx.sites)):
         group, number = divmod(i, 10)
         family, family_kana = FAMILIES[number]
         given, given_kana = GIVEN[(number + group) % 10]
@@ -231,31 +244,95 @@ def _records(db, registry, today, snapshot):
             patient = linked[101 + i]
             records.update(db, "patient", patient, values, expected_version=1, actor=actor, registry=registry)
         else:
-            patient = register("patient", values, actor)
+            patient = ctx.register("patient", values, actor)
         if stay:
             facilities.start_residency(db, {**stay, "patient_id": patient,
                                             "started_on": (today - timedelta(days=60)).isoformat()}, actor=actor)
+        info = {"index": i, "patient": patient, "site": site, "stay": stay,
+                "day": (today + timedelta(days=group)).isoformat()}
+        ctx.patients.append(info)
+        for contribution in contributions:
+            hook = getattr(contribution, "patient", None)
+            if hook is not None:
+                hook(ctx, info)
+        ctx.points[site["address"]] = site
+        ctx.dates.add(info["day"])
+    return linked
+
+
+class _Pharmacy:
+    """The pharmacy occupation's demo scenario: its staff, prescriptions, visits and exercises."""
+
+    def begin(self, ctx):
+        actor = ctx.register("staff", {"name": "デモ 薬剤師", "qualifications": ["pharmacy.pharmacist"]})
+        ctx.actor = actor
+        ctx.other = ctx.register("staff", {"name": "見本 薬剤師", "qualifications": ["pharmacy.pharmacist"]}, actor)
+        ctx.clerk = ctx.register("staff", {"name": "デモ 事務", "qualifications": []}, actor)
+        # The fictional schedule starts on the visitor's day and has appointments every day.
+        hours = {**homecare_availability.DEFAULTS, "weekdays": "0,1,2,3,4,5,6"}
+        for pharmacist in (actor, ctx.other):
+            homecare_availability.set_tx(ctx.db, pharmacist, hours, expected_version=0, actor=actor)
+        with Path(__file__).with_name("kitakyushu.tsv").open(encoding="utf-8") as source:
+            sites = list(csv.DictReader(source, delimiter="	"))
+        office = next(site for site in sites if site["role"] == "office")
+        _office(ctx.db, ctx.registry, actor, office)
+
+    def patient(self, ctx, info):
+        db, registry, today = ctx.db, ctx.registry, ctx.today
+        i, patient = info["index"], info["patient"]
+        staff = ctx.actor if i % 2 == 0 else ctx.other
         homecare_team.assign(db, registry, patient, staff, "pharmacy.primary_pharmacist",
-                             expected_assignments=[], actor=actor)
-        _history(db, actor, patient, today, i)
-        day = (today + timedelta(days=group)).isoformat()
-        task = _appointment(db, registry, actor, staff, clerk, patient, day, i)
+                             expected_assignments=[], actor=ctx.actor)
+        _history(db, ctx.actor, patient, today, i)
+        task = _appointment(db, registry, ctx.actor, staff, ctx.clerk, patient, info["day"], i)
         if i == 0:
-            example = {"patient": task["patient_id"], "project": task["project_id"], "message": task["mcs_message_id"],
-                       "visit": task["visit_id"], "date": day, "task": task["task_id"],
-                       "handover": task["source_message_id"]}
-        points[site["address"]] = site
-        dates.add(day)
-    _visit_points(db, registry, actor, points, dates)
-    if not example:
-        raise ValueError("missing practice appointment")
-    if _admission_example(db, snapshot, today, actor, linked[103]):
-        example["admission"] = linked[103]
-    return actor, example, _stop(office)
+            ctx.example.update({"patient": task["patient_id"], "project": task["project_id"],
+                                "message": task["mcs_message_id"], "visit": task["visit_id"], "date": info["day"],
+                                "task": task["task_id"], "handover": task["source_message_id"]})
+
+    def finish(self, ctx):
+        _visit_points(ctx.db, ctx.registry, ctx.actor, ctx.points, ctx.dates)
+        if not ctx.example:
+            raise ValueError("missing practice appointment")
+        if _admission_example(ctx.db, ctx.snapshot, ctx.today, ctx.actor, ctx.linked[103]):
+            ctx.example["admission"] = ctx.linked[103]
+
+    def exercises(self, db, registry, actor, example):
+        """The pharmacy-only practice exercises: the conversation rehearsal and the QR review."""
+        import conversation_practice
+
+        found = {}
+        conversation, reason = conversation_practice.prepare(db, registry, actor, example)
+        found["conversation"] = (conversation, reason, dict(conversation_practice.SAMPLE) if conversation else None)
+        qr, qr_reason = prepare_qr_practice(db, registry, actor, example)
+        found["qr_practice"] = (qr, qr_reason, dict(QR_SAMPLE) if qr else None)
+        return found
 
 
-def populate(root: Path, snapshot: Path):
-    """Give the public demo a fresh Japanese calendar day, even months after the release."""
+# The scenario each shipped occupation contributes to the demo office. Tests inject synthetic
+# occupations through Python; there is no configuration switch for visitors.
+CONTRIBUTIONS = {"pharmacy": _Pharmacy()}
+
+
+def default_modules():
+    """The occupations the demo enables: the ones this code both ships and this installation permits.
+
+    Asset generation, the gateway, the operations table, the exercises and the initialization all
+    reference this one set, so a permitted synthetic configuration never initializes the rest."""
+    shipped = getattr(homecare_catalog, "shipped", None)
+    permitted = getattr(homecare_catalog, "permitted_modules", None)
+    if shipped is None or permitted is None:
+        return tuple(sorted(homecare_catalog.AVAILABLE))  # older releases permitted everything they shipped
+    keep = permitted()
+    return tuple(name for name in shipped() if name in keep)
+
+
+def populate(root: Path, snapshot: Path, modules=None, contributions=None):
+    """Give the public demo a fresh Japanese calendar day, even months after the release.
+
+    Only the enabled occupations initialize: the shared patients and map come first, then each
+    occupation's declared contribution. A configuration nobody permits is never built, because
+    the caller passes the same modules the gateway will register."""
     now = datetime.now(JST)
     _catalog(root)
     # Only the public generator's private, in-memory copy is adjusted. Keep replies and
@@ -272,10 +349,30 @@ def populate(root: Path, snapshot: Path):
         db.execute("UPDATE patients SET project_type='medical', karte_id=project_id+8000, url='',"
                    "station_name='デモ訪問ステーション', fetch_state='complete', last_complete_fetch=?, last_seen=?",
                    (now.timestamp(), now.timestamp()))
+    if modules is None:
+        modules = default_modules()
     path = root / "homecare.db"
-    registry = homecare_catalog.registry(["pharmacy"])
+    registry = homecare_catalog.registry(list(modules))
+    contributions = CONTRIBUTIONS if contributions is None else contributions
+    enabled = []
+    for name in modules:
+        contribution = contributions.get(name)
+        if contribution is not None:
+            enabled.append(contribution)
     with closing(homecare_store.connect(path, registry.modules)) as db, homecare_store.transaction(db):
-        actor, example, origin = _records(db, registry, now.date(), snapshot)
+        ctx = _Ctx(db, registry, now.date(), snapshot)
+        for contribution in enabled:
+            begin = getattr(contribution, "begin", None)
+            if begin is not None:
+                begin(ctx)
+        if ctx.actor is None:
+            raise ValueError("no enabled occupation provides the demo actor")
+        _common(ctx, enabled)
+        for contribution in enabled:
+            finish = getattr(contribution, "finish", None)
+            if finish is not None:
+                finish(ctx)
+        actor, example, origin = ctx.actor, ctx.example, _stop(ctx.office)
     settings = root / "route-settings.json"
     settings.write_text(json.dumps({"mode": "local", "origin": origin}))
     settings.chmod(0o600)

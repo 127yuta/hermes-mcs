@@ -31,7 +31,10 @@ def _check_name(name):
             r"(?:mcs/(?:[A-Za-z0-9_]+/)*|adapters/common/)[A-Za-z_]\w*\.py", name, re.ASCII):
         return
     path = PurePosixPath(name)
-    if str(path.parent) not in python_assets.MIGRATIONS or not re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", path.name):
+    # The generator only packs the migration folders the tree's shipped declaration names. The shape is
+    # checked here because the declaration of the tree that built the archive is not part of the archive.
+    if not re.fullmatch(r"mcs/homecare/[a-z][a-z0-9_]*/migrations", str(path.parent), re.ASCII) \
+            or not re.fullmatch(r"\d{4}_[a-z0-9_]+\.sql", path.name):
         raise ValueError("unapproved_office_member")
 
 

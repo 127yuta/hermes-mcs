@@ -54,12 +54,18 @@ def script(shipped: bytes) -> bytes:
     return b"export const operations = " + shipped + b";\n"
 
 
-def declared(root: Path) -> set[str]:
-    """Import the release only in a child whose home is empty. The default root is an installed ledger."""
+def declared(root: Path, modules=None) -> set[str]:
+    """Import the release only in a child whose home is empty. The default root is an installed ledger.
+
+    ``modules`` is the enabled occupation set the routes are extracted for; absent means the demo's own
+    configuration — the occupations this release both ships and permits — which the gateway, the asset
+    generation and the initialization all share."""
     with TemporaryDirectory(prefix="careboard-routes-") as private:
         env = {"PATH": os.defpath, "HOME": private, "MCS_ROOT": private, "TMPDIR": private}
-        result = subprocess.run([sys.executable, "-I", "-B", __file__, str(root.resolve())], cwd=private, env=env,
-                                check=True, stdout=subprocess.PIPE)
+        argv = [sys.executable, "-I", "-B", __file__, str(root.resolve())]
+        if modules is not None:
+            argv.append(json.dumps(sorted(modules)))
+        result = subprocess.run(argv, cwd=private, env=env, check=True, stdout=subprocess.PIPE)
     return set(json.loads(result.stdout))
 
 
@@ -104,8 +110,18 @@ def _list(root):
     import homecare_catalog
     import mcs_local_chat as board
 
+    if len(sys.argv) > 2:
+        enabled = json.loads(sys.argv[2])
+    else:
+        shipped = getattr(homecare_catalog, "shipped", None)
+        permitted = getattr(homecare_catalog, "permitted_modules", None)
+        if shipped is None or permitted is None:
+            enabled = sorted(homecare_catalog.AVAILABLE)  # older releases permitted everything they shipped
+        else:
+            keep = permitted()
+            enabled = [name for name in shipped() if name in keep]
     routes = set(_compared(root, board))
-    for api, prefix in _modules(homecare_api, homecare_catalog.registry(sorted(homecare_catalog.AVAILABLE))):
+    for api, prefix in _modules(homecare_api, homecare_catalog.registry(enabled)):
         routes.update("GET " + prefix + name for name in api.READS)
         routes.update("POST " + prefix + name for name in api.WRITES)
     # Older releases have no _TAKES. Every chat view counts, not only those one reader may open.
