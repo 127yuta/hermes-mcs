@@ -45,17 +45,48 @@ def abort_claim(ledger, cfg):
                       "WHEN NEW.kind='patient_context_scan_v1' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
 
 
-def slow_reply(ledger, cfg):
+def _delay_response(seconds):
     import patient_context_refresh as refresh
     work = refresh._work_unit
 
     def elapsed(u):
         result = work(u)
         assert u.deferred_reason == "patient_context_endpoint_unavailable"
-        time.time = lambda: u.now + 20
+        time.time = lambda: u.now + seconds
         return result
 
     refresh._work_unit = elapsed
+
+
+def slow_reply(ledger, cfg):
+    _delay_response(20)
+
+
+def interrupt_slow_deferral(ledger, cfg):
+    import patient_context_refresh_save as save
+    _delay_response(61)
+
+    def written(u):
+        assert ledger.db.in_transaction and u.deferred_reason == "patient_context_endpoint_unavailable"
+        stop_child()
+
+    save._save_accounting = written
+
+
+def replace_claim(ledger, cfg):
+    import patient_context_refresh as refresh
+    _delay_response(61)
+    work = refresh._work_unit
+
+    def moved(u):
+        result = work(u)
+        # The scan signature is unchanged, but the reservation is no longer ours.
+        with closing(sqlite3.connect("ledger.db")) as db, db:
+            db.execute("UPDATE artifacts SET artifact_id=(SELECT MAX(artifact_id)+1 FROM artifacts) "
+                       "WHERE kind=?", (_SCAN,))
+        return result
+
+    refresh._work_unit = moved
 
 
 def interrupt_save(ledger, cfg):
@@ -102,14 +133,24 @@ class DailyRetry(unittest.TestCase):
         return [json.loads(row[0])["state"] for row in self.db.execute(
             "SELECT content FROM artifacts WHERE kind='patient_context_generation_v1'")]
 
-    def recovered(self, due):
-        result = run_step(self.root, due)
+    def recovered(self, due, **options):
+        result = run_step(self.root, due, **options)
         self.assertEqual([row["lane"] for row in result["outcomes"] if row["done"]], list("BCA"))
         self.assertEqual([c for c in result["calls"] if c not in ("slots", "probe")], ["B", "A"])
         self.assertEqual(result["patients"]["1"]["view"]["coverage"]["unreflected"], 0)
         self.assertEqual(self.scan()["attempts"], 0)
-        self.assertEqual(run_step(self.root, due + 1)["calls"], [])
+        self.assertEqual(run_step(self.root, due + 1, **options)["calls"], [])
         self.assertEqual(self.generations(), ["complete"])
+
+    def test_local_patient_outside_cloud_scope(self):
+        before = self.scan()
+        failed = run_step(self.root, _DUE, fault=("B", 503), outside_scope=True)
+        self.assertEqual(failed["calls"].count("B"), 1)
+        self.assertEqual(self.scan(), dict(before, next_try=BASE + _DUE + 60))
+        self.assertEqual(run_step(self.root, _DUE + 1, outside_scope=True)["calls"], [])
+        self.legacy()
+        self.assertEqual(run_step(self.root, _DUE + 59, outside_scope=True)["calls"], [])
+        self.recovered(_DUE + 60, outside_scope=True)
 
     def test_legacy_hold(self):
         self.legacy()
@@ -172,6 +213,23 @@ class DailyRetry(unittest.TestCase):
         self.assertEqual(self.generations(), [])
         self.assertEqual(run_step(self.root, _DUE + 79)["calls"], [])
         self.recovered(_DUE + 80)
+
+    def test_slow_deferral_survives_interrupted_accounting(self):
+        before = self.scan()
+        stopped = run_step(self.root, _DUE, fault=("B", 503), hook=_HOOK + "interrupt_slow_deferral")
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(stopped["calls"].count("B"), 1)
+        self.assertEqual(self.scan(), dict(before, next_try=BASE + _DUE + 121))
+        self.assertEqual(self.generations(), [])
+        for delta in (62, 120):
+            self.assertEqual(run_step(self.root, _DUE + delta)["calls"], [])
+        self.recovered(_DUE + 121)
+
+    def test_slow_deferral_does_not_extend_a_replaced_claim(self):
+        before = self.scan()
+        moved = run_step(self.root, _DUE, fault=("B", 503), hook=_HOOK + "replace_claim")
+        self.assertEqual(moved["outcomes"][0]["status"], "source_changed")
+        self.assertEqual(self.scan(), dict(before, next_try=BASE + _DUE + 60))
 
 
 if __name__ == "__main__":

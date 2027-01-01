@@ -52,7 +52,7 @@ def _external_rows(root):
 
 
 def run_step(root, t, *, posts=(), pids=(1,), crash=None, hook=None, semantic="assist",
-             admission=False, passes=8, fault=None):
+             admission=False, passes=8, fault=None, outside_scope=False):
     """Run one startup. posts: (patient, post, body[, state]); crash: (HTTP stage, ordinal).
 
     An optional module.function(ledger, cfg) runs after ingest and before extraction.
@@ -63,7 +63,7 @@ def run_step(root, t, *, posts=(), pids=(1,), crash=None, hook=None, semantic="a
     env = {"HOME": str(root), "MCS_ROOT": str(root), "TMPDIR": str(root), "TZ": "Asia/Tokyo",
            "MCS_TEST_SANDBOX": "1", "MCS_LLM_ADMISSION": str(root / "admission.db") if admission else "0"}
     options = dict(t=t, posts=posts, pids=pids, crash=crash, hook=hook, semantic=semantic,
-                   admission=admission, passes=passes, fault=fault)
+                   admission=admission, passes=passes, fault=fault, outside_scope=outside_scope)
     before = _external_rows(root)
     worker = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).resolve())],
                             cwd=root, env=env, input=json.dumps(options), text=True,
@@ -260,7 +260,7 @@ def _visit(ledger, cfg, options):
     run_due = refresh.run_due
 
     def observe(*args, **kwargs):
-        if kwargs.get("role", "any") != "any":
+        if kwargs.get("role", "any") != ("local" if options["outside_scope"] else "any"):
             _forbidden()
         outcome = run_due(*args, **kwargs)
         _event("outcomes", outcome)
@@ -322,6 +322,9 @@ def _main(options):
         cfg = {"cloud_llm": {"mode": "off"}, "local_llm": {"model": MODEL, "url": endpoint},
                "extract": {"patient_context": {"enabled": True, "publication": True}},
                "semantic": {"judge": "local", "mode": options["semantic"], "project_ids": None, "fact_source": "legacy"}}
+        if options["outside_scope"]:
+            # Only the absent, synthetic patient 2 is in scope. All cloud calls remain forbidden.
+            cfg["cloud_llm"] = {"mode": "on", "project_ids": [2]}
         (root / "config.json").write_text(json.dumps(cfg))
         from ledger import Ledger
         server.calls, server.crash, server.fault = [], options["crash"], options["fault"]

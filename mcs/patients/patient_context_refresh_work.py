@@ -16,7 +16,7 @@ import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import patient_context_quality_controller
 from patient_context_refresh_selection import _generation_input
-from patient_context_refresh_save import _claim_daily_scan_retry
+from patient_context_refresh_save import _save_daily_scan_wait
 from patient_context_refresh_unit import _quality_unavailable_detail
 
 
@@ -544,7 +544,7 @@ def _work_scan(u):
         raise ValueError("patient_context_original_unit_unverified")
     if (not u.rescan and u.mode == "off" and not u.cloud_requested
             and patient_context_refresh_readiness._daily_local_scan_retry(saved, cfg)):
-        stopped = _claim_daily_scan_retry(u)
+        stopped = _save_daily_scan_wait(u)
         if stopped is not None:
             return stopped
     u.result = u.infer(lambda backend, reset, metrics=None, comparison=False, local_guard=None: patient_context_quality_controller._scan(

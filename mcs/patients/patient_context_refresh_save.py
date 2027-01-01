@@ -76,10 +76,15 @@ def _quality_proofs(u, reader):
 
 
 def _read_save_proofs(u):
-    """Before the run lock, read what the save checks again under it: the quality proofs and the write readiness.
+    """Before the run lock, commit any daily retry extension and read the proofs for saving.
 
     Returns the pass's result when a quality proof changed or could not be read, else None."""
     ledger, cfg, pid, source_keys = u.ledger, u.cfg, u.pid, u.source_keys
+    # Commit a slow response's wait before the ordinary save can be interrupted.
+    if getattr(u, "daily_scan_retry", None) is not None and u.deferred_reason is not None:
+        stopped = _save_daily_scan_wait(u, deferred_reason=u.deferred_reason)
+        if stopped is not None:
+            return stopped
     if u.quality_identity is not None or u.source_quality_identity is not None:
         with patient_context_refresh_state.capture_quality_detail() as detail:
             try:
@@ -405,40 +410,44 @@ def _record_replacements(u):
     return None
 
 
-def _defer_daily_scan_tx(u, reason):
-    """Move only this failed checkpoint's deadline, preserving its original producer and failure."""
-    saved = u.saved
-    next_try = max(u.now, patient_context_refresh_state.time.time()) + cloud_backlog_codes.deferral_delay(reason)
-    if next_try > saved["next_try"]:
-        content = {key: value for key, value in saved.items() if not key.startswith("_")}
-        content["next_try"] = next_try
-        patient_context_refresh_state._replace(u.ledger, patient_context_refresh_state.SCAN, u.pid,
-            content, saved["_source_meta"], u.source["message_id"])
-        saved["next_try"] = next_try
+def _save_daily_scan_wait(u, *, deferred_reason=None):
+    """Claim a due local scan or extend that exact claim after a deferral.
 
-
-def _claim_daily_scan_retry(u):
-    """Consume one due retry before inference, even if its eventual result cannot be saved.
-
-    The patient lock covers inference. The scan signature fences competing claims and
-    suspended saves, and the persisted deadline also survives a worker's abrupt exit.
+    The patient lock covers inference. Each deadline commits independently of
+    result saving, guarded by the input, scan signature and current writer.
     """
     import extract_llm
     db = u.ledger.db
     meta = u.saved["_source_meta"]
+    mid = u.source["message_id"]
+    kind = patient_context_refresh_state.SCAN
+    now = patient_context_refresh_state.time.time()
+    next_try = max(u.now, now) + cloud_backlog_codes.deferral_delay(deferred_reason or "patient_context_waiting")
+    if deferred_reason is None:
+        claim = None
+        content = {key: value for key, value in u.saved.items() if not key.startswith("_")}
+    else:
+        claim, content = u.daily_scan_retry
+        if next_try <= content["next_try"]:
+            return None
     if db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     try:
         with patient_context_refresh_sources._scan_writer_wait(db, u.deadline), db:
             db.execute("BEGIN IMMEDIATE")
-            if (not extract_llm._writer_current(full=True) or not u.current()
+            if claim is None:
+                valid = patient_context_refresh_readiness._ready(u.saved, now, u.cfg)
+            else:
+                valid = patient_context_refresh_state._adoption_artifact_matches(
+                    db, claim, kind, u.pid, mid, content, meta)
+            if (not valid or not extract_llm._writer_current(full=True) or not u.current()
                     or any(meta.get(key) != u.meta[key] for key in
                            ("source_key", "source_sig", "source_occurrence", "contract", "model"))
-                    or patient_context_refresh_readiness._retry_signal_changed(u.saved, u.cfg)
-                    or not patient_context_refresh_readiness._ready(u.saved, patient_context_refresh_state.time.time(), u.cfg)):
+                    or patient_context_refresh_readiness._retry_signal_changed(u.saved, u.cfg)):
                 db.rollback()
                 return {"status": "source_changed", "done": 0}
-            _defer_daily_scan_tx(u, "patient_context_waiting")
+            content = {**content, "next_try": next_try}
+            claim = patient_context_refresh_state._replace(u.ledger, kind, u.pid, content, meta, mid)
             frozen = patient_context_refresh_state._scan_sig(db, u.pid, source_keys=u.source_keys)
             if not extract_llm._writer_current(full=True):
                 db.rollback()
@@ -446,7 +455,8 @@ def _claim_daily_scan_retry(u):
     except (sqlite3.Error, OSError, RuntimeError, ValueError):
         return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
     u.frozen_scan_sig = frozen
-    u.daily_scan_retry = True
+    u.saved["next_try"] = next_try
+    u.daily_scan_retry = claim, content
     return None
 
 
@@ -519,9 +529,6 @@ def _save_records(u):
             for key in _SUMMARY_QUALITY_WAIT_KEYS:
                 progress.pop(key, None)
     _save_cloud_wait(u)
-    if deferred_reason is not None and getattr(u, "daily_scan_retry", False):
-        # Count the wait from the deferral if the call itself took time.
-        _defer_daily_scan_tx(u, deferred_reason)
     if failure and chosen:
         # A scan's retry is bound to the occurrence it ran for, like its checkpoint: a cloud
         # attempt that started from the original keeps no cursor, and its attempts still count.

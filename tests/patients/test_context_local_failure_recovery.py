@@ -203,6 +203,13 @@ class LocalFailureRecovery(unittest.TestCase):
         due = START + 86400
         self.assertTrue(readiness._ready(old, due, cfg))
         self.assertIs(readiness._reopened(old, cfg), old)
+        for projects, expected in (([1], False), ([2], True), (None, False)):
+            scoped = dict(cfg, cloud_llm={"mode": "on", "project_ids": projects})
+            self.assertIs(readiness._ready(old, due, scoped), expected)
+        for pid in (None, True, 0, "1"):
+            occurrence = dict(old["source_occurrence"], scope={"project_id": pid})
+            unknown = dict(old, source_occurrence=occurrence, _source_meta=dict(meta, source_occurrence=occurrence))
+            self.assertFalse(readiness._ready(unknown, due, cfg))
         for name, change in {
                 "missing metadata": dict(_source_meta={}),
                 "ambiguous fallback": dict(_source_meta=dict(meta, route_provider={}, local_fallback=True)),
