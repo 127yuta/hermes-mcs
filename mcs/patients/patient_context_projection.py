@@ -658,7 +658,13 @@ def _unconfirmed_use(fact):
         sentence_start = max((before.rfind(mark) for mark in "。．！!;；\n"), default=-1) + 1
         end_mark = re.search(r"[。．！!;；\n]", tail)
         sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
-        if _ACTION.search(sentence) or MEDICATION_REFERENCE.search(quote):
+        # A reference can qualify another object (この薬の配達時間). Keep
+        # the action only when the medicine or its regimen is the target.
+        linked_action = (rf"(?:{MEDICATION_REFERENCE.pattern})[ \t　]*"
+                         r"(?:の(?:処方|服用|服薬|内服|使用|投与|用量|用法|量|飲み方))?"
+                         rf"{RX_DOSE}(?:(?:を|は|も|が|については?)[^。．！？!?;；\n]*|の|に|へ)?"
+                         rf"(?:{_ACTION.pattern})")
+        if _ACTION.search(sentence) or re.search(linked_action, quote):
             return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
@@ -667,7 +673,10 @@ def _unconfirmed_use(fact):
         return True
 
     obligation = r"(?:いけ(?:な|ませ|ず)|な(?:ら(?:な|ず)|りませ)|だめ|ダメ|駄目)"
-    non_obligation = r"(?:いい|よい|良い|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ)"
+    # A predicate grants permission. An adjective before a noun (良い状態)
+    # describes the outcome of nonuse and leaves the report in scope.
+    non_obligation = (r"(?:(?:いい|よい|良い)(?=$|[\s、，,。．！？!?;；]|です|でしょう|と|か|そう|らしい|ので|のです)"
+                      r"|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ)")
     advice = r"(?:ほう|方)が(?:いい|よい|良い)"
     necessity = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
 

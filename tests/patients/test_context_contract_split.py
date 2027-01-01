@@ -89,10 +89,11 @@ REVIEWED = {
     # Only clinical medications enter _unconfirmed_use, including its checks
     # for conditions, direct requests (服用しないでほしい), obligation/necessity
     # and non-obligation forms (服用しないといけません, 服用しないでよいです,
-    # 服用する必要があります), and sentence-scoped action guards. None of the 26
+    # 服用する必要があります), and medication action references. Neither a delivery time
+    # nor an adjective describing a later outcome is a medication action. None of the 26
     # overview categories take this path, including medication_management.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: '53e35b9536882cfe0486c6a9dc0bdfb29152ff77aebd17e700b52e33592119f2'},
+    'summary': {1: '0960a0cbe0f1288c93e58f8cd057e3eaa43bafa3a499bd33347a8b8d18874c5a'},
 }
 
 

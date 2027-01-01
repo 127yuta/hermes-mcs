@@ -247,6 +247,7 @@ def test_actual_nonuse_reports_with_to_or_node_still_dispute_use():
                  "を服用しないとのことです", "を服用しないと言っています",
                  "を内服しないで過ごした", "を服用しないで過ごした", "を服用しないで良かった",
                  "を服用しないでよかった", "を服用しないでよくなりました",
+                 "を服用しないで良い状態を維持しています", "を内服しないでよい結果が出ました",
                  "を服用していませんが、明日は検討します",
                  "を服用していないので受診が必要です", "を服用しないため必要な対応を連絡した",
                  "を服用しないと話したが、服用しないといけません",
@@ -285,6 +286,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "服用してはいけません", "服用しないほうがよい", "服用したほうがよい",
                       "飲まないといけません", "飲まなくてはいけません", "飲む必要があります",
                       "服用しないといけません。訪問時間を変更しました",
+                      "服用しないといけません。この薬の配達時間を変更しました",
+                      "服用しないといけません。その薬の配達を中止しました",
                       "服用しないといけません。デイサービスは中止しました"):
         unconfirmed = _dose(2, "10mg", predicate)
         assert ("actual_dose", "10mg") in state.dependency_values(unconfirmed)
@@ -309,7 +312,10 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
     # Actions bound to the drug itself (same sentence or back-reference) stay protected.
     for kept in (_dose(5, "10mg", "に変更しました"),
                  _dose(6, "10mg", "服用しないといけないため変更しました"),
-                 _dose(7, "10mg", "服用しないといけません。同薬を中止しました")):
+                 _dose(7, "10mg", "服用しないといけません。同薬を中止しました"),
+                 _dose(8, "10mg", "服用しないといけません。同薬の服用を中止しました"),
+                 _dose(9, "10mg", "服用しないといけません。当該薬は明日から中止します"),
+                 _dose(10, "10mg", "服用しないといけません。同剤5mgへ変更しました")):
         assert state._unconfirmed_use(kept) is False, kept["evidence"]
     changed = _dose(5, "10mg", "に変更しました")
     for order in permutations([actual, changed]):
