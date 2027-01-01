@@ -681,7 +681,7 @@ def _following_dose_report(fact):
     lead = re.match(rf"{RX_PARTICLE}{re.escape(doses[0])}{RX_PARTICLE}(?:で)?", tail)
     if not lead:
         return None
-    sentences = re.split(r"[。．！!;；\n]", tail[lead.end():].strip())
+    sentences = re.split(r"[。．！!;；\n]\s*", tail[lead.end():].strip())
     if len(sentences) < 2 or not _USE_DIRECTIVE.fullmatch(sentences[0].strip()):
         return None
     for extra in sentences[2:]:
