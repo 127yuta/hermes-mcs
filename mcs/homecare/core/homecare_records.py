@@ -397,7 +397,7 @@ def create_tx(db, kind, values, *, actor, registry):
             homecare_conditions.register_initial_tx(db, created_id, initial_conditions, actor=actor)
         if profile:
             import homecare_profiles
-            homecare_profiles.save_tx(db, created_id, profile, actor=actor)
+            homecare_profiles.save_tx(db, created_id, profile, actor=actor, registry=registry)
     created = get(db, kind, created_id)
     audit(db, created_id if first else actor, f"{kind}.create", created_id, None, created)
     return created
@@ -500,7 +500,7 @@ def update_tx(db, kind, record_id, values, *, expected_version, actor, registry)
             homecare_conditions.edit_patient_tx(db, record_id, changes, actor=actor)
         if profile:
             import homecare_profiles
-            homecare_profiles.save_tx(db, record_id, profile, actor=actor)
+            homecare_profiles.save_tx(db, record_id, profile, actor=actor, registry=registry)
     db.execute(f"UPDATE {table} SET {','.join(f'{field}=?' for field in row)},version=version+1,updated_at=? "
                f"WHERE {key}=? AND version=?", (*row.values(), time.time(), record_id, expected_version))
     if kind == "staff":

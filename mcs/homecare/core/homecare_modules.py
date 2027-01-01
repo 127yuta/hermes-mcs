@@ -13,6 +13,7 @@ from homecare_http import HttpRoutes
 import homecare_inference_contract as inference_contract
 import homecare_meeting_summary as meeting_summary
 import homecare_module_hooks
+import homecare_profile_fields
 import homecare_registry
 from homecare_report_contract import Report
 from homecare_schema_contract import Table
@@ -382,6 +383,10 @@ class Module:
     # Read-only setup-guide topics owned by this occupation: topic key -> (title, steps).
     # New declaration slots are appended so the existing positional fields keep their meaning.
     setup_topics: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Patient-profile row groups and cross-field checks owned by this occupation (#1991).
+    # Rows carry the historical flat storage keys; ownership decides when they are visible and writable.
+    profile_rows: tuple[dict, ...] = ()
+    profile_checks: tuple[dict, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -434,6 +439,20 @@ class Module:
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        if (not isinstance(self.profile_rows, (tuple, list))
+                or any(not homecare_profile_fields.valid_contribution(contribution) for contribution in self.profile_rows)
+                or len({spec["key"] for contribution in self.profile_rows for row in contribution["rows"] for spec in row})
+                   != sum(len(row) for contribution in self.profile_rows for row in contribution["rows"])):
+            raise ValueError(f"{self.name} declares malformed patient profile rows")
+        object.__setattr__(self, "profile_rows", tuple(self.profile_rows))
+        if (not isinstance(self.profile_checks, (tuple, list))
+                or any(not homecare_profile_fields.valid_check(check) for check in self.profile_checks)):
+            raise ValueError(f"{self.name} declares malformed patient profile checks")
+        own_profile_keys = {spec["key"] for contribution in self.profile_rows for row in contribution["rows"] for spec in row}
+        if any(homecare_profile_fields.check_keys(check) - (set(homecare_profile_fields.FIELDS) | own_profile_keys)
+               for check in self.profile_checks):
+            raise ValueError(f"{self.name} declares a patient profile check outside its ownership")
+        object.__setattr__(self, "profile_checks", tuple(self.profile_checks))
         for key, topic in self.setup_topics.items():
             if (not _GUIDE_TOPIC.fullmatch(key) or not (key == self.name or key.startswith(self.name + "-"))
                     or not isinstance(topic, tuple) or len(topic) != 2
@@ -599,6 +618,16 @@ class Registry:
             raise ValueError("two modules own tasks for core.other")
         known = {module.name: module for module in (*bundled, *self.modules)}
         self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
+        profile_owners = {key: CORE.name for key in homecare_profile_fields.FIELDS}
+        for module in self.bundled:
+            if module is CORE:
+                continue
+            for contribution in module.profile_rows:
+                for row in contribution["rows"]:
+                    for spec in row:
+                        owner = profile_owners.setdefault(spec["key"], module.name)
+                        if owner != module.name:
+                            raise ValueError(f"duplicate profile field: {spec['key']}")
         for module in self.bundled:
             if module is CORE:
                 continue

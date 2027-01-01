@@ -12,6 +12,7 @@ import pharmacy_episodes
 import pharmacy_http
 import pharmacy_inquiries
 import pharmacy_prescriptions
+import pharmacy_profile
 import pharmacy_read_session
 import pharmacy_records_reports
 import pharmacy_settings
@@ -285,6 +286,8 @@ MODULE = Module(
     http=pharmacy_http.ROUTES,
     statistics=pharmacy_statistics,
     setup_topics=SETUP_TOPICS,
+    profile_rows=pharmacy_profile.ROWS,
+    profile_checks=pharmacy_profile.CHECKS,
     inference_contracts=INFERENCE_CONTRACTS,
     audit_field_labels=AUDIT_FIELD_LABELS,
     visit_limit_rules=pharmacy_visit_limits.RULES)

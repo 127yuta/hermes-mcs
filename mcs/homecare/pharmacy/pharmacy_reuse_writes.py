@@ -80,7 +80,7 @@ def _store(db, ctx, target, item, value):
         return row["carryover_id"], 1, row["body"]
     if purpose == "profile":
         row = records.update_tx(db, "patient", patient, {"profile": values}, **params, registry=ctx.registry)
-        saved = profiles.for_patient(db, patient).get(target["field"], "")
+        saved = profiles.for_patient(db, patient, registry=ctx.registry).get(target["field"], "")
     elif purpose == "plan":
         row = plans.update_tx(db, key, values, reviewed_fields=[target["field"]], **params)
         saved = row[target["field"]]

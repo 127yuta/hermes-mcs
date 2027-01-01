@@ -4,7 +4,7 @@ import json
 
 import homecare_records as records
 import homecare_store
-from homecare_profile_fields import FIELDS, PAGES
+import homecare_profile_fields
 
 
 def _answer(spec, value):
@@ -42,15 +42,16 @@ def _answer(spec, value):
     return value
 
 
-def _checked(values, *, previous=None):
+def _checked(values, *, previous=None, schema):
     """Partial updates preserve unanswered-on-this-request fields. Explicit blanks clear an answer."""
-    if not isinstance(values, dict) or not values or records.unknown_fields(values, FIELDS):
+    fields = schema["fields"]
+    if not isinstance(values, dict) or not values or records.unknown_fields(values, fields):
         raise records.InvalidFields(["profile"])
     bad = []
     answers = dict(previous or {})
     for key, value in values.items():
         try:
-            answer = _answer(FIELDS[key], value)
+            answer = _answer(fields[key], value)
         except ValueError:
             bad.append(key)
             continue
@@ -58,34 +59,31 @@ def _checked(values, *, previous=None):
             answers.pop(key, None)
         else:
             answers[key] = answer
-    if answers.get("rx_start") and answers.get("rx_end") and answers["rx_start"] > answers["rx_end"]:
-        bad.append("rx_end")
-    for kind in ("allergy", "reaction"):
-        if answers.get(kind) == "none" and answers.get(kind + "_details"):
-            bad.extend((kind, kind + "_details"))
-    if answers.get("remaining_until") in ("none", "unknown") and answers.get("remaining_date"):
-        bad.extend(("remaining_until", "remaining_date"))
-    if answers.get("discharge_rx") == "no" and (answers.get("rx_start") or answers.get("rx_end")):
-        bad.append("discharge_rx")
-    if answers.get("reply_status") == "pending" and (answers.get("replied_date") or answers.get("replied_time")):
-        bad.append("reply_status")
+    bad.extend(homecare_profile_fields.check_answers(answers, schema["checks"]))
     if bad:
         raise records.InvalidFields(["profile_" + key for key in bad])
     return answers
 
 
-def for_patient(db, patient_id):
-    """Return the editable profile, including only fields with answers."""
+def stored(db, patient_id):
+    """Every saved answer, including answers whose owning module is currently disabled."""
     row = db.execute("SELECT values_json FROM patient_profiles WHERE patient_id=?", (patient_id,)).fetchone()
     return json.loads(row[0]) if row else {}
 
 
-def save_tx(db, patient_id, values, *, actor):
+def for_patient(db, patient_id, *, registry):
+    """Return the editable projection. Hidden owners' answers stay stored but leave the response."""
+    values = stored(db, patient_id)
+    fields = homecare_profile_fields.projection(registry)["fields"]
+    return {key: value for key, value in values.items() if key in fields}
+
+
+def save_tx(db, patient_id, values, *, actor, registry):
     """The patient command holds the write lock and checks the actor and patient version."""
     if not db.in_transaction:
         raise RuntimeError("profile write outside transaction")
-    before = for_patient(db, patient_id)
-    answers = _checked(values, previous=before)
+    before = stored(db, patient_id)
+    answers = _checked(values, previous=before, schema=homecare_profile_fields.projection(registry))
     if before == answers:
         return
     encoded = json.dumps(answers, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -96,16 +94,16 @@ def save_tx(db, patient_id, values, *, actor):
     homecare_store.audit(db, actor, "patient.profile", patient_id, before, answers)
 
 
-def on_sheet(db, patient_id, *, alerts_only=False):
-    """Send only populated rows with their display labels. A report never sets a clinical fact."""
-    values = for_patient(db, patient_id)
+def on_sheet(db, patient_id, *, alerts_only=False, registry):
+    """Send only populated rows of the same projection the editor writes. A report never sets a clinical fact."""
+    values = for_patient(db, patient_id, registry=registry)
     if alerts_only:
         values = {key: values[key] for key in ("allergy", "allergy_details", "reaction", "reaction_details")
                   if key in values}
     if not values:
         return []
     sections = []
-    for page in PAGES:
+    for page in homecare_profile_fields.projection(registry)["pages"]:
         entries = []
         for group in page["groups"]:
             for row in group["rows"]:
@@ -118,7 +116,8 @@ def on_sheet(db, patient_id, *, alerts_only=False):
                         value = field["options"][value]
                     elif field["kind"] == "multi":
                         value = "・".join(field["options"][code] for code in value)
-                    entry = {"key": key, "label": field["label"], "text": value, "kind": field["kind"]}
+                    entry = {"key": key, "label": field["label"], "text": value, "kind": field["kind"],
+                             "owner": field["owner"]}
                     if field["kind"] == "select":
                         entry["code"] = values[key]
                     entries.append(entry)

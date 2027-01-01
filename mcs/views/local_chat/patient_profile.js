@@ -5,8 +5,13 @@ async function loadProfileFields() {
   if (!profileSchema) {
     profileSchema = api("hc/patient-profile-fields").then(({pages}) => {
       const fields = pages?.flatMap(page => page.groups.flatMap(group => group.rows.flat()));
-      if (pages?.map(page => page.key).join() !== "basic,clinical,medication,living,team,request" || pages.some(page => !page.groups.length) || !fields?.length ||
-          fields.some(spec => !/^[a-z][a-z_]*$/.test(spec.key) || !spec.label ||
+      if (!Array.isArray(pages) || !pages.length ||
+          pages.some(page => !/^[a-z][a-z0-9_]*$/.test(page?.key || "") || typeof page?.title !== "string" || !Array.isArray(page.groups) || !page.groups.length ||
+            page.groups.some(group => !/^[a-z][a-z0-9_]*$/.test(group?.key || "") || typeof group?.title !== "string" || !Array.isArray(group.rows) ||
+              group.rows.some(row => !Array.isArray(row) || !row.length))) ||
+          !fields?.length ||
+          fields.some(spec => !/^[a-z][a-z0-9_]*$/.test(spec.key) || !spec.label ||
+             typeof spec.owner !== "string" || !spec.owner ||
              !["text", "select", "multi", "date", "time", "tel", "textarea", "age"].includes(spec.kind) ||
              (["select", "multi"].includes(spec.kind) && !Object.keys(spec.options || {}).length)) ||
           fields.length !== new Set(fields.map(spec => spec.key)).size) throw new Error();
@@ -122,6 +127,7 @@ function profileEditor(schema, previous = {}) {
 
 function profileContactChoice(form, entries) {
   const number = entries.get("requester_phone");
+  if (!number) return;
   const preferred = form.querySelector('[name="preferred_contact"]');
   const contact = form.querySelector('[name="contact_phone"]');
   const use = el("button", null, "text-button", {type: "button"}, icon("phone"), el("span", "依頼元を優先連絡先にする"));
@@ -353,7 +359,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     profile.recount();
     conditions.restore(restored.values, restored.additions);
     form.querySelector('[name="preferred_contact"]').dispatchEvent(new Event("change", {bubbles: true}));
-    profile.entries.get("requester_phone").input.dispatchEvent(new Event("change", {bubbles: true}));
+    profile.entries.get("requester_phone")?.input.dispatchEvent(new Event("change", {bubbles: true}));
     form.querySelector('[name="birth_date"]').dispatchEvent(new Event("input", {bubbles: true}));
   }
   if (patient) patientEditHints(form, patient, profile.entries, restored);

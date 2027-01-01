@@ -8,7 +8,7 @@ import datetime
 from typing import NamedTuple
 
 from homecare_facilities import resident_rows
-import homecare_profiles
+import pharmacy_profile
 import homecare_settings
 from homecare_visits import CARE_VISITS
 from mcs_util import search_fold
@@ -267,7 +267,7 @@ def tallies(db, today):
         {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, states, day, grace)},
         {"label": "受取あり・処方元未照合", "patients": people(unverified)},
         {"label": "処方箋を受け取り、処方が未入力", "patients": people((patients & receipts.keys()) - unverified)},
-        {"label": f"プロフィールに「{homecare_profiles.FIELDS['rx_status']['options']['issued']}」",
+        {"label": f"プロフィールに「{pharmacy_profile.FIELDS['rx_status']['options']['issued']}」",
          "patients": people(issued)},
         {"label": "処方元を確認できない", "patients": having("no_source")},
         {"label": "処方の取込状況を確認できない", "patients": having("import_unknown")},
