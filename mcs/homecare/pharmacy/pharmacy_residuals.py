@@ -14,6 +14,7 @@ from pharmacy_receipts import active_prescription, active_visit, local_minute, p
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residual_counts as counts
 import pharmacy_residual_regimen as regimen
+import pharmacy_residual_reservations as reservations
 from pharmacy_staff import require_pharmacist
 
 TEXT = {"drug_name": 180, "drug_code": 80, "code_system": 40, "unit": 18,
@@ -228,6 +229,17 @@ def write_tx(db, op, body, *, actor):
     return after
 
 
+def _attach_reservations(db, patient, rows):
+    """当該処方の選択前は、全予約を除いた数量を別の値で示す。"""
+    reserved = reservations.reserved_quantities(db, patient, rows) if rows else {}
+    for row in rows:
+        amount = reserved.get(row["item_key"], Decimal(0))
+        row["reserved_quantity"] = float(amount)
+        available = row["available_quantity"]
+        row["available_after_reservations"] = (None if available is None else
+                                               float(max(Decimal(0), Decimal(str(available)) - amount)))
+
+
 def _previsit(db, patient, params):
     """同じ判定から、訪問前の履歴件数・活用可能件数・先頭5件と続きを返す。"""
     total_only = params["part"] == "previsit-count"
@@ -250,11 +262,12 @@ def _previsit(db, patient, params):
                 continue
             represented.add(key)
         entries[key] = dict(row, **result)
+    _attach_reservations(db, patient, list(entries.values()))
     # The UI compares a positive safe integer across page requests, including a separate count request.
-    edition = [(key, r["version"], r["count_revision"]) for key, r in entries.items()]
+    edition = [(key, r["version"], r["count_revision"], r["reserved_quantity"]) for key, r in entries.items()]
     revision = int(payload_hash(edition)[:13], 16) + 1
     summary = dict(patient_id=patient, revision=revision, total=len(entries),
-                   available_total=sum((r["available_quantity"] or 0) > 0 for r in entries.values()))
+                   available_total=sum((r["available_after_reservations"] or 0) > 0 for r in entries.values()))
     if total_only:
         return summary
     keys = [k for k in entries if before is None or k < before][:limit + 1]
@@ -267,10 +280,10 @@ def _previsit(db, patient, params):
                             (patient, json.dumps(keys[:limit]))):
         row = entries[found["item_key"]]
         details = {k: row[k] for k in (
-            "remaining", "available_quantity", "used_quantity", "count_revision",
+            "remaining", "available_after_reservations", "reserved_quantity", "used_quantity", "count_revision",
             "counted_from", "counted_until", "related_used_quantity", "related_taken_quantity",
             "count_reasons", "related_item_keys", "related_visit_ids")}
-        rows.append(dict(found, **details))
+        rows.append(dict(found, available_quantity=row["available_after_reservations"], **details))
     return dict(summary, items=rows, more=len(keys) > limit)
 
 
@@ -303,8 +316,7 @@ def listing(db, patient, visit, params):
 
     result = page(fetch, params, size=50)
     _attach_uses(db, result["items"])
-    if result["items"]:
-        counts.Counts(db, patient).attach(result["items"])
+    _attach_reservations(db, patient, result["items"])
     dispensing.attach_removals(db, patient, result["items"], "item_key")
     if visit is not None:
         result["check"] = check(db, patient, visit)
@@ -343,6 +355,7 @@ def _attach_uses(db, rows):
                                       "prescription_id", "prescription_version")
     for row in rows:
         row["uses"] = by_key[row["item_key"]]
+    counts.Counts(db, rows[0]["patient_id"]).attach(rows)
 
 
 def related_items(db, patient, prescription):
@@ -365,8 +378,6 @@ def related_items(db, patient, prescription):
                        AND u.item_key=i.item_key AND u.prescription_id=?))
         ORDER BY i.item_key""", (patient, prescription, prescription))]
     _attach_uses(db, rows)
-    if rows:
-        counts.Counts(db, patient).attach(rows)
     dispensing.attach_removals(db, patient, rows, "item_key")
     return rows
 
@@ -491,7 +502,7 @@ def use_tx(db, op, body, *, actor, registry):
         regimen.check_holds(db, patient, courses)
         snapshot = counts.Counts(db, patient)
         measured = snapshot.rows[key]
-        reviewed = dict(row, visit_status=measured["visit_status"], **snapshot.review(key))
+        reviewed = dict(row, uses=uses, visit_status=measured["visit_status"], **snapshot.review(key))
         if "count_revision" in body and body["count_revision"] != reviewed["count_revision"]:
             raise Conflict("version_conflict")
         plan = _plan(db, reviewed, rx, body, uses, courses=courses)
@@ -514,5 +525,4 @@ def use_tx(db, op, body, *, actor, registry):
     updated = item(db, key)
     audit(db, actor, "pharmacy.residual.balance", key, row, {**updated, "use_id": use_id})
     _attach_uses(db, [updated])
-    counts.Counts(db, patient).attach([updated])
     return {"record": updated}

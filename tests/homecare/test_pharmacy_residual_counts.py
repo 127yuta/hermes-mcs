@@ -1,4 +1,6 @@
 """実測時点・現物・移動の合成回帰。登録順、服用の予定日、全体回答を実測に使わない。"""
+from decimal import Decimal
+
 import pytest
 
 import homecare_store
@@ -6,6 +8,7 @@ import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api as api
 import pharmacy_records_reports as reports
+import pharmacy_residual_reservations as reservations
 from test_pharmacy_residual_evidence import count, issue, read
 from test_pharmacy_residual_uses import use
 
@@ -298,3 +301,30 @@ def test_visit_readback_has_the_visit_edition_and_autosave_does_not_edit_history
     with pytest.raises(ValueError, match="visit_cancelled"):
         api.write(db, "residual.save", dict(body, expected_visit_version=cancelled["version"]), actor=actor)
     assert latest(db, old)["quantity"] == 14
+
+
+def test_list_and_previsit_subtract_the_same_reservations_once(db, monkeypatch):
+    actor, patient = kit.staff_and_patient(db)
+    target = issue(db, actor, patient)
+    row = count(db, actor, target, 14.5)
+    reserved = {row["item_key"]: Decimal("14.5")}
+    calls = []
+
+    def quantities(connection, pid, items):
+        assert connection is db and pid == patient
+        calls.append([item["item_key"] for item in items])
+        return reserved
+
+    monkeypatch.setattr(reservations, "reserved_quantities", quantities)
+    listed = latest(db, row)
+    assert listed["remaining"] == listed["available_quantity"] == listed["reserved_quantity"] == 14.5
+    assert listed["available_after_reservations"] == 0
+    total = listing(db, patient, part="previsit-count")
+    assert (total["total"], total["available_total"]) == (1, 0)
+    reserved[row["item_key"]] = Decimal("14")
+    first = listing(db, patient, part="previsit")
+    assert first["revision"] != total["revision"] and first["available_total"] == 1
+    item, = first["items"]
+    assert item["available_after_reservations"] == item["available_quantity"] == 0.5
+    assert item["remaining"] == 14.5 and item["used_quantity"] == 0
+    assert calls == [[row["item_key"]]] * 3

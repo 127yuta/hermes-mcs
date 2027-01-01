@@ -1,7 +1,7 @@
 """紙の特殊日程を転記するまでの残薬換算・継続案。すべて合成の処方。"""
 from copy import deepcopy
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
@@ -706,11 +706,11 @@ def _check_quantity_only(rx):
     line = rx["lines"][0]
     line.update(started_on="2027-01-01", drug_name="合成薬A")
     count = dict(item_key=1, reuse=True, removed=False, taken_at=None, taken_quantity=None, visit_id=None,
-                 quantity=7, available_quantity=7, count_reasons=[], unit="錠",
+                 quantity=7, remaining=7, available_quantity=7, count_reasons=[], uses=[], unit="錠",
                  drug_code=line["drug_code"], code_system=line["code_system"])
     rx["inquiry_count"] = 0
     rx["lines"][1]["started_on"] = None
-    db = Mock()
+    db = MagicMock()
     courses = conversion_courses(db, rx)
     db.execute.return_value.fetchone.return_value = None  # 実測順は読取時に照合済み。重複使用なし。
     try:
