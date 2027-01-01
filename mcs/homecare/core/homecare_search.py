@@ -94,8 +94,7 @@ class LedgerSearch:
             self._profile(row, "アレルギー・副作用", row["cause"], row["symptom"], row["timing"], row["note"], section="allergies")
         for row in self.patient_rows("patient_conditions", "x.name,x.note,x.ended_on,x.updated_at"):
             self._profile(row, "病名の記録" if not row["ended_on"] else "病名の記録（終了）", row["name"], row["note"], section="conditions")
-        profile_fields = homecare_profile_fields.projection(self.registry)["fields"] if self.registry is not None \
-            else homecare_profile_fields.FIELDS
+        profile_fields = homecare_profile_fields.projection(self.registry)["fields"]
         for row, answers in self._protected("profiles", self._answers()):
             for key, value in answers.items():
                 field = profile_fields.get(key)

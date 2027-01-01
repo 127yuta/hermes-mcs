@@ -205,13 +205,19 @@ def valid_contribution(contribution):
 
 
 def valid_check(check):
-    if not isinstance(check, dict) or not isinstance(check.get("bad"), (tuple, list)) or not check["bad"]:
+    if not isinstance(check, dict) or set(check) - {"kind", "first", "second", "choice", "values", "forbidden", "bad"}:
+        return False
+    def keys(name):
+        return isinstance(check.get(name), (tuple, list)) and check[name] \
+            and all(isinstance(key, str) and _KEY.fullmatch(key) for key in check[name])
+    if not keys("bad"):
         return False
     if check.get("kind") == "date_order":
-        return all(isinstance(check.get(key), str) for key in ("first", "second"))
+        return all(isinstance(check.get(key), str) and _KEY.fullmatch(check[key]) for key in ("first", "second"))
     if check.get("kind") == "choice_forbids":
-        return (isinstance(check.get("choice"), str) and isinstance(check.get("values"), (tuple, list))
-                and isinstance(check.get("forbidden"), (tuple, list)))
+        return (isinstance(check.get("choice"), str) and _KEY.fullmatch(check["choice"]) and keys("forbidden")
+                and isinstance(check.get("values"), (tuple, list)) and check["values"]
+                and all(isinstance(value, str) and value for value in check["values"]))
     return False
 
 
