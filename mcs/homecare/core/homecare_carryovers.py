@@ -68,6 +68,46 @@ def pending_for_visits(db, visits_by_patient):
                 break
 
 
+def without_next_visit(db, patient_ids, *, exclude=()):
+    """Open notes whose patient has no planned visit that could ever confirm them (#1951).
+
+    A planned, non-cancelled visit the ordering rules do not exclude is a target, whenever it is.
+    A missing target is a fact of the current schedule: the same note returns to the normal path
+    the moment a visit is planned again. Nothing is fabricated and no date is invented.
+    `patient_ids` None means the unrestricted scope; `exclude` skips patients the caller already shows."""
+    if patient_ids is not None and not patient_ids:
+        return []
+    clause, args = "", ()
+    if patient_ids is not None:
+        clause = " AND c.patient_id IN (SELECT value FROM json_each(?))"
+        args = (json.dumps(list(patient_ids)),)
+    rows = list(db.execute(
+        f"SELECT {_SOURCE},c.carryover_id,c.body,COALESCE(m.mark_version,0) AS latest "
+        "FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id AND v.patient_id=c.patient_id "
+        "LEFT JOIN visit_carryover_results m ON m.mark_id=(SELECT MAX(mark_id) FROM visit_carryover_marks "
+        "WHERE carryover_id=c.carryover_id) WHERE v.status!='cancelled'" + clause +
+        " AND NOT EXISTS (SELECT 1 FROM visit_carryover_results a "
+        "WHERE a.carryover_id=c.carryover_id AND a.action!='carried')", args))
+    if not rows:
+        return []
+    # The unrestricted scope reads the planned visits of the candidate patients only: one bounded query.
+    ids = json.dumps(list({row["patient_id"] for row in rows}))
+    planned = {}
+    for visit in db.execute(
+            "SELECT visit_id,patient_id,visit_date,status,version,start_time,actual_start_time,actual_end_time,"
+            "actual_end_next_day FROM visits WHERE status='planned' AND patient_id IN "
+            "(SELECT value FROM json_each(?)) ORDER BY visit_date,visit_id", (ids,)):
+        planned.setdefault(visit["patient_id"], []).append(dict(visit))
+    out = []
+    for row in rows:
+        row = dict(row)
+        if row["patient_id"] in exclude:
+            continue
+        if not any(_order(row, visit)[0] != "exclude" for visit in planned.get(row["patient_id"], [])):
+            out.append(row)
+    return out
+
+
 def _separate_checks(db, patient, keys, modules):
     """Consult installed extensions even when inactive. Only return whether a single mark is safe."""
     blocked = set()

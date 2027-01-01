@@ -31,11 +31,18 @@ def _visits(db, patients, day, requested):
         + " ORDER BY start_time,visit_id", (day, *args))}
 
 
-def _handover(db, by_patient):
+def _handover(db, by_patient, patients):
     for row, visit in carryovers.pending_for_visits(db, by_patient):
         yield _item(row, "handover", row["carryover_id"], f'{row["from_visit_version"]}.{row["latest"]}',
                     "申し送りを確認", visit["staff_id"], visit_id=visit["visit_id"], visit_date=visit["visit_date"],
                     from_visit_id=row["from_visit_id"], start=visit["start_time"] or "")
+    # No visit today and none planned ahead: the note would vanish until a visit exists again (#1951).
+    # The row leads back to the source record. No deadline is invented and no visit is fabricated.
+    for row in carryovers.without_next_visit(db, patients if patients is None else list(patients),
+                                             exclude=set(by_patient)):
+        yield _item(row, "handover", row["carryover_id"], f'{row["from_visit_version"]}.{row["latest"]}',
+                    "次回未定の申し送りを見直す", None, from_visit_id=row["from_visit_id"],
+                    from_visit_date=row["from_visit_date"], no_next_visit=True)
 
 
 def _item(row, kind, key, version, label, staff=None, due=None, *, time="", **extra):
@@ -123,7 +130,7 @@ def _assessments(db, patients):
 def _all(db, patients, registry, day, by_patient, gaps):
     sections = {
         "contact": _calls(db, patients, registry, day, by_patient),
-        "handover": _handover(db, by_patient),
+        "handover": _handover(db, by_patient, patients),
         "order": _orders(db, patients),
         "document": _documents(db, patients, gaps),
         "assessment": _assessments(db, patients),
@@ -143,6 +150,7 @@ def read(db, params, ctx):
     actor = session["staff_id"]
     require_pharmacist(db, actor, ctx.registry)
     day, owner = params.get("date"), params.get("owner", "all")
+    unscheduled = params.get("unscheduled") in ("1", 1, True)
     if not records.calendar_date(day) or owner not in ("all", "mine", "unassigned"):
         raise ValueError("bad_request")
     offset = records.page_offset(params)
@@ -162,7 +170,8 @@ def read(db, params, ctx):
         patients = set(by_patient)
     gaps = set()
     rows = [item for item in _all(db, patients, ctx.registry, day, by_patient, gaps)
-            if owner == "all" or item["staff_id"] == (actor if owner == "mine" else None)]
+            if (owner == "all" or item["staff_id"] == (actor if owner == "mine" else None))
+            and (not unscheduled or item.get("no_next_visit"))]
     rows.sort(key=lambda r: (not r["due"], r["due"], r["time"] or "24:00", r["patient_id"],
                              r["kind"], r["id"], r.get("visit_id") or 0))
     if selected is not None:
