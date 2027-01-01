@@ -1,7 +1,13 @@
 """指図の薬剤師用の差分に、原指示と指図作成後に更新された根拠を添える。"""
 
 from homecare_records import calendar_date
-from mcs_util import positive
+from mcs_util import payload_hash, positive
+import pharmacy_change_impact as impact
+import pharmacy_evidence_snapshot as snapshots
+import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_history as history
+import pharmacy_sources as sources
+from pharmacy_staff import PHARMACIST
 import pharmacy_dispensing_diff_view as view
 import pharmacy_medication_changes as medication
 import pharmacy_paper_lifecycle as paper
@@ -106,3 +112,88 @@ def attach(db, order, rx, evidence):
             points = targets[n - 1]["recheck_points"]
             if point not in points:
                 points.append(point)
+    return valid
+
+
+def _origin_sources(targets, periods):
+    """今回の表示順と、採用した前回版の表示順を軸ごとに対応させる。"""
+    for target in targets:
+        number = target["line_no"]
+        if previous := (target.get("packaging_origin") or {}).get("previous"):
+            yield number, "packaging", previous["prescription_id"], previous["version"], previous["position"]
+        period = periods[number - 1] if periods else None
+        if period and period["origin"] in ("auto", "batch_reference"):
+            basis = period["basis"]
+            yield number, "dates", basis["previous_prescription_id"], basis["previous_version"], basis["previous_position"]
+
+
+def _editions(db, patient, series, links):
+    """指定された患者の採用元だけを、保存時点と現在の両方で読む。"""
+    wanted = {}
+    for _, _, pid, version, _ in links:
+        wanted[pid] = max(version, wanted.get(pid, 0))
+    ids = [h["prescription_id"] for h in prescriptions.history_headers(db, patient)
+           if h["prescription_id"] in wanted
+           and history.series_key(h["source_key"], h["institution"], h["department"]) == series]
+    prior = impact.audit_batch(db, patient, {pid: wanted[pid] for pid in ids})
+    current = prescriptions.for_ids(db, ids)
+    earlier = {(pid, version): snapshots._edition({"instructions": [], **row})
+               for pid, versions in prior.items() for version, row in versions.items()
+               if not row.get("voided_at") and not row.get("unreadable_targets")}
+    latest = {pid: snapshots._edition({"instructions": [], **row}) for pid, row in current.items()
+              if not row.get("voided_at") and not row.get("unreadable_targets")}
+    return earlier, latest
+
+
+def recheck_origins(db, rx, targets, periods, *, actor):
+    """両版を閲覧中の薬剤師の範囲で再構成する。登録者が使ったセッションの確認値は参照しない。"""
+    for n, target in enumerate(targets):
+        period = periods[n] if periods else None
+        manual = period and period["origin"] in ("manual", "manual_retype_auto", "cleared")
+        target["evidence_recheck"] = dict(packaging="not_recorded", dates="manual" if manual else "not_recorded")
+    links = list(_origin_sources(targets, periods))
+    for number, axis, *_ in links:
+        targets[number - 1]["evidence_recheck"][axis] = "unavailable"
+    complete = bool(periods and all(periods))
+    if not links:
+        return complete
+    patient, pid = rx["patient_id"], rx["prescription_id"]
+    series = history.series_key(sources.key_of(db, rx), rx["institution"], rx["department"])
+    earlier, latest = _editions(db, patient, series, links)
+    left, right = [], []
+    for number, axis, source, version, position in links:
+        old, current = earlier.get((source, version)), latest.get(source)
+        target = targets[number - 1]
+        if (not old or not current or current[0]["version"] < version
+                or position > len(old[1]) or position > len(current[1])):
+            complete = False
+            target["recheck_points"].append(axis + "_source_unavailable")
+            if axis == "packaging":
+                target["packaging_origin"] = None
+            else:
+                target.update(date_origin="unknown_draft", basis_recorded=False)
+            continue
+        for edition, dest in ((old, left), (current, right)):
+            content = snapshots._source_row(edition, position)[axis]
+            header = edition[0]
+            # 前回の別の薬を訂正して確定が解除されると、日付が同じ薬も自動採用の条件を失う。
+            if axis == "dates":
+                content = [content, header.get("period_confirmed_at"), header.get("period_confirmed_by")]
+            digest = payload_hash([content, header.get("institution"), header.get("department")])
+            dest.append(dict(change_id=f"{number}:{axis}", target_ids=[number], axes=[axis], digest=digest))
+    # ここでは採用した薬と軸の差だけを照合する。現物や服用時点は個別の読取りで判定する。
+    bound = [dict(target_id=n, adopted_sources=["changes"]) for n in range(1, len(targets) + 1)]
+    common = dict(patient_id=patient, prescription_id=pid, version=rx["version"], authorized=True,
+                  source_in_scope=True, source_key=payload_hash(series), registered=True, fetch_status="ok",
+                  staff_id=actor, staff_role=PHARMACIST, targets=bound)
+    result = snapshots.compare(dict(common, changes=left), dict(common, changes=right))
+    if not result["comparable"]:
+        return False
+    for change in left:
+        number, axis = change["target_ids"][0], change["axes"][0]
+        target = targets[number - 1]
+        changed = axis in result["targets"][number]["invalidated_axes"]
+        target["evidence_recheck"][axis] = "changed" if changed else "unchanged"
+        if changed:
+            target["recheck_points"].append(axis + "_source_changed")
+    return complete

@@ -121,6 +121,8 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         raise InvalidFields(["evidence.references"])
     shown = [target["target_key"] for target in diff["targets"]]
     inquiries = {row["inquiry_id"] for row in (*diff["inquiries"], *diff["residual_uses"]) if row["inquiry_id"]}
+    by_revision = {row["revision"]: row for row in diff["followups"] if isinstance(row.get("revision"), str)}
+    use_ids = {row["use_id"] for row in diff["residual_uses"] if _positive(row["use_id"]) and not row["cancelled"]}
     current = diff["versions"]["current"]
     # record が指す処方の版・内容と違う処方を渡された場合は、行へ移らない。
     line_allowed = not set(diff["status_flags"]) - _LINE_SAFE_FLAGS and all(
@@ -141,13 +143,26 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         if kind == "inquiry" and (not _positive(inquiry_id) or inquiry_id not in inquiries):
             complete = False
             continue
+        extra = {}
+        if kind == "not_dispensed" and other:
+            revision = ref.get("revision")
+            item = by_revision.get(revision) if isinstance(revision, str) else None
+            if not item or any(not diff_view._same_id(item.get(k), ref.get(k)) for k in (
+                    "source_prescription_id", "source_prescription_version", "source_position", "prescription_version")):
+                complete = False
+                continue
+            extra = {k: item[k] for k in ("revision", "source_position", "state", "evidence")}
+        elif kind == "same_pack" and isinstance(ref.get("packet"), dict):
+            extra["packet"] = diff_view._strip_forbidden(ref["packet"])
+        elif kind == "on_hand" and _positive(ref.get("use_id")) and ref["use_id"] in use_ids:
+            extra["use_id"] = ref["use_id"]
         # 参照行の版は、その行の処方がこの指図の処方と確かめられる場合だけ使う。
         bound = _positive(ref.get("prescription_id")) and ref["prescription_id"] == order["prescription_id"]
         version = ref.get("source_prescription_version" if other else "prescription_version")
         version = version if bound and _positive(version) else None
         dated = ref.get("dated_on") if calendar_date(ref.get("dated_on")) else None
         key, line = ref.get("target_key"), None
-        if line_allowed and not other and version is not None and version == prescription.get("version") \
+        if kind not in ("same_pack", "not_dispensed") and line_allowed and not other and version is not None and version == prescription.get("version") \
                 and instruction_version is not UNKNOWN and "instruction_version" in ref \
                 and type(ref["instruction_version"]) is type(instruction_version) \
                 and ref["instruction_version"] == instruction_version:
@@ -157,7 +172,7 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
             "patient": order["patient_id"], "prescription": source, "prescriptionVersion": version}
         links.append({
             "kind": kind, "destination": "line" if line else _DESTINATIONS[kind], "line": line, "target": target,
-            "inquiry_id": inquiry_id, "dated_on": dated,
+            "inquiry_id": inquiry_id, "dated_on": dated, **extra,
             "target_key": key if isinstance(key, str) and key in shown else None})
     return links, "verified" if complete else "partial_unavailable"
 

@@ -682,7 +682,10 @@ class ResidualReconciliation(TestCase):
                         self.assertNotIn("residual_item_unconfirmed", second["reasons"])
                         self.assertIsNone(first["prior_inquiry_id"])
                         unlinked_answer = case == "sent" and not same
-                        self.assertEqual(first["zero_delivery_check"], unlinked_answer)
+                        delivered = bool(result["basis"]["explicit_deliveries"])
+                        self.assertEqual(first["zero_delivery_check"], unlinked_answer and not delivered)
+                        if unlinked_answer and delivered:
+                            self.assertIn("full_stock_and_delivery", first["delivery_reasons"])
                         must_review = case != "proposal" and not unlinked_answer
                         self.assertEqual("residual_item_unconfirmed" in first["reasons"], must_review)
                         if must_review:
@@ -812,7 +815,9 @@ class ResidualReconciliation(TestCase):
                     self.assertEqual((row["double_reduction_guard"], row["prior_inquiry_id"]), (True, inquiry["inquiry_id"]))
                 self.assertFalse(self.evidence(rx)["reconciliation"]["lines"][0]["zero_delivery_check"])
                 zero, = self.read(rx, **INFORM, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
-                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (True, "prior_inquiry"))
+                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (False, "review"))
+                self.assertTrue(zero["delivery_conflict"])
+                self.assertIn("delivery_shortage", zero["delivery_reasons"])
                 other = self.count(supplied, stock_ref=f"別の手持ち{supplied}")
                 separate, = self.read(after, **INFORM, draft_uses=[draft(other, used_quantity=supplied)])["lines"]
                 self.assertEqual((separate["prior_inquiry_id"], separate["zero_delivery_check"]), (None, False))
@@ -2027,22 +2032,23 @@ class ResidualReconciliation(TestCase):
     def test_mixed_and_unreadable_books_never_authorize_non_delivery(self):
         rx = self.issue()
         key = self.read(rx)["lines"][0]["line_key"]
-        missing = {"line_key": key, "not_dispensed": True, "source": None, "recheck_required": False}
-        recorded = dict(missing, source={"days": 21}, not_dispensed=False)
+        missing = {"line_key": key, "not_dispensed": True, "source": None, "recheck_required": False,
+                   "unmatched_reason": "missing"}
+        recorded = dict(missing, source={"days": 21}, not_dispensed=False, unmatched_reason=None)
         with patch("pharmacy_residual_dispensing._records", return_value=([missing, recorded], [])):
             row, = self.read(rx)["lines"]
-            self.assertTrue(row["delivery_conflict"])
-            self.assertFalse(row["not_dispensed"])
+            self.assertFalse(row["delivery_conflict"] or row["not_dispensed"])
             conflict, = self.evidence(rx)["reconciliation"]["lines"]
-            self.assertEqual((conflict["reasons"], conflict["planned_days"]), (["delivery_conflict"], 28))
+            self.assertEqual((conflict["delivery_reasons"], conflict["planned_days"]),
+                             (["delivery_incomparable", "delivery_missing"], 28))
             self.assertFalse(conflict["zero_delivery_check"])
         with patch("pharmacy_residual_dispensing._records", return_value=([missing], [])):
             row, = self.read(rx)["lines"]
-            self.assertTrue(row["not_dispensed"])
-            self.assertEqual((row["route"], row["disp_days"]), ("prior_inquiry", None))
+            self.assertEqual((row["delivery_state"], row["not_dispensed"]), ("missing", False))
+            self.assertEqual((row["route"], row["disp_days"]), ("review", None))
             absent, = self.evidence(rx)["reconciliation"]["lines"]
             self.assertEqual((absent["not_dispensed"], absent["zero_delivery_check"], absent["delivery_conflict"]),
-                             (True, True, False))
+                             (False, False, False))
         with patch("pharmacy_residual_dispensing._records", side_effect=InvalidFields(["unreadable"])):
             page = self.evidence(rx)
             self.assertTrue(page["reconciliation"]["unavailable"])

@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "調剤指図で前回の非交付と手持ちの使用予定を確認",
+  "summary": "薬剤師は、前回の残薬調整で交付されず今回の処方に記載がない薬を、今回の明細とは別に確認できます。手持ちを先に使う薬は予定と使用済みの量を区別し、照会元と反映先から同じ使用記録を参照できます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["確認済みの薬と、取得できた記録がない場合を区別します。資料を開いても確認済みにはなりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py", "mcs/homecare/pharmacy/pharmacy_dispensing_handoff_read.py", "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py"]
+}

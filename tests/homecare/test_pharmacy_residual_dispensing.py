@@ -118,7 +118,8 @@ class ResidualDispensing(TestCase):
         self.assertEqual(final["dispensing_plan"], resolved["dispensing_plan"])
         record, missing = final["dispensing_records"]
         self.assertEqual(record["days"], 19)
-        self.assertEqual((missing["not_dispensed"], missing["discontinued"], missing["days"]), (True, False, None))
+        self.assertEqual((missing["not_dispensed"], missing["discontinued"], missing["days"]), (False, False, None))
+        self.assertEqual(missing["unmatched_reason"], "missing")
         delivered, = final["explicit_deliveries"]
         self.assertEqual((delivered["position"], delivered["days"], delivered["split_original_rp"]), (1, 20, False))
         self.assert_days(final, (28, "different"))
