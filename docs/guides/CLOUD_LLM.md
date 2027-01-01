@@ -214,7 +214,7 @@ AnthropicとOpenAIを合わせた費用上限の既定値は、1日40ドル・1�
 - Anthropic・OpenAIに送る意味解析の未処理分と要約は、`--semantic-backlog-until none` で新たな送信を止めます。TypeSafe Jev による判定の期限は別に設定します。再抽出の `--reextract-backlog-until none` と同じく、設定項目を削除せず明示的な `null` を保存します。`mcs settings apply --set` で `null` を指定した場合も同じです。項目を削除すると既定の送信に戻るためです。意味解析では、保存済み回答の解釈に使う契約も保ちます。項目の初回追加と削除は契約の変更として処理中にも検知し、承認の再照合が必要になる場合があります。
 - 投稿の抽出と意味解析の事実抽出の新しい送信は、送信できる間だけ起動する保存済み投稿用のクラウドworkerが行います。意味解析の要約の段は、このworker以外の背景処理からも、同じ送信期間と費用上限の範囲で送ります（ローカル判定の間は送りません）。定期収集と常駐処理の通常の抽出はローカルのままです。
 - 終了日時を過ぎると新しい送信を始めません。送信中の要求は最後まで処理し、保存条件を満たす結果を保存します。
-- 期間予算の期間は、開始から61日までです。使用額の記録は62日で削除されるため、開始から61日を過ぎると使用額を確かめられないとして送信を止め、`check` に `window_history_unverified` と表示します。
+- 期間予算を使えるのは、開始から61日までです。AnthropicとOpenAIの利用記録の保管期間は原則62日です。参照中の記録などが残っていても、開始から61日を過ぎると、期間全体の使用額を確かめられないため送信を止めます。`check` には `window_history_unverified` と表示します。
 - `cloud-llm plan`・`estimate` の `period_budget` に、期間の開始・予算・その時点の使用額（予約中の最大額を含む）を表示します。
 - `budget`・`plan`・`estimate` の `reextract_backlog_blockers`・`semantic_backlog_blockers` には、送信を妨げる設定上の理由（項目がなく費用上限が足りない場合の `spending_caps_missing` など）を表示します。`null` で止めた場合は、その経路の理由欄は空です。`budget` は、項目がない場合の終了日時を `default` と表示します。APIキーや現在の会計状態を含む送信可否の確認は `check` を使います。
 - 判定先がJevキーの有無で決まり、設定上は意味解析の送信を妨げる条件がない場合は `semantic_backlog_condition` に `semantic_judge_depends_on_jev_key` と表示します。この表示だけではキーの有無は分かりません。
