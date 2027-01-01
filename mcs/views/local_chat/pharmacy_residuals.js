@@ -1696,6 +1696,19 @@ const residualReportChecks = new Map([
   ["storage_unconfirmed", "保管方法"], ["appearance_unconfirmed", "外観"],
 ]);
 
+const residualDeliveryWarnings = new Map([
+  ["zero_and_delivery", "交付と非交付の記録が一致しません。"],
+  ["full_stock_and_delivery", "全量を残薬でまかなう記録と交付の記録が両方あります。"],
+  ["delivery_inconsistent", "交付の数量または日数が記録によって異なります。"],
+  ["delivery_shortage", "記録上の数量が必要量を下回ります。"],
+  ["delivery_excess", "記録上の数量が必要量を上回ります。"],
+  ["delivery_incomplete", "調剤資料から交付の全量を確認できません。"],
+  ["delivery_incomparable", "用量や日数から交付量を比較できません。"],
+  ["delivery_unit_mismatch", "交付量の単位が処方と異なります。"],
+  ["delivery_stale", "調剤資料を最新の処方と照合してください。"],
+  ["delivery_missing", "調剤資料にこの薬の記載が見つかりません。"],
+]);
+
 function residualCorrectionFacts(data, line, previous, reference) {
   const {basis, uses, lines} = data.reconciliation;
   const bound = (rows, optional = false) => {
@@ -1721,7 +1734,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
     (sameProduct(u) || u.drug_system === "" && u.drug_key === line.drug_name));
   const hasUse = linked.length > 0 || detached.length > 0;
   const conflict = effective.conflict || plan.recheck_required;
-  const reasons = new Set(check.reasons);
+  const deliveryReasons = new Set(check.delivery_reasons || []);
+  const reasons = new Set([...check.reasons, ...deliveryReasons]);
   const contradictory = check.delivery_conflict || reasons.has("delivery_conflict");
   const zero = check.zero_delivery_check || check.not_dispensed || reasons.has("zero_delivery");
   const regimen = reasons.has("regimen_changed") || reasons.has("regimen_unconfirmed");
@@ -1732,7 +1746,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const instruction = basis.original_instructions?.status;
   const beforeInquiry = instruction === "inquiry" && check.route === "prior_inquiry" && !reasons.size;
   const beforeReport = instruction === "reduce_inform" && check.route === "review" &&
-    effective.regimen_unconfirmed === false && check.reasons.every(reason =>
+    effective.regimen_unconfirmed === false && [...reasons].every(reason =>
       residualReportChecks.has(reason) || reason === "regimen_unconfirmed");
   const clear = !uncertain && !reasons.size;
   const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
@@ -1761,8 +1775,12 @@ function residualCorrectionFacts(data, line, previous, reference) {
   // A verified choice awaiting its reflection receipt also carries the double-reduction guard.
   const unconfirmed = reasons.has("residual_item_unconfirmed") && !(selection?.pending && !conflict && !hasUse);
   const warnings = [];
-  if (contradictory) warnings.push("交付と非交付の記録が一致しません。交付実績と調剤資料を確認してください。");
-  else if (check.not_dispensed) warnings.push("非交付の記録があります。照会状況を確認してください。");
+  for (const [key, text] of residualDeliveryWarnings) if (deliveryReasons.has(key)) warnings.push(text);
+  if (contradictory) {
+    // Older evidence only raised this flag for explicit non-delivery alongside a delivery.
+    if (check.delivery_reasons == null) warnings.push(residualDeliveryWarnings.get("zero_and_delivery"));
+    warnings.push("交付実績と調剤資料を確認してください。");
+  } else if (check.not_dispensed) warnings.push("非交付の記録があります。照会状況を確認してください。");
   else if (zero) warnings.push("交付ゼロの可能性があります。照会状況を確認してください。");
   else if (prior && !check.prior_inquiry_id) warnings.push("この薬の照会状況を確認してください。");
   if (regimen) warnings.push(reasons.has("regimen_changed") ? "用法・用量が変わっています。" : "用法・用量の変更は未確認です。");
@@ -1777,10 +1795,11 @@ function residualCorrectionFacts(data, line, previous, reference) {
     const confirm = check.reasons.includes("check_unit") ? "規格と処方の単位" : "規格";
     facts.push(el("p", "薬剤名のみ一致　" + confirm + "を確認", "hc-caution"));
   }
-  const explained = ["delivery_conflict", "zero_delivery", "regimen_changed", "regimen_unconfirmed", "residual_item_unconfirmed"];
+  const explained = ["delivery_conflict", "zero_delivery", "regimen_changed", "regimen_unconfirmed", "residual_item_unconfirmed",
+    ...[...deliveryReasons].filter(key => residualDeliveryWarnings.has(key))];
   if (byName) explained.push("name_only", "check_unit");
   const checkUse = (linked.length > 0 && !stock) || detached.some(u => u.resolved_line_key == null);
-  if (check.reasons.some(reason => !explained.includes(reason) && !residualReportChecks.has(reason)) ||
+  if ([...reasons].some(reason => !explained.includes(reason) && !residualReportChecks.has(reason)) ||
       (!conflict && !unconfirmed && !byName && checkUse)) {
     facts.push(el("p", "要確認　残薬の記録と処方を照合してください。", "hc-caution"));
   }
@@ -1798,7 +1817,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
   if (delivery) add("交付実績", days(delivery.days), amount(delivery.amount, delivery.unit),
     delivery.times != null && delivery.times + "回分");
   if (check.follow_up) facts.push(...residualFollowUp(check.follow_up, data.patient_id, reference));
-  if (contradictory || zero || check.follow_up?.notebook_sources?.length) {
+  if (contradictory || deliveryReasons.size || zero || check.follow_up?.notebook_sources?.length) {
     for (const book of basis.dispensing_records) {
       if (book.line_key !== line.line_key || book.position !== line.position ||
           !Number.isSafeInteger(book.read_source_id) || book.read_source_id < 1 || !Number.isSafeInteger(book.version) || book.version < 1) continue;
@@ -1827,7 +1846,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
     }
   }
   let change;
-  if (!decision && !conflict && !uncertain && !check.reasons.length && (!linked.length || stock) && line.days > 0) {
+  if (!decision && !conflict && !uncertain && !reasons.size && (!linked.length || stock) && line.days > 0) {
     if (check.prior_inquiry_id && Number.isSafeInteger(effective.days) && effective.days > 0 && effective.days !== line.days) {
       change = {field: "effective_days", values: {effective_days: effective.days}};
     } else if (!check.prior_inquiry_id && stock && Number.isSafeInteger(check.active_days) && check.active_days > 0 &&

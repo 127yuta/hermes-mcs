@@ -2251,6 +2251,19 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("交付案が変わらなくても交付・非交付の競合を区別する", () =>
     checkDeliveryReview({reasons: ["delivery_conflict"], delivery_conflict: true, double_reduction_guard: true},
       /交付と非交付の記録が一致しません/, /交付ゼロの可能性|見つかりません|日数を試算/))),
+  whenPharmacy(collected("2029・2035 交付数量の過不足や資料の不備を非交付の矛盾と区別する", async () => {
+    for (const [reason, expected, conflict] of [
+      ["delivery_shortage", /必要量を下回ります/, true], ["delivery_excess", /必要量を上回ります/, true],
+      ["delivery_inconsistent", /数量または日数が記録によって異なります/, true],
+      ["full_stock_and_delivery", /全量を残薬でまかなう記録/, true],
+      ["delivery_incomplete", /全量を確認できません/, false], ["delivery_incomparable", /交付量を比較できません/, false],
+      ["delivery_unit_mismatch", /単位が処方と異なります/, false], ["delivery_stale", /最新の処方と照合/, false],
+      ["delivery_missing", /この薬の記載が見つかりません/, false], ["unknown", /交付実績と調剤資料を確認/, true],
+    ]) await checkDeliveryReview({delivery_conflict: conflict, reasons: [reason], delivery_reasons: [reason]},
+      expected, /交付と非交付|交付ゼロの可能性|日数を試算|delivery_|unknown/);
+    await checkDeliveryReview({delivery_conflict: true, delivery_reasons: ["zero_and_delivery", "delivery_stale"]},
+      /交付と非交付.*最新の処方と照合/s, /必要量を下回ります|日数を試算/);
+  })),
   whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
