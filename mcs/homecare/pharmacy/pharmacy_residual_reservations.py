@@ -35,19 +35,39 @@ def _candidates(db, patient, keys, exclude):
         ORDER BY p.prescription_id""", (patient, exclude, json.dumps(sorted(keys))))
 
 
+def _keys(item):
+    return {item["item_key"], *item.get("related_item_keys", ())}
+
+
+def _stock_uses(db, patient, keys):
+    """再実測前後の使用をまとめて取得し、使用元の現物のコードと単位も検査する。"""
+    return {(row["prescription_id"], row["item_key"]): row for row in db.execute("""
+        SELECT u.*, i.code_system, i.drug_code, i.unit
+        FROM pharmacy_residual_uses u JOIN pharmacy_residual_items i USING(patient_id,item_key)
+        WHERE u.patient_id=? AND u.cancelled_at IS NULL AND u.item_key IN (SELECT value FROM json_each(?))
+        """, (patient, json.dumps(sorted(keys))))}
+
+
+def _applied(uses, rx, number, course, item):
+    line = rx["lines"][number - 1]
+    for key in sorted(_keys(item)):
+        use = uses.get((rx["prescription_id"], key))
+        if use and _matches(use, line) and (amount := _used(use, rx, number, course)):
+            return use["use_id"], amount
+    return None, Decimal(0)
+
+
 def _coverage(db, patient, items, exclude):
     by_key = defaultdict(list)
     for item in items:
-        for key in {item["item_key"], *item.get("related_item_keys", ())}:
+        for key in _keys(item):
             by_key[key].append(item)
     if not by_key:
         return
     candidates = list(_candidates(db, patient, by_key, exclude))
     if not candidates:
         return
-    uses = {(row["prescription_id"], row["item_key"]): row for row in db.execute("""
-        SELECT * FROM pharmacy_residual_uses WHERE patient_id=? AND cancelled_at IS NULL
-        AND item_key IN (SELECT value FROM json_each(?))""", (patient, json.dumps(list(by_key))))}
+    uses = _stock_uses(db, patient, by_key)
     for pid, in candidates:
         inquiries = adjustments._inquiry_rows(db, patient, pid)
         rx, _, _, _, courses, _ = adjustments._evaluated_prescription(db, patient, pid, inquiries)
@@ -60,14 +80,14 @@ def _coverage(db, patient, items, exclude):
             if key not in by_key:
                 continue
             line = rx["lines"][number - 1]
-            use = uses.get((pid, key))
             for item in by_key[key]:
-                if not _matches(item, line):
-                    continue
-                used = _used(use, rx, number, course)
-                yield item["item_key"], max(Decimal(0), amount - used), (
+                use_id, used = _applied(uses, rx, number, course, item)
+                outstanding = max(Decimal(0), amount - used)
+                # 現物が同じ可能性があれば、コードや単位が未確認でも予定を解放しない。
+                uncertain = bool(outstanding and not _matches(item, line))
+                yield item["item_key"], outstanding, uncertain, (
                     pid, rx["version"], choice["inquiry_id"], key, choice["item_version"],
-                    str(amount), use and use["use_id"], str(used))
+                    str(amount), use_id, str(used), uncertain)
 
 
 def _matches(item, line):
@@ -87,19 +107,24 @@ def _used(use, rx, number, course):
     return Decimal(str(use["used_quantity"]))
 
 
-def reserved_quantities(db, patient, items, *, exclude=None):
+def reserved_quantities(db, patient, items, *, exclude=None, unconfirmed=None):
     """実測後の残量から別に差し引く量。処方の一覧も同じ監査と有効使用を一括で照合する。"""
     reserved = {item["item_key"]: Decimal(0) for item in items}
-    for key, amount, _ in _coverage(db, patient, items, exclude):
+    for key, amount, uncertain, _ in _coverage(db, patient, items, exclude):
         reserved[key] += amount
+        if uncertain and unconfirmed is not None:
+            unconfirmed.add(key)
     return reserved
 
 
 def availability(db, rx, item):
     """対象処方の予約は自身で使える。他の処方が既に使った分は残量に反映済み。"""
-    other = list(_coverage(db, rx["patient_id"], [item], rx["prescription_id"]))
-    reserved = sum((amount for _, amount, _ in other), Decimal(0))
-    revision = payload_hash([entry for _, _, entry in other]) if other else None
+    exclude = rx["prescription_id"] if item["drug_code"] else None
+    other = list(_coverage(db, rx["patient_id"], [item], exclude))
+    reserved = sum((amount for _, amount, _, _ in other), Decimal(0))
+    revision = payload_hash([entry for _, _, _, entry in other]) if other else None
+    if any(uncertain for _, _, uncertain, _ in other):
+        return None, reserved, revision
     if "available_quantity" in item:
         balance = item["available_quantity"]
     else:
@@ -107,6 +132,18 @@ def availability(db, rx, item):
     if balance is None or item.get("count_reasons"):
         return None, reserved, revision
     return max(Decimal(0), Decimal(str(balance)) - reserved), reserved, revision
+
+
+def _current_count(db, patient, item, line):
+    if not item.get("recounted_on"):
+        return item
+    import pharmacy_residual_counts as counts
+
+    snapshot = counts.Counts(db, patient)
+    candidates = [dict(snapshot.rows[key], **snapshot.review(key)) for key in item["related_item_keys"]
+                  if _matches(snapshot.rows[key], line)]
+    current = [row for row in candidates if row["available_quantity"] is not None]
+    return current[0] if len(current) == 1 else item
 
 
 def assessment(db, rx, number, course, item):
@@ -119,9 +156,9 @@ def assessment(db, rx, number, course, item):
     available, reserved, revision = None, Decimal(0), None
     used = Decimal(0)
     if item and _matches(item, line):
-        use = next((u for u in item["uses"] if u["prescription_id"] == rx["prescription_id"]
-                    and u["cancelled_at"] is None), None)
-        used = _used(use, rx, number, course)
+        item = _current_count(db, rx["patient_id"], item, line)
+        uses = _stock_uses(db, rx["patient_id"], _keys(item))
+        _, used = _applied(uses, rx, number, course, item)
         available, reserved, revision = availability(db, rx, item)
         if (not item["reuse"] or item["removed"] or item["taken_at"] or item["recounted_on"]
                 or item["visit_status"] == "cancelled" or item["remaining"] is None):
