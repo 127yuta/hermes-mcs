@@ -479,12 +479,36 @@ def _load_order(root: Path, files: set[str], errors: list[str], page=None) -> tu
         if listed.count(name) > 1:
             errors.append(f"{name}: listed twice in _SCRIPTS of {ASSETS}")
     own = {scripts[-1][1] for scripts in server["PAGE_SCRIPTS"].values()}
+    # Scripts a module declares load only when that module is enabled, so they are absent from _SCRIPTS
+    # and index.html. They share the same global scope when they do load: scan them where their declared
+    # anchor puts them. A group whose anchor is not part of the page does not load there and is skipped.
+    pending = [(owner, group) for owner, declaration in server.get("MODULE_ASSETS", {}).items()
+               for group in declaration.scripts]
+    while pending:
+        waiting = []
+        progress = False
+        pending_names = {name for _, group in pending for name in group.files}
+        for owner, group in pending:
+            if group.before in order:
+                at = order.index(group.before)
+                for name in reversed(group.files):
+                    if name not in order:
+                        order.insert(at, name)
+                progress = True
+            elif group.before in pending_names:
+                waiting.append((owner, group))
+        if not progress:
+            break
+        pending = waiting
     for name in sorted(files - set(order) - own):
-        errors.append(f"{name}: not in _SCRIPTS of {ASSETS}")
+        errors.append(f"{name}: not in _SCRIPTS or the module asset declarations of {ASSETS}")
     for name in sorted(set(order) - files):
-        errors.append(f"{name}: in _SCRIPTS but the file is gone")
+        if name in listed:
+            errors.append(f"{name}: in _SCRIPTS but the file is gone")
+        else:
+            errors.append(f"{name}: in the module asset declarations but the file is gone")
     loaded = _PageScripts(page).sources
-    missing = [name for name in order if name not in loaded]
+    missing = [name for name in listed if name not in loaded]
     if missing:
         errors.append(f"index.html does not load {len(missing)} script(s) of _SCRIPTS: {', '.join(missing[:5])}"
                       + (", ..." if len(missing) > 5 else ""))

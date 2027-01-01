@@ -255,6 +255,8 @@ def present(db, row):
     staff = db.execute("SELECT name FROM staff WHERE staff_id=?", (row["assignee_id"],)).fetchone() \
         if row["assignee_id"] is not None else None
     row["assignee_name"] = staff["name"] if staff else ""
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
+    row["patient_name"] = patient["name"] if patient else ""
     return row
 
 

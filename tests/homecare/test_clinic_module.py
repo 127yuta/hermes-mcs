@@ -202,3 +202,35 @@ def test_clinic_only_startup_needs_no_pharmacy_api(tmp_path, permit):
     office.actor = ids.doctor
     office.refused("bad_request", "pharmacy/prescription.create", values={})
     office.db.close()
+
+
+def test_the_server_serves_clinic_static_assets_only_when_clinic_is_enabled(tmp_path, permit):
+    import mcs_local_chat as chat
+    assets = chat.local_chat_assets
+    clinic_script = (chat.ASSETS / "clinic.js").read_bytes()
+    clinic_style = (chat.ASSETS / "clinic.css").read_bytes()
+    assert b"registerModule(\"clinic\"" in clinic_script
+
+    server = chat.ChatServer(tmp_path / "snapshot.db", None, homecare=tmp_path / "homecare.db", modules=["clinic"])
+    try:
+        bundle, _, _ = assets.content("workspace.js", True, [], modules=server.local_chat_asset_modules)
+        assert clinic_script in bundle
+        styles, _, _ = assets.content("workspace.css", True, [], modules=server.local_chat_asset_modules)
+        assert clinic_style in styles
+    finally:
+        server.server_close()
+
+    server = chat.ChatServer(tmp_path / "snapshot2.db", None, homecare=tmp_path / "homecare2.db", modules=["pharmacy"])
+    try:
+        bundle, _, _ = assets.content("workspace.js", True, [], modules=server.local_chat_asset_modules)
+        assert clinic_script not in bundle
+        styles, _, _ = assets.content("workspace.css", True, [], modules=server.local_chat_asset_modules)
+        assert clinic_style not in styles
+    finally:
+        server.server_close()
+
+    # 薬局だけの既定レイアウトは、clinic の宣言があってもバイト単位で変わらない。
+    default_layout = assets.asset_layout(("pharmacy",))
+    assert "clinic.js" not in default_layout.scripts and "clinic.css" not in default_layout.styles
+    owners = assets.asset_layout(("clinic",)).owners
+    assert owners["clinic.js"] == "clinic" and owners["clinic.css"] == "clinic"

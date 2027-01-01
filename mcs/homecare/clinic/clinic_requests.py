@@ -273,6 +273,9 @@ def _present(db, row, *, now_stamp):
     names = db.execute("SELECT name FROM staff WHERE staff_id=?", (row["assignee_id"],)).fetchone() \
         if row["assignee_id"] is not None else None
     item["assignee_name"] = names["name"] if names else ""
+    patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone() \
+        if row["patient_id"] is not None else None
+    item["patient_name"] = patient["name"] if patient else ""
     return item
 
 

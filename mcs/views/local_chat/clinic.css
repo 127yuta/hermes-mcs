@@ -1,0 +1,78 @@
+/* 訪問クリニックの要請・指示・連絡（#2015）。寸法は style.css の共通トークンのみ。
+   change_* は薬局の所有なので、配置は clinic 側のクラスに同じトークンで持たせる。 */
+.clinic-task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-6);
+  align-items: center;
+}
+.clinic-reason, .clinic-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-8);
+  overflow-wrap: anywhere;
+}
+.clinic-reason > *, .clinic-meta > * { min-width: 0; word-break: keep-all; }
+.clinic-meta {
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.clinic-task > .text-button {
+  min-height: var(--size-44);
+  background: var(--accent-soft);
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.clinic-facts { min-width: 0; }
+.clinic-detail {
+  padding: var(--space-8) var(--space-12);
+  margin-block: var(--space-4);
+  background: var(--bg);
+  border-inline-start: var(--space-2) solid var(--line);
+}
+.clinic-request-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-8);
+  margin: 0 0 var(--space-6);
+  overflow-wrap: anywhere;
+}
+.clinic-request-lines dt { color: var(--ink-2); font-size: var(--fs-sm); }
+.clinic-request-lines dd { margin: 0; }
+.clinic-incomplete { color: var(--ink); font-weight: 600; }
+.clinic-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-6);
+}
+.clinic-decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-6);
+}
+.clinic-op-holder { flex-basis: 100%; }
+.clinic-op-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-6);
+}
+.clinic-field {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.clinic-field > span { color: var(--ink-2); font-size: var(--fs-sm); }
+.clinic-field input, .clinic-field select, .clinic-field textarea {
+  min-height: var(--size-44);
+}
+.clinic-create textarea { width: 100%; }
+.clinic-inline-detail { margin-block: var(--space-4); }
+.clinic-row { margin-block: var(--space-4); }
+.clinic-section { margin-block-end: var(--space-12); }
+.clinic-order-versions { margin: 0; padding-inline-start: var(--space-12); }
+.clinic-order-version { margin-block: var(--space-4); }

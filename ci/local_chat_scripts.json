@@ -5324,6 +5324,7 @@
    "provides": [
     "dutyKindLabel",
     "dutyNowCard",
+    "dutyNowRows",
     "dutyShiftMonth",
     "dutyTelLink",
     "dutyTimeSpan",
@@ -12922,6 +12923,69 @@
     "homecare_registry.js": [
      "hc",
      "hcScreens"
+    ]
+   }
+  },
+  {
+   "name": "clinic.js",
+   "provides": [
+    "CLINIC_ORDER_STATUS",
+    "clinicAssignForm",
+    "clinicCanWrite",
+    "clinicCreateForm",
+    "clinicDeadlineText",
+    "clinicDispatchForm",
+    "clinicElapsed",
+    "clinicFillPatients",
+    "clinicFocus",
+    "clinicKey",
+    "clinicLocalStamp",
+    "clinicNoticeFacts",
+    "clinicOpenPatient",
+    "clinicOrderDetail",
+    "clinicOrderFacts",
+    "clinicPatientCache",
+    "clinicPatientChoices",
+    "clinicPatientName",
+    "clinicPatientTab",
+    "clinicPatients",
+    "clinicPhysician",
+    "clinicRequestAction",
+    "clinicRequestDetail",
+    "clinicRequestFacts",
+    "clinicRequestReason",
+    "clinicResultNote",
+    "clinicStaff",
+    "clinicStampValue",
+    "clinicTodayWork",
+    "clinicWriteLevel",
+    "clinicWriteProblem"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "dayLabel",
+     "hc",
+     "hcPost",
+     "ledgerPatients",
+     "longDay",
+     "openPatient",
+     "saveProblemText",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "newRequestKey"
+    ]
+   },
+   "needs_at_load": {
+    "homecare_registry.js": [
+     "hc"
     ]
    }
   },

@@ -186,6 +186,10 @@ MODULE_ASSETS = {
                 AssetGroup(("pharmacy_life.css", "pharmacy_interventions.css", "pharmacy_onsite.css",
                             "change_worklist.css"), "visit_map.css")),
     ),
+    "clinic": ModuleAssets(
+        scripts=(AssetGroup(("clinic.js",), "search_all.js"),),
+        styles=(AssetGroup(("clinic.css",), "contact_topics.css"),),
+    ),
 }
 
 
@@ -273,7 +277,9 @@ def asset_layout(enabled=("pharmacy",), assets=None):
 _DEFAULT_LAYOUT = asset_layout()
 _SCRIPTS = _DEFAULT_LAYOUT.scripts
 _STYLES = _DEFAULT_LAYOUT.styles
-_SCRIPT_OWNERS = dict(_DEFAULT_LAYOUT.owners)
+# Ownership is static per file, not per enabled set: a module's scripts keep their owner even when the
+# module is off, so the script manifest can forbid core or other modules from using their globals.
+_SCRIPT_OWNERS = dict(asset_layout(tuple(MODULE_ASSETS)).owners)
 # A page outside the resident bundle has a global scope of its own: (served name, file) in load order. Only its
 # last script is its own; the shared ones run there without the scripts they use on the resident page.
 PAGE_SCRIPTS = {
