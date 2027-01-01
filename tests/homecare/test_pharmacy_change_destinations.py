@@ -92,5 +92,8 @@ class Destinations(TestCase):
                     self.assertEqual(refs[key]["group_key"], reason["group_key"])
         other = dict(values, institution="合成別施設")
         summary = case.w.write("prescription.preview", dict(values=other, entry_summary=True))["entry_summary"]
-        self.assertEqual(summary["change_navigation"], {"reasons": []})
+        navigation = summary["change_navigation"]
+        zero = navigation.pop("zero_dispense")
+        self.assertEqual((zero["status"], zero["count"], zero["held_count"]), ("ok", 0, 0))
+        self.assertEqual(navigation, {"reasons": []})
         self.assertEqual(case.db.total_changes, writes)
