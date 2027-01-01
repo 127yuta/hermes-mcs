@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の訂正で振替と非交付の確認結果を保持",
+  "summary": "変更指示を編集していない訂正では確定済みの振替を保持します。朝だけの中止などを表示用に保留とした場合も、同じ入力案なら非交付の照合結果を使えます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["指示を明示的に解除した場合と、別の入力案に変わった場合には、古い判断を適用しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_entry_preview.py", "mcs/homecare/pharmacy/pharmacy_next_regular_disclosure.py"]
+}

@@ -69,7 +69,7 @@ def _current(draft, rows, courses):
                    original_read=draft.get("original_read") is True)
     rows["prescriptions"] = [rx for rx in rows["prescriptions"] if rx["prescription_id"] != key] + [current]
     changes = draft.get("medication_changes", draft.get("retained_medication_changes"))
-    if changes is not None or "current_version" in draft or key is None:
+    if changes is not None or key is None:
         rows["decisions"] = [d for d in rows["decisions"] if d.get("prescription_id") != ident]
         rows["decisions"].extend(_decisions(current, changes or ()))
     return current
