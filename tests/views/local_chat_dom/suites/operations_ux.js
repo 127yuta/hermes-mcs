@@ -2329,6 +2329,9 @@ async function checkAdminUx() {
   assert.equal(document.activeElement.textContent, "通知");
   // Office figures open the list behind them; an unread figure stays plain text.
   const opened = [], saved = {setScreen: sandbox.setScreen, openPatient: sandbox.openPatient, openTaskView: sandbox.openTaskView};
+  const officeState = run("hc");
+  const previousSection = {mode: officeState.mode, officeSection: officeState.officeSection, officeWide: officeState.officeWide};
+  Object.assign(officeState, {mode: "office", officeSection: "stats", officeWide: true});
   sandbox.setScreen = (key, options) => opened.push([key, options || null]);
   sandbox.openPatient = id => opened.push(["patient", id]);
   sandbox.openTaskView = view => opened.push(["tasks", view]);
@@ -2401,7 +2404,7 @@ async function checkAdminUx() {
         assert.doesNotMatch(missing, /職員はいません|NaN/);
       }
     } finally {model.meta = original;}
-  } finally {Object.assign(sandbox, saved);}
+  } finally {Object.assign(sandbox, saved); Object.assign(officeState, previousSection);}
   // A configuration error leads the system page; the cloud mode is said in words.
   const [head, sections] = run("systemDetails")({operation: {status: "ok", recorded_at: 100, observed_at: 160},
     config_summary: {available: true, validation_errors: 2, validation_warnings: 5, cloud_llm_budget: {mode: "dry_run", monthly_cost_limit_usd: 150}}});
