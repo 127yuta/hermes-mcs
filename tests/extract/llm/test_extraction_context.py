@@ -178,6 +178,71 @@ def test_newer_ambiguous_report_does_not_resurrect_older_positive(tmp_path):
         led.close()
 
 
+def test_retry_keeps_frozen_karte_only_for_its_verified_link(tmp_path):
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        row = target(led)
+        model = "synthetic-model"
+        row["_target"] = ("", model)
+        attempt = {"qc_src": None, "thin_src": None, "human_src": None, "auto_retry": 0}
+
+        def link(karte_id):
+            with led.db:
+                led.db.execute("UPDATE patients SET karte_id=? WHERE project_id=1", (karte_id,))
+
+        def store(karte_id, text):
+            led.karte_summary_store(1, karte_id, {"comment": text, "updated_at": "2026-10-01T10:00:00+09:00"})
+
+        def prepare():
+            return state.prepare(led, row, model=model, contract=extract_llm._context_contract(),
+                                 attempt=attempt, enabled=False, base_context=extract_llm._thread_context(led.db, row),
+                                 version=extract_llm.EXTRACT_VERSION)
+
+        def resume():
+            return extract_llm._pending_context_frame(led.db, row, attempt=attempt, enabled=False)
+
+        link(10)
+        store(10, "合成A")
+        frozen = prepare()
+        assert "合成A" in frozen["text"]
+        binding = extract_llm._chunk_context({**row, "_frame": frozen}, frozen["text"], checkpoint=True)
+        led.artifact_add("extract_llm_chunk", "{}", project_id=1, message_id=row["message_id"], model=model,
+                         meta={VERSION_KEY: CURRENT_VERSION, "hash": row["content_hash"], "actual_model": model,
+                               "ver": extract_llm.EXTRACT_VERSION, "chunk": -1, "chunk_size": extract_llm._CHUNK_SIZE,
+                               "context": binding, "plan_version": extract_llm.PLAN_VERSION})
+
+        def held():
+            before = led.db.total_changes
+            with pytest.raises(ValueError, match="^context_source_changed$"):
+                prepare()
+            with pytest.raises(ValueError, match="^pending_context_reference_changed$"):
+                resume()
+            assert state.load(led.db, frozen["artifact_id"], row) == frozen
+            assert led.db.total_changes == before
+
+        store(10, "同じカルテの合成更新")
+        assert prepare() == resume() == frozen
+        link(None)
+        held()
+        link(20)
+        held()
+        assert extract_llm._pending_context_frame(
+            led.db, row, attempt={**attempt, "auto_retry": 1}, enabled=False) is None
+        store(20, "合成A")  # Identical text on another karte does not prove the link.
+        held()
+        link(10)
+        held()
+        store(10, "合成再取得")
+        assert prepare() == resume() == frozen
+        with led.db:
+            led.db.execute("UPDATE artifacts SET meta=? WHERE kind='karte_summary' AND artifact_id<?",
+                           ('{"karte_id":20,"karte_id":10}', frozen["artifact_id"]))
+        held()
+    finally:
+        led.close()
+
+
 def test_resume_reuses_saved_context_after_background_and_base_change(tmp_path):
     led = _ledger(tmp_path)
     try:

@@ -100,6 +100,10 @@ def _karte_block(db, project_id: int, posted_at: str | None) -> str:
         if str(error).startswith(("no such table:", "no such column:")):
             return ""  # A legacy snapshot cannot prove the link.
         raise
+    return _format_karte_block(row, posted_at)
+
+
+def _format_karte_block(row, posted_at):
     if not row or mcs_queries.bound_karte_meta(row[1], row[0]) is None:
         return ""
     ks = loads_dict(row[2]) or {}
@@ -118,6 +122,28 @@ def _karte_block(db, project_id: int, posted_at: str | None) -> str:
     if upd.tzinfo is None or post.tzinfo is None or upd > post:
         return ""
     return _KARTE_HEAD + _sanitize_ctx(comment[:_KARTE_MAX]) + _KARTE_TAIL
+
+
+def frozen_karte_current(db, target, frame):
+    """Recheck a frozen summary only for retry, without changing the stored frame."""
+    text = frame["text"]
+    if not text or not text.startswith(_KARTE_HEAD):
+        return True
+    # Frames do not store a karte ID. Reproduce the summary at the frame's
+    # insertion boundary, and require both it and the latest row to belong
+    # to today's link. Later edits on the same karte keep the original input.
+    row = db.execute(
+        "SELECT p.karte_id,a.meta,a.content,"
+        "(SELECT n.meta FROM artifacts n WHERE n.project_id=p.project_id "
+        "AND n.kind='karte_summary' ORDER BY +n.artifact_id DESC LIMIT 1) "
+        "FROM patients p JOIN artifacts a ON a.project_id=p.project_id "
+        "WHERE p.project_id=? AND a.kind='karte_summary' AND a.artifact_id<? "
+        "ORDER BY +a.artifact_id DESC LIMIT 1",
+        (target["project_id"], frame["artifact_id"])).fetchone()
+    if not row or mcs_queries.bound_karte_meta(row[3], row[0]) is None:
+        return False
+    block = _format_karte_block(row, target["posted_at"])
+    return bool(block) and text.startswith(block)
 
 
 def _thread_context(db, r, *, budget=_CTX_TOTAL_MAX) -> str | None:
@@ -460,7 +486,10 @@ def _pending_context_frame(db, r, *, attempt, enabled):
         raise ValueError("pending_context_superseded")
     if len(candidates) > 1:
         raise ValueError("pending_context_unverifiable")
-    return next(iter(candidates.values())) if candidates else None
+    candidate = next(iter(candidates.values()), None)
+    if candidate is not None and not frozen_karte_current(db, r, candidate):
+        raise ValueError("pending_context_reference_changed")
+    return candidate
 
 
 def _superseded_local_only(db, row):

@@ -481,6 +481,11 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
                                      (KIND, target["project_id"], target["message_id"])):
             old = load(ledger.db, row[0], target)
             if old is not None and old["binding"] in bindings:
+                from extract_llm_context import frozen_karte_current
+
+                if not frozen_karte_current(ledger.db, target, old):
+                    # Never regenerate an attempt with a different patient's input.
+                    raise ValueError("context_source_changed")
                 references = []
                 for token, value in old['refs'].items():
                     reference = reference_item({**value, 'token': token}) if isinstance(value, dict) else None
