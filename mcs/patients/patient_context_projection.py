@@ -658,13 +658,12 @@ def _unconfirmed_use(fact):
         sentence_start = max((before.rfind(mark) for mark in "。．！!;；\n"), default=-1) + 1
         end_mark = re.search(r"[。．！!;；\n]", tail)
         sentence = before[sentence_start:] + name + (tail[:end_mark.start()] if end_mark else tail)
-        # A reference can qualify another object (この薬の配達時間). Keep
-        # the action only when the medicine or its regimen is the target.
-        linked_action = (rf"(?:{MEDICATION_REFERENCE.pattern})[ \t　]*"
-                         r"(?:の(?:処方|服用|服薬|内服|使用|投与|用量|用法|量|飲み方))?"
-                         rf"{RX_DOSE}(?:(?:を|は|も|が|については?)[^。．！？!?;；\n]*|の|に|へ)?"
-                         rf"(?:{_ACTION.pattern})")
-        if _ACTION.search(sentence) or re.search(linked_action, quote):
+        # Preserve ambiguous medication references. Only discount a reference
+        # that explicitly attaches the action to delivery (この薬の配達時間).
+        delivery_action = re.compile(
+            rf"[ \t　]*の(?:配達|配送)(?:日時|日|時刻|時間帯?|予定|先)?(?:を|は|も|が)?[ \t　]*(?:{_ACTION.pattern})")
+        if _ACTION.search(sentence) or any(
+                not delivery_action.match(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
             return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
