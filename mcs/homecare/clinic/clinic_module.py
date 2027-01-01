@@ -6,6 +6,7 @@ issues (#2008, #2009, #2013, #2014); nothing here names another occupation, and 
 """
 from __future__ import annotations
 
+import clinic_api
 from homecare_modules import Module, Role
 
 # The design table of docs/roadmap/occupation-module-designs.md fixed by the owner on 12/20: the attending and
@@ -20,4 +21,12 @@ MODULE = Module(
     regular_kinds=("clinic.regular",), urgent_kinds=("clinic.house_call",),
     done_requires={"clinic.regular": ("core.physician",), "clinic.house_call": ("core.physician",)},
     done_roles={"clinic.regular": ("clinic.attending", "clinic.deputy"),
-                "clinic.house_call": ("clinic.attending", "clinic.deputy")})
+                "clinic.house_call": ("clinic.attending", "clinic.deputy")},
+    # #2008: the monthly counting counts regular visits alone — a house call, a phone-only response or
+    # a companion never raises the regular count. The on-call duty is a schedule event the member can
+    # still leave for a visit from, so it is not in unavailable_events. The check rule labels the
+    # cadence-deviation findings; there is no fixed twice-a-month rule and no billing judgment.
+    visit_counting={"clinic.monthly": ("clinic.regular",)},
+    event_kinds={"clinic.oncall": "オンコール当番"},
+    check_rules={"clinic_monthly_visits": "月の診療回数の確認"},
+    api=clinic_api)
