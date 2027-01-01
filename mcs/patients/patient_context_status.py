@@ -183,13 +183,36 @@ def _add(block, code, *, sources=False):
         block["sources"] += 1
 
 
-def _scope_valid(text):
-    """True for a stored source_scope the readers accept (``patient_context_refresh_sources._source_scope``)."""
+def _scope_valid(value):
+    """True for a stored source_scope (JSON text or its parsed array) the readers accept
+    (``patient_context_refresh_sources._source_scope``)."""
     import patient_context_refresh_sources as sources
     try:
-        return sources._source_scope(json.loads(text)) is not None
+        if isinstance(value, str):
+            value = json.loads(value)
+        return sources._source_scope(value) is not None
     except (ValueError, TypeError, RecursionError):
         return False
+
+
+# The content fields ``_state_counts`` checks, read by one multi-path extract per row: a separate
+# json_extract/json_type per field parsed a large stored result again for each of them. Only a
+# progress row's source_scope is checked; on other kinds the last path is one an object never has,
+# so a published overview's or a scan's scope is neither extracted nor decoded.
+_CONTENT_PATHS = ("'$.failure','$.held','$.quality_state','$.complete','$.audited',"
+                  "CASE WHEN a.kind=? THEN '$.source_scope' ELSE '$[0]' END")
+
+
+def _content_fields(text):
+    """``(failure, held, quality_state, complete, audited, source_scope)`` of one content object
+    (``source_scope`` is None unless it was extracted, see ``_CONTENT_PATHS``); None when the content is not a JSON object or its fields cannot be read."""
+    if text is None:
+        return None
+    try:
+        # An integer past Python's conversion limit stays a number: it must not fail the whole count.
+        return json.loads(text, parse_int=lambda digits: int(digits) if len(digits) <= 4300 else float(digits))
+    except (ValueError, RecursionError):
+        return None
 
 
 def state_counts(db):
@@ -266,29 +289,27 @@ def _state_counts(db):
     summary_failed, summary_held, scan_failed, scan_held = set(), set(), set(), set()
     published = {}
     rows = db.execute(
-        "SELECT a.project_id, a.kind, a.message_id, a.artifact_id, " + _object("a.content") + ", "
+        "SELECT a.project_id, a.kind, a.message_id, a.artifact_id, "
+        f"CASE WHEN {_object('a.content')} THEN json_extract(a.content,{_CONTENT_PATHS}) END, "
         + _field("a.meta", "source_key") + ", " + _field("a.meta", "source_key", "json_type") + ", "
         + _field("a.meta", "source_binding") + ", " + _field("a.meta", "published", "json_type") + ", "
-        + _field("a.content", "failure") + ", " + _field("a.content", "failure", "json_type") + ", "
-        + _field("a.content", "held", "json_type") + ", "
-        + _field("a.content", "quality_state") + ", " + _field("a.content", "quality_state", "json_type") + ", "
-        + _field("a.content", "complete", "json_type") + ", " + _field("a.content", "audited", "json_type") + ", "
-        + _field("a.meta", "source_scope", "json_type") + ", " + _field("a.meta", "source_scope") + ", "
-        + _field("a.content", "source_scope", "json_type") + ", " + _field("a.content", "source_scope")
+        + _field("a.meta", "source_scope", "json_type") + ", " + _field("a.meta", "source_scope")
         + " FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
         "WHERE a.kind IN (?,?,?,?) AND COALESCE(p.is_archived,0)=0 "
         "AND (a.kind=? OR a.message_id IS NULL) "
         "AND (a.kind!=? OR COALESCE(" + _field("a.meta", "invalidated") + ",0)=0) AND "
         + latest_current_pred(kinds=(state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND)),
-        (state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
+        (state.PROGRESS, state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
          state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND))
-    for (pid, kind, mid, artifact_id, ok, key, key_type, binding, published_type, failure, failure_type,
-         held_type, quality, quality_type, complete_type, audited_type, scope_type, scope,
-         progress_scope_type, progress_scope) in rows:
+    for (pid, kind, mid, artifact_id, fields, key, key_type, binding, published_type,
+         scope_type, scope) in rows:
         recorded.add(pid)
-        if (not ok or failure_type not in (None, "null", "text") or quality_type not in (None, "null", "text")
-                or any(value not in (None, "null", "true", "false")
-                       for value in (held_type, complete_type, audited_type))):
+        fields = _content_fields(fields)
+        if fields is not None:
+            failure, held, quality, complete, audited, progress_scope = fields
+        if (fields is None or not isinstance(failure, (str, type(None)))
+                or not isinstance(quality, (str, type(None)))
+                or not all(isinstance(value, (bool, type(None))) for value in (held, complete, audited))):
             result["invalid_rows"] += 1
             invalid.add(pid)
             continue
@@ -306,13 +327,13 @@ def _state_counts(db):
             if artifact_id > published.get(pid, (-1, False))[0]:
                 published[pid] = (artifact_id, published_type == "true")
             continue
-        if kind == state.PROGRESS and progress_scope_type not in (None, "null") and not (
-                progress_scope_type == "array" and _scope_valid(progress_scope)):
+        if kind == state.PROGRESS and progress_scope is not None and not (
+                isinstance(progress_scope, list) and _scope_valid(progress_scope)):
             # The progress reader rejects this scope for the patient, so the row is never in-progress work.
             result["invalid_rows"] += 1
             invalid.add(pid)
             continue
-        held = held_type == "true"
+        held = held is True
         quality = _quality(quality)
         if kind == state.PROGRESS:
             if held:
@@ -324,7 +345,7 @@ def _state_counts(db):
             if quality is not None:
                 result["summary_quality"][quality] += 1
             continue
-        if complete_type == "true" and audited_type == "true" and not failure:
+        if complete is True and audited is True and not failure:
             continue
         held = held or quality == "held"
         if not (held or failure or quality):
