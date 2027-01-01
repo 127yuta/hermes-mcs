@@ -122,6 +122,16 @@ AUDIT_FIELD_LABELS = {
     "declared": "申告結果", "conflict": "食い違い",
 }
 
+SETUP_TOPICS = {
+    "pharmacy": ("処方と調剤", """台帳に書き込める常駐モードで、職員としてログインします。
+
+1. 「患者」で本人を照合し、「登録内容」の「処方」で受取と履歴を確認します。
+2. 「QRを読む」は初期設定でオフです。管理者が「事業所」の「設定」で有効にします。お薬手帳には自局の医療機関等コードも必要です。
+3. 読み取り後は原本と照合し、未登録の処方だけを登録します。「その他」の「薬局・処方」から「調剤ボード」を開き、指図を確認します。処方の登録だけでは調剤は完了しません。
+4. 訪問の報告書は「その他」の「訪問・在宅連携」から「訪問記録」を開き、確定した記録と宛先を確認して作ります。自動送信されません。渡した後に提供を記録します。"""),
+}
+
+
 MODULE = Module(
     "pharmacy", "薬局",
     migrations=Path(__file__).resolve().parent / "migrations",
@@ -274,6 +284,7 @@ MODULE = Module(
     api=pharmacy_api,
     http=pharmacy_http.ROUTES,
     statistics=pharmacy_statistics,
+    setup_topics=SETUP_TOPICS,
     inference_contracts=INFERENCE_CONTRACTS,
     audit_field_labels=AUDIT_FIELD_LABELS,
     visit_limit_rules=pharmacy_visit_limits.RULES)

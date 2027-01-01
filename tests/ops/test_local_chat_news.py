@@ -17,6 +17,7 @@ if str(REPO / "mcs") not in sys.path:
 import _mcs_path  # noqa: E402,F401
 
 import homecare_catalog  # noqa: E402
+import homecare_modules  # noqa: E402
 import homecare_notifications  # noqa: E402
 import homecare_records  # noqa: E402
 import homecare_store  # noqa: E402
@@ -132,7 +133,7 @@ class LocalChatNewsTest(unittest.TestCase):
         self.assertEqual(maint["tone"], "warn")
         self.assertEqual(maint["severity"], "important")
 
-    def test_module_filtering_supports_pharmacy_nursing_care_manager_and_common(self):
+    def test_module_filtering_supports_pharmacy_nursing_caremanager_and_common(self):
         now = _jst(2026, 4, 2, 9, 0)
         _write_notices(self.root, [
             {"id": "all-professions", "kind": "usage_guide", "title": "全職種共通の案内",
@@ -141,12 +142,12 @@ class LocalChatNewsTest(unittest.TestCase):
              "body": "薬局モジュール向けです。", "published_on": "2026-04-01", "modules": ["pharmacy"]},
             {"id": "nurse-cm", "kind": "policy_change", "title": "看護・ケアマネ向け案内",
              "body": "訪問看護と居宅介護支援向けです。", "published_on": "2026-04-01",
-             "modules": ["nursing", "care_manager"]},
+             "modules": ["nursing", "caremanager"]},
         ])
         for enabled, expected_ids in (
             (("pharmacy",), ["all-professions", "rx-only"]),
             (("nursing",), ["all-professions", "nurse-cm"]),
-            (("care_manager",), ["all-professions", "nurse-cm"]),
+            (("caremanager",), ["all-professions", "nurse-cm"]),
             (("pharmacy", "nursing"), ["all-professions", "nurse-cm", "rx-only"]),
             ((), ["all-professions"]),
         ):
@@ -160,10 +161,19 @@ class LocalChatNewsTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(sorted(item["notice_id"] for item in body["items"]), ["all-professions", "nurse-cm"])
 
-        # Without a registry, config.json homecare.modules is used.
-        with patch.object(mcs_util, "_load_config", lambda *_a, **_k: {"homecare": {"modules": ["care_manager"]}}):
+        # Without a registry, config.json homecare.modules is used after the same installation check.
+        injected = {"caremanager": homecare_modules.Module("caremanager", "合成ケアマネ")}
+        with patch.object(mcs_util, "_load_config", lambda *_a, **_k: {"homecare": {"modules": ["caremanager"]}}), \
+                patch.dict(homecare_catalog.AVAILABLE, injected), \
+                patch.object(homecare_catalog, "permitted_modules", lambda: frozenset({"caremanager"})):
             found_cfg = local_chat_news.items(self.data, now=now)["items"]
         self.assertEqual(sorted(item["notice_id"] for item in found_cfg), ["all-professions", "nurse-cm"])
+        with patch.object(mcs_util, "_load_config", lambda *_a, **_k: {"homecare": {"modules": ["unknown"]}}):
+            unknown_cfg = local_chat_news.items(self.data, now=now)["items"]
+        self.assertEqual([item["notice_id"] for item in unknown_cfg], ["all-professions"])
+        with patch.object(mcs_util, "config_read_state", lambda *_a, **_k: ({}, "unreadable")):
+            unreadable_cfg = local_chat_news.items(self.data, now=now)["items"]
+        self.assertEqual([item["notice_id"] for item in unreadable_cfg], ["all-professions"])
 
     def test_publication_and_expiration_window_in_jst(self):
         _write_notices(self.root, [
@@ -297,6 +307,21 @@ class LocalChatNewsTest(unittest.TestCase):
         local_chat_news._read_bundled_notices.cache_clear()
         found = local_chat_news.items(self.data, now=now, modules=())["items"]
         self.assertEqual([item["kind"] for item in found], ["updated"])
+
+    def test_sync_writes_nothing_when_the_module_configuration_is_unresolved(self):
+        now = _jst(2026, 4, 2, 10, 0)
+        update_journal.save_state(str(self.data / "update_state.json"), {
+            **update_journal.default_state(),
+            "applied": [{"tag": "v1.5.2", "at": now - 120}],
+        })
+        db, _admin, _member = _make_db(self.data / "homecare.db")
+        with closing(db):
+            server = _server(self.data)
+            for cfg, state in (({"homecare": {"modules": ["unknown"]}}, "read"), ({}, "unreadable")):
+                with patch.object(mcs_util, "config_read_state", lambda *_a, **_k: (cfg, state)):
+                    self.assertEqual(local_chat_news.sync(db, server, now=now), 0)
+                rows = homecare_notifications.listing(db, actor=_admin, category="system_notice")["items"]
+                self.assertEqual(rows, [])
 
     def test_sync_and_read_keep_existing_bell_and_read_state_compatible(self):
         now = _jst(2026, 4, 2, 10, 0)

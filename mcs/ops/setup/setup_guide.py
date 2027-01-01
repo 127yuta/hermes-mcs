@@ -4,9 +4,9 @@ import sys
 from cli_args import print_guidance
 
 
-_TOPICS = {
+_COMMON_BEFORE = {
     "start": ("初回の準備", """1台のMacに登録できるのは1テナントです。
-現在のテナント種別は「薬局」のみです。
+現在のテナント種別は「{tenant_label}」のみです。
 登録後はテナント種別・事業所・共有MCSアカウントを変更できません。
 
 1. 共有MCSのログインIDを確認し、ソフトの取得先で動作条件を調べます。同じテナントでMacを交換する場合は、初期設定の前にバックアップからの引き継ぎを確認してください。
@@ -37,12 +37,9 @@ MCSの参加メンバーの名簿（日次取得）
 1. 初回も更新時も未指定ならオンです。明示したオフは維持します。変更するには次を実行して3を選び、参加メンバーの取得に進みます。
   mcs setup
 2. 「事業所」から「他職種一覧」を開き、取得状況を確認します。未取得と参加者0人は区別します。"""),
-    "pharmacy": ("処方と調剤", """台帳に書き込める常駐モードで、職員としてログインします。
+}
 
-1. 「患者」で本人を照合し、「登録内容」の「処方」で受取と履歴を確認します。
-2. 「QRを読む」は初期設定でオフです。管理者が「事業所」の「設定」で有効にします。お薬手帳には自局の医療機関等コードも必要です。
-3. 読み取り後は原本と照合し、未登録の処方だけを登録します。「その他」の「薬局・処方」から「調剤ボード」を開き、指図を確認します。処方の登録だけでは調剤は完了しません。
-4. 訪問の報告書は「その他」の「訪問・在宅連携」から「訪問記録」を開き、確定した記録と宛先を確認して作ります。自動送信されません。渡した後に提供を記録します。"""),
+_COMMON_AFTER = {
     "notify": ("外部通知", """まちそいだけで使う場合、外部通知の設定は不要です。
 
 1. 通知する場合はSlackなどでアプリと送り先を準備し、患者情報を閲覧できる人を確認します。
@@ -92,19 +89,33 @@ MCSの参加メンバーの名簿（日次取得）
 }
 
 
+def _topics():
+    """The common topics, with the installation occupation's own topics between operations and external connections."""
+    import homecare_catalog
+    module = homecare_catalog.installation_module()
+    tenant_label = homecare_catalog.installation_label()
+    before = {
+        key: (title, steps.format(tenant_label=tenant_label) if key == "start" else steps)
+        for key, (title, steps) in _COMMON_BEFORE.items()
+    }
+    occupation = {} if module is None else dict(module.setup_topics)
+    return {**before, **occupation, **_COMMON_AFTER}
+
+
 def _guide(args) -> int:
+    topics = _topics()
     if args.section is None:
         rows = ["導入と使い方の案内（設定は変わりません）"]
-        for number, (key, (title, _)) in enumerate(_TOPICS.items(), 1):
+        for number, (key, (title, _)) in enumerate(topics.items(), 1):
             rows.append(f"{number} mcs setup guide {key:<8}  {title}")
-        rows.extend(("", "QRと報告書は「処方と調剤」へ。",
+        rows.extend(("", "職種固有の操作は、その職種の案内にあります。",
                      "案内は番号でも開けます。", "  mcs setup guide 1",
                      "機能を1つずつ選ぶ質問票", "  mcs setup survey install", "  mcs setup survey update",
                      "機能別の設定は次を実行し、3を選びます。", "  mcs setup"))
         print_guidance("\n".join(rows))
         return 0
 
-    for number, (key, (title, steps)) in enumerate(_TOPICS.items(), 1):
+    for number, (key, (title, steps)) in enumerate(topics.items(), 1):
         if args.section in (key, str(number)):
             print_guidance(f"{number} {title}\n\n{steps}\n\n案内の一覧\n  mcs setup guide")
             return 0

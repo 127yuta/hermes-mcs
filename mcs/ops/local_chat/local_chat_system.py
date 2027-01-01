@@ -107,9 +107,11 @@ def _config_summary(handler):
     periodic = summary_schedule.settings(cfg)
     periodic_on = bool(periodic and summary_schedule.target(cfg) is not None)
     if not modules:
-        hc_cfg = cfg.get("homecare") if isinstance(cfg.get("homecare"), dict) else {}
-        raw_mods = hc_cfg.get("modules")
-        modules = ["core", *(m for m in raw_mods if isinstance(m, str))] if isinstance(raw_mods, list) else ["core", "pharmacy"]
+        import homecare_catalog
+        try:
+            modules = ["core", *homecare_catalog.configured(cfg)]
+        except ValueError:
+            modules = []
     return {
         "available": True,
         "collection_interval_min": interval,

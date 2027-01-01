@@ -30,9 +30,9 @@
 | 職種共通の処理 | `mcs/homecare/core/` | `homecare_modules.py` の `Module` が職種ごとの宣言を定め、`Registry` が共通機能と組み合わせる。設定の保存や版の更新は `homecare_settings.py`、文書の交付記録は `homecare_delivered_documents.py` が扱う |
 | 薬局の処理 | `mcs/homecare/pharmacy/` | `pharmacy_module.py` に薬局の資格、訪問の種類、文書、APIを登録する。処方や算定の確認は薬局側で行い、連絡先文書の版を進める条件は `pharmacy_settings.py` に置く |
 
-`mcs/homecare/homecare_catalog.py` が同梱する職種モジュールを管理し、`mcs/core/mcs_config.py` が導入時に使える業態を制限します。`homecare.modules` に指定できるのは `["pharmacy"]` だけで、省略しても同じです。
+`mcs/homecare/homecare_catalog.py` は、同梱する職種モジュール、その導入で許可する職種、`homecare.modules` から有効と解決する職種を分けて管理します。`mcs/core/mcs_config.py` は設定の形と導入時の業態を検査します。製品導入で指定できるのは `["pharmacy"]` だけで、省略しても同じです。空・重複・未知・許可されていない指定は薬局へ置き換えず、復旧が必要な構成として止めます。
 
-機能を拡張するときは、職種ごとの条件を `Module` に宣言し、[合成の職種を使うテスト](../../tests/homecare/test_homecare_composition.py)のように `Registry` で共通処理を検証します。テスト用の職種や、履歴の表示に必要な宣言を初期設定の選択肢には加えません。
+機能を拡張するときは、職種ごとの条件を `Module` に宣言し、[合成の職種を使うテスト](../../tests/homecare/test_homecare_composition.py)のように `Registry` で共通処理を検証します。テスト用の職種や、履歴の表示に必要な宣言を初期設定の選択肢には加えません。合成構成は Python の monkeypatch で注入し、設定・CLI・環境変数に試験用の解除手段を足しません。
 
 ## 実行コードの所有先
 

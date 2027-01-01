@@ -9,9 +9,18 @@ import install_options_contract
 import member_epoch
 from setup_sections import SECTIONS, parse_sections
 
-_INTRO = ("1台のMacに登録できるのは1テナントです。現在のテナント種別は「薬局」のみです。"
-          "登録後はテナント種別・事業所・共有MCSアカウントを変更できません。"
-          "回答は保存しません。導入、更新、外部送信、費用の発生にはそれぞれ別の確認が必要です。")
+
+def _tenant_label():
+    import homecare_catalog
+    return homecare_catalog.installation_label()
+
+
+def _intro():
+    return (f"1台のMacに登録できるのは1テナントです。現在のテナント種別は「{_tenant_label()}」のみです。"
+            "登録後はテナント種別・事業所・共有MCSアカウントを変更できません。"
+            "回答は保存しません。導入、更新、外部送信、費用の発生にはそれぞれ別の確認が必要です。")
+
+
 _LATER = "後で決める"
 _CONFIGURE = {"keep": "現在の設定・未設定の項目の既定値を使う",
               "configure": "この機能を設定する", "later": _LATER}
@@ -24,7 +33,7 @@ _INSTALL = {
                {"on": ("使う", "--with-tailscale"), "off": ("このMacで閲覧だけする", "--without-tailscale")}),
     "model": ("このMacのAI", "サーバーとモデルを用意します。導入を省く場合は別途ローカルAIが必要です。",
               {"on": ("導入する", ""), "off": ("サーバーとモデルの準備を省く", "--no-llm")}),
-    "yomitoku": ("追加の文字読み取り", "Yomitokuは非商用専用です。薬局業務には導入しません。",
+    "yomitoku": ("追加の文字読み取り", "Yomitokuは非商用専用です。{tenant_label}業務には導入しません。",
                  {"off": ("導入しない", "--without-yomitoku"),
                   "on": ("非商用で利用条件を確認して導入する", "--with-yomitoku")}),
     "services": ("定期処理", "投稿の収集などをこのMacで定期的に実行します。固定URLを使う場合は登録が必要です。",
@@ -126,7 +135,7 @@ def _questions(mode, cfg):
     if mode == "install":
         for key, (title, note, options) in _INSTALL.items():
             choices = {k: label for k, (label, _) in options.items()}
-            yield _question(key, title, note, "新規導入の選択", {**choices, "later": _LATER})
+            yield _question(key, title, note.format(tenant_label=_tenant_label()), "新規導入の選択", {**choices, "later": _LATER})
     for key, (title, roots) in SECTIONS.items():
         choices = _CONFIGURE
         if key == "dictionary" and mode != "update" and not any(
@@ -232,7 +241,7 @@ def _parse_answers(values, choices, kept=()):
 
 def _interview(rows, eligible=None, kept=None):
     answers = {}
-    print_guidance(_INTRO + "\n番号で回答します。Enterは指定がなければ保留、bは1つ戻る、qは中止です。")
+    print_guidance(_intro() + "\n番号で回答します。Enterは指定がなければ保留、bは1つ戻る、qは中止です。")
     if eligible == []:
         print_guidance("まとめて維持できる機能がないため、1問ずつ確認します。")
     if kept:
@@ -356,7 +365,7 @@ def _survey(args):
             print("回答が重複しているか、設問または選択肢が正しくありません。", file=sys.stderr)
             return 2
         remaining = [row["id"] for row in rows if row["id"] not in answers]
-        result = {"mode": args.mode, "resume": mode == "resume", "notice": _INTRO, "questions": rows,
+        result = {"mode": args.mode, "resume": mode == "resume", "notice": _intro(), "questions": rows,
                   "next": remaining[0] if remaining else None,
                   "plan": None if remaining else _plan(mode, answers, resume_install)}
         if eligible is not None:

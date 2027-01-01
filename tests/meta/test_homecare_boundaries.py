@@ -15,10 +15,6 @@ ALLOWED = {
     # Installation and defaults, the HTTP registration and its dedicated adapter.
     "mcs/core/mcs_config.py": ["pharmacy"],
     "mcs/core/tenant_database.py": ["pharmacy"] * 2,
-    "mcs/core/tenant_record.py": ["pharmacy"],
-    "mcs/ops/setup/tenant_enrollment.py": ["pharmacy"],
-    "mcs/ops/local_chat/local_chat_news.py": ["pharmacy"],
-    "mcs/ops/local_chat/local_chat_system.py": ["pharmacy"],
     "mcs/ops/local_chat/local_chat_module_http.py": ["import local_chat_pharmacy_read"],
     "mcs/ops/local_chat/local_chat_pharmacy_read.py": [
         "import pharmacy_evidence", "import pharmacy_read_session", "pharmacy"],
@@ -38,7 +34,6 @@ ALLOWED = {
     "mcs/notify/notify_patient_summary.py": ["pharmacy_state"],
     "mcs/notify/notify_periodic_summary.py": ["pharmacy"],
     "mcs/ops/brain_export.py": ["pharmacy"] * 2,
-    "mcs/ops/setup/setup_guide.py": ["pharmacy"],
     "mcs/patients/rollup_builder.py": ["pharmacy_state"] * 2,
     "mcs/semantic/semantic_llm.py": ["pharmacy"],
     "mcs/semantic/semantic_render.py": ["pharmacy"] * 2,

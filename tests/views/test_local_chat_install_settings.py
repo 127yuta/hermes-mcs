@@ -64,7 +64,18 @@ def test_install_type_is_read_only_and_does_not_fall_back_to_a_historical_module
     data = view(site)
     assert data["tenant_label"] == "薬局"
     assert not any(field["key"] == "tenant_label" for s in data["sections"] for field in s["fields"])
+    import homecare_modules
+    monkeypatch.setitem(api.homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
+    monkeypatch.setattr(api.mcs_config, "INSTALLATION_MODULE", "clinic")
+    assert view(site)["tenant_label"] == "合成診療"
     monkeypatch.setattr(api.mcs_config, "INSTALLATION_MODULE", "missing")
+    assert call(site.server, "GET", PATH, cookie=site.cookie)[0] == 503
+
+
+def test_settings_display_stops_when_the_module_configuration_is_unresolved(site):
+    cfg = json.loads(site.config.read_text())
+    cfg["homecare"] = {"modules": ["unknown"]}
+    site.config.write_text(json.dumps(cfg))
     assert call(site.server, "GET", PATH, cookie=site.cookie)[0] == 503
 
 

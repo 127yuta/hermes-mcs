@@ -195,6 +195,7 @@ def remote_access_problem(v):
 # The installation owns this choice. Registered modules can also be present for
 # historical reads and must not by themselves make another profession selectable.
 INSTALLATION_MODULE = "pharmacy"
+INSTALLATION_LABEL = "薬局"
 _homecare_module_validator = None
 
 
@@ -212,22 +213,44 @@ def homecare_module_list(v):
 
 
 def homecare_module_list_problem(names):
-    """Enforce the installation's profession even before the catalog is imported."""
+    """Malformed enabled-module lists, independent of what this installation permits."""
     if not isinstance(names, list) or not names or any(not isinstance(name, str) or not name for name in names):
         return "modules: 有効にするモジュール名の文字列の並びを指定してください"
     if len(set(names)) != len(names):
         return "modules: 同じモジュールを重ねて指定しないでください"
-    if names != [INSTALLATION_MODULE]:
-        return "modules: この版で使えるのは薬局（pharmacy）だけです。別の職種に切り替えることはできません"
     return None
+
+
+def installation_module_list_problem(names):
+    """Enforce this installation's profession even before the feature catalog is imported."""
+    if error := homecare_module_list_problem(names):
+        return error
+    if names == [INSTALLATION_MODULE]:
+        return None
+    return (f"modules: この版で使えるのは{INSTALLATION_LABEL}（{INSTALLATION_MODULE}）だけです。"
+            "別の職種に切り替えることはできません")
+
+
+def _homecare_module_names_problem(names):
+    return (_homecare_module_validator or installation_module_list_problem)(names)
+
+
+def homecare_enabled_modules_problem(cfg):
+    """Why this configuration's enabled home-care module list is unusable, or None."""
+    if cfg is None:
+        homecare = {}
+    elif isinstance(cfg, dict):
+        homecare = cfg.get("homecare", {})
+    else:
+        homecare = None
+    names, problem = homecare_module_list(homecare)
+    return problem or _homecare_module_names_problem(names)
 
 
 def _homecare_config(v):
     """The enabled home-care module list; available names are checked by the catalog when it is loaded."""
     names, problem = homecare_module_list(v)
-    if problem:
-        return problem
-    return (_homecare_module_validator or homecare_module_list_problem)(names)
+    return problem or _homecare_module_names_problem(names)
 
 
 def _urgency_escalation(v):
