@@ -706,12 +706,13 @@ def _check_quantity_only(rx):
     line = rx["lines"][0]
     line.update(started_on="2027-01-01", drug_name="合成薬A")
     count = dict(item_key=1, reuse=True, removed=False, taken_at=None, taken_quantity=None, visit_id=None,
-                 quantity=7, unit="錠", drug_code=line["drug_code"], code_system=line["code_system"])
+                 quantity=7, available_quantity=7, count_reasons=[], unit="錠",
+                 drug_code=line["drug_code"], code_system=line["code_system"])
     rx["inquiry_count"] = 0
     rx["lines"][1]["started_on"] = None
     db = Mock()
     courses = conversion_courses(db, rx)
-    db.execute.return_value.fetchone.side_effect = [(0,), None, (0,), None]
+    db.execute.return_value.fetchone.return_value = None  # 実測順は読取時に照合済み。重複使用なし。
     try:
         _plan(db, count, rx, {"days": 7}, [], courses=courses)
     except Conflict as error:

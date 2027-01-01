@@ -22,7 +22,8 @@ def world(tmp_path):
     record = rx.create(db, {"patient_id": pid, "issued_on": "2026-12-10", "lines": [drug]}, actor=actor)
     saved = pharmacy_api.write(db, "residual.save", {"values": {
         "patient_id": pid, "drug_name": "合成薬A", "quantity": 14, "unit": "錠", "reuse": True,
-        "code_system": drug["code_system"], "drug_code": drug["drug_code"]}}, actor=clerk)["record"]
+        "code_system": drug["code_system"], "drug_code": drug["drug_code"],
+        "counted_at": "2026-12-01T09:00"}}, actor=clerk)["record"]
     yield db, actor, clerk, saved, record
     db.close()
 
@@ -189,8 +190,12 @@ def test_unread_instruction_set_is_not_an_empty_edition(world, monkeypatch):
 
 def test_use_rejects_mismatched_units_without_deducting(world):
     db, actor, clerk, row, record = world
-    changed = pharmacy_api.write(db, "residual.save", {"item_key": row["item_key"], "expected_version": row["version"],
-                                                       "values": {"unit": "包"}}, actor=clerk)["record"]
+    target = {"item_key": row["item_key"], "expected_version": row["version"]}
+    for values in ({"unit": "包"}, {"unit": "包", "quantity": 14}):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            pharmacy_api.write(db, "residual.save", {**target, "values": values}, actor=clerk)
+    changed = pharmacy_api.write(db, "residual.save", {**target, "values": {
+        "unit": "包", "quantity": 14, "quantity_confirmed": True}}, actor=clerk)["record"]
     with pytest.raises(ValueError, match="invalid_fields"):
         use(db, actor, changed, record, used_quantity=1)
     current, = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
@@ -272,7 +277,8 @@ def test_name_only_match_never_converts_days_but_keeps_quantity_and_cancel(world
     db, actor, clerk, _, record = world
     pid = record["patient_id"]
     saved = pharmacy_api.write(db, "residual.save", {"values": {
-        "patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠", "reuse": True}}, actor=clerk)["record"]
+        "patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠", "reuse": True,
+        "counted_at": "2026-12-08T09:00"}}, actor=clerk)["record"]
     for op in ("preview", "use"):
         with pytest.raises(ValueError, match="residual_days_unavailable"):
             use(db, actor, saved, record, op, days=3)
@@ -292,10 +298,12 @@ def test_adding_a_product_code_does_not_let_a_recount_charge_the_same_prescripti
     drug = "合成薬B"
     old = historical(db, {"patient_id": pid, "issued_on": "2026-12-11", "lines": [{"drug_name": drug}]}, actor=actor)
     values = {"patient_id": pid, "drug_name": drug, "quantity": 3, "unit": "錠", "reuse": True}
+    values["counted_at"] = "2026-12-01T09:00"
     saved = pharmacy_api.write(db, "residual.save", {"values": values}, actor=clerk)["record"]
     used = use(db, actor, saved, old, used_quantity=1)["record"]
     updated = rx.update(db, old["prescription_id"], {"lines": [line(drug, days=3)], "prep_groups": [], "mixes": []},
                         expected_version=old["version"], actor=actor)
+    values["counted_at"] = "2026-12-08T09:00"
     counted = pharmacy_api.write(db, "residual.save", {"values": {**values, "quantity": 2}}, actor=clerk)["record"]
     for op in ("preview", "use"):
         with pytest.raises(ValueError, match="residual_duplicate"):
@@ -326,6 +334,7 @@ def test_recount_supersedes_without_visit_and_cannot_charge_same_rx_again(world)
     db, actor, clerk, row, record = world
     used = use(db, actor, row, record, days=1)["record"]
     values = {k: row[k] for k in ("patient_id", "drug_name", "code_system", "drug_code", "reuse", "unit")}
+    values["counted_at"] = "2026-12-08T09:00"
     newer = pharmacy_api.write(db, "residual.save", {"values": {**values, "quantity": 12}}, actor=clerk)["record"]
     latest, older = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
     assert older["recounted_on"] and not latest["recounted_on"]

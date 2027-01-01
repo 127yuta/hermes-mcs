@@ -198,7 +198,7 @@ def test_use_cancellation_and_recount_do_not_sum_balances(db):
     record = issue(db, actor, patient)
     initial = read(db, record)
     recorder = kit.staff(db, actor)["staff_id"]
-    row = count(db, recorder, record, 10)
+    row = count(db, recorder, record, 10, counted_at="2026-01-08T09:00")
     measured = read(db, record)
     used = use(db, actor, record, row)
     with pytest.raises(ValueError, match="residual_duplicate"):
@@ -222,7 +222,7 @@ def test_use_cancellation_and_recount_do_not_sum_balances(db):
     cancelled = read(db, record)
     item, = cancelled["counts"]
     assert item["remaining"] == 8 and item["uses"][0]["cancelled_by"] == actor
-    count(db, actor, record, 4)
+    count(db, actor, record, 4, counted_at="2026-01-09T09:00")
     recounted = read(db, record)
     old, new = recounted["counts"]
     assert "recounted" in old["reasons"] and old["remaining"] is None and new["remaining"] == 4
@@ -237,22 +237,22 @@ def test_half_units_references_and_missing_values(db):
     before = read(db, record)
     count(db, actor, record, 6, drug_code="690000002")
     assert read(db, record) == before
-    count(db, actor, record, 0.5, unit="包", reuse=False)
+    count(db, actor, record, 0.5, unit="包", reuse=False, counted_at="2026-01-08T09:00")
     item, = read(db, record)["counts"]
     assert item["candidate_lines"] == [1, 2] and item["remaining"] == 0.5
     assert set(item["reasons"]) == {"multiple_lines", "check_unit", "reuse_unconfirmed"}
-    count(db, actor, record, 0)
+    count(db, actor, record, 0, counted_at="2026-01-08T09:01")
     assert read(db, record)["counts"][-1]["remaining"] == 0
-    count(db, actor, record, None)
+    count(db, actor, record, None, counted_at="2026-01-08T09:02")
     assert "not_measured" in read(db, record)["counts"][-1]["reasons"]
-    count(db, actor, record, 1.1234567890123456)
+    count(db, actor, record, 1.1234567890123456, counted_at="2026-01-08T09:03")
     uncertain = read(db, record)["counts"][-1]
     assert "check_balance" in uncertain["reasons"] and uncertain["remaining"] is None
-    last = count(db, actor, record, 3)
+    last = count(db, actor, record, 3, counted_at="2026-01-08T09:04")
     api.write(db, "residual.save", {"item_key": last["item_key"], "expected_version": last["version"],
                                     "values": {"quantity": None}}, actor=actor)
     assert "cleared" in read(db, record)["counts"][-1]["reasons"]
-    row = count(db, actor, record, 10)
+    row = count(db, actor, record, 10, counted_at="2026-01-08T09:05")
     use(db, actor, other, row, amount=0.5)
     cross = read(db, record)["counts"][-1]
     assert cross["remaining"] == 9.5 and cross["uses"][0]["scope"] == "other_source"
