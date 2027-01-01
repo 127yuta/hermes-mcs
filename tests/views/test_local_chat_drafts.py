@@ -33,7 +33,8 @@ class Drafts(unittest.TestCase):
         self.store = drafts.Store(clock=lambda: self.now)
         self.override(drafts, "STORE", self.store)
         self.timer = Mock()
-        self.override(threading, "Timer", self.timer)
+        # Patch only this module's view: timers left by other tests re-arm through the shared threading.Timer.
+        self.override(drafts, "threading", SimpleNamespace(Lock=threading.Lock, Timer=self.timer))
 
     def override(self, obj, name, value):
         change = patch.object(obj, name, value)
