@@ -85,14 +85,18 @@ class PartialOcrCounts(unittest.TestCase):
         self.assertTrue(attachment_extraction.save(self.ledger, source, self.cfg, "local",
             {"symptoms": [], "summary": "合成の記録。"}, proof, write=lambda save: save()))
 
-    def overview(self, keys, *, published=True):
+    def step(self):
+        result = refresh.run_due(self.ledger, self.cfg, deadline=time.monotonic() + 600,
+                                 admit=lambda: True, record_status_enabled=False)
+        self.now += 61
+        return result
+
+    def overview(self, keys):
         for _ in range(12):
-            result = refresh.run_due(self.ledger, self.cfg, deadline=time.monotonic() + 600,
-                                     admit=lambda: True, record_status_enabled=False)
-            self.now += 61
+            result = self.step()
             doc, meta = state._latest(self.db, state.KIND, 1)
             if doc and {fact["source_key"] for fact in doc["facts"]} == set(keys):
-                self.assertEqual(meta["published"], published)
+                self.assertTrue(meta["published"])
                 return doc
             self.assertEqual(result["status"], "progressed", result)
         self.fail("overview never saved")
@@ -107,13 +111,29 @@ class PartialOcrCounts(unittest.TestCase):
     def test_partial_to_complete(self):
         first, second = self.attach(1, "合成の住居。", "合成の家族構成。")
         self.extract(first)
-        doc = self.overview([first], published=False)
+        # The worker can scan the ready page, but its parent cannot be published yet.
+        for _ in range(12):
+            result = self.step()
+            if result["status"] == "deferred":
+                self.assertEqual(result["reason"], "patient_context_waiting")
+                break
+            self.assertEqual(result["status"], "progressed", result)
+        else:
+            self.fail("worker did not settle while waiting for the second page")
         view, status = readiness.context_view_read(self.db, 1, cfg=self.cfg)
         self.assertIsNone(view)
         self.assertFalse(status["complete"])
         self.assertFalse(status["summary"]["published"])
         self.assertEqual(status["attachments"]["clinical_pending"], 1)
-        self.assertEqual(self.counts(doc["coverage"]["attachments"]), (2, 1, 1, 1, "partial"))
+        whole = sources._snapshot(self.db, 1, self.cfg, hydrate=False)
+        keys = readiness._eligible_source_keys(self.ledger, 1, self.cfg, whole, deadline=time.monotonic() + 60)
+        self.assertEqual(keys, (1, first))
+        scoped = sources._snapshot(self.db, 1, self.cfg, source_keys=keys)
+        facts, _ = sources._all_facts(self.db, 1, scoped, "day", cfg=self.cfg)
+        self.assertEqual([fact["source_key"] for fact in facts], [first])
+        coverage = sources._coverage(self.db, 1, scoped["sources"], scoped["route"], facts, cfg=self.cfg)
+        self.assertEqual(coverage["evidence_supported"], 1)
+        self.assertEqual(self.counts(coverage["attachments"]), (2, 1, 1, 1, "partial"))
         self.extract(second)
         self.now += 4 * 3600
         doc = self.overview([first, second])
@@ -139,7 +159,13 @@ class PartialOcrCounts(unittest.TestCase):
         self.assertEqual(view["coverage"]["evidence_supported"], 1)
         self.assertEqual(view["coverage"]["unreflected"], 2)
         # A new page outside the publication updates counts, not the signed source set.
+        keys = state._latest(self.db, state.KIND, 1)[1]["source_scope"]
+        self.assertEqual(keys, [1, first])
+        before = sources._snapshot(self.db, 1, self.cfg, hydrate=False, source_keys=keys)
         self.attach(3, "合成の新着ページ。", mid=3)
+        after = sources._snapshot(self.db, 1, self.cfg, hydrate=False, source_keys=keys)
+        for name in ("scan_source_sig", "source_sig", "scan_input_sig", "input_sig"):
+            self.assertEqual(after[name], before[name])
         updated = readiness.context_view_input(self.db, 1, cfg=self.cfg)
         self.assertEqual(self.counts(updated["coverage"]["attachments"]), (3, 1, 2, 2, "partial"))
         self.assertEqual(updated["facts"], view["facts"])
