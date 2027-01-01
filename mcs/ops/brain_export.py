@@ -365,6 +365,15 @@ def _sweep_exports(out_dir: Path, now: float) -> list:
     return expired
 
 
+def _stats_modules():
+    """The office's enabled occupation set for the export's stat selection.
+
+    The settings that cannot be read consistently prove nothing about the installation:
+    None keeps the legacy unfiltered surface instead of guessing either way."""
+    import homecare_catalog
+    return homecare_catalog.stat_modules()
+
+
 def run(out_dir: Path, snapshot: Path) -> dict:
     view = mcs_view.View(str(snapshot))
     try:
@@ -458,13 +467,16 @@ def run(out_dir: Path, snapshot: Path) -> dict:
         _write(out_dir, "meta.md", _meta_md(view, excluded=len(lost_pids)))
         _write(out_dir, "health.md", _health_md(view))
         stats_db = mcs_stats.ExportStatsReader(view.db, lost_pids) if lost_pids else view.db
-        stats_results = {
-            "operational": mcs_stats.run_stats(
+        stats_modules = _stats_modules()
+        # A preset whose every stat belongs to an occupation the office has not installed is
+        # omitted entirely: selection, never an occupation-name comparison, decides what exists.
+        stats_results = {}
+        for preset in ("operational", "pharmacy"):
+            if stats_modules is not None and not mcs_stats.stats_available(mcs_stats.PRESETS[preset], stats_modules):
+                continue
+            stats_results[preset] = mcs_stats.run_stats(
                 stats_db, view.meta["generated_at"],
-                {"preset": "operational", "limit": 50}),
-            "pharmacy": mcs_stats.run_stats(
-                stats_db, view.meta["generated_at"],
-                {"preset": "pharmacy", "limit": 50})}
+                {"preset": preset, "limit": 50}, modules=stats_modules)
         stats = _stats_md(view, stats_db, today, sig_res["total"], stats_results)
         _write(out_dir, "stats/latest.md", stats)
         _write(out_dir, f"stats/{today}.md", stats)

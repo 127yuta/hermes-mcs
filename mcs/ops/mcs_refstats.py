@@ -54,6 +54,14 @@ from operation_contract import (REFSTAT_APPROVAL_KIND, reference_path,
 # stripping deeper would silently hide a stat that emitted such a key
 
 
+def _office_stat_modules():
+    """The office's enabled occupation set for stat selection, pinned into captures so verify
+    replays the same computation context. None means the settings cannot prove the installation
+    and keeps the legacy unfiltered surface."""
+    import homecare_catalog
+    return homecare_catalog.stat_modules()
+
+
 def _diff(want, got, path: str = "") -> list:
     """Recursive structural diff; returns ['path: want -> got', ...]."""
     out = []
@@ -169,7 +177,8 @@ def cmd_capture(args) -> int:
                         int(gen), mcs_stats.JST).isoformat()
                 except (ValueError, OverflowError, OSError):
                     raise ValueError("refstat_time_unrepresentable") from None
-        result = view.stats(vars(args))
+        stat_modules = _office_stat_modules()
+        result = view.stats(vars(args), modules=stat_modules)
         from export_schema import validate_record
         from extraction_audit import STAT_NAMES, definition_fingerprint
         from read_model import CONTRACT
@@ -181,7 +190,9 @@ def cmd_capture(args) -> int:
     finally:
         view.close()
     ref = {"schema": "refstat_v1", "name": args.name,
-           "captured_at": int(time.time()), **result}
+           "captured_at": int(time.time()),
+           "stat_modules": sorted(stat_modules) if stat_modules is not None else None,
+           **result}
     if set(STAT_NAMES) & set(result.get("stats") or {}):
         # Audit numbers mean nothing across cue/reader definitions.
         ref["audit_definition"] = definition_fingerprint()
@@ -257,7 +268,9 @@ def cmd_verify(args) -> int:
     view = _load_view(args.snapshot)
     try:
         approvals = _approvals_in_db(view.db, args.name)
-        result = view.stats(ref.get("query") or {})
+        pinned = ref.get("stat_modules")
+        result = view.stats(ref.get("query") or {},
+                            modules=frozenset(pinned) if isinstance(pinned, list) else None)
     finally:
         view.close()
     approval = next((a for a in approvals

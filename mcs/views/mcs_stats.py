@@ -602,23 +602,23 @@ REGISTRY = {
     "stamps": {"tier": "T1", "needs": ["message_metadata", "self_profile"], "fn": st_stamps},
     "inflow": {"tier": "T1", "needs": ["metadata", "notifications"], "fn": st_inflow},
     "doc_burden": {"tier": "T1", "needs": ["metadata"], "fn": st_doc_burden},
-    "meds": {"tier": "T1", "needs": ["med_events", "drug_map"],
+    "meds": {"tier": "T1", "needs": ["med_events", "drug_map"], "module": "pharmacy",
              "fn": st_meds},
-    "med_mentions": {"tier": "T1", "needs": ["med_events", "drug_map"],
+    "med_mentions": {"tier": "T1", "needs": ["med_events", "drug_map"], "module": "pharmacy",
                      "fn": st_med_mentions},
-    "med_change_burden": {"tier": "T1", "needs": ["med_events"],
+    "med_change_burden": {"tier": "T1", "needs": ["med_events"], "module": "pharmacy",
                           "fn": st_med_change_burden},
-    "adherence_events": {"tier": "T1", "needs": ["valid_facts"],
+    "adherence_events": {"tier": "T1", "needs": ["valid_facts"], "module": "pharmacy",
                          "fn": st_adherence_events},
-    "rx_expiry": {"tier": "T1",
+    "rx_expiry": {"tier": "T1", "module": "pharmacy",
                   "needs": ["med_periods (extract_v1 surface forms)"],
                   "fn": st_rx_expiry},
     "open_loop_aging": {"tier": "T2",
                         "needs": ["requests", "interaction_links (text candidates only)"],
                         "fn": st_open_loop_aging},
-    "med_change_followup": {"tier": "T2", "needs": ["med_events"],
+    "med_change_followup": {"tier": "T2", "needs": ["med_events"], "module": "pharmacy",
                             "fn": st_med_change_followup},
-    "transition_reconciliation": {"tier": "T2",
+    "transition_reconciliation": {"tier": "T2", "module": "pharmacy",
                                   "needs": ["med_events"],
                                   "fn": st_transition_reconciliation},
     "canonical_facts": {"tier": "T2",
@@ -654,13 +654,38 @@ PRESETS = {
 }
 
 
-def run_stats(db, snapshot_ts: int, args: dict) -> dict:
-    """Dispatch --stat / --preset / --list over one snapshot generation."""
+def stat_module(name: str):
+    """The occupation whose business surface a stat is computed from, or None for a common stat."""
+    return REGISTRY[name].get("module")
+
+
+def stats_available(names, modules) -> list:
+    """The given stat names an enabled module set can produce, in the given order."""
+    if modules is None:
+        return list(names)
+    return [name for name in names
+            if stat_module(name) is None or stat_module(name) in modules]
+
+
+def run_stats(db, snapshot_ts: int, args: dict, *, modules=None) -> dict:
+    """Dispatch --stat / --preset / --list over one snapshot generation.
+
+    ``modules`` is the office's enabled occupation set. None keeps the legacy unfiltered
+    surface for callers that analyze a snapshot outside an office configuration. When a set
+    is given, presets skip stats of a module it does not hold without querying them, an
+    explicit request of such a stat is refused before any query, and listing annotates
+    availability instead of hiding the existence."""
     names = []
     if args.get("list"):
-        return {"registry": [
-            {"name": n, "tier": d["tier"], "needs": d["needs"]}
-            for n, d in REGISTRY.items()]}
+        rows = []
+        for n, d in REGISTRY.items():
+            row = {"name": n, "tier": d["tier"], "needs": d["needs"]}
+            if modules is not None:
+                row["module"] = d.get("module")
+                row["available"] = d.get("module") is None or d.get("module") in modules
+            rows.append(row)
+        return {"registry": rows}
+    explicit = bool(args.get("stat") or args.get("stats"))
     if args.get("stat"):
         if args["stat"] not in REGISTRY:
             raise ValueError("unknown_stat")
@@ -675,6 +700,10 @@ def run_stats(db, snapshot_ts: int, args: dict) -> dict:
         names = PRESETS[args["preset"]]
     else:
         raise ValueError("stat_or_preset_required")
+    if modules is not None:
+        if explicit and len(stats_available(names, modules)) != len(names):
+            raise ValueError("stat_module_not_installed")
+        names = stats_available(names, modules)
     scope = stats_contract.resolve_scope(args, snapshot_ts)
     # Existing reference reports compare every key, including newly added ones.
     scope["extended_counts"] = not args.get("stat") and bool(args.get("stats"))

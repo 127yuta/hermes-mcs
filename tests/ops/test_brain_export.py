@@ -1018,7 +1018,7 @@ def test_machine_export_long_stat_is_complete_not_sliced(env):
 def test_machine_records_keep_counts_and_ids_without_surface_text(env, monkeypatch):
     snap, out = env
     secret = "SYNTHETIC_FREE_TEXT_73"
-    monkeypatch.setattr(brain_export.mcs_stats, "run_stats", lambda *a: {
+    monkeypatch.setattr(brain_export.mcs_stats, "run_stats", lambda *a, **kw: {
         "stats": {"meds": {"status": "ok", "distinct_names": 1,
                            "action_totals": {"start": 2},
                            "by_name_month": {"items": [{"name": secret}]},
