@@ -868,7 +868,7 @@ def _sync_context_pool(cloud_pool, led, pool_error):
     """Report each failure streak once and keep running the lane's own work."""
     try:
         if cloud_pool.sync(load_config(), ledger=led):
-            return None
+            pool_error = None
     except Exception as error:
         if pool_error != type(error).__name__:
             pool_error = type(error).__name__
@@ -876,7 +876,11 @@ def _sync_context_pool(cloud_pool, led, pool_error):
                               **cloud_backlog_codes._exception_observation(error),
                               "pid": os.getpid(), "ts": time.time()}),
                   file=sys.stderr, flush=True)
-    return pool_error  # A throttled sync made no decision.
+    # Only lane 2 owns the children. Keep a live probe, never a cached positive
+    # answer: even a throttled sync can be followed by an exit before the count.
+    led.__dict__["_context_status_probe"] = (
+        getattr(cloud_pool, "context_recorder_ready", None) if pool_error is None else None)
+    return pool_error
 
 
 

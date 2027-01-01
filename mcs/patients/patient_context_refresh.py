@@ -295,10 +295,12 @@ def record_status(ledger, cfg, *, deadline, child_alive=False):
         age = recorded["age_s"]
         if age is not None and age < STATUS_RECORD_INTERVAL_S:
             return "fresh"
-        # A live child need not be index 0. Give it at most one extra interval
-        # after the usual wait from storage, only while the oldest read is fresh.
+        # The shared role can belong to any child. Only the pool owner can
+        # confirm index 0 is still running and old enough to count.
+        probe = ledger.__dict__.get("_context_status_probe")
         if (child_alive and stored_at is not None and recorded["state"] == "fresh"
-                and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S):
+                and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S
+                and probe is not None and probe(STATUS_RECORD_INTERVAL_S) is True):
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
