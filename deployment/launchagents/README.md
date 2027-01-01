@@ -40,7 +40,8 @@ MCSの未読収集は10分間隔。
 添付OCRの毎分ジョブも保存済み資料だけを読み、MCSサーバーへ取りに行かない。
 実行中のOCRジョブがあれば重ねず、次回に処理を引き継ぐ。
 
-`runtime_mode: "standalone"`では同じ時刻の8ジョブを単一hostが実行し、
+`runtime_mode: "standalone"`では、単一のhostが上表の8ジョブを同じ予定時刻で管理する。
+未読収集と履歴取得が重なると、片方の起動を保留するため、実際の開始が予定より遅れることがある。
 wrapperは`~/.mcs/scripts/`、Pythonは`~/.mcs/venv/bin/python3`になる。
 通知接続の有無にかかわらず`ai.mcs.standalone`を配置し、個別のcalendar agentは登録しない。
 モード変更時はmanifestの所有ジョブを照合する。Hermesへ戻す際は新cronの検証後に

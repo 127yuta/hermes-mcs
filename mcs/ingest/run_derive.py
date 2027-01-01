@@ -338,8 +338,9 @@ def _drain_may_wait(now, localtime=time.localtime) -> bool:
     """Whether wall-clock ``now`` is within ``rival_start_s`` of a durable drain slot.
 
     The slots come from scheduled_jobs; a missing job or a schedule it cannot place
-    on the clock raises. A drain the standalone host starts late, after an overrun
-    slot, is not seen here."""
+    on the clock raises. This looks only at scheduled times. The standalone host
+    can also start a drain later after an overrun or while catching up a slot
+    deferred for a collection."""
     import scheduled_jobs
     [schedule] = [cron for name, cron, _script in scheduled_jobs.CRON_JOBS if name == "MCS durable drain"]
     entries = scheduled_jobs.calendar_entries(schedule)

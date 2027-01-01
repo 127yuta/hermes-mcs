@@ -1201,9 +1201,10 @@ import はモジュール先頭に置くのが原則。関数内に残すのは�
 ## 運用
 
 ジョブの時刻・起動引数・配置先の正本は[スケジューリング構成](../../deployment/launchagents/README.md)です。
-`runtime_mode=standalone`では単一hostが定期ジョブ・cmd取込・抽出workerと接続を所有し、
-Hermes cronとは併用しません。以下のcron・wrapper配置先はHermesモードの説明です。
-モード選択と停止・再開は[独立モード](../guides/STANDALONE.md)を参照してください。
+`runtime_mode=standalone`では、単一のhostが定期ジョブ、cmdの取込み、抽出workerと接続を管理します。
+未読収集と履歴取得が重なった場合は、片方の起動を保留するため、予定より遅れて始まることがあります。
+起動の順番と待ち時間の上限、モードの選択、停止・再開は[独立モード](../guides/STANDALONE.md)を参照してください。
+Hermes cronとは併用しません。以下のcronとwrapperの配置先はHermesモードの説明です。
 
 - スケジューラ: hermes cron `MCS unread check`（`*/10 * * * *`,
   `--no-agent` script `~/.hermes/scripts/mcs_check.sh`） — ログ `data/mcs.log`。
@@ -1212,7 +1213,8 @@ Hermes cronとは併用しません。以下のcron・wrapper配置先はHermes�
   health watcher 自身は5分間隔でローカルの状態を確認し、
   `health.tick_interval_s`（既定600秒）と`health.max_missed_runs`から欠測許容を判定する。
 - 履歴・深掘りジョブ消化: hermes cron `MCS durable drain`（`10,40 * * * *`, `--jobs-only`）。
-  未読取得を飛ばし `fetch_jobs` のみ消化。新規認識したアクティブ部屋の初回全履歴取得は
+  未読取得を省いて`fetch_jobs`を処理します。集約などの入力が変われば、派生データも更新します。
+  新規認識したアクティブ部屋の初回全履歴取得は
   `trickle=False` の `history` ジョブ（2周ウォークのダイジェスト一致確認でコホートを確定）で行い、
   それとは別に深掘り `trickle=True` が既存患者の全履歴を `since=0` まで少しずつ取得する
   （1run=最大8患者×3頁、cursor は payload に耐久保存、中断しても次 run で続きから）。
