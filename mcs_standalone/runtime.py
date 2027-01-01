@@ -82,11 +82,12 @@ CATCHUP_WINDOW_MIN = 24 * 60
 # together, one of them only spends its bounded lock wait and ends not started, so
 # a slot of either stays pending while the other runs.
 COLLECTION, DRAIN = "mcs_check", "mcs_deep"
-# A collection slot is held for a running drain at most this long after the drain
-# started: its lock wait (run_check.LOCK_WAIT_S) plus its run cap (RUN_DEADLINE_S),
-# restated here and pinned by a test. Past it the drain is finishing or wedged, and
-# the collection's own lock wait applies as it does for any other writer.
-DRAIN_HOLD_S = 150 + 480
+# A slot is held at most this long after the other job started: that job's lock wait
+# (run_check.LOCK_WAIT_S) plus its run cap (RUN_DEADLINE_S), restated here and pinned
+# by a test. The drain allows one more lock wait for a collection that closes past its
+# cap. Later the other job is taken as wedged: this one starts, and its own bounded
+# lock wait and failure count apply as for any other writer.
+HOLD_S = {COLLECTION: 150 + 480, DRAIN: 150 + 480 + 150}
 _CODE = re.compile(r"[a-z][a-z0-9_:.-]{0,63}")
 
 
@@ -318,6 +319,8 @@ class Runtime(RestartCoordination):
         self.fired, self.inflight = self._load_fired()
         self.due = {}
         self.skipped = {}
+        # job -> first slot held for the other job since this one last started
+        self.held = {}
         self.connector = {"state": "off", "failures": 0, "failing_since": None,
                           "last_error": None, "retry_at": None, "started_at": None}
         self.status_body = None
@@ -772,12 +775,20 @@ class Runtime(RestartCoordination):
         other = {COLLECTION: DRAIN, DRAIN: COLLECTION}.get(job)
         if other not in self.children and other not in self.orphan_candidates:
             return None
-        if job == COLLECTION:
-            # A drain left by the previous host started before this host did.
-            started = self.children.get(other, {}).get("started_at", self.started_at)
-            if not 0 <= now - started < DRAIN_HOLD_S:
-                return None
-        return other
+        # A job left by the previous host started before this host did.
+        started = self.children.get(other, {}).get("started_at", self.started_at)
+        return other if 0 <= now - started < HOLD_S[job] else None
+
+    def _last_in_order(self):
+        """Which of the two starts second when both are pending.
+
+        The drain, unless a collection of a later slot has already started while
+        the drain's slot was held: then the drain goes next, so collections that
+        keep overrunning their slots cannot starve it."""
+        slot = self.held.get(DRAIN, self.due.get(DRAIN))
+        collected = self.fired.get(COLLECTION)
+        overtaken = slot is not None and collected is not None and collected > slot
+        return COLLECTION if overtaken else DRAIN
 
     def _schedule(self, now):
         if self._restart_reservation is not None or self._restart_reservation_uncertain:
@@ -788,8 +799,8 @@ class Runtime(RestartCoordination):
             self.due = latest_calendar_slots(
                 self.schedules, minute, CATCHUP_WINDOW_MIN, time.localtime)
         changed = False
-        # With both pending the collection starts first.
-        for job, slot in sorted(self.due.items(), key=lambda row: row[0] == DRAIN):
+        last = self._last_in_order()
+        for job, slot in sorted(self.due.items(), key=lambda row: row[0] == last):
             fired = self.fired.get(job)
             current = slot == minute * 60
             if fired is None and not current:
@@ -808,6 +819,7 @@ class Runtime(RestartCoordination):
             if holder is not None:
                 # Leave the slot pending: it starts once `holder` has ended, or is
                 # caught up after a restart.
+                self.held.setdefault(job, slot)
                 if self.skipped.get(job) != slot:
                     self.skipped[job] = slot
                     log("slot_deferred", job=job, slot=int(slot), reason=holder)
@@ -831,6 +843,7 @@ class Runtime(RestartCoordination):
                 self.children[job]["unfired"] = fired if fired is not None else slot - 1
                 self.inflight[job] = self.children[job]["unfired"]
             self.fired[job] = slot
+            self.held.pop(job, None)
             changed = True
         if changed:
             self._save_fired()

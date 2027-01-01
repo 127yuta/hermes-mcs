@@ -46,6 +46,7 @@ def world(tmp_path, monkeypatch):
     def host():
         made = runtime.Runtime(tmp_path, {"runtime_mode": "standalone"})
         made.schedules = [CHECK, DEEP]
+        made.started_at = SLOT        # the stubbed clock, also for inherited jobs
         return made
 
     return SimpleNamespace(host=host, started=started, events=events, data=tmp_path / "data")
@@ -149,11 +150,12 @@ def _late_drain(world):
     return host
 
 
-def test_the_hold_covers_the_drains_lock_wait_and_run_cap():
-    """The host cannot import run_check; the bound restated there must match it."""
+def test_the_holds_cover_the_lock_wait_and_run_cap():
+    """The host cannot import run_check; the bounds restated there must match it."""
     import run_check
     import run_stage_budget
-    assert runtime.DRAIN_HOLD_S == run_check.LOCK_WAIT_S + run_stage_budget.RUN_DEADLINE_S
+    run = run_check.LOCK_WAIT_S + run_stage_budget.RUN_DEADLINE_S
+    assert runtime.HOLD_S == {"mcs_check": run, "mcs_deep": run + run_check.LOCK_WAIT_S}
 
 
 @pytest.mark.parametrize("code", [0, 1, 3])
@@ -184,9 +186,9 @@ def test_collection_starts_on_time_when_the_drain_has_ended(world):
 
 def test_a_wedged_drain_holds_the_collection_only_for_its_own_limits(world):
     host = _late_drain(world)
-    host.tick(SLOT + 400 + runtime.DRAIN_HOLD_S - 1)
+    host.tick(SLOT + 400 + runtime.HOLD_S["mcs_check"] - 1)
     assert world.started == ["mcs_check", "mcs_deep"]
-    host.tick(SLOT + 400 + runtime.DRAIN_HOLD_S)
+    host.tick(SLOT + 400 + runtime.HOLD_S["mcs_check"])
     assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
 
 
@@ -215,7 +217,7 @@ def test_first_start_keeps_the_collection_slot_held_by_a_surviving_drain(world, 
     host.tick(SLOT + 700)             # past the slot's own minute
     assert world.started == []
     # no start time is known for it: bounded from this host's start
-    host.tick(SLOT + 590 + runtime.DRAIN_HOLD_S)
+    host.tick(SLOT + 590 + runtime.HOLD_S["mcs_check"])
     assert world.started == ["mcs_check"]
 
 
@@ -247,3 +249,72 @@ def test_held_collection_slot_waits_out_an_update(world):
     host.tick(SLOT + 640)
     host.tick(SLOT + 650)
     assert world.started == ["mcs_check", "mcs_deep", "mcs_check"]
+
+
+def _end(host, job, now, code=0):
+    host.children[job]["process"].code = code
+    host.tick(now)
+
+
+def test_drain_goes_next_once_a_later_collection_has_overtaken_it(world):
+    host = world.host()
+    host.tick(SLOT)
+    _end(host, "mcs_check", SLOT + 700)       # minute 20 is due: the collection goes first
+    assert world.started == ["mcs_check", "mcs_check"]
+    _end(host, "mcs_check", SLOT + 1400)      # minute 30 is due too: now the drain
+    assert world.started == ["mcs_check", "mcs_check", "mcs_deep"]
+    _end(host, "mcs_deep", SLOT + 1700)
+    assert world.started == ["mcs_check", "mcs_check", "mcs_deep", "mcs_check"]
+    _end(host, "mcs_check", SLOT + 1760)
+    host.tick(SLOT + 1800)                    # minute 40: the collection leads again
+    assert world.started[4:] == ["mcs_check"]
+
+
+def test_overtaken_drain_goes_next_after_a_restart(world):
+    host = world.host()
+    host.tick(SLOT)
+    _end(host, "mcs_check", SLOT + 700)
+    host.children["mcs_check"]["process"].code = 0
+    host.restarting = True
+    assert host.tick(SLOT + 1190) is True
+    later = world.host()
+    later.recover_inflight()
+    later.tick(SLOT + 1230)                   # minute 30's collection is due as well
+    assert world.started == ["mcs_check", "mcs_check", "mcs_deep"]
+
+
+def test_a_newer_drain_slot_does_not_restart_its_wait(world):
+    host = world.host()
+    host.schedules = [("mcs_check", [{"Minute": m} for m in range(0, 60, 15)]), DEEP]
+    host.fired = {"mcs_check": -900, "mcs_deep": -1200}
+    host.tick(890)                            # minute 0's slot, started late
+    _end(host, "mcs_check", 1660)             # minute 15's
+    _end(host, "mcs_check", 2430)             # minute 40 replaced minute 10 as the drain's slot
+    assert world.started == ["mcs_check", "mcs_check", "mcs_deep"]
+
+
+def test_a_wedged_collection_holds_the_drain_only_for_its_limit(world):
+    host = world.host()
+    host.tick(SLOT)
+    limit = runtime.HOLD_S["mcs_deep"]
+    host.tick(SLOT + limit - 1)
+    assert world.started == ["mcs_check"]
+    host.tick(SLOT + limit)
+    assert world.started == ["mcs_check", "mcs_deep"]
+    _end(host, "mcs_deep", SLOT + limit + 150, code=3)
+    # the refused run stays a counted failure and its slot is not retried
+    assert host.exits["mcs_deep"]["failures"] == 1 and host.exits["mcs_deep"]["last_exit"] == 3
+    host.tick(SLOT + limit + 200)
+    assert world.started == ["mcs_check", "mcs_deep"]
+
+
+@pytest.mark.parametrize("running, waiting", [("mcs_check", "mcs_deep"), ("mcs_deep", "mcs_check")])
+def test_a_clock_set_back_ends_the_hold(world, running, waiting):
+    host = world.host()
+    host.fired = {running: SLOT, waiting: SLOT - 1}
+    host.children[running] = {"process": Child(), "kind": "core", "stopping_at": None,
+                              "pending": None, "started_at": SLOT + 50}
+    host.tick(SLOT + 55)
+    assert world.started == []
+    host.tick(SLOT + 40)                      # no elapsed time to judge by: the lock decides
+    assert world.started == [waiting]
