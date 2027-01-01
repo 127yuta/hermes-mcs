@@ -122,6 +122,7 @@ _CORE_SCRIPTS = (
     'import_status.js',
     'referrals.js',
     'disasters.js',
+    'building_counts.js',
     'homecare.js',
     'link_intake.js',
     'patient_tags.js',

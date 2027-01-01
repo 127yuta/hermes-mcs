@@ -167,6 +167,13 @@ def visit_progress(db, visit_ids):
     return episodes.visit_progress(db, visit_ids)
 
 
+def building_count_kinds():
+    """単一建物の人数に数える訪問の種類（#577）。配薬のみと用件だけの訪問は数えない。"""
+    return ("pharmacy.home_visit", "pharmacy.emergency_visit", "pharmacy.physician_joint",
+            "pharmacy.emergency_joint", "pharmacy.multi_staff", "pharmacy.transition_initial",
+            "pharmacy.online", "pharmacy.leftover_check")
+
+
 def visit_unsaved(db, visit_ids):
     """The pharmacy's unsaved-record evidence for the round's return list (#1954)."""
     return episodes.visit_unsaved(db, visit_ids)

@@ -68,6 +68,7 @@ import homecare_duty
 import homecare_external_ids
 import homecare_imports
 import homecare_referrals
+import homecare_building_counts
 import homecare_disasters
 import homecare_meeting_inquiries
 import homecare_shifts
@@ -635,6 +636,13 @@ def _read_referrals(db, params, ctx):
     return {"items": homecare_referrals.listed(db, stage=None if stage in (None, "") else stage),
             "declined_matches": homecare_referrals.match_declined(db, params["match"])
             if params.get("match") else []}
+
+
+def _read_building_counts(db, params, ctx):
+    month = params.get("month") or ""
+    if not month or len(month) != 7:
+        raise ValueError("invalid_params")
+    return homecare_building_counts.building_counts(db, ctx.registry, month)
 
 
 def _read_disasters(db, params, ctx):
@@ -1590,6 +1598,7 @@ READS = {
     "external-intakes": homecare_registry.read(_read_external_intakes, subject="office"),
     "import-status": homecare_registry.read(_read_import_status, subject="office"),
     "referrals": homecare_registry.read(_read_referrals, subject="office"),
+    "building-counts": homecare_registry.read(_read_building_counts, subject="office"),
     "disasters": homecare_registry.read(_read_disasters, subject="office"),
     "disaster-roster": homecare_registry.read(_read_disaster_roster, subject="office"),
     "disaster-history": homecare_registry.read(_read_disaster_history, subject="office"),
