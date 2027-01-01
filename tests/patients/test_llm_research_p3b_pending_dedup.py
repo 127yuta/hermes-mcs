@@ -1,5 +1,7 @@
 """Synthetic acceptance of the single selection-time read in run_due (p3b)."""
 
+from collections import Counter
+
 import patient_context_quality_controller
 import patient_context_refresh_readiness
 import patient_context_refresh_sources
@@ -19,18 +21,34 @@ __all__ = ["runtime"]   # the shared fixture is used by name below
 
 
 def counted(monkeypatch, led):
-    """Count _snapshot/_pending calls and whole-patient messages reads."""
-    counts = {'_snapshot': 0, '_pending': 0, 'messages': 0}
+    """Separate selection reads from fresh checks during one local request and save."""
+    counts = {'selection': Counter()}
+    phase = 'selection'
+    boundaries = ((context_refresh, '_open_unit'), (patient_context_quality_controller, '_ask'),
+                  (context_refresh.local_llm, 'formatted_chat'), (context_refresh.local_llm, 'admitted_chat'),
+                  (context_refresh, '_read_save_proofs'))
+    for module, name in boundaries:
+        original = getattr(module, name)
+        def enter(*args, _name=name, _original=original, **kwargs):
+            nonlocal phase
+            phase = _name
+            counts.setdefault(phase, Counter())
+            return _original(*args, **kwargs)
+        monkeypatch.setattr(module, name, enter)
+
+    # The candidate reader uses a separate connection. Count source queries there too:
+    # dropping the shared read in _pending need not change the number of snapshots.
     for module, name in ((patient_context_refresh_sources, '_snapshot'),
+                         (patient_context_refresh_sources, '_source_rows'),
                          (patient_context_refresh_readiness, '_pending')):
         original = getattr(module, name)
         def wrapper(*args, _name=name, _original=original, **kwargs):
-            counts[_name] += 1
+            counts[phase][_name] += 1
             return _original(*args, **kwargs)
         monkeypatch.setattr(module, name, wrapper)
     def trace(sql):
         if 'FROM messages m WHERE project_id=' in sql and 'AND message_id=' not in sql:
-            counts['messages'] += 1
+            counts[phase]['messages'] += 1
     led.db.set_trace_callback(trace)
     return counts
 
@@ -48,8 +66,16 @@ def test_lane_a_reads_selection_snapshot_once(runtime, monkeypatch):
     result = step(runtime)
     led.db.set_trace_callback(None)
     assert result['status'] == 'progressed' and result['lane'] == 'A' and document(led)
-    # Include whole eligibility, quota input and fresh pre-reserve/save authority checks.
-    assert counts == {'_pending': 1, '_snapshot': 8, 'messages': 1}
+    assert counts == {
+        # Eligibility and pending share rows. Quota input and readiness each read their own.
+        'selection': {'_pending': 1, '_snapshot': 4, '_source_rows': 3},
+        # Hydration on the writer, then readiness before and after reserving the generation.
+        '_open_unit': {'_snapshot': 3, '_source_rows': 3, 'messages': 1},
+        '_ask': {'_snapshot': 1, '_source_rows': 1, 'messages': 1},
+        'formatted_chat': {'_snapshot': 1, '_source_rows': 1, 'messages': 1},
+        'admitted_chat': {},
+        '_read_save_proofs': {'_snapshot': 1, '_source_rows': 1},
+    }
 
 
 def test_lane_b_reuses_selection_snapshot(runtime, monkeypatch):
@@ -60,7 +86,14 @@ def test_lane_b_reuses_selection_snapshot(runtime, monkeypatch):
     result = step(runtime)
     led.db.set_trace_callback(None)
     assert result['status'] == 'progressed' and result['lane'] == 'B'
-    assert counts == {'_pending': 1, '_snapshot': 4, 'messages': 0}
+    assert counts == {
+        'selection': {'_pending': 1, '_snapshot': 3, '_source_rows': 2},
+        '_open_unit': {},
+        '_ask': {'_snapshot': 1, '_source_rows': 1, 'messages': 1},
+        'formatted_chat': {},
+        'admitted_chat': {},
+        '_read_save_proofs': {'_snapshot': 1, '_source_rows': 1},
+    }
     assert led.db.execute('SELECT count(*) FROM artifacts WHERE kind=?', (patient_context_refresh_state.SCAN,)).fetchone()[0] == 1
 
 
