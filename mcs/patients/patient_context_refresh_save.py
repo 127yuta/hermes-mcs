@@ -487,7 +487,7 @@ def _save_records(u):
                 content, meta, source["message_id"])
     if lane == "C" and chosen and patient_context_refresh_state.quality_state(
             deferred_reason, patient_context_refresh_state.SOURCE_QUALITY) is not None:
-        _save_audit_hold(u)
+        _save_audit_hold(u, saved_at=patient_context_refresh_state.time.time())
     if not failure and result is not None:
         if lane == "A":
             proof_changed = _save_overview(u)
@@ -588,7 +588,7 @@ def _save_summary_quality_wait(u, quality, wait):
 _AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at")
 
 
-def _save_audit_hold(u):
+def _save_audit_hold(u, *, saved_at=None):
     """Lane C: keep a held or refused audit with the source's row, with when it may run again."""
     ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
     quality = patient_context_refresh_state.quality_state(
@@ -609,6 +609,8 @@ def _save_audit_hold(u):
                prior + 1 if saved.get("quality_hold_key") == key and saved.get("quality_state") == quality
                and type(prior) is int and prior >= 0 else 0)
     wait = min(60 * 2 ** min(repeats, 16), patient_context_refresh_state.SUMMARY_QUALITY_WAIT_MAX_S)
+    # A slow audit must not consume its own wait. A pending page can continue immediately.
+    retry_from = max(u.now, saved_at) if saved_at is not None else u.now
     content = {**{k: v for k, v in saved.items() if not k.startswith("_") and k not in _AUDIT_HOLD_DROPPED},
          "audited": False, "quality_state": quality,
          "quality_refused_sig": (saved["_chunks_sig"] if refused
@@ -616,7 +618,7 @@ def _save_audit_hold(u):
          "quality_hold_key": key,
          "quality_repeats": repeats,
          "quality_reask_at": u.source_quality_reask_at if waits else None,
-         "next_try": u.now + (0 if quality == "pending" else wait)}
+         "next_try": u.now if quality == "pending" else retry_from + wait}
     if u.rescan:
         content["rescan_state"] = "held" if patient_context_refresh_state.quality_refused(quality) else "complete"
         patient_context_refresh_state._write_rescan_scan_tx(
