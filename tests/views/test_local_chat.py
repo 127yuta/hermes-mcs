@@ -928,8 +928,9 @@ def test_workspace_help_identifies_the_app_and_the_patient_scope(capsys):
         assert 'viewBox="0 0 256 256"' in document
 
 
-_SCRIPT_ORDER = ("ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "visit_audio_review.js", "today.js",
-                 "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "professional_review.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "audio_ops.js", "audio_manager.js", "office_status.js", "llm_status.js", "llm_keys.js", "model_runs.js", "system_news.js", "map_settings.js", "office_calendar.js", "document_adaptations.js", "install_settings.js", "settings.js", "monthly_outputs.js", "recipient_output.js", "pharmacy_interventions.js", "statistics.js", "meetings.js", "visit_map.js", "visit_route.js", "schedule_slots.js", "schedule.js", "resident_session.js", "homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "operations.js", "document_paper.js", "document_editor.js", "document_review.js", "document_delivery.js", "patient_documents.js", "patient_evidence_search.js", "pharmacy_parts.js", "pharmacy_flow.js", "pharmacy_life.js", "pharmacy_visit_effort.js", "pharmacy_onsite_checks.js", "pharmacy_visit_handoff.js", "pharmacy_home_observations.js", "pharmacy_life_timeline.js", "pharmacy_lines.js", "pharmacy_drugs.js", "pharmacy_usage_presets.js", "pharmacy_directions.js", "pharmacy_rp_table.js", "pharmacy_rx_batches.js", "pharmacy_schedule_fields.js", "pharmacy_infusion_fields.js", "pharmacy_preparation_fields.js", "pharmacy_injection_view.js", "pharmacy_prn_view.js", "pharmacy_dose_view.js", "pharmacy_mixture_view.js", "pharmacy_schedule_view.js", "pharmacy_schedule_diff.js", "pharmacy_dose_table.js", "pharmacy_prep_plan.js", "pharmacy_prep_batch.js", "pharmacy_prep.js", "pharmacy_defaults.js", "pharmacy_scan.js", "pharmacy_read_matches.js", "pharmacy_read_review.js", "pharmacy_read_focus.js", "pharmacy_registration.js", "pharmacy_editor.js", "pharmacy_receipts.js", "pharmacy_wishes.js", "pharmacy_rounds.js", "pharmacy_problem_candidates.js", "pharmacy_goals.js", "pharmacy_outcomes.js", "pharmacy_inquiries.js", "pharmacy_residuals.js", "pharmacy_matching.js", "pharmacy_history.js", "pharmacy_change_impact.js", "pharmacy_change_worklist.js", "pharmacy_change_reasons.js", "pharmacy_time_axis.js", "pharmacy_drug_timeline.js", "pharmacy_care_reviews.js", "pharmacy_visit_tasks.js", "pharmacy_insurance.js", "pharmacy_requirements.js", "pharmacy_brief_digest.js", "pharmacy_discharge.js", "pharmacy_problems.js", "pharmacy_symptoms.js", "pharmacy_state.js", "pharmacy_transcript_followup.js", "pharmacy_previsit.js", "pharmacy_visit_run.js", "pharmacy_routes.js", "pharmacy_visit_choices.js", "pharmacy_hearing_organize.js", "pharmacy_reuse.js", "pharmacy_transcript_clinical.js", "pharmacy_hearings.js", "pharmacy_record_checklist.js", "pharmacy_chart_copy.js", "pharmacy_report_outputs.js", "pharmacy_transcript_candidates.js", "pharmacy_conversation.js", "pharmacy_records.js", "pharmacy_documents.js", "pharmacy_report_set.js", "pharmacy_plans.js", "pharmacy_reports.js", "pharmacy_cooperation.js", "pharmacy.js", "pharmacy_dispensing.js", "search_all.js", "summary.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js")
+_ASSET_LAYOUT = chat.local_chat_assets.asset_layout(("pharmacy",))
+_SCRIPT_ORDER = _ASSET_LAYOUT.scripts
+_STYLE_ORDER = _ASSET_LAYOUT.styles
 
 
 def test_resident_static_page_preserves_script_and_style_order_with_two_requests():
@@ -952,13 +953,131 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
         strip, media, _ = assets.content("mcs-reactions.png", resident, [])
         assert media == "image/png" and strip.startswith(b"\x89PNG\r\n\x1a\n")
         assert (int.from_bytes(strip[16:20], "big"), int.from_bytes(strip[20:24], "big")) == (266, 32)
-    assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in (
-        "style.css", "mcs.css", "homecare.css", "patient_profile.css",
-        "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css", "contact_topics.css",
-        "pharmacy_life.css", "pharmacy_interventions.css", "pharmacy_onsite.css", "change_worklist.css",
-        "visit_map.css"))
+    assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in _STYLE_ORDER)
     assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
     assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()
+
+
+def test_static_asset_layout_has_explicit_owners_and_preserves_pharmacy_positions():
+    layout = chat.local_chat_assets.asset_layout(("pharmacy",))
+    scripts = list(layout.scripts)
+    styles = list(layout.styles)
+    core = chat.local_chat_assets.asset_layout(())
+    assert len(scripts) == len(set(scripts)) and len(styles) == len(set(styles))
+    assert len(scripts) > len(core.scripts) and len(styles) > len(core.styles)
+    assert layout.owners["pharmacy_interventions.js"] == "pharmacy"
+    assert layout.owners["contact_topics.css"] == "core"
+    assert scripts.index("pharmacy_interventions.js") == scripts.index("statistics.js") - 1
+    assert scripts.index("pharmacy_parts.js") == scripts.index("patient_evidence_search.js") + 1
+    assert scripts.index("pharmacy_dispensing.js") == scripts.index("search_all.js") - 1
+    assert scripts.index("pharmacy_time_axis.js") < scripts.index("pharmacy_drug_timeline.js")
+    assert styles.index("pharmacy_state.css") == styles.index("contact_topics.css") - 1
+    assert layout.owners["change_worklist.css"] == "pharmacy"
+    assert styles.index("change_worklist.css") == styles.index("visit_map.css") - 1
+
+
+def test_static_asset_layout_can_exclude_pharmacy_without_using_filename_prefixes():
+    assets = chat.local_chat_assets
+    layout = assets.asset_layout(())
+    assert len(layout.scripts) == len(set(layout.scripts)) and len(layout.styles) == len(set(layout.styles))
+    assert "change_worklist.css" not in layout.styles
+    assert set(layout.owners.values()) == {"core"}
+    html, _, _ = assets.content("", False, [], modules=[])
+    assert b"pharmacy_" not in html and html.count(b"<script ") == len(layout.scripts)
+    for disabled in ("pharmacy_parts.js", "pharmacy_state.css"):
+        with pytest.raises(KeyError):
+            assets.content(disabled, False, [], modules=[])
+    bundle, _, _ = assets.content("workspace.js", True, [], modules=[])
+    assert bundle == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in layout.scripts)
+    assert assets.resident_page([]) is assets.resident_page([])
+    assert assets.resident_page([]) is not assets.resident_page(["pharmacy"])
+    assert assets.build_hash([]) != assets.build_hash(["pharmacy"])
+    core_etag = dict(assets.content("workspace.js", True, [], modules=[])[2])["ETag"]
+    pharmacy_etag = dict(assets.content("workspace.js", True, [], modules=["pharmacy"])[2])["ETag"]
+    assert core_etag != pharmacy_etag
+
+
+def test_static_asset_layout_accepts_module_declarations_and_checks_collisions(tmp_path, monkeypatch):
+    assets = chat.local_chat_assets
+    declaration = assets.ModuleAssets(
+        scripts=(assets.AssetGroup(("nursing_notes.js",), "search_all.js"),),
+        styles=(assets.AssetGroup(("nursing_print.css",), "visit_map.css"),))
+    layout = assets.asset_layout(("nursing",), {"nursing": declaration})
+    assert layout.owners["nursing_notes.js"] == "nursing"
+    assert layout.scripts.index("nursing_notes.js") == layout.scripts.index("search_all.js") - 1
+    assert layout.styles.index("nursing_print.css") == layout.styles.index("visit_map.css") - 1
+    assert set(layout.owners.values()) == {"core", "nursing"}
+
+    module = SimpleNamespace(name="nursing", local_chat_assets=declaration)
+    core = assets.asset_layout(())
+    for name in (*core.scripts, *core.styles, "index.html"):
+        (tmp_path / name).symlink_to((chat.ASSETS / name).resolve())
+    (tmp_path / "nursing_notes.js").write_text("globalThis.syntheticNursing = true;\n")
+    (tmp_path / "nursing_print.css").write_text(".synthetic-nursing { display: block; }\n")
+    monkeypatch.setattr(assets, "ASSETS", tmp_path)
+    page, _, _ = assets.content("", False, [], modules=[module])
+    assert b'nursing_notes.js' in page and b"pharmacy_parts.js" not in page
+    assert assets.content("nursing_notes.js", False, [], modules=[module])[0] == b"globalThis.syntheticNursing = true;\n"
+    with pytest.raises(KeyError):
+        assets.content("pharmacy_parts.js", False, [], modules=[module])
+    bundle = assets.resident_page([module])["workspace.js"][0]
+    assert b"syntheticNursing" in bundle and b"pharmacy_parts" not in bundle
+    (tmp_path / "nursing_notes.js").unlink()
+    with pytest.raises(ValueError, match="missing static asset"):
+        assets.content("nursing_notes.js", False, [], modules=[module])
+    (tmp_path / "nursing_notes.js").write_text("globalThis.syntheticNursing = true;\n")
+
+    duplicate = assets.ModuleAssets(scripts=(assets.AssetGroup(("nursing_notes.js",), "summary.js"),))
+    with pytest.raises(ValueError, match="two owners"):
+        assets.asset_layout(("nursing", "clinic"), {"nursing": declaration, "clinic": duplicate})
+    missing = assets.ModuleAssets(scripts=(assets.AssetGroup(("clinic_notes.js",), "no_such_anchor.js"),))
+    with pytest.raises(ValueError, match="unknown js asset anchor"):
+        assets.asset_layout(("clinic",), {"clinic": missing})
+    first = assets.ModuleAssets(scripts=(assets.AssetGroup(("cycle_a.js",), "cycle_b.js"),))
+    second = assets.ModuleAssets(scripts=(assets.AssetGroup(("cycle_b.js",), "cycle_a.js"),))
+    with pytest.raises(ValueError, match="cyclic js asset order"):
+        assets.asset_layout(("one", "two"), {"one": first, "two": second})
+
+
+def test_static_asset_delivery_and_execution_follow_combined_module_order(tmp_path, monkeypatch):
+    assets = chat.local_chat_assets
+    declarations = {}
+    for owner in ("nursing", "clinic"):
+        declarations[owner] = assets.ModuleAssets(
+            scripts=(assets.AssetGroup((owner + "_notes.js",), "search_all.js"),),
+            styles=(assets.AssetGroup((owner + ".css",), "visit_map.css"),))
+    core = assets.asset_layout(())
+    for name in (*core.scripts, *core.styles, "index.html"):
+        (tmp_path / name).symlink_to((chat.ASSETS / name).resolve())
+    for owner in declarations:
+        (tmp_path / (owner + "_notes.js")).write_text(
+            f'globalThis.executed = (globalThis.executed || []).concat("{owner}");\n')
+        (tmp_path / (owner + ".css")).write_text("")
+    monkeypatch.setattr(assets, "ASSETS", tmp_path)
+
+    for enabled in (("nursing",), ("clinic",), ("nursing", "clinic"), ("clinic", "nursing")):
+        modules = [SimpleNamespace(name=owner, local_chat_assets=declarations[owner]) for owner in enabled]
+        layout = assets.asset_layout(enabled, declarations)
+        page, _, _ = assets.content("", False, [], modules=modules)
+        html = page.decode()
+        scripts = re.findall(r'<script src="([^"]+)" defer></script>', html)
+        styles = re.findall(r'<link rel="stylesheet" href="([^"]+)">', html)
+        assert scripts == list(layout.scripts) and styles == list(layout.styles)
+        assert [name for name in scripts if layout.owners[name] != "core"] == [owner + "_notes.js" for owner in enabled]
+        assert all(layout.owners[name] in ("core", *enabled) for name in (*scripts, *styles))
+
+        node = shutil.which("node")
+        if node is not None:
+            runner = tmp_path / "execute_assets.cjs"
+            runner.write_text(
+                'const fs = require("node:fs"), vm = require("node:vm");\n'
+                'globalThis.executed = [];\n'
+                'for (const name of process.argv.slice(2)) vm.runInThisContext(fs.readFileSync(name, "utf8"), {filename: name});\n'
+                'console.log(JSON.stringify(globalThis.executed));\n')
+            owned = [str(tmp_path / (owner + "_notes.js")) for owner in enabled]
+            run = subprocess.run([node, str(runner), *owned], capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            assert json.loads(run.stdout) == list(enabled)
 
 
 @pytest.mark.parametrize("route", ["", "workspace.js", "workspace.css"])
@@ -1087,7 +1206,7 @@ def test_browser_dom_contracts(part):
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is optional; browser DOM contract checks require it")
-    names = [name for name in _SCRIPT_ORDER if part != "core" or not name.startswith("pharmacy")]
+    names = [name for name in _SCRIPT_ORDER if part != "core" or _ASSET_LAYOUT.owners[name] == "core"]
 
     def invoke(*options):
         return subprocess.run([node, str(Path(__file__).with_name("local_chat_dom_checks.js")), *options,

@@ -444,6 +444,9 @@ class Module:
     # Name of this occupation's optional local-chat HTTP adapter. The declaration is inert data here; the local-chat
     # server imports it only while this module is enabled, so the core never depends on the adapter.
     local_chat_adapter: str | None = None
+    # Static screen files this occupation owns, in the shape local_chat_assets.ModuleAssets. The declaration is inert
+    # data here for the same reason: the asset server resolves and validates it for one enabled-module configuration.
+    local_chat_assets: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
