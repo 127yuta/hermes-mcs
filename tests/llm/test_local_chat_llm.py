@@ -400,6 +400,39 @@ def test_only_the_selected_legacy_key_is_enabled_after_restart(key_board, provid
         assert mcs_util.private_env_value(key, root, require_explicit=True) == (PRIVATE if name == provider else None)
 
 
+@pytest.mark.parametrize("provider,prefix", [("anthropic", "sk-ant-"), ("openai", "sk-"), ("jev", "")])
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_key_replacement_keeps_on_only_for_an_unambiguous_key(key_board, provider, prefix, duplicate):
+    handler, root = key_board
+    key = screen.KEYS[provider]
+    switch = mcs_util.provider_switches()[key]
+    env = root / ".env"
+    extra = f"export {key}={prefix}{PRIVATE}-other\n" if duplicate else ""
+    env.write_text(f"{key}={prefix}{PRIVATE}\n{extra}{switch}=on\n")
+    env.chmod(0o600)
+    initial = _read(handler)
+    expected_enabled = not duplicate
+    assert initial["keys"][provider] == ("invalid" if duplicate else "saved")
+    assert initial["enabled"][provider] is expected_enabled
+    if duplicate:
+        assert not initial["policy"]["providers"] and initial["policy"]["jev"]["state"] == "local"
+        _post(handler, keys.PREVIEW, {"provider": provider, "enabled": True}, status=409)
+    preview = _post(handler, keys.PREVIEW, {"provider": provider})
+    assert preview["reason"] == ("repair" if duplicate else "replace")
+    assert preview["enabled"] is expected_enabled
+    replacement = prefix + PRIVATE + "-new"
+    assert _post(handler, keys.SAVE, _confirmation(preview, replacement))["state"] == "saved"
+    result = _read(handler)
+    assert result["policy"] == preview["policy"] and result["keys"][provider] == "saved"
+    assert result["enabled"][provider] is expected_enabled
+    assert mcs_util.saved_provider_key_matches(key, root, replacement)
+    assert mcs_util.provider_enabled(key, root, require_explicit=True) is expected_enabled
+    assert mcs_util.private_env_value(key, root, require_explicit=True) == (None if duplicate else replacement)
+    if duplicate:
+        _switch(handler, provider, True)
+        assert mcs_util.private_env_value(key, root, require_explicit=True) == replacement
+
+
 @pytest.mark.parametrize("existing,reason", [("", "register"), ("MCS_OPENAI_API_KEY=\n", "repair")])
 def test_registration_does_not_reuse_an_orphaned_switch(key_board, existing, reason):
     handler, root = key_board

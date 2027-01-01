@@ -20,7 +20,7 @@ KEYS["jev"] = "TYPESAFE_API_KEY"
 def key_states(root):
     states = {}
     for name, key in KEYS.items():
-        problem = mcs_util.private_env_problem(key, root, stored=True)
+        problem = mcs_util.stored_provider_key_problem(key, root)
         states[name] = ("saved" if problem is None else
                         "missing" if problem in ("env_file_missing", "key_missing") else "invalid")
     return states
@@ -69,7 +69,8 @@ def destinations(root, cfg, present, review, now, *, jev_override=None):
     """Use the proposed Jev setting for a change, and the live one for other providers."""
     jev_key_present = jev_override
     if jev_key_present is None:
-        jev_key_present = (cfg is not None and mcs_util.provider_enabled(KEYS["jev"], root, require_explicit=True) is True
+        jev_key_present = (cfg is not None
+                           and mcs_util.private_env_problem(KEYS["jev"], root, require_explicit=True) is None
                            and semantic_policy.runtime_key_present(cfg, root))
     plan = cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
     if plan is not None:
