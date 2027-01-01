@@ -362,10 +362,15 @@ def test_following_report_of_taking_the_requested_dose_has_its_own_polarity():
     actual = _dose(1, "5mg", "服用中です")
     same = _dose(2, "10mg", "服用しています")
     denial = _dose(3, "10mg", "服用していません")
-    for suffix in ("同薬をその量で服用しました。配達時間を変更しました",
-                   "同薬をその量で内服しています。訪問時間を変更しました",
-                   "この薬をその量で服用しました", "本人はその量で服用しました"):
-        reported = _dose(4, "10mg", "服用しないといけません。" + suffix)
+    for suffix in ("服用しないといけません。同薬をその量で服用しました。配達時間を変更しました",
+                   "服用しないといけません。同薬をその量で内服しています。訪問時間を変更しました",
+                   "服用しないといけません。この薬をその量で服用しました",
+                   "服用しないといけません。本人はその量で服用しました",
+                   "服用する必要があります。同薬をその量で服用しました。配達時間を変更しました",
+                   "服用する必要があります。同薬をその量で服用しました。この薬の配達時間を変更しました",
+                   "服用が必要です。同薬をその量で服用しました。訪問時間を午後に変更しました",
+                   "服用すべきです。同薬をその量で服用しました。服用前に配達時間を変更しました"):
+        reported = _dose(4, "10mg", suffix)
         original = deepcopy(reported)
         for other in (actual, denial):
             for order in permutations([other, reported]):
@@ -374,6 +379,8 @@ def test_following_report_of_taking_the_requested_dose_has_its_own_polarity():
             assert state.project(order)["groups"]["current"] == [f["id"] for f in order], suffix
         assert reported == original
     for words in ("服用したいが、医師の指示は5mgです。同薬をその量で服用しました",
+                  "服用する必要がありますが、今日は別薬です。同薬をその量で服用しました",
+                  "服用する必要があります。同薬をその量で服用しました。服用は要確認です",
                   "服用したい。同薬をその量で服用しました。実際の服用は未確認です",
                   "服用したいが本人は別の薬を希望しています。その量で服用しました",
                   "服用しないといけませんが、今は別薬です。同薬をその量で服用しました"):

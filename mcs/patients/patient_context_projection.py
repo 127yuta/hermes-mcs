@@ -28,6 +28,14 @@ _SERVICE_ACTION = re.compile(
     r"(?:配達|配送|訪問|往診|受診|デイサービス|送迎|面会)(?:日時|日程?|時刻|時間帯?|予定|先)?"
     rf"(?:[をはもが][ \t　]*(?:{_SERVICE_TIME}[にへ])?(?:もう一度|再度|念のため)?|の?)"
     rf"[ \t　]*(?:{_ACTION.pattern})")
+# A complete instruction may be the antecedent of その量. A prefix alone
+# suffices to withhold a wish, but never to bind another sentence to its dose.
+_USE_VERB = r"(?:服用|内服|使用|投与)(?:は|を|も)?"
+_NECESSITY = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
+_USE_DIRECTIVE = re.compile(
+    rf"{_USE_VERB}(?:(?:する|[がの])?{_NECESSITY}(?:です|[がは](?:あります|ありません|ある|ない))?"
+    r"|(?:しないと|しなくては|しなくちゃ|しなければ|しなきゃ|せねば|しては)(?:いけません|いけない|なりません|ならない)"
+    r"|(?:する?|しない)べき(?:です)?|したい(?:です)?|したくない(?:です)?|しないでください|してください)")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")
 _WEEKDAY_PAIR = re.compile(
     r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
@@ -670,17 +678,25 @@ def _following_dose_report(fact):
     tail = fact["evidence"].partition(name)[2]
     # Bind the complete first predicate. An intervening name, dose or clause
     # can change what その量 refers to, even if the second sentence is clear.
-    report = re.match(
-        rf"{RX_PARTICLE}{re.escape(doses[0])}{RX_PARTICLE}(?:服用|内服|使用|投与)"
-        r"(?:しないと(?:いけません|いけない|なりません|ならない)|しなくては(?:いけません|なりません)|"
-        r"したい(?:です)?|したくない(?:です)?|しないでください|してください)"
-        rf"[ \t　]*[。．！!;；\n]\s*(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
-        r"(?:その(?:用)?量|同量)で(?P<use>(?:服用|内服|使用|投与)(?:しました|した|しています|している|中(?:です)?|していません|していない))"
-        r"[ \t　]*(?:[。．！!;；\n]|$)", tail)
-    if not report or tail[report.end():].strip() and not re.fullmatch(
-            rf"{_SERVICE_ACTION.pattern}(?:しました|します|です)?[。．！!;；]?", tail[report.end():].strip()):
+    lead = re.match(rf"{RX_PARTICLE}{re.escape(doses[0])}{RX_PARTICLE}(?:で)?", tail)
+    if not lead:
         return None
-    return source_polarity(tail, 0, report.end("use"), target_end=report.start("use"), medication=True)
+    sentences = re.split(r"[。．！!;；\n]", tail[lead.end():].strip())
+    if len(sentences) < 2 or not _USE_DIRECTIVE.fullmatch(sentences[0].strip()):
+        return None
+    for extra in sentences[2:]:
+        if extra.strip() and not re.fullmatch(
+                rf"(?:(?:{MEDICATION_REFERENCE.pattern})の|{_SERVICE_TIME}に)?"
+                rf"{_SERVICE_ACTION.pattern}(?:しました|します|です)?", extra.strip()):
+            return None
+    statement = sentences[1].strip()
+    report = re.fullmatch(
+        rf"(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
+        r"(?:その(?:用)?量|同量)で(?P<use>(?:服用|内服|使用|投与)"
+        r"(?:しました|した|しています|している|中(?:です)?|していません|していない))", statement)
+    if not report:
+        return None
+    return source_polarity(statement, 0, report.end(), target_end=report.start("use"), medication=True)
 
 
 def _unconfirmed_use(fact):
@@ -710,8 +726,9 @@ def _unconfirmed_use(fact):
                 return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
-    verb = re.match(r"(?:服用|内服|使用|投与)(?:は|を|も)?", predicate)
-    if verb and use_unconfirmed(predicate):
+    verb = re.match(_USE_VERB, predicate)
+    if verb and (_USE_DIRECTIVE.fullmatch(re.split(r"[。．！!;；\n]", predicate, maxsplit=1)[0].strip())
+                 or use_unconfirmed(predicate)):
         return True
 
     obligation = r"(?:いけ(?:な|ませ|ず)|な(?:ら(?:な|ず)|りませ)|だめ|ダメ|駄目)"
@@ -720,7 +737,6 @@ def _unconfirmed_use(fact):
     non_obligation = (r"(?:(?:いい|よい|良い)(?=$|[\s、，,。．！？!?;；]|です|でしょう|と|か|そう|らしい|ので|のです)"
                       r"|(?:かまわ|構わ)(?:な|ず)|(?:かまい|構い)ませ)")
     advice = r"(?:ほう|方)が(?:いい|よい|良い)"
-    necessity = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
 
     # Use the source reader's full denial, including particles (服用はしない).
     # Polarity alone also accepts した in したい and したことはありません.
@@ -737,7 +753,7 @@ def _unconfirmed_use(fact):
         # しないと話した / しないで過ごした / しないで良かった still are.
         if (denied.endswith("ない")
                 and re.match(
-                    rf"[ \t　]*(?:と[ \t　]*{obligation}|でも?[ \t　]*{non_obligation}|{advice}|べき|{necessity})",
+                    rf"[ \t　]*(?:と[ \t　]*{obligation}|でも?[ \t　]*{non_obligation}|{advice}|べき|{_NECESSITY})",
                     after)):
             return True
         if (denied.endswith("なく")
@@ -775,7 +791,7 @@ def _unconfirmed_use(fact):
             if not form:
                 return False
             end, base = form.end(), bool(form["base"])
-        if base and re.match(rf"[ \t　]*(?:{necessity}|べき)", predicate[end:]):
+        if base and re.match(rf"[ \t　]*(?:{_NECESSITY}|べき)", predicate[end:]):
             return True
         if re.match(rf"[ \t　]*{advice}", predicate[end:]):
             return True
