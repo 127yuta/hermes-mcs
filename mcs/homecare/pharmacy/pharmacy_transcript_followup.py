@@ -972,7 +972,7 @@ def _verify_and_apply_reuse_target_tx(
             raise ValueError("not_found")
         if row["version"] != target_version:
             raise Conflict("version_conflict")
-        text = append_text(profiles.for_patient(db, patient_id).get(field), inserted)
+        text = append_text(profiles.for_patient(db, patient_id, registry=registry).get(field), inserted)
         next_ver = target_version
         if decision == "saved":
             updated = records.update_tx(
@@ -980,7 +980,7 @@ def _verify_and_apply_reuse_target_tx(
                 expected_version=target_version, actor=actor, registry=registry,
             )
             next_ver = updated["version"]
-            text = text.saved_as(profiles.for_patient(db, patient_id).get(field, ""))
+            text = text.saved_as(profiles.for_patient(db, patient_id, registry=registry).get(field, ""))
         return patient_id, next_ver, text, None, None, None
 
     if purpose in EXTERNAL_PURPOSES:

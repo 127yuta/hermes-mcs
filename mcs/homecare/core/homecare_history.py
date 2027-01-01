@@ -3,7 +3,7 @@ import datetime
 import json
 
 import homecare_links as links
-from homecare_profile_fields import FIELDS as PROFILE_FIELDS
+import homecare_profile_fields
 import homecare_records as records
 from mcs_util import positive
 
@@ -148,8 +148,11 @@ def kind_label(kind, registry=None):
 
 def field_label(key, registry=None, *, kind=None):
     """The patient profile names its own answers. Other fields use shared names before the writer's labels."""
-    if kind == "patient.profile" and key in PROFILE_FIELDS:
-        return PROFILE_FIELDS[key]["label"]
+    if kind == "patient.profile":
+        schema = homecare_profile_fields.projection(registry, include_disabled=True) if registry is not None \
+            else {"fields": homecare_profile_fields.FIELDS}
+        if key in schema["fields"]:
+            return schema["fields"][key]["label"]
     if registry is None or key in FIELD_LABELS:
         return FIELD_LABELS.get(key, key)
     if kind is None:

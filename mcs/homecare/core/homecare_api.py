@@ -46,6 +46,7 @@ import homecare_identities
 import homecare_inference_runs as inference_runs
 import homecare_keypersons
 import homecare_conditions
+import homecare_profile_fields
 import homecare_profiles
 import homecare_notices
 import homecare_files
@@ -1170,7 +1171,7 @@ def _read_patient(db, params, ctx):
     row["allergies"] = homecare_conditions.allergies_for_patient(db, patient_id)
     row["allergies_digest"] = homecare_conditions.allergies_digest(patient_id, row["allergies"])
     if params.get("profile") == "1":
-        row["profile"] = homecare_profiles.for_patient(db, patient_id)
+        row["profile"] = homecare_profiles.for_patient(db, patient_id, registry=ctx.registry)
     sections = {}
     if params.get("register") == "1" or params.get("visits") == "1":
         # Keep the register on the same room identities used for this patient's channel.
@@ -1185,7 +1186,7 @@ def _read_patient(db, params, ctx):
 
 
 def _read_profile_fields(db, params, ctx):
-    return {"pages": homecare_profiles.PAGES}
+    return {"pages": homecare_profile_fields.projection(ctx.registry)["pages"]}
 
 
 def _read_linked(db, params, ctx):
@@ -3125,7 +3126,7 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
             "conditions": homecare_conditions.for_patient(db, patient_id),
             "allergies": homecare_conditions.allergies_for_patient(db, patient_id),
         }
-        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id, alerts_only=part == "chat")
+        result["profile_sections"] = homecare_profiles.on_sheet(db, patient_id, alerts_only=part == "chat", registry=registry)
     if part in ("overview", "chat"):
         # Keep the verified room for view auditing without reading visit history.
         result["mcs"] = homecare_sheet.sheet_channel(db, patient_id, mcs_patients(), [], allowed)

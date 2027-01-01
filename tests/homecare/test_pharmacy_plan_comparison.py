@@ -65,7 +65,7 @@ class CarePlanComparison(unittest.TestCase):
         for day in range(1, 7):
             self.prescription(day)
         with store.transaction(self.db):
-            profiles.save_tx(self.db, self.pid, {"received_date": "2026-09-30"}, actor=self.actor)
+            profiles.save_tx(self.db, self.pid, {"received_date": "2026-09-30"}, actor=self.actor, registry=kit.REGISTRY)
         team.assign(self.db, kit.REGISTRY, self.pid, self.actor, "pharmacy.primary_pharmacist",
                     expected_assignments=[], actor=self.actor)
         self.write("revise", **self.target, values={"management": "合成の新しい管理方法"}, reviewed_fields=["management"])

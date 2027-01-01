@@ -8,6 +8,8 @@ import pytest
 import homecare_api
 import homecare_conditions
 import homecare_modules
+import homecare_profile_fields
+import homecare_profiles
 import homecare_records as records
 import homecare_store
 import homecare_testkit as kit
@@ -216,3 +218,131 @@ def test_a_full_width_profile_phone_is_saved_in_half_width(db):
     _write(db, "patient.update", actor, id=pid, expected_version=1,
            values={"profile": {"emergency_phone": "０３－１２３４ー５６７８"}})
     assert _patient(db, pid)["profile"]["emergency_phone"] == "03-1234-5678"
+
+
+def _write_with(db, registry, op, actor, **body):
+    return homecare_api.write(db, op, {"actor": actor, **body}, registry=registry,
+                              allowed=None, mcs_patients=set())
+
+
+def _read_with(db, registry, route, **params):
+    return homecare_api.read(db, route, params, registry=registry, mcs_patients=list)
+
+
+def _field_keys(pages):
+    return {field["key"]: field for page in pages for group in page["groups"] for row in group["rows"] for field in row}
+
+
+def _clinic_module(*, same_label=False):
+    label = "処方箋の状況" if same_label else "診療の受付状況"
+    return homecare_modules.Module(
+        "clinic", "合成診療",
+        profile_rows=({
+            "page": "medication",
+            "group": "prescription_remaining",
+            "group_title": "処方・残薬",
+            "rows": (({"key": "clinic_receipt", "label": label, "kind": "select",
+                       "options": {"received": "受領済", "pending": "確認中"}},),),
+        },))
+
+
+def test_active_module_projection_controls_schema_write_sheet_and_search(db):
+    import care_search
+    import homecare_search
+
+    clinic = _clinic_module(same_label=True)
+    pharmacy = kit.REGISTRY.modules[1]
+    clinic_only = homecare_modules.Registry([clinic], bundled=[pharmacy])
+    mixed = homecare_modules.Registry([clinic, pharmacy], bundled=[pharmacy])
+
+    clinic_schema = _read_with(db, clinic_only, "patient-profile-fields")["pages"]
+    clinic_keys = _field_keys(clinic_schema)
+    assert "parking" in clinic_keys and clinic_keys["parking"]["owner"] == "core"
+    assert "clinic_receipt" in clinic_keys and clinic_keys["clinic_receipt"]["owner"] == "clinic"
+    assert not [key for key, field in clinic_keys.items() if field["owner"] == "pharmacy"]
+    assert not {"rx_status", "preparations", "remaining_until"} & set(clinic_keys)
+
+    pharmacy_schema = _read_with(db, kit.REGISTRY, "patient-profile-fields")["pages"]
+    pharmacy_keys = _field_keys(pharmacy_schema)
+    assert len(pharmacy_schema) == 6 and len(pharmacy_keys) == 109
+    assert sum(field["owner"] == "pharmacy" for field in pharmacy_keys.values()) == 15
+    assert pharmacy_keys["rx_status"]["owner"] == "pharmacy"
+    medication_titles = [group["title"] for page in pharmacy_schema if page["key"] == "medication"
+                         for group in page["groups"]]
+    assert medication_titles == ["服薬管理", "処方・残薬", "医療処置・必要物品"]
+
+    mixed_schema = _read_with(db, mixed, "patient-profile-fields")["pages"]
+    mixed_keys = _field_keys(mixed_schema)
+    assert mixed_keys["rx_status"]["owner"] == "pharmacy"
+    assert mixed_keys["clinic_receipt"]["owner"] == "clinic"
+    assert mixed_keys["rx_status"]["label"] == mixed_keys["clinic_receipt"]["label"] == "処方箋の状況"
+    mixed_titles = [group["title"] for page in mixed_schema if page["key"] == "medication"
+                    for group in page["groups"]]
+    assert mixed_titles == medication_titles
+
+    actor = kit.first_staff(db)["staff_id"]
+    legacy = {"parking": "no", "rx_status": "received", "preparations": ["sterile"],
+              "remaining_until": "morning", "rx_start": "2026-12-01", "rx_end": "2026-12-14"}
+    pid = kit.patient(db, actor, profile=legacy)["patient_id"]
+    assert homecare_profiles.stored(db, pid) == legacy
+
+    projected = _read_with(db, clinic_only, "patient", patient=pid, profile="1")["patient"]["profile"]
+    assert projected == {"parking": "no"}
+    with pytest.raises(records.InvalidFields):
+        _write_with(db, clinic_only, "patient.update", actor, id=pid, expected_version=1,
+                    values={"profile": {"rx_status": "expected"}})
+    assert homecare_profiles.stored(db, pid) == legacy
+
+    _write_with(db, clinic_only, "patient.update", actor, id=pid, expected_version=1,
+                values={"profile": {"parking": "yes"}})
+    assert homecare_profiles.stored(db, pid) == legacy | {"parking": "yes"}
+    assert _read_with(db, clinic_only, "patient", patient=pid, profile="1")["patient"]["profile"] == {"parking": "yes"}
+    sheet = _read_with(db, clinic_only, "sheet", patient=pid)["profile_sections"]
+    sheet_keys = {item["key"] for section in sheet for item in section["items"]}
+    assert sheet_keys == {"parking"}
+
+    def found(registry, query):
+        results = care_search.Results(query)
+        homecare_search.LedgerSearch(db, results, registry=registry, allowed=None, patients=None, projects=None,
+                                     actor=actor).profiles()
+        return results.response()["items"]
+
+    assert not found(clinic_only, "無菌調剤")
+    assert found(kit.REGISTRY, "無菌調剤")
+    assert not found(clinic_only, "受領済")
+    assert found(kit.REGISTRY, "受領済")
+
+    reactivated = _read_with(db, mixed, "patient", patient=pid, profile="1")["patient"]["profile"]
+    assert reactivated == legacy | {"parking": "yes"}
+    reopened = _read_with(db, mixed, "sheet", patient=pid)["profile_sections"]
+    reopened_keys = {item["key"] for section in reopened for item in section["items"]}
+    assert {"rx_status", "preparations", "parking"} <= reopened_keys
+
+
+def test_disabled_owner_keeps_audit_labels_and_other_terminal_conflict_still_protects_hidden_values(db):
+    pharmacy = kit.REGISTRY.modules[1]
+    clinic_only = homecare_modules.Registry([_clinic_module()], bundled=[pharmacy])
+    actor = kit.first_staff(db)["staff_id"]
+    pid = kit.patient(db, actor, profile={"rx_status": "received", "parking": "no"})["patient_id"]
+
+    events = _read_with(db, clinic_only, "audit-log", actor=str(actor), kind="patient.profile")["items"]
+    assert any("処方箋の状況" in row["summary"] and "駐車" in row["summary"] for row in events)
+
+    _write_with(db, clinic_only, "patient.update", actor, id=pid, expected_version=1,
+                values={"profile": {"parking": "yes"}})
+    stale = {"id": pid, "expected_version": 1, "values": {"profile": {"parking": "no"}}}
+    with pytest.raises(homecare_store.Conflict):
+        _write_with(db, clinic_only, "patient.update", actor, **stale)
+    assert homecare_profiles.stored(db, pid)["rx_status"] == "received"
+    assert _read_with(db, clinic_only, "patient", patient=pid, profile="1")["patient"]["profile"] == {"parking": "yes"}
+
+
+def test_malformed_or_duplicate_profile_declarations_are_refused():
+    valid = {"page": "medication", "group": "prescription_remaining", "group_title": "処方・残薬",
+             "rows": (({"key": "clinic_note", "label": "合成欄", "kind": "text", "limit": 20},),)}
+    with pytest.raises(ValueError, match="malformed patient profile rows"):
+        homecare_modules.Module("clinic", "合成診療", profile_rows=({"page": "missing", "group": "synthetic", "rows": ()},))
+    owner = homecare_modules.Module("clinic", "合成診療", profile_rows=(valid,))
+    duplicate = homecare_modules.Module("nursing", "合成看護", profile_rows=(valid,))
+    with pytest.raises(ValueError, match="duplicate profile field"):
+        homecare_profile_fields.projection(homecare_modules.Registry([owner, duplicate]))

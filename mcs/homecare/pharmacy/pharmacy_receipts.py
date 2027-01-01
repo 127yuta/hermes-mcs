@@ -4,6 +4,7 @@ import time
 
 import homecare_links
 import homecare_profiles
+import pharmacy_profile
 import homecare_scope
 from homecare_records import (InvalidFields, calendar_date, clock_time, get, page, page_offset, record_id,
                               require_actor, require_same_version, text_field, unknown_fields)
@@ -315,7 +316,7 @@ def entry_candidate(db, patient, receipt, version):
     return {"items": [dict(row) for row in rows]}
 
 
-def listing(db, params, *, allowed, pending, prescription=None):
+def listing(db, params, *, allowed, pending, registry, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
         where = PENDING_RECEIPT_SQL
@@ -350,6 +351,6 @@ def listing(db, params, *, allowed, pending, prescription=None):
     versions = db.execute(f"SELECT r.receipt_id,r.version,x.voided_at,x.issued_on {selection}", args)
     result["history_revision"] = payload_hash([tuple(row) for row in versions])
     if not pending:
-        status = homecare_profiles.for_patient(db, record_id(params.get("patient"))).get("rx_status")
-        result["profile_status"] = homecare_profiles.FIELDS["rx_status"]["options"].get(status)
+        status = homecare_profiles.for_patient(db, record_id(params.get("patient")), registry=registry).get("rx_status")
+        result["profile_status"] = pharmacy_profile.FIELDS["rx_status"]["options"].get(status)
     return result
