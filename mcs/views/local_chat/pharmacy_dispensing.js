@@ -132,8 +132,15 @@ function rxOrderPacket(rx, diff, link) {
   if (slots.length !== 1 || !slots[0].drug_name) return null;
   const {drug_name: drug, evidence} = slots[0];
   const label = ["旧包", drug, packet.day, rxTimings([packet.timing]), "変更" + packet.number].join("　");
+  const stock = (evidence?.linked_stock || []).filter(r => sameOld(r.target) && r.day === packet.day &&
+    r.timing === packet.timing && r.place && r.place_kind && r.unit &&
+    [r.item_key, r.item_version, r.observation_id, r.observation_version].every(rxOrderPositive) &&
+    (packet.state === "confirmed" ? r.observation_id === packet.observation_id &&
+      r.observation_version === packet.observation_version && r.place === packet.place && r.place_kind === packet.place_kind :
+      evidence.unconfirmed?.some(u => u.reason === "stale_observation" && u.place === r.place && u.place_kind === r.place_kind &&
+        u.observations?.some(o => o.observation_id === r.observation_id && o.version === r.observation_version))));
   if (packet.state === "unconfirmed" && ["unknown", "unconfirmed"].includes(evidence?.state) &&
-      !evidence.candidates?.length && packet.observation_id == null) return {label: label + "　現物未確認", old};
+      !evidence.candidates?.length && packet.observation_id == null) return {label: label + "　現物未確認", old, stock};
   if (packet.state !== "confirmed" || evidence?.state !== "confirmed" || evidence.unconfirmed?.length ||
       !packet.place || !packet.place_kind || ![packet.observation_id, packet.observation_version].every(rxOrderPositive)) return null;
   const matches = evidence.candidates?.filter(row => row.observation_id === packet.observation_id);
@@ -141,7 +148,7 @@ function rxOrderPacket(rx, diff, link) {
   if (!found || found.version !== packet.observation_version || found.day !== packet.day || found.timing !== packet.timing ||
       found.place !== packet.place || found.place_kind !== packet.place_kind || !rxOrderPositive(found.packets) ||
       found.matched_targets?.filter(sameOld).length !== 1) return null;
-  return {label: label + "　" + found.place + "　現物確認済み（記録" + found.observation_id + "）", old, found};
+  return {label: label + "　" + found.place + "　現物確認済み（記録" + found.observation_id + "）", old, found, stock};
 }
 
 function rxOrderPacketPanel(order, rx, diff, link, current) {
@@ -160,14 +167,21 @@ function rxOrderPacketPanel(order, rx, diff, link, current) {
       summary.textContent = "旧包　" + key.day + "　" + rxTimings([key.timing]) + "　再確認が必要です";
       return readProblem("同じ変更と現物を照合できません。指図の版と保管場所を確認してください。", null, reload);
     }
-    const {found, old, label} = match;
+    const {found, old, label, stock} = match;
+    const selected = stock.filter(r => key.state === "unconfirmed" || r.observation_id === key.observation_id &&
+      r.place === key.place && r.place_kind === key.place_kind);
     summary.textContent = label;
     const names = found?.copacked_lines?.map(line => line.drug_name).filter(Boolean);
-    return el("div", null, "", el("p", "元の処方 " + old.prescription_id + "・第" + old.prescription_version + "版" +
+    return el("div", null, "", el("p", "元の処方 " + old.prescription_id + "・第" + old.prescription_version + "版　保存位置 " + old.position +
       (old.instruction_version ? "　追加指示 第" + old.instruction_version + "版" : "")),
     found ? el("p", "現物記録 " + found.observation_id + "・第" + found.version + "版　" + found.packets + "包") :
       el("p", "この服用時点の現物は未確認です。", "hc-caution"),
     names?.length ? el("p", "同じ包の薬　" + names.join("、")) : null,
+    ...selected.map(r => el("p", ["現物記録" + r.observation_id + "（" + r.place + "）で選んだ残薬" +
+      r.item_key + "・第" + r.item_version + "版", r.planned && !r.taken_at && "回収予定",
+      r.taken_at && r.taken_quantity > 0 && "持ち帰り " + r.taken_quantity + r.unit + " " + r.taken_at.replace("T", " "),
+      r.recounted_on && "再計数 " + r.recounted_on, r.used_quantity > 0 && "活用済み " + r.used_quantity + r.unit]
+      .filter(Boolean).join("　"))),
     el("p", "回収・再セット・残薬の活用はそれぞれ別の記録です。", "hc-quiet"));
   }, {current, loading: "旧包を照合しています…", failure: "旧包を読み込めませんでした。"});
   bindDisclosureEscape(panel);

@@ -4,6 +4,7 @@ from collections import defaultdict
 from mcs_util import positive
 import pharmacy_expected as expected
 import pharmacy_home_observations as home
+import pharmacy_order_packet_stock as packet_stock
 import pharmacy_pack_review_input as review_input
 import pharmacy_pack_review_scope as scope
 from pharmacy_packet_calendar import checked_course, dose_calendar
@@ -222,6 +223,7 @@ def collect(db, rx, *, for_order=False):
     verified = {(old["prescription_id"], v) for old, _ in editions for v in (None, *_versions(old["version"], old))}
     result = project(patient, editions, rows, incomplete=incomplete or not required <= verified, for_order=for_order)
     if for_order:
+        result["linked_stock"] = packet_stock.linked(db, patient, rows)
         # 指図詳細の内部の照合用。参照の版と旧包の版が違っても同じ指示と確かめた組で、公開応答には載せない。
         result["same_instruction_editions"] = sorted(
             (old["prescription_id"], v, old["version"]) for old, _ in editions

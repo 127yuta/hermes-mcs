@@ -881,6 +881,9 @@ async function orderPacketDestinations() {
   };
   populate("morning", []);
   populate("evening", ["合成居間", "合成寝室"]);
+  const stock = {target: old, day, timing: "evening", observation_id: 18, observation_version: 2,
+    place: "合成寝室", place_kind: "calendar", item_key: 56, item_version: 1, unit: "錠", planned: true};
+  slots[1].evidence.linked_stock = [stock];
   const handoff = {order, role: "pharmacist", has_order: true, links, diff, reference_state: "verified"};
   h.answers["hc/pharmacy/dispensing.order"] = {record: order, prescription: rx, handoff};
   const projected = {drug_name: "合成薬C", rp_no: 1};
@@ -907,6 +910,24 @@ async function orderPacketDestinations() {
     assert.equal(h.reads.length, 1);
     assert.deepEqual(h.reads[0][1], {id: 13, patient: 1, prescription: 7, version: 5, prescription_version: 3,
       actor: 1, part: "handoff"});
+    assert.match(content(bedroom), /保存位置 7.*残薬56.*回収予定/s);
+    await open(living);
+    assert.doesNotMatch(content(living), /回収予定|残薬56/);
+    Object.assign(stock, {planned: false, item_version: 2, taken_at: day + "T18:00", taken_quantity: 4});
+    await open(bedroom);
+    assert.match(content(bedroom), /残薬56・第2版.*持ち帰り 4錠/s);
+    assert.doesNotMatch(content(bedroom), /回収予定|活用済み/);
+    const stale = {reason: "stale_observation", place: stock.place, place_kind: stock.place_kind,
+      observations: [{observation_id: 18, version: 2}]};
+    const saved = slots[1].evidence, refs = links.splice(1);
+    slots[1].evidence = {state: "unconfirmed", unconfirmed: [stale], linked_stock: [stock]};
+    links.push({...refs[1], packet: {number: 1, day, timing: "evening", target: old, state: "unconfirmed"}});
+    await open(bedroom);
+    assert.match(content(bedroom), /現物未確認.*持ち帰り 4錠/s);
+    await open(living);
+    assert.doesNotMatch(content(living), /持ち帰り|残薬56/);
+    links.splice(1, 1, ...refs);
+    slots[1].evidence = saved;
     slots.shift();
     links.shift();
     populate("morning", ["合成朝"]);
