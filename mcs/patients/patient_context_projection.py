@@ -664,7 +664,7 @@ def _unconfirmed_use(fact):
         # cross a clause boundary or a second object to find that verb.
         delivery_action = re.compile(
             r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
-            rf"(?:[をはもが][^を、，,。．！？!?;；\n]*|の?[ \t　]*)(?:{_ACTION.pattern})")
+            rf"(?:[をはもが](?:[^をはもが、，,。．！？!?;；\n]+[にへ])?|の?)[ \t　]*(?:{_ACTION.pattern})")
         if _ACTION.search(sentence) or any(
                 not delivery_action.match(quote, ref.end()) for ref in MEDICATION_REFERENCE.finditer(quote)):
             return False

@@ -327,6 +327,10 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
         changed = _dose(12, "10mg", f"服用しないといけません。同薬の{field}を変更しました")
         for order in permutations([actual, changed]):
             assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], field
+    for particle in ("を", "も", "は", "が", ""):
+        changed = _dose(13, "10mg", f"服用しないといけません。同薬の配達を待ち用量{particle}変更しました")
+        for order in permutations([actual, changed]):
+            assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], particle
 
 
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
