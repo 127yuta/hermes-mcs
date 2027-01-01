@@ -4,6 +4,7 @@ Text formatting never publishes intents or owns a database connection.
 """
 from __future__ import annotations
 import semantic_policy
+import semantic_rubric_configuration as _rubric_configuration
 import semantic_store
 
 from collections import Counter
@@ -17,19 +18,12 @@ import semantic_transport
 from semantic_send_gate import enforce_block_reason
 from semantic_llm import OVERSIZE_LIMITATION, OUTPUT_OVERLONG_LIMITATION, attachment_limitation
 
-_SECTION_LABEL = {"medication": "薬剤・処方",
-                  "status": "状況（投稿時点）",
-                  "pharmacy": "薬局への影響", "followup": "未決・フォロー",
-                  "progress": "前回からの進展", "flow": "投稿の流れ",
-                  "other": "その他"}
+# Display labels resolve from the occupations' rubric declarations (#2002); the
+# pharmacy declaration reproduces the historical labels byte-identically.
+_rubric = _rubric_configuration.merged(None)
+_SECTION_LABEL = _rubric["section_labels"]
 
-_CATEGORY_LABEL = {
-    "medication": "薬剤", "allergy_intolerance": "アレルギー・不耐",
-    "adverse_drug_event": "有害事象", "adherence_administration": "服薬・投与",
-    "symptom_state": "症状・状態", "vital_lab": "バイタル・検査",
-    "care_event": "診療・ケア", "request_pending": "依頼・未決",
-    "preference": "希望", "other_observation": "その他の所見",
-}
+_CATEGORY_LABEL = _rubric["category_labels"]
 
 
 _LIMITATION_NOTICE = "要約対象外あり。原文確認。"

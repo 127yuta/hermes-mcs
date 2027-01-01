@@ -1,0 +1,23 @@
+{
+  "category": "changed",
+  "title": "解析の必須区分・表示区分・職種宛ての評価を職種の宣言へ移す",
+  "summary": "意味解析でチャンクごとに必須とする区分、fact kind と区分の対応、要約の表示区分とラベル、職種宛ての依頼・回答待ちを問う評価命題（薬局の P08/P09）を、職種ごとの軽量な宣言に集めました。薬局の宣言は従来の値を一字も変わらず再現し、候補指紋・保存済みの意味・評価ID・外部出力の読取は変わりません。共通の事実・出典・否定・条件・時点・薬剤情報の抽出は共有のままです。既存の pharmacy_cues は薬局職種の所有として利用理由を記録し、共通の解析や外部出力に診療専用の項目を直接足していません。",
+  "upgrade": "追加操作は不要です。保存済みの解析・承認・外部出力はそのまま読め、一括再処理は発生しません。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "職種の宣言は semantic_rubric_contract.SemanticRubric で、必須区分・種別対応・表示区分とラベル・職種宛ての評価命題を持ちます。解決は semantic_rubric_configuration が行い、職種の API・画面・台帳機能を import しません。",
+    "診療の合成宣言では、薬局宛ての必須判断（P08/P09）を流用せず、薬局の表示区分も現れません。宣言にない必須区分は推定で埋めず、未知の職種構成は fail-closed で止まります。",
+    "LLM の呼出しや再抽出は職種数倍に増やしていません。命題は構成済みの宣言の分だけで、1投稿の評価回数は変わりません。",
+    "ci/meaning_contract_gate.py は pipeline 変更なし、ci/stored_result_identity.py は80値不変を確認済みです。"
+  ],
+  "refs": [
+    "mcs/semantic/semantic_rubric_contract.py",
+    "mcs/semantic/semantic_rubric_configuration.py",
+    "mcs/homecare/pharmacy/pharmacy_semantic_rubric.py",
+    "mcs/semantic/semantic_facts.py",
+    "mcs/semantic/semantic_llm.py",
+    "mcs/semantic/semantic_jev.py",
+    "mcs/semantic/semantic_render.py",
+    "mcs/extract/clinical/pharmacy_cues.py"
+  ]
+}

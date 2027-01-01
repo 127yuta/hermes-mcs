@@ -458,6 +458,10 @@ class Module:
     # Inert here; the notification surfaces and assignment resolution receive it through
     # notify_profession_configuration without importing this module or its screens.
     notify_profession: object = None
+    # Lightweight semantic-rubric declaration (semantic_rubric_contract.SemanticRubric).
+    # Inert here; the semantic pipeline receives it through semantic_rubric_configuration
+    # without importing this module or its screens.
+    semantic_rubric: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
