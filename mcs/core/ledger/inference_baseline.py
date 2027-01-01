@@ -1,12 +1,12 @@
 """Keep the comparison baseline and displaced results outside every live result kind."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 import json
 import time
 
 from extraction_predicates import current_extract_pred, json_or_null
 from inference_version import CURRENT_VERSION, LLM_EXTRACT_VERSION, current_meta_pred
-from mcs_util import loads_dict, payload_hash
+from mcs_util import loads_dict, payload_hash, strict_json
 import patient_context_artifacts as context_artifacts
 
 
@@ -20,7 +20,8 @@ HISTORY_OVERVIEW = "inference_history_overview_v1"
 HISTORY_SCAN = "inference_history_scan_v1"
 HISTORY_CHUNK = "inference_history_chunk_v1"
 CONTEXT_HISTORY = (HISTORY_OVERVIEW, HISTORY_SCAN, HISTORY_CHUNK)
-HISTORY_KINDS = (UPGRADE_EXTRACTION, HISTORY_EXTRACTION, *CONTEXT_HISTORY)
+EXTRACTION_HISTORY = (UPGRADE_EXTRACTION, HISTORY_EXTRACTION)
+HISTORY_KINDS = (*EXTRACTION_HISTORY, *CONTEXT_HISTORY)
 KINDS = (EXTRACTION, OVERVIEW, SCAN, CHUNK, *HISTORY_KINDS)
 
 
@@ -135,26 +136,38 @@ def _retain_displaced_tx(db, kind, history, pid, originals, *, slot):
     witnesses = retain_group_tx(db, kind, pid, originals, slot=slot)
     if witnesses[0]["inserted"] or history is None:
         return witnesses
-    baseline = {}
+    remaining = {row["artifact_id"]: row for row in originals}
+    seen = set()
     for row in witnesses:
-        original_id = (loads_dict(row["meta"]) or {}).get("artifact_id")
-        if type(original_id) is not int or original_id in baseline:
+        saved = _copy_meta(row)
+        key = saved["artifact_id"]
+        if key in seen:
             raise RuntimeError("inference_baseline_unverified")
-        baseline[original_id] = row
-    for original in originals:
-        key = original["artifact_id"]
-        if key in baseline:
-            copy = baseline[key]
-        else:
-            copies = retain_group_tx(db, history, pid, [original], slot=str(key))
-            copy = copies[0]
-            witnesses.append(copy)
-        saved = loads_dict(copy["meta"]) or {}
-        if (copy["content"] != original["content"] or copy["model"] != original["model"]
-                or any(field not in saved or saved[field] != original[field]
-                       for field in ("artifact_id", "project_id", "kind", "meta", "created_at"))):
-            raise RuntimeError("inference_baseline_unverified")
+        seen.add(key)
+        if key in remaining:
+            _check_original(row, saved, remaining.pop(key))
+    if remaining:
+        witnesses.extend(_history_tx(db, history, pid, originals[0]["message_id"], remaining))
     return witnesses
+
+
+def _copy_meta(row):
+    """SQLite and the JSON decoder must agree on the identity of an archived row."""
+    try:
+        saved = strict_json(row["meta"])
+    except (TypeError, ValueError, RecursionError):
+        raise RuntimeError("inference_baseline_unverified") from None
+    if not isinstance(saved, dict) or type(saved.get("artifact_id")) is not int:
+        raise RuntimeError("inference_baseline_unverified")
+    return saved
+
+
+def _check_original(copy, saved, original):
+    """Compare the original fields, including the raw metadata of legacy unscoped results."""
+    if (copy["content"] != original["content"] or copy["model"] != original["model"]
+            or any(field not in saved or saved[field] != original[field]
+                   for field in ("artifact_id", "project_id", "kind", "meta", "created_at"))):
+        raise RuntimeError("inference_baseline_unverified")
 
 
 def retain_tx(db, kind, pid, original, *, slot=""):
@@ -168,29 +181,57 @@ def retain_tx(db, kind, pid, original, *, slot=""):
     return next(iter(retain_group_tx(db, kind, pid, [original], slot=slot)), None)
 
 
-def _history_id(db, kind, pid, mid, original_id):
-    """A collision on either half of the identity requires exactly one match on both."""
-    if type(original_id) is not int or not db.in_transaction:
-        raise RuntimeError("inference_baseline_unverified")
-    slot = str(original_id)
-    rows = db.execute(
-        "SELECT artifact_id, json_extract(meta,'$.slot'), json_extract(meta,'$.artifact_id') "
-        "FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
-        "AND (json_extract(meta,'$.slot')=? OR json_extract(meta,'$.artifact_id')=?) LIMIT 2",
-        (kind, pid, mid, slot, original_id)).fetchall()
-    if not rows:
-        return None
-    if len(rows) != 1 or rows[0][1] != slot or type(rows[0][2]) is not int or rows[0][2] != original_id:
-        raise RuntimeError("inference_baseline_unverified")
-    return rows[0][0]
+def _history_rows(db, kind, pid, mid, keys, *, identity_only=False):
+    """Match either identity field so a broken pair cannot silently create a second copy.
+
+    Generation changes affect the destination of a new extraction, never the
+    identity of an existing one. Both destinations share the same lookup.
+    """
+    kinds = EXTRACTION_HISTORY if kind in EXTRACTION_HISTORY else (kind,)
+    if len(keys) == 1:
+        key = next(iter(keys))
+        match = "json_extract(meta,'$.slot')=? OR json_extract(meta,'$.artifact_id')=?"
+        params = (str(key), key)
+    else:
+        ids = json.dumps(list(keys))
+        match = ("json_extract(meta,'$.slot') IN (SELECT CAST(value AS TEXT) FROM json_each(?)) "
+                 "OR json_extract(meta,'$.artifact_id') IN (SELECT value FROM json_each(?))")
+        params = (ids, ids)
+    columns = "artifact_id, meta" if identity_only else "*"
+    placeholders = ",".join("?" for _ in kinds)
+    return db.execute(
+        f"SELECT {columns} FROM artifacts WHERE kind IN ({placeholders}) AND project_id=? AND message_id IS ? "
+        f"AND CASE WHEN json_valid(meta) THEN {match} ELSE 1 END", (*kinds, pid, mid, *params))
+
+
+def _history_tx(db, kind, pid, mid, originals):
+    """Read only requested IDs, verify existing copies, then fill gaps in the original order."""
+    existing = {}
+    with closing(_history_rows(db, kind, pid, mid, originals)) as rows:
+        for row in rows:
+            saved = _copy_meta(row)
+            key = saved["artifact_id"]
+            if key not in originals or key in existing or saved.get("slot") != str(key):
+                raise RuntimeError("inference_baseline_unverified")
+            _check_original(row, saved, originals[key])
+            existing[key] = dict(row, inserted=False)
+    return _track(db, [existing[key] if key in existing else _copy_tx(db, kind, pid, mid, row, str(key))
+                       for key, row in originals.items()])
 
 
 def verify_unique_tx(db, witness):
     """The writer's exact-row check alone cannot detect a second copy added by a later step."""
     if witness["kind"] in HISTORY_KINDS:
-        original_id = (loads_dict(witness["meta"]) or {}).get("artifact_id")
-        if _history_id(db, witness["kind"], witness["project_id"], witness["message_id"], original_id) != witness["artifact_id"]:
+        saved = _copy_meta(witness)
+        key = saved["artifact_id"]
+        if not db.in_transaction or saved.get("slot") != str(key):
             raise RuntimeError("inference_baseline_unverified")
+        with closing(_history_rows(db, witness["kind"], witness["project_id"], witness["message_id"],
+                                   (key,), identity_only=True)) as rows:
+            found = rows.fetchone()
+            if (found is None or found[0] != witness["artifact_id"] or found[1] != witness["meta"]
+                    or rows.fetchone() is not None):
+                raise RuntimeError("inference_baseline_unverified")
 
 
 def retain_group_tx(db, kind, pid, originals, *, slot):
@@ -198,22 +239,24 @@ def retain_group_tx(db, kind, pid, originals, *, slot):
     if not db.in_transaction or kind not in KINDS or not originals:
         raise RuntimeError("inference_baseline_scope")
     mid = originals[0]["message_id"]
-    if any(row["project_id"] not in (None, pid) or row["message_id"] != mid for row in originals):
+    if (any(row["project_id"] not in (None, pid) or row["message_id"] != mid
+            or type(row["artifact_id"]) is not int for row in originals)
+            or len({row["artifact_id"] for row in originals}) != len(originals)):
         raise RuntimeError("inference_baseline_scope")
     if kind in HISTORY_KINDS:
         key = originals[0]["artifact_id"]
         if len(originals) != 1 or slot != str(key):
             raise RuntimeError("inference_baseline_scope")
-        prior = _history_id(db, kind, pid, mid, key)
-        previous = [] if prior is None else db.execute("SELECT * FROM artifacts WHERE artifact_id=?", (prior,)).fetchall()
-    else:
-        previous = db.execute(
-            "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
-            "AND json_extract(meta,'$.slot')=?", (kind, pid, mid, slot)).fetchall()
+        return _history_tx(db, kind, pid, mid, {key: originals[0]})
+    previous = db.execute(
+        "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
+        "AND json_extract(meta,'$.slot')=?", (kind, pid, mid, slot)).fetchall()
     if previous:
-        witnesses = [dict(row, inserted=False) for row in previous]
-    else:
-        witnesses = [_copy_tx(db, kind, pid, mid, row, slot) for row in originals]
+        return _track(db, [dict(row, inserted=False) for row in previous])
+    return _track(db, [_copy_tx(db, kind, pid, mid, row, slot) for row in originals])
+
+
+def _track(db, witnesses):
     pending = _displacements.get()
     if pending is not None and pending[0] is db:
         pending[1].extend(witnesses)
