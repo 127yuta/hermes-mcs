@@ -1005,6 +1005,7 @@ module.exports = [
   whenPharmacy(collected("a quoted candidate keeps its place in the field", checkCandidateQuotePlace)),
   whenPharmacy(collected("autosave acknowledges only the candidate sources it stored", checkCandidateAutosave)),
   whenPharmacy(collected("saved counts survive a failed prescription read and keep their original units", checkResidualSource)),
+  whenPharmacy(collected("compare only the conflicted residual row and resume its edition", checkResidualComparison)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
@@ -1471,6 +1472,10 @@ async function checkResidualSource() {
   const repeated = sandbox.residualDrugRows(visit, {...rx, lines: [...rx.lines, ...rx.lines]}, []);
   assert.equal(repeated.length, 1);
   assert.equal(repeated[0].rx_position, null, "a repeated RP must not preselect one observation");
+  const another = {...rx.lines[0], drug_name: "合成薬B", drug_code: "b"};
+  const multiple = sandbox.residualDrugRows(visit, {...rx, lines: [...rx.lines, another, ...rx.lines, another]}, []);
+  assert.ok(multiple.every(row => row.rx_position === null));
+  assert.equal(new Set(multiple.map(sandbox.residualDrugKey)).size, 2, "draft identity separates repeated drugs of the same unit");
   const box = sandbox.visitResiduals(visit, () => true, true), writes = [];
   const enter = (input, value) => {input.value = value; input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));};
   let failed = true, observationReads = 0;
@@ -1556,6 +1561,125 @@ async function checkResidualSource() {
       writes[2].values.stock_ref, writes[2].values.counted_at], [3, 5, 4, 0.5, "合成の別包", "2026-12-20T09:00"]);
   } finally {
     finishRun(box, () => {Object.assign(hc, before); Object.assign(sandbox, old);});
+  }
+}
+
+async function checkResidualComparison() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20", version: 4};
+  const item = {...visit, item_key: 8, version: 1, drug_name: "合成薬A", drug_code: "a", code_system: "synthetic",
+    unit: "錠", quantity: 2, count_revision: "v1", reuse: true, stock_ref: "合成の棚"};
+  const host = document.createElement("div"), writes = [];
+  const enter = (input, value) => {input.value = value; input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));};
+  const tap = (node, label) => button(node, label).onclick();
+  let latest = {...item, quantity: 0, available_quantity: 0, version: 2, count_revision: "v2", actor_staff_id: 2};
+  const read = () => ({check: {...visit, visit_version: 4}, items: [latest]});
+  const conflict = async (op, body) => {
+    writes.push(body);
+    throw Object.assign(new Error("合成の版競合"), {code: "version_conflict"});
+  };
+  try {
+    Object.assign(hc, {actor: 1, patient: 3, scope: "all"});
+    sandbox.hcPost = conflict;
+    sandbox.reviewAction = async () => true;
+    document.body.append(host);
+    const create = async () => {
+      const editor = sandbox.residualCount(3, visit, item, () => true);
+      host.append(editor);
+      enter(editor.querySelector('[name="quantity"]'), "14");
+      await editor.saveNow();
+      return editor;
+    };
+    const editor = await create(), quantity = editor.querySelector('[name="quantity"]');
+    const other = sandbox.residualCount(3, visit, {...item, item_key: 9, drug_name: "合成薬B", drug_code: "b"}, () => true);
+    host.append(other);
+    const unit = other.querySelector('[name="unit"]');
+    unit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    enter(unit, "ほ");
+    enter(quantity, "13");
+    await runTimers();
+    assert.equal(writes.length, 1);
+    assert.match(content(editor), /入力中（未保存） 13錠/);
+    sandbox.api = async () => {throw new Error("合成の通信断");};
+    await tap(editor, "保存内容を照合");
+    assert.match(content(editor), /確認できません/);
+    assert.equal(button(editor, "保存済みを採用"), null);
+    sandbox.api = async route => {assert.equal(route, "hc/pharmacy/residuals"); return read();};
+    await tap(editor, "保存内容を照合");
+    assert.match(content(editor), /保存済み 0錠/);
+    assert.equal(quantity.value, "13", "comparison alone never replaces input");
+    latest = {...latest, version: 3, quantity: 13, count_revision: "v3"};
+    await tap(editor, "保存済みを採用");
+    assert.match(content(editor), /照合中に内容が変わりました/);
+    assert.ok(sandbox.hasEditors(editor));
+    assert.doesNotMatch(content(editor), /保存しました/);
+    await tap(editor, "保存済みを採用");
+    assert.ok(!sandbox.hasEditors(editor));
+    assert.equal(document.activeElement, quantity);
+    assert.equal(unit.value, "ほ");
+    assert.ok(sandbox.hasEditors(other));
+    assert.equal(writes.length, 1);
+    unit.value = "錠";
+    unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    enter(quantity, "9");
+    await editor.saveNow();
+    latest = {...latest, version: 4, quantity: 7, count_revision: "v4"};
+    await tap(editor, "保存内容を照合");
+    await tap(editor, "数え直して訂正");
+    await editor.saveNow();
+    assert.equal(writes.length, 2, "resuming alone cannot replay the unsaved count");
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      return {record: {...latest, ...body.values, version: 5, actor_staff_id: 1, count_revision: "v5"}};
+    };
+    enter(quantity, "6");
+    await editor.saveNow();
+    assert.deepEqual([writes.length, writes[2].item_key, writes[2].expected_version, writes[2].count_revision,
+      writes[2].values.quantity], [3, 8, 4, "v4", 6]);
+    sandbox.hcPost = conflict;
+    const blocked = await create(), fresh = latest;
+    for (const changes of [{recounted_on: "2026-12-21"}, {used_quantity: 3, uses: [{used_quantity: 3}]},
+      {taken_at: "2026-12-20T14:00", taken_quantity: 2}, {item_key: 99}, {visit_id: 8}, {patient_id: 4},
+      {removed: true}, {unit: "包"}, {stock_ref: "別の合成棚"}, {drug_code: "z"}, {count_revision: null}]) {
+      latest = {...fresh, ...changes};
+      await tap(blocked, "保存内容を照合");
+      assert.equal(button(blocked, "数え直して訂正"), null, JSON.stringify(changes));
+    }
+    assert.equal(writes.length, 4);
+    latest = {...fresh, recounted_on: "2026-12-21", related_item_keys: [28]};
+    const linked = {...item, visit_id: 6, quantity: 0, item_key: 28, related_item_keys: [8]};
+    sandbox.api = async (_route, params) => params.id ? {items: [linked], more: false} : read();
+    await tap(blocked, "保存内容を照合");
+    const related = [...blocked.querySelectorAll("details")].find(n => content(n.firstChild).includes("関連する実測"));
+    related.open = true;
+    await related.ontoggle();
+    assert.match(content(related), /実測 0錠/);
+    const second = {...fresh, stock_ref: "別の合成棚", item_key: 10};
+    sandbox.api = async () => ({...read(), items: [second, fresh]});
+    assert.equal(await sandbox.residualHeld(3, visit, item, () => true), fresh);
+    assert.equal(await sandbox.residualHeld(3, visit, {...second, item_key: null}, () => true), second);
+    const manual = await sandbox.residualForm(3, () => {}, item, {visit, refresh() {}});
+    host.append(manual);
+    latest = fresh;
+    const field = manual.querySelector('[name="quantity"]');
+    enter(field, "5");
+    await manual.onsubmit({preventDefault() {}});
+    await tap(manual, "保存内容を照合");
+    await tap(manual, "保存済みを採用");
+    assert.equal(field.value, "7");
+    assert.ok(!sandbox.hasEditors(manual));
+    let resume;
+    sandbox.api = () => new Promise(resolve => {resume = resolve;});
+    const pending = tap(blocked, "保存内容を照合");
+    hc.patient = 4;
+    resume(read());
+    await pending;
+    assert.equal(blocked.querySelector('[name="quantity"]'), null);
+    assert.doesNotMatch(content(blocked), /合成の棚|保存済み 7錠/);
+    assert.equal(writes.length, 5);
+  } finally {
+    finishRun(host, () => {Object.assign(hc, before); Object.assign(sandbox, old);});
   }
 }
 

@@ -724,6 +724,40 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
     assert.ok(content(box).includes(size ? `1〜${size}件目 / ${size}件` : "手元に残る薬の記録は見つかりません"));
   }
   const queries = [];
+  const legacy = {...row(14), remaining: 14, reuse: 0};
+  assert.doesNotMatch(content(sandbox.residualDescription(legacy)), /今回使える量|活用する/);
+  const reserved = {...legacy, reuse: 1, available_quantity: 14, available_after_reservations: 0, reserved_quantity: 14};
+  assert.match(content(sandbox.residualDescription(reserved)), /全量予定済み/);
+  assert.equal(button(sandbox.residualEntry(reserved, () => {}), "使った残薬を記録"), null);
+  const original = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const posts = [];
+  answers["hc/pharmacy/prescriptions"] = () => ({items: [{patient_id: 7, prescription_id: 1, version: 2,
+    issued_on: "2026-12-01", lines: [{drug_name: legacy.drug_name, quantity_unit: "錠"}]}]});
+  try {
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      return {plan: {used_quantity: 1}, count_revision: body.count_revision && "changed"};
+    };
+    sandbox.reviewAction = async () => false;
+    for (const count_revision of [undefined, "basis"]) {
+      const form = await sandbox.residualUseForm({...legacy, version: 2, count_revision, reuse: 1, available_quantity: 14}, () => {});
+      document.body.append(form);
+      try {
+        const used = form.querySelector('[name="used_at"]');
+        assert.equal(Boolean(used), Boolean(count_revision));
+        if (used) used.value = "2026-12-02T09:00";
+        form.querySelector('[name="prescription"]').value = "1:1";
+        form.querySelector('[name="amount"]').value = "1";
+        await form.onsubmit({preventDefault() {}});
+        const [op, body] = posts.at(-1);
+        assert.equal(op, "pharmacy/residual.preview");
+        assert.equal(body.count_revision, count_revision);
+        assert.equal(body.used_at, used ? used.value : undefined);
+        if (used) assert.match(content(form), /実測後の記録が変わりました/);
+      } finally {form.remove();}
+    }
+    assert.equal(posts.length, 2);
+  } finally {Object.assign(sandbox, original);}
   const stock = {...page(6, 5, true), total: 6, available_total: 2};
   const measured = (key, quantity, used, reserved, available, reasons = []) => ({
     ...row(key), version: 2, count_revision: "edition", reuse: true, quantity,

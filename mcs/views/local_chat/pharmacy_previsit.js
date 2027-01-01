@@ -500,6 +500,8 @@ function previsitResiduals(patientId, current, readPart) {
       row.item_key < (i ? rows[i - 1].item_key : before));
   const entry = row => {
     const node = residualDescription(row);
+    const related = residualRelated(row, current);
+    if (related) node.append(related);
     if (row.version && row.count_revision) node.append(rxPaperList("この明細の計数・持ち帰り履歴", "residual.history",
       patientId, current, residualChange, null, {item_key: row.item_key}));
     if (row.visit_id) node.append(el("button", "残薬を確認した訪問を見る", "text-button", {type: "button",
