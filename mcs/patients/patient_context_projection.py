@@ -16,12 +16,18 @@ from site_time import JST as _JST
 
 _DATES = ("measured_on", "observed_on", "onset", "last_confirmed_on")
 _ACTION = re.compile(r"開始|継続|変更|中止|保留|再開")
+# Accept only a direct service action, a stated time or a short adverb.
+# Capturing arbitrary text up to 変更 would also consume a second predicate
+# (配達を待ち…変更) and silently discard a dose in an unfamiliar unit.
+_SERVICE_TIME = (
+    r"(?:(?:今日|本日|明日|翌日|明後日|今週|来週|再来週|[月火水木金土日]曜(?:日)?)(?:の)?"
+    r"(?:午前|午後|朝|昼|夕方|夜)?|午前|午後|朝|昼|夕方|夜"
+    r"|(?:午前|午後)?\d{1,2}時(?:半|\d{1,2}分)?"
+    r"|(?:服用|内服|服薬|投与|食事)(?:の|する|した|直)?(?:\d+(?:分|時間))?[前後])")
 _SERVICE_ACTION = re.compile(
     r"(?:配達|配送|訪問|往診|受診|デイサービス|送迎|面会)(?:日時|日程?|時刻|時間帯?|予定|先)?"
-    rf"(?:[をはもが](?P<modifier>[^を、，,。．！？!?;；\n]*?)|の?)[ \t　]*(?:{_ACTION.pattern})")
-_MEDICATION_TARGET = re.compile(
-    r"用量|用法|薬量|使用量|薬剤|錠数|回数|回量|半量|増量|減量|薬(?:を|は|が|も)"
-    r"|(?:処方|服用|内服|服薬|投与|投薬|与薬)(?!(?:の|する|した|直)?(?:[0-9０-９]+(?:分|時間))?[前後])")
+    rf"(?:[をはもが][ \t　]*(?:{_SERVICE_TIME}[にへ])?(?:もう一度|再度|念のため)?|の?)"
+    rf"[ \t　]*(?:{_ACTION.pattern})")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")
 _WEEKDAY_PAIR = re.compile(
     r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
@@ -645,20 +651,8 @@ def _correction_scope(fact):
 
 def _service_actions_only(sentence):
     """Discount a separate sentence only when every action has a non-drug target."""
-    from extract_schema import RX_DOSE_ONE
-
     actions = {action.end() for action in _ACTION.finditer(sentence)}
-    if not actions:
-        return True
-    for match in _SERVICE_ACTION.finditer(sentence):
-        # A second topic or object belongs to its own predicate. A time such as
-        # 服用前に and an adverb such as もう一度 can qualify the delivery itself.
-        modifier = (match["modifier"] or "").strip()
-        if (modifier.endswith(("も", "は", "が"))
-                or _MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier)):
-            return False
-        actions.discard(match.end())
-    return not actions
+    return not actions or actions == {match.end() for match in _SERVICE_ACTION.finditer(sentence)}
 
 
 def _unconfirmed_use(fact):

@@ -341,6 +341,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
         for order in permutations([actual, changed]):
             assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], target
     for other in ("医師が用量を5mgから変更しました。", "医師が用量を変更しました。",
+                  "医師が同薬の配達を待ち1回5ミリグラムから10ミリグラムに変更しました。",
+                  "同薬の配達を受けて1回半錠に変更しました。", "同薬の配達を待たず1回三滴に変更しました。",
                   "1回量は倍に変更しました。"):
         changed = _dose(15, "10mg", "服用しないといけません。" + other)
         for order in permutations([actual, changed]):
