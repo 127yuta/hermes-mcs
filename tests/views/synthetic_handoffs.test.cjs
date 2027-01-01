@@ -185,8 +185,29 @@ test("S09 #1734 60薬30剤の末尾、非交付と交付の矛盾を10往復し�
   assert.equal(h.reviews.length, 0);
 });
 
-test("S09 #1967 同日2訪問・2宛先、医師分の応答消失後は再読だけで照合する", async t => {
-  const h = workspace(t);
+for (const when of ["提供前", "提供後"]) {
+  test("S09 #1967 #1793 同日2訪問・2宛先、医師分の応答消失と" + when + "の交付矛盾", t =>
+    checkDeliveryHandoff(t, when));
+}
+
+async function checkDeliveryHandoff(t, when) {
+  const h = workspace(t), rx = paper(20);
+  const {form: editor, row} = await open(h, rx, 0);
+  const otherAmount = editor.grid.rows()[1].inputs.amount;
+  h.type(editor, "2", otherAmount);
+  h.answers[route] = stock(rx, 0);
+  await read(row).onclick();
+  await flush(h);
+  assert.match(content(row.moreBox), /使用記録あり.*14錠.*使用記録31/s);
+  const original = JSON.stringify(editor.grid.collect());
+  const reread = async () => {
+    h.answers[route] = stock(rx, 0, {conflict: true});
+    await read(row).onclick();
+    await flush(h);
+    assert.match(content(row.moreBox), /合成薬A.*交付と非交付の記録が一致しません/s);
+    assert.equal(trial(row), undefined);
+  };
+  if (when === "提供前") await reread();
   const saved = {hcPost: sandbox.hcPost, showNotice: sandbox.showNotice};
   const docs = [report(12, visit, "合成主治医"), report(13, visit, "合成居宅"), report(14, visit + 1, "合成主治医")];
   const posts = [], history = new Map(docs.map(doc => [doc.document_id, []]));
@@ -237,7 +258,13 @@ test("S09 #1967 同日2訪問・2宛先、医師分の応答消失後は再読�
   assert.equal(rows(other).length, 1);
   assert.equal(posts.length, 1);
   assert.equal(h.reviews.length, 1);
-});
+  if (when === "提供後") await reread();
+  assert.equal(h.reads.filter(([path]) => path === route).length, 2);
+  assert.equal(otherAmount.value, "2");
+  assert.equal(JSON.stringify(editor.grid.collect()), original);
+  assert.equal(editor.grid.rows().filter(line => /交付と非交付/.test(content(line.moreBox))).length, 1);
+  assert.equal(posts.length, 1);
+}
 
 test("S09 #1965 同名2室の投稿51、先に開いた部屋の遅着と投稿の更新で依頼先を変えない", async t => {
   const {a1Post} = require("./local_chat_dom/chat_support");
