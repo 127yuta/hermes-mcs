@@ -228,6 +228,28 @@ MCSを動かすユーザーが所有する権限0600の通常ファイルに戻�
 人数しか残らず行をまたいで重複を除けないため、`patients_at_least: true` のときは「少なくともこの人数」と読みます。
 `show --project` で出るのは、患者IDが残っている記録だけです。範囲と件数で残した画面にその患者が並んでいたかは、出力からは分かりません。
 
+### 5.1 端末の外への複製（外部媒体）
+
+連鎖の検査は同じ端末の管理者による削除までは検出できません。閲覧と操作の記録は、暗号化外部保存
+（`docs/guides/BACKUP.md`）と同じ媒体へ追記専用で複製し、端末の記録と照合できます。
+
+```bash
+"$PY" mcs/ops/mcs_compliance.py access-log replicate --replica-dir /Volumes/合成の媒体/access-replica  # 複製する
+"$PY" mcs/ops/mcs_compliance.py access-log reconcile    # 端末と複製を照合する
+"$PY" mcs/ops/mcs_compliance.py status                  # 複製の有無と最後に複製した時刻を見る
+```
+
+- 複製は追記専用です。複製先にある行は書き換えず、端末の側で行が欠けたり書き換わったりしていても
+  複製を「直し」で上書きしません。ずれがあればそのファイルは `diverged` に出し、証跡を残します。
+- 照合（`reconcile`）は、端末の行が複製に対して欠けている（`missing_on_terminal`）・書き換わっている
+  （`altered_at`）場合に非0で終了します。まだ複製していない新しい行（`unreplicated`）は改ざんではありません。
+- 最初の `replicate` で選んだ媒体の場所は `data/access-replica.json` に残り、以後の `reconcile`・`status` は
+  同じ場所を見ます。媒体を変えるときは、新しい場所で `replicate --replica-dir` を1回実行してください。
+- 媒体が外れている・書込み不可の間は、`status` の `access_replication` が `replicating: false` と理由を示します。
+  複製できていないのに複製できたことにはしません。複製の間隔は施設の運用で決め、点検の手順に含めてください。
+- 複製先には患者の本文・氏名はありません（閲覧記録と同じく操作・ID・件数だけ）が、利用者の行動の記録なので、
+  媒体は暗号化し、施設の規程で保管してください。
+
 月1回の確認と記録の保存期間は、運用管理規程で決めてください（自動削除はしません）。確認したことは、後で述べる `log-review record` で残せます。
 アクセスログを書けない間は、監視が `access_log_unwritable` の警報で最初に書けなかった時刻とともに知らせます（時刻と固定の理由コードだけを
 `~/.mcs/data/access_log_failure.json` に残し、次に書けた時点で消します）。権限や空き容量を直しただけでは警報は消えず、
