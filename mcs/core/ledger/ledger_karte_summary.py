@@ -9,7 +9,7 @@ import uuid
 from contextlib import suppress
 from time import monotonic
 
-from mcs_queries import karte_summary_current, karte_summary_row
+from mcs_queries import bound_karte_meta, karte_summary_current, karte_summary_row
 from writer_lock import TX_HOLD_REPORT_S
 
 
@@ -202,32 +202,41 @@ class LedgerKarteSummaryMixin:
         """Newest stored summary using this ledger connection."""
         return karte_summary_current(self.db, project_id)
 
-    def karte_summary_missing(self, limit: int) -> list:
-        """Live projects with a karte_id and no karte_summary artifact, oldest last_seen first."""
-        return [r["project_id"] for r in self.db.execute("""
-            SELECT project_id FROM patients p
-            WHERE karte_id IS NOT NULL AND is_archived=0
-              AND COALESCE(karte_summary_failed_at,0)<? AND NOT EXISTS(
-              SELECT 1 FROM artifacts a
-              WHERE a.kind='karte_summary' AND a.project_id=p.project_id)
-            ORDER BY last_seen, project_id LIMIT ?""",
-            (time.time() - KARTE_SUMMARY_BACKOFF_S, limit))]
+    def karte_summary_refresh_targets(self, limit: int) -> tuple[list, list]:
+        """Classify the latest row once per live project, before either limit.
 
-    def karte_summary_stale(self, limit: int) -> list:
-        """Live fetched summaries due for a daily refresh, oldest successful fetch first."""
+        A former karte's timestamp cannot delay the current karte's first GET.
+        Keep last_seen and project_id order for missing rows and stale ties.
+        """
         now = time.time()
-        return [r["project_id"] for r in self.db.execute("""
-            SELECT p.project_id, CASE WHEN json_valid(a.meta)
-                  THEN CASE WHEN json_type(a.meta,'$.fetched_at') IN ('integer','real')
-                            THEN json_extract(a.meta,'$.fetched_at') END
-                  END fetched_at
-            FROM patients p JOIN artifacts a ON a.artifact_id=(
+        missing, stale = [], []
+        rows = self.db.execute("""
+            SELECT p.project_id, p.karte_id, a.meta
+            FROM patients p LEFT JOIN artifacts a ON a.artifact_id=(
               SELECT MAX(s.artifact_id) FROM artifacts s
               WHERE s.kind='karte_summary' AND s.project_id=p.project_id)
-            WHERE p.karte_id IS NOT NULL AND COALESCE(p.is_archived,0)=0
+            WHERE typeof(p.karte_id)='integer' AND p.karte_id>0
+              AND COALESCE(p.is_archived,0)=0
               AND COALESCE(p.karte_summary_failed_at,0)<?
-              AND (fetched_at IS NULL OR fetched_at<=? OR fetched_at>?)
-            ORDER BY CASE WHEN fetched_at BETWEEN 0 AND ? THEN fetched_at ELSE 0 END,
-                     p.last_seen, p.project_id LIMIT ?""",
-            (now - KARTE_SUMMARY_BACKOFF_S, now - KARTE_SUMMARY_REFRESH_S,
-             now, now, limit))]
+            ORDER BY p.last_seen, p.project_id""", (now - KARTE_SUMMARY_BACKOFF_S,))
+        for pid, karte_id, raw in rows:
+            meta = bound_karte_meta(raw, karte_id) if raw is not None else None
+            if meta is None:
+                missing.append(pid)
+                continue
+            fetched = meta.get("fetched_at")
+            if type(fetched) not in (int, float) or not 0 <= fetched <= now:
+                fetched = 0
+            if fetched <= now - KARTE_SUMMARY_REFRESH_S:
+                stale.append((pid, fetched))
+        stale.sort(key=lambda pair: pair[1])
+        end = limit if limit >= 0 else None  # SQLite LIMIT -1 means unlimited.
+        return missing[:end], [pid for pid, _ in stale[:end]]
+
+    def karte_summary_missing(self, limit: int) -> list:
+        """Live projects whose newest summary does not bind to the current karte."""
+        return self.karte_summary_refresh_targets(limit)[0]
+
+    def karte_summary_stale(self, limit: int) -> list:
+        """Live bound summaries due for a daily refresh, oldest successful fetch first."""
+        return self.karte_summary_refresh_targets(limit)[1]

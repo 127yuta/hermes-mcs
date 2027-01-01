@@ -119,14 +119,19 @@ def test_unchanged_empty_refresh_advances_fetched_at_without_new_artifact(world)
     assert db.karte_summary_current(1)["fetched_at"] == clock[0]
 
 
-@pytest.mark.parametrize("meta", ["[", "{}", '{"fetched_at":"unknown"}',
-                                  '{"fetched_at":true}', '{"fetched_at":1790100000}'])
-def test_unknown_or_future_fetch_time_is_refreshed_without_query_failure(world, meta):
+@pytest.mark.parametrize("meta, bound", [
+    ("[", False), ("{}", False), ('{"fetched_at":"unknown"}', False),
+    ('{"fetched_at":true}', False), ('{"fetched_at":1790100000}', False),
+    ('{"karte_id":10}', True), ('{"karte_id":10,"fetched_at":"unknown"}', True),
+    ('{"karte_id":10,"fetched_at":true}', True), ('{"karte_id":10,"fetched_at":1790100000}', True),
+])
+def test_unknown_or_future_fetch_time_is_refreshed_without_query_failure(world, meta, bound):
     db, _ = world
     with db.db:
         db.db.execute("UPDATE artifacts SET meta=? WHERE kind='karte_summary' AND project_id=1",
                       (meta,))
-    assert db.karte_summary_stale(10) == [1]
+    assert db.karte_summary_missing(10) == ([] if bound else [1])
+    assert db.karte_summary_stale(10) == ([1] if bound else [])
     adapter = _MemoAdapter()
     assert _run_stage(adapter, db, jobs_only=True)["karte_summary"]["fetched"] == 1
 
