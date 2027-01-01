@@ -1169,6 +1169,8 @@ function visitAudioReviewResumeCard({
     (typeof hc === "undefined" || hc.actor === initialActor);
   let allStaff = Boolean(includeAllStaff);
   const reads = panelReads(screenSignal);
+  // 同じ担当範囲の自動再照会では、ほかの訪問の保存結果も保持する。
+  const attempts = new Map();
   const scopeToggle = el("button", "", "text-button", {type: "button"});
   const refreshBtn = el("button", uniqueIds.size ? "更新" : "訪問予定を更新する", "text-button", {type: "button"});
   const body = el("div", null, "visit-audio-resume-body");
@@ -1188,6 +1190,7 @@ function visitAudioReviewResumeCard({
   async function saveState(item, nextState, btn, rowStatus, current) {
     const target = item.resume_target;
     if (!target || btn.disabled || !current() || !audioReviewNodeShown(btn)) return;
+    const attempt = {patient: item.patient_id, audio: target.audio_id, version: target.transcript_version};
     const focus = document.activeElement === btn && watchActionFocus(btn, {reading: true, owner: box});
     // 1件の成功で一覧全体を差し替える。別の訪問の保存結果を失わないよう再照会まで直列化する。
     const actions = [scopeToggle, refreshBtn, ...body.querySelectorAll("button")];
@@ -1209,13 +1212,16 @@ function visitAudioReviewResumeCard({
       if (!stillCurrent()) return;
       const label = nextState === "reviewed" ? "確認済み" : nextState === "unused" ? "今回は使わない" : "確認保留";
       // 次に確認する録音とその版は訪問単位の集計で決まる。保存した録音の版を流用しない。
-      box.ready = load(`${label}として保存しました。`);
+      attempts.set(item.visit_id, attempt);
+      box.ready = load(`録音 #${attempt.audio} を${label}として保存しました。`);
       await box.ready;
     } catch (error) {
       if (!current()) return;
-      rowStatus.textContent = error?.code === "version_conflict"
-        ? "他の操作で更新されました。「更新」を押して最新状態を確認してください。"
-        : (error?.message || "確認状態を保存できませんでした。");
+      attempt.error = error?.code === "version_conflict"
+        ? `録音 #${attempt.audio} は他の操作で更新されました。「更新」を押して最新状態を確認してください。`
+        : `録音 #${attempt.audio} の保存結果を確認できませんでした。${error?.message || "「更新」で最新状態を確認してください。"}`;
+      attempts.set(item.visit_id, attempt);
+      rowStatus.textContent = attempt.error;
     } finally {
       for (const action of actions) action.disabled = false;
       if (focus && focus() && stillCurrent() && audioReviewNodeShown(box)) {
@@ -1256,17 +1262,24 @@ function visitAudioReviewResumeCard({
       if ((item.mark_count || 0) > 0) badges.push(chip(`印 ${item.mark_count}件`, "info"));
       if (item.record_confirmed) badges.push(chip("記録確定済み", "done"));
 
-      const rowStatus = el("p", "", "hc-quiet", {role: "status"});
+      const target = item.resume_target;
+      const targetLabel = target && `録音 #${target.audio_id}（版 ${target.transcript_version}）`;
+      const previous = attempts.get(item.visit_id);
+      const attempt = previous?.patient === item.patient_id ? previous : null;
+      const changed = target && attempt && (target.audio_id !== attempt.audio || target.transcript_version !== attempt.version);
+      const rowStatus = el("p", attempt?.error || "", "hc-quiet", {role: "status"});
       const rowActions = [];
-      const openBtn = el("button", item.resume_target ? "続きを確認する" : "訪問を開く", "button button-primary", {
+      const openBtn = el("button", target ? "続きを確認する" : "訪問を開く", "button button-primary", {
         type: "button",
         onclick: () => {
           if (!openBtn.disabled && current() && audioReviewNodeShown(openBtn)) return onOpenVisit?.(item, item.resume_target || null);
         },
       });
+      if (target) openBtn.setAttribute("aria-label", `続きを確認する（${patientText}・${targetLabel}）`);
       rowActions.push(openBtn);
 
-      if (item.resume_target) {
+      // すぐ次の録音を同じ位置のボタンで確認済みにしない。まず切替先の内容へ案内する。
+      if (target && !changed) {
         const markReviewed = el("button", "確認済み", "button", {
           type: "button",
           onclick: () => saveState(item, "reviewed", markReviewed, rowStatus, current),
@@ -1283,9 +1296,13 @@ function visitAudioReviewResumeCard({
       }
 
       const when = `${item.visit_date || ""} ${item.start_time || "時刻未定"}`.trim();
+      const targetText = changed
+        ? `確認対象が${targetLabel}に変わりました。「続きを確認する」で内容を確認してください。`
+        : `確認対象は${targetLabel}です。`;
       const row = el("article", null, "item-row",
         el("div", null, "item-row-head", el("b", patientText), ...badges),
         el("p", `訪問日時: ${when}${item.assigned_to_self ? "（自分担当）" : ""}`, "hc-quiet"),
+        target && el("p", targetText, changed ? "state-note" : "hc-quiet"),
         el("div", null, "schedule-buttons", ...rowActions),
         rowStatus);
       row.dataset.visitId = String(item.visit_id);
@@ -1326,6 +1343,7 @@ function visitAudioReviewResumeCard({
 
   function reload(toggle = false) {
     if (refreshBtn.disabled || !stillCurrent() || !audioReviewNodeShown(box)) return;
+    attempts.clear();
     if (toggle) {
       allStaff = !allStaff;
       syncToggle();
