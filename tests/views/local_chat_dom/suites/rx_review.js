@@ -1205,6 +1205,7 @@ async function checkSavedCarryover() {
     const go = button(form, "服用期間を確定する（薬剤師）");
     const writes = () => h.posts.filter(([path]) => path.endsWith(confirm));
     for (const invalid of [undefined, {}, {...basis, digest: "bad"}, {...basis, reason: "unknown"},
+      ...[null, [1], ["2"], [2, 2]].map(dispensing_positions => ({...basis, dispensing_positions})),
       ...[[], [0], [5], [1, 1], ["2"], [2, 1]].map(positions => ({...basis, positions}))]) {
       h.writes[preview] = () => reply(invalid);
       await go.onclick();
@@ -1232,6 +1233,13 @@ async function checkSavedCarryover() {
       if (checked) {
         assert.match(content(notice), /次の薬をすべて.*1行目.*見本錠A.*2行目/s);
         assert.doesNotMatch(content(notice), /見本軟膏|見本クリーム/);
+        assert.match(content(notice), /見本錠B 10mg.*朝.*服用開始.*前回の交付記録が変わりました/s);
+        assert.equal(content(notice).split("前回の交付記録").length, 2);
+        const panel = document.createElement("div");
+        panel.append(...controls);
+        notice.querySelectorAll("button")[1].click();
+        assert.match(content(document.activeElement), /見本錠B 10mg/);
+        assert.ok(!box.checked);
       } else assert.doesNotMatch(content(notice), /見本錠A/);
       assert.equal(accept, "処方全体の服用期間を確定");
       assert.ok(box.required && !box.checked);
@@ -1240,7 +1248,8 @@ async function checkSavedCarryover() {
     });
     await go.onclick();
     assert.equal(writes().length, 0);
-    // A change to one proof invalidates the set. The API returns all retained positions.
+    // Only the second of the two changed lines has a new delivery record.
+    basis.dispensing_positions = [2];
     basis.positions = [1, 2];
     checked = true;
     h.writes[confirm] = () => ({ok: true, data: {record: {...record, version: 4, period_confirmed_at: 1, period_confirmed_by: 1}}});

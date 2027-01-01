@@ -47,7 +47,7 @@ async function checkRegularStarts() {
     for (const date of ["2026-12-20", "2026-12-16"]) manualCases.push({all, issuedFirst, date});
   }
   for (const mode of [...manualCases,
-    "same", "key", "preview", "keyAfter", "during", "remove", "restore", "group", "partial", "paper", "later", "manual", "end",
+    "same", "key", "preview", "keyAfter", "during", "delivery-conflict", "remove", "restore", "group", "partial", "paper", "later", "manual", "end",
     "clear", "clearEnd", "retype", "retypeEnd", "stale", "failure", "empty", "link", "linkAfter"]) {
     const manual = typeof mode === "object" ? mode : null;
     const linked = mode === "link" || mode === "linkAfter";
@@ -66,6 +66,8 @@ async function checkRegularStarts() {
         dispensed_on: day, source_institution: "合成医院", lines: [{position: 1, drug_name: "合成錠0"}]};
       h.answers["hc/pharmacy/dispensing-sources"] = {items: [book], revision: "1", more: false};
       let release;
+      if (mode === "delivery-conflict") h.writes["pharmacy/prescription.create"] = () =>
+        ({ok: false, data: {error: "invalid_fields", fields: ["carryover"]}});
       h.writes[preview] = async body => {
         if (body.dispensing_link || mode === "empty") return rxChecked(body, {
           ...(body.regular_starts && {regular_starts: {lines: [], carryover: null}}),
@@ -89,6 +91,11 @@ async function checkRegularStarts() {
           carryover: mode === "paper" ? null : {patient_id: 1, source_key: "source:31", prescription_id: 7, version: 3,
             targets: selected},
         };
+        if (mode === "delivery-conflict" && h.created().length) {
+          Object.assign(regular_starts.lines[2], {decision: "reference_only", reasons: ["delivery_conflict"]});
+          Object.assign(regular_starts.lines[3], {decision: "reference_only", reasons: ["rp_mixed_eligibility"]});
+          regular_starts.carryover.targets.splice(2, 2);
+        }
         return rxChecked(body, {regular_starts});
       };
       const form = h.run("rxForm")(1, null, () => {});
@@ -234,6 +241,16 @@ async function checkRegularStarts() {
       assert.equal(h.reviews.length, 1, mode + content(form.querySelector(".rx-next")));
       assert.equal(h.created().length, 1, mode);
       const [[, body]] = h.created();
+      if (mode === "delivery-conflict") {
+        const bar = form.querySelector(".rx-shortcuts");
+        assert.match(content(bar), /3行目.*合成錠2.*前回の交付記録/s);
+        assert.doesNotMatch(content(bar), /合成錠0|合成錠3|合成錠4/);
+        button(bar, "服用期間を見直す").click();
+        assert.equal(document.activeElement, form.grid.rps()[1].inputs.started_on);
+        assert.ok(form.grid.rps().every(rp => rp.inputs.started_on.value === day));
+        assert.equal(h.created().length, 1);
+        continue;
+      }
       const count = ["paper", "later", "remove"].includes(mode) ? 0 :
         ["same", "key", "preview", "keyAfter", "during", "restore", "group"].includes(mode) ? 6 : 4;
       assert.equal(body.carryover?.targets.length || 0, count, mode);

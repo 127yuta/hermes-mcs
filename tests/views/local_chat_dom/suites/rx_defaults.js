@@ -1549,7 +1549,7 @@ async function checkNextRegularRetirement() {
 
 // 用法欄に時点がないQRの行で、職員が全時点の包装を消したときの扱い。サーバーは正式な用法から時点を1つに決めて
 // 候補を返すことがある。その許可済みの候補を合成し、時点の保護は plan_read_carryover と同じ条件で判定する。
-async function checkClearedUntimedPacking(mode) {
+async function checkClearedUntimedPacking(mode, route = "paper_qr") {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
     const previous = rxPreviousRecord(), timing = mode === "narrow-other" ? "evening" : "morning";
@@ -1558,7 +1558,7 @@ async function checkClearedUntimedPacking(mode) {
     const record = {issued_on: "2026-12-18", institution: previous.institution, department: previous.department,
       prescriber: previous.prescriber, prescription_kind: "", lines, prep_groups: [], product_units: {"1": "錠", "2": "錠"},
       direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}};
-    const calls = [];
+    const calls = [], book = route === "techo_qr";
     h.writes["pharmacy/prescription.preview"] = async body => {
       const request = body.read_carryover;
       if (request) calls.push(request);
@@ -1573,11 +1573,19 @@ async function checkClearedUntimedPacking(mode) {
         proposals: {prep_groups: kept.length ? [] :
           [{kind: "one_pack", positions: [1, 2], timings: [timing], previous_group_no: 1}],
         pack_exclusions: [], processing_candidates: []}}})});
-      reply.data.header.issued_on_basis = "rx_51";
+      if (route === "paper_qr") reply.data.header.issued_on_basis = "rx_51";
+      if (book) Object.assign(reply.data, {digest: null, dispensing_link: {
+        source: {read_source_id: null, version: null, state: "preview", read_source_kind: "techo",
+          dispensed_on: record.issued_on, lines: lines.map((v, i) => ({...v, position: i + 1}))},
+        pairs: [], unmatched: [], comparisons: [], proposals: []}});
       return reply;
     };
-    const read = {record, read_id: "scan-A", source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null, checks: []};
-    const form = h.run("rxForm")(1, record, () => {}, {read, canEnterRead: () => true}), {grid} = form;
+    const read = {record, read_id: "scan-A", source_kind: book ? "techo" : "rx", source_version: book ? "08" : "11",
+      date_basis: book ? "dispensed" : "issued", dispensed_on: book ? record.issued_on : null, checks: []};
+    const options = route === "manual" ? {} : {read, canEnterRead: () => true,
+      ...(book && {dispensingLink: {read_id: read.read_id}})};
+    const form = h.run("rxForm")(1, record, () => {}, options), {grid} = form;
+    if (book) h.type(form, record.issued_on, form.querySelector('[name="issued_on"]'));
     const kind = form.querySelector('[name="prescription_kind"]');
     const tick = async () => {await settle(); h.flush(); await settle();};
     const pack = async (item, change, label = "入力に反映") => {
@@ -1624,9 +1632,10 @@ async function checkClearedUntimedPacking(mode) {
     if (mode === "undo-remove-timed") await pack(grid.prep.groups[0], null, "まとめを外す");
     const before = packed();
 
-    button(form, "定期（前回の続き）").click();
+    button(form, book ? "定期（前回の続き）にする" : "定期（前回の続き）").click();
     await tick();
     assert.equal(kind.value, "regular");
+    assert.equal(calls.at(-1).entry_route, route);
     if (mode === "undo-add") {
       assert.deepEqual(packing(), {}, "undoing a mistaken entry is not a removal");
       assert.deepEqual(packed().map(item => item.timings), [["morning"]]);
@@ -1988,7 +1997,11 @@ module.exports.push(whenPharmacy(collected("1750 manual dispensing recovery", ()
 module.exports.push(whenPharmacy(collected("1750 Do dispensing recovery", () => checkDefaultDispensing(true, true))));
 module.exports.push(whenPharmacy(collected("1874 continuation manual", () => require("../rx_carryover").checkCarryover("manual"))));
 module.exports.push(whenPharmacy(collected("1887 checkNextRegularRetirement", checkNextRegularRetirement)));
-for (const mode of ["blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",
+for (const route of ["manual", "techo_qr"]) {
+  module.exports.push(whenPharmacy(collected("1874 untimed packing " + route, () => checkClearedUntimedPacking("timed", route))));
+}
+for (const mode of ["reference-mixed", "reference-gap", "reference-late", "reference-after", "reference-same", "reference-invalid",
+  "blank", "split", "exclude", "instructions", "exclude-dates", "auto-exclusion", "undo-dates", "change-kind", "change-course", "book-dates",
   "paused-paper", "paused-book", "paused-manual", "paused-do", "disabled", "refused-preview", "refused-renew", "refused-dates",
   "refused-mark", "refused-linked", "refused-create"]) {
   module.exports.push(whenPharmacy(collected("1874 continuation " + mode, () => require("../rx_carryover").checkCarryover(mode))));

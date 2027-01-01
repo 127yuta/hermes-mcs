@@ -8252,6 +8252,7 @@
     "rxDefaultText",
     "rxDefaultsSection",
     "rxLivePrepGroups",
+    "rxPeriodProbe",
     "rxPrepChangeNotes",
     "rxPrepWarning",
     "rxReadCarry"
@@ -8873,7 +8874,8 @@
      "RX_PRN_READ_ONLY"
     ],
     "pharmacy_defaults.js": [
-     "rxDefaultBar"
+     "rxDefaultBar",
+     "rxPeriodProbe"
     ],
     "pharmacy_read_matches.js": [
      "rxCanConfirmDispensing",
