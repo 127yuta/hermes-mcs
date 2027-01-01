@@ -517,6 +517,59 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
   }
 }
 
+async function checkVa33ResumeCardSerializesVisitSaves() {
+  let reads = 0;
+  const sent = [];
+  let finishSave, finishRead;
+  const cardEl = sandbox.visitAudioReviewResumeCard({
+    visitIds: [41, 42],
+    apiFn: async () => {
+      if (++reads === 2) await new Promise(resolve => { finishRead = resolve; });
+      return {items: [41, 42].map(visit => ({
+        visit_id: visit, patient_id: visit + 1, recording_count: 1,
+        state: reads > 1 && visit === 41 ? "reviewed" : "ready_unreviewed",
+        resume_target: reads > 1 && visit === 41 ? null : {audio_id: visit + 2, transcript_version: 1},
+      }))};
+    },
+    postFn: async (op, body) => {
+      sent.push(body.visit);
+      if (body.visit === 42) throw new Error("合成の保存失敗");
+      return new Promise(resolve => { finishSave = resolve; });
+    },
+  });
+  const row = id => cardEl.querySelector(`[data-visit-id="${id}"]`);
+  document.body.append(cardEl);
+  try {
+    await cardEl.ready;
+    const second = button(row(42), "確認済み");
+    const first = button(row(41), "確認済み").onclick();
+    assert.equal(second.disabled, true);
+    await second.onclick();
+    await cardEl.reload();
+    await button(cardEl, "全担当を表示").onclick();
+    assert.deepEqual(sent, [41]);
+    assert.equal(reads, 1);
+    finishSave({review: {version: 1}});
+    await settle();
+    assert.equal(reads, 2);
+    assert.equal(button(cardEl, "更新").disabled, true);
+    await second.onclick();
+    assert.deepEqual(sent, [41]);
+    finishRead();
+    await first;
+    assert.equal(button(cardEl, "更新").disabled, false);
+    assert.match(content(cardEl), /確認済みとして保存しました/);
+    await button(row(42), "確認済み").onclick();
+    assert.deepEqual(sent, [41, 42]);
+    assert.doesNotMatch(content(cardEl), /保存しました/);
+    assert.match(content(row(42)), /合成の保存失敗/);
+    assert.equal(button(row(42), "確認済み").disabled, false);
+    assert.equal(button(cardEl, "全担当を表示").disabled, false);
+  } finally {
+    cardEl.remove();
+  }
+}
+
 // ---------- VA35 (#1694) ----------
 
 async function checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio() {
@@ -1213,6 +1266,7 @@ module.exports = [
   collected("VA24-3 guardPlaybackLifecycle fold, switch, expiry, revoke, reload, demo", checkVa24GuardPlaybackLifecycle),
   collected("VA31-1 unified entry guard, zero-mic fallback and target isolation", checkVa31UnifiedEntryGuardAndZeroMicFallback),
   collected("VA32-1 audioBandMarkControl rapid tap, retry and stop summary view", checkVa32MarkControlRapidTapFailureAndStopSummary),
+  collected("VA33-2 prevent overlapping saves across visits", checkVa33ResumeCardSerializesVisitSaves),
   collected("VA33-1 visitAudioReviewResumeCard batch single query and state save", checkVa33ResumeCardBatchNoNPlusOneAndSave),
   collected("VA35-1 speakerRoleAssignmentPanel representative clip, conflict and deleted audio", checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio),
   collected("VA37-1 transcriptTriageBar triage, filters, speed, correction and IME guard", checkVa37TriageFiltersPlaybackCorrectionAndImeGuard),

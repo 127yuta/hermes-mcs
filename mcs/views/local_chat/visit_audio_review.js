@@ -1185,11 +1185,14 @@ function visitAudioReviewResumeCard({
   }
   syncToggle();
 
-  async function saveState(item, nextState, btn, rowStatus, current, actions) {
+  async function saveState(item, nextState, btn, rowStatus, current) {
     const target = item.resume_target;
     if (!target || btn.disabled || !current() || !audioReviewNodeShown(btn)) return;
     const focus = document.activeElement === btn && watchActionFocus(btn, {reading: true, owner: box});
+    // 1件の成功で一覧全体を差し替える。別の訪問の保存結果を失わないよう再照会まで直列化する。
+    const actions = [scopeToggle, refreshBtn, ...body.querySelectorAll("button")];
     for (const action of actions) action.disabled = true;
+    statusLine.textContent = "";
     const expectedVersion = Number.isInteger(item.review_version) ? item.review_version : 0;
     rowStatus.textContent = "確認状態を保存しています…";
     try {
@@ -1206,8 +1209,7 @@ function visitAudioReviewResumeCard({
       if (!stillCurrent()) return;
       const label = nextState === "reviewed" ? "確認済み" : nextState === "unused" ? "今回は使わない" : "確認保留";
       // 次に確認する録音とその版は訪問単位の集計で決まる。保存した録音の版を流用しない。
-      // 保存中に一覧を取り直した場合も、以前の行の結果を表示せず現在の範囲で再照会する。
-      box.ready = load(current() ? `${label}として保存しました。` : "");
+      box.ready = load(`${label}として保存しました。`);
       await box.ready;
     } catch (error) {
       if (!current()) return;
@@ -1215,7 +1217,7 @@ function visitAudioReviewResumeCard({
         ? "他の操作で更新されました。「更新」を押して最新状態を確認してください。"
         : (error?.message || "確認状態を保存できませんでした。");
     } finally {
-      if (current()) for (const action of actions) action.disabled = false;
+      for (const action of actions) action.disabled = false;
       if (focus && focus() && stillCurrent() && audioReviewNodeShown(box)) {
         const row = body.querySelector(`[data-visit-id="${item.visit_id}"]`);
         (current() ? btn : row?.querySelector("button") || refreshBtn).focus({preventScroll: true});
@@ -1259,7 +1261,7 @@ function visitAudioReviewResumeCard({
       const openBtn = el("button", item.resume_target ? "続きを確認する" : "訪問を開く", "button button-primary", {
         type: "button",
         onclick: () => {
-          if (current() && audioReviewNodeShown(openBtn)) return onOpenVisit?.(item, item.resume_target || null);
+          if (!openBtn.disabled && current() && audioReviewNodeShown(openBtn)) return onOpenVisit?.(item, item.resume_target || null);
         },
       });
       rowActions.push(openBtn);
@@ -1267,15 +1269,15 @@ function visitAudioReviewResumeCard({
       if (item.resume_target) {
         const markReviewed = el("button", "確認済み", "button", {
           type: "button",
-          onclick: () => saveState(item, "reviewed", markReviewed, rowStatus, current, rowActions),
+          onclick: () => saveState(item, "reviewed", markReviewed, rowStatus, current),
         });
         const markUnused = el("button", "今回は使わない", "text-button", {
           type: "button",
-          onclick: () => saveState(item, "unused", markUnused, rowStatus, current, rowActions),
+          onclick: () => saveState(item, "unused", markUnused, rowStatus, current),
         });
         const markDeferred = el("button", "あとで確認", "text-button", {
           type: "button",
-          onclick: () => saveState(item, "deferred", markDeferred, rowStatus, current, rowActions),
+          onclick: () => saveState(item, "deferred", markDeferred, rowStatus, current),
         });
         rowActions.push(markReviewed, markUnused, markDeferred);
       }
@@ -1323,7 +1325,7 @@ function visitAudioReviewResumeCard({
   }
 
   function reload(toggle = false) {
-    if (!stillCurrent() || !audioReviewNodeShown(box)) return;
+    if (refreshBtn.disabled || !stillCurrent() || !audioReviewNodeShown(box)) return;
     if (toggle) {
       allStaff = !allStaff;
       syncToggle();
