@@ -18,6 +18,7 @@ import homecare_sheet_issues
 import homecare_round_outcomes
 import homecare_absence_proposals
 import homecare_cover_proposals
+import homecare_sites
 import homecare_locations
 import homecare_registry
 import patient_channels
@@ -256,6 +257,10 @@ def _read_recipient_schedule(db, params, ctx):
                                                    month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month, patients=inside)}
+
+
+def _read_sites(db, params, ctx):
+    return homecare_sites.listed(db, include_retired=bool(params.get("include_retired")))
 
 
 def _read_cover_proposals(db, params, ctx):
@@ -1611,6 +1616,7 @@ READS = {
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
+    "sites": homecare_registry.read(_read_sites, subject="office"),
     "cover-proposals": homecare_registry.read(_read_cover_proposals, subject="office"),
     "absence-proposals": homecare_registry.read(_read_absence_proposals, subject="patient"),
     "round-outcomes": homecare_registry.read(_read_round_outcomes, subject="patient"),
@@ -2528,6 +2534,27 @@ def _write_referral_create(db, body, op, ctx):
     return {"record": homecare_referrals.create(db, body.get("values"), actor=body.get("actor"))}
 
 
+def _write_site_create(db, body, op, ctx):
+    return homecare_sites.create(db, body, actor=ctx.actor)
+
+
+def _write_site_retire(db, body, op, ctx):
+    return homecare_sites.retire(db, int(body["site"]), actor=ctx.actor)
+
+
+def _write_site_assign_staff(db, body, op, ctx):
+    return homecare_sites.assign_staff(db, int(body["staff"]), int(body["site"]), actor=ctx.actor)
+
+
+def _write_site_unassign_staff(db, body, op, ctx):
+    return homecare_sites.unassign_staff(db, int(body["staff"]), int(body["site"]), actor=ctx.actor)
+
+
+def _write_site_assign_patient(db, body, op, ctx):
+    site = body.get("site")
+    return homecare_sites.assign_patient(db, int(body["patient"]), int(site) if site else None, actor=ctx.actor)
+
+
 def _write_absence_proposal_propose(db, body, op, ctx):
     return homecare_absence_proposals.propose(db, int(body["patient"]), body, actor=ctx.actor)
 
@@ -3339,6 +3366,11 @@ WRITES = {
     "facility-contact.create": homecare_registry.write(_write_facility_contact_create, level="nonclinical_write"),
     "facility-contact.update": homecare_registry.write(_write_facility_contact_update, level="nonclinical_write"),
     "referral.create": homecare_registry.write(_write_referral_create, level="nonclinical_write"),
+    "site.create": homecare_registry.write(_write_site_create, level="nonclinical_write"),
+    "site.retire": homecare_registry.write(_write_site_retire, level="nonclinical_write"),
+    "site.assign-staff": homecare_registry.write(_write_site_assign_staff, level="nonclinical_write"),
+    "site.unassign-staff": homecare_registry.write(_write_site_unassign_staff, level="nonclinical_write"),
+    "site.assign-patient": homecare_registry.write(_write_site_assign_patient, level="nonclinical_write"),
     "absence-proposal.propose": homecare_registry.write(_write_absence_proposal_propose, level="clinical_draft"),
     "absence-proposal.postpone": homecare_registry.write(_write_absence_proposal_postpone, level="clinical_draft"),
     "absence-proposal.withdraw": homecare_registry.write(_write_absence_proposal_withdraw, level="clinical_draft"),
