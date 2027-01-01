@@ -115,6 +115,8 @@ TABLES = {
     "pharmacy_episode_events": Table(APPEND_ONLY),
     "pharmacy_dispensing_orders": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing.*"),
     "pharmacy_dispensing_events": Table(APPEND_ONLY),
+    "pharmacy_deliveries": Table(MUTABLE_ROOT, audit="audited as pharmacy_delivery.*"),
+    "pharmacy_delivery_lines": Table(APPEND_ONLY),
     "pharmacy_work_items": Table(MUTABLE_ROOT, audit="audited as pharmacy.work_item.*"),
     # Removing keeps the row (removed_at); choosing the same text again clears it (#1429).
     "pharmacy_read_usage_mappings": Table(MUTABLE_ROOT, audit="audited as pharmacy.read-mapping.*"),
@@ -152,6 +154,8 @@ BACKUP_TABLES = {
     "pharmacy_chart_copies": 45,
     "pharmacy_change_causes": 46,
     "pharmacy_supply_observations": 49,
+    "pharmacy_deliveries": 89,
+    "pharmacy_delivery_lines": 89,
     "pharmacy_discharge_entries": 53,
     "pharmacy_problems": 54,
     "pharmacy_problem_links": 54,

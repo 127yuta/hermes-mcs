@@ -27,6 +27,7 @@ ROUTES = HttpRoutes(
         "change-reasons": frozenset({"patient", "prescription", "version", "position", "inquiry",
                                      "choices", "actor", "scope"}),
         "change-worklist": frozenset({"date", "scope", "actor", "owner", "offset", "visits", "unscheduled"}),
+        "deliveries": frozenset({"order", "patient", "actor"}),
         "my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision",
                                        "filter", "closure", "offset", "patient", "detail", "source"}),
         "outcomes": frozenset({"actor", "patient", "filter", "planned", "carryovers", "offset", "source",
