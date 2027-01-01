@@ -51,6 +51,14 @@ def metadata_watch_targets(db, limit=None, *, now=None):
         METADATA_PRIORITY_FORCE_WINDOW_S; past that window they follow the
         normal tiers. Failures back off."""
     from signal_policy import resolved_thresholds
+    from unanswered_configuration import modules_from_config as _unanswered_modules_from_config
+    from unanswered_contract import by_signal_type as _unanswered_by_type
+    # Open unanswered requests of every declared occupation prioritize the stamp re-read (#1974);
+    # the watched types come from the same declarations detection and display use.
+    watch_types = sorted(spec.signal_type
+                         for _mod, spec, kind in _unanswered_by_type(_unanswered_modules_from_config(None)).values()
+                         if kind == "request")
+    watch_marks = ",".join("?" for _ in watch_types)
     now = time.time() if now is None else now
     limit = metadata_tick_cap(now) if limit is None else limit
     priority_share = (limit + 1) // 2 if limit >= 0 else 2**62
@@ -78,7 +86,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
                  json_each(CASE WHEN json_valid(a.content) THEN a.content ELSE '{{}}' END,
                            '$.evidence.message_ids') e
             WHERE json_valid(a.content)
-              AND json_extract(a.content,'$.type')='pharmacist_request_unanswered'
+              AND json_extract(a.content,'$.type') IN ({watch_marks})
               AND json_extract(a.content,'$.state') IN ('open','resolved')),
           watched AS MATERIALIZED (
             SELECT sm.message_id,sm.project_id,
@@ -163,7 +171,7 @@ def metadata_watch_targets(db, limit=None, *, now=None):
           SELECT message_id,project_id,parent_id,due_total FROM ranked
           ORDER BY CASE WHEN NOT priority THEN 1 WHEN share_rank<=? THEN 0 ELSE 2 END, share_rank
           LIMIT ?
-        """, (now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
+        """, (*watch_types, now - resolved_thresholds(db)["fyi_max_age_d"] * 86400,
           now - max_tier_age, now, now, *[now] * len(METADATA_REFRESH_TIERS), now,
           now, METADATA_PRIORITY_FORCE_WINDOW_S,
           METADATA_SHADOW_INTERVAL_S, METADATA_SHADOW_INTERVAL_S,

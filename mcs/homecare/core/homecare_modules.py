@@ -450,6 +450,10 @@ class Module:
     # Lightweight patient-state report items this occupation adopts from MCS source context. The value is inert
     # here; patient aggregation/extraction receives it without importing this module or its screens.
     patient_state: object = None
+    # Lightweight unanswered-detection declaration (unanswered_contract.UnansweredModule). Inert here;
+    # signal evaluation, re-evaluation and notification display receive it through unanswered_configuration
+    # without importing this module or its screens.
+    unanswered: object = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):

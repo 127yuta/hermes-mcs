@@ -16,6 +16,22 @@ from message_observations import (
 )
 from snapshot_access import table_exists
 from stamp_format import others_reaction_count
+from unanswered_configuration import modules_from_config as _unanswered_modules_from_config
+from unanswered_contract import by_signal_type as _unanswered_by_type
+
+
+_UNANSWERED_REQUEST_TYPES = None
+
+
+def _unanswered_request_types():
+    """Stored types of declaration-driven requests addressed to the own office (#1974)."""
+    global _UNANSWERED_REQUEST_TYPES
+    if _UNANSWERED_REQUEST_TYPES is None:
+        _UNANSWERED_REQUEST_TYPES = frozenset(
+            spec.signal_type
+            for _mod, spec, kind in _unanswered_by_type(_unanswered_modules_from_config(None)).values()
+            if kind == "request")
+    return _UNANSWERED_REQUEST_TYPES
 
 
 def norm_name(text) -> str:

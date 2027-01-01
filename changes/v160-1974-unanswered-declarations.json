@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "未応答の検出条件と表示文を職種の宣言へ移す",
+  "summary": "依頼・照会の未応答を検出する条件（宛先の種類・送信元・役割表示・解消の判定）と通知の表示名を、職種ごとの宣言に集めました。薬局の検出種別・保存キー・通知件数・文言・対応履歴・外部出力は変わりません。職種を追加するときは宣言を置くだけで同じ判定へ接続できます。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "薬局の pharmacist_request_unanswered / pharmacist_inquiry_unanswered の種別・通知文・解消理由・画面の表示名は、薬局の宣言（pharmacy_unanswered）が正本となり、検出・再判定・表示が同じ宣言を読みます。",
+    "自職種宛ての未応答と自事業所発の返事待ちは別の判定のままです。宛先不明の依頼は不明のまま残し、薬剤名や部屋名だけで担当職種を決めません。",
+    "合成の別職種の宣言で検出・再判定を検証できる仕組みを追加しましたが、本番の通知系へは接続していません。"
+  ],
+  "refs": [
+    "mcs/signals/unanswered_contract.py",
+    "mcs/signals/unanswered_configuration.py",
+    "mcs/homecare/pharmacy/pharmacy_unanswered.py",
+    "mcs/signals/mcs_signals.py"
+  ]
+}

@@ -158,7 +158,7 @@ def test_same_connection_write_between_yields_rechecks_engagement(store):
     for mid in (1, 2):
         _mention(store.db, "_pharmacist_request", mid)
     store.db.commit()
-    found = signal_detectors._pharmacist_request(store.db, NOW,
+    found = mcs_signals._pharmacist_request(store.db, NOW,
         signal_policy.resolved_thresholds(store.db),
         {"self_professions": [], "self_organizations": []})
     assert _ids([next(found)]) == [1]
@@ -184,7 +184,7 @@ def test_bulk_read_failure_preserves_original_per_source_error_order(store):
                 raise sqlite3.OperationalError("synthetic source witness failure")
             return store.db.execute(sql, parameters)
 
-    found = signal_detectors._pharmacist_request(FailedWitness(), NOW,
+    found = mcs_signals._pharmacist_request(FailedWitness(), NOW,
         signal_policy.resolved_thresholds(store.db),
         {"self_professions": [], "self_organizations": []})
     assert _ids([next(found)]) == [1]
