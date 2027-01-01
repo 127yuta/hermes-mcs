@@ -30,10 +30,17 @@ function stateEdition(source) {
     : "第" + source.revision + "版";
 }
 
-function statePublication(fresh) {
-  if (fresh.publication === "unpublished") return "未公開";
-  if (fresh.publication === "unknown" || fresh.publication === "unavailable") return "確認できません";
-  return stateTime(fresh.published);
+function stateOverviewTimes({generated, published, publication}) {
+  const valid = value => Number.isFinite(value) && value > 0 && value < 253402300800;
+  const saved = ["概要作成", valid(generated) ? stateTime(generated) : "不明"];
+  if (publication === "unpublished") return [saved, ["公開", "未公開"]];
+  if (publication !== "published") return [saved, ["公開", "確認できません"]];
+  if (!valid(published)) return [saved, ["公開", "公開済み（時刻不明）"]];
+  // Both times are created_at. Distinct values identify separate rows even after a clock correction.
+  if (valid(generated) && generated !== published) {
+    return [["最新の概要作成", stateTime(generated) + "（未公開）"], ["公開中の版の作成", stateTime(published)]];
+  }
+  return [saved, ["公開", stateTime(published)]];
 }
 
 function stateDetails(row, rooms) {
@@ -45,7 +52,7 @@ function stateDetails(row, rooms) {
     when.push([source.kind === "attachment_ocr" ? "添付資料" : "元の投稿",
       "投稿 " + source.message_id + "・" + stateEdition(source)]);
     when.push(["解析で見つけた時点", stateTime(row.found_at)], ["部屋の解析状況", fresh.analysis_label || "不明"],
-      ["概要作成", stateTime(fresh.generated)], ["公開", statePublication(fresh)]);
+      ...stateOverviewTimes(fresh));
   }
   if (checked) when.push(["確認", [stateTime(checked.at), checked.actor_name, checked.method_label].join("・")],
     ["確認範囲", [checked.target, checked.place, stateScenes[checked.scene], checked.informant,

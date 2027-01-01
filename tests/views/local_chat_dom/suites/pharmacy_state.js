@@ -256,28 +256,32 @@ const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
 
 const checkPublicationStates = () => withReview(async ({show, respond}) => {
   const withFresh = fresh => ({...data, rooms: {11: {analysis_label: "解析完了", ...fresh}}});
-  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "published"}));
-  let text = content(await show());
-  assert.match(text, /公開\s+2026\/1\/15/);
-  assert.doesNotMatch(text, /公開\s+未公開|公開\s+確認できません/);
-  respond(() => withFresh({generated: 1768455000, publication: "unpublished"}));
-  text = content(await show());
-  assert.match(text, /公開\s+未公開/);
-  assert.doesNotMatch(text, /公開\s+不明|公開\s+2026/);
-  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unpublished"}));
-  text = content(await show());
-  assert.match(text, /公開\s+未公開/);
-  assert.doesNotMatch(text, /公開\s+2026/);
-  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unknown"}));
-  text = content(await show());
-  assert.match(text, /公開\s+確認できません/);
-  assert.doesNotMatch(text, /公開\s+2026/);
-  respond(() => withFresh({generated: 1768455000, published: 1768454000, publication: "unavailable"}));
-  text = content(await show());
-  assert.match(text, /公開\s+確認できません/);
-  respond(() => withFresh({generated: 1768455000, published: 1768454000}));
-  text = content(await show());
-  assert.match(text, /公開\s+2026\/1\/15/);
+  const latest = 1768455000, prior = 1768454000;
+  const display = async fresh => {
+    respond(() => withFresh(fresh));
+    return content(await show());
+  };
+  let text = await display({generated: latest, published: latest, publication: "published"});
+  assert.match(text, /概要作成\s+2026\/1\/15 14:30:00\s+公開\s+2026\/1\/15 14:30:00/);
+  assert.doesNotMatch(text, /未公開|公開\s+確認できません/);
+  text = await display({generated: latest, published: prior, publication: "published"});
+  assert.match(text, /最新の概要作成\s+2026\/1\/15 14:30:00（未公開）\s+公開中の版の作成\s+2026\/1\/15 14:13:20/);
+  for (const published of [null, undefined, 0, "unreadable"]) {
+    text = await display({generated: latest, published, publication: "published"});
+    assert.match(text, /公開\s+公開済み（時刻不明）/);
+    assert.doesNotMatch(text, /未公開|1970|unreadable/);
+  }
+  for (const published of [undefined, prior]) {
+    text = await display({generated: latest, published, publication: "unpublished"});
+    assert.match(text, /概要作成\s+2026\/1\/15 14:30:00\s+公開\s+未公開/);
+    assert.doesNotMatch(text, /公開\s+不明|公開\s+2026|14:13:20/);
+  }
+  for (const state of [{}, {publication: null}, {publication: "unknown"}, {publication: "unavailable"},
+    {publication: "future_state"}]) {
+    text = await display({generated: latest, published: prior, ...state});
+    assert.match(text, /公開\s+確認できません/);
+    assert.doesNotMatch(text, /公開\s+2026|14:13:20|公開済み|公開中の版|未公開/);
+  }
 });
 
 const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
