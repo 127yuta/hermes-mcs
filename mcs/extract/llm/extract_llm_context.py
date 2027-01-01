@@ -81,14 +81,34 @@ def thread_context_lines(rows, root_id: int, budget: int = _CTX_TOTAL_MAX) -> li
 
 def _karte_block(db, project_id: int, posted_at: str | None) -> str:
     """Fenced 患者連携サマリー block for the prompt, "" when the project
-    has no stored summary or its comment is empty. The comment is
+    has no verified current summary or its comment is empty. The comment is
     untrusted text of the same class as thread posts: sanitized and
     hard-cut at _KARTE_MAX.
 
     Injected only when the summary's updated_at is at or before the
     target's posted_at — a later summary may describe what the post
     did not know. Missing/unparseable timestamps inject nothing."""
-    ks = mcs_queries.karte_summary_current(db, project_id) or {}
+    # Read the link and the newest original in one snapshot even outside a
+    # transaction. Filtering by karte_id in SQL would revive older versions.
+    try:
+        row = db.execute(
+            "SELECT p.karte_id,a.meta,a.content FROM patients p "
+            "JOIN artifacts a ON a.project_id=p.project_id "
+            "WHERE p.project_id=? AND a.kind='karte_summary' "
+            "ORDER BY +a.artifact_id DESC LIMIT 1", (project_id,)).fetchone()
+    except sqlite3.OperationalError as error:
+        if str(error).startswith(("no such table:", "no such column:")):
+            return ""  # A legacy snapshot cannot prove the link.
+        raise
+    if not row or not mcs_util.positive(row[0]):
+        return ""
+    try:
+        meta = strict_json(row[1])
+    except (ValueError, TypeError, RecursionError):
+        return ""
+    if not mcs_queries.karte_summary_bound(meta, row[0]):
+        return ""
+    ks = loads_dict(row[2]) or {}
     comment = ks.get("comment")
     if not isinstance(comment, str) or not comment.strip():
         return ""

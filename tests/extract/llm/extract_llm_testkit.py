@@ -48,6 +48,9 @@ def _llm_artifact(db, mid, content, chash):
 # --- #21 step 3: 患者連携サマリー reference-only block -----------------
 
 def _karte(db, comment, project_id=1, updated_at="2026-09-18T10:00:00+09:00"):
+    db.ensure_patient(project_id)
+    with db.db:
+        db.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=?", (project_id,))
     return db.karte_summary_store(project_id, 10, None if comment is None else {
         "comment": comment, "updated_at": updated_at,
         "is_editable": True, "user": {"profession": "看護師", "name": "合成"}})
