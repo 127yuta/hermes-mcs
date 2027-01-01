@@ -238,8 +238,65 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     return _build_daily_rows(db, registry, scope, found)
 
 
+def _period(scope, kind):
+    """The Monday–Sunday week or the calendar month containing ``scope["date"]``."""
+    day = date.fromisoformat(scope["date"])
+    if kind == "week":
+        start = day.fromordinal(day.toordinal() - day.weekday())
+        return start, date.fromordinal(start.toordinal() + 6)
+    start = day.replace(day=1)
+    following = date(start.year + 1, 1, 1) if start.month == 12 else date(start.year, start.month + 1, 1)
+    return start, date.fromordinal(following.toordinal() - 1)
+
+
+def _period_found(db, scope, kind, *, actor, allowed=None):
+    patients = scoped_patients(db, scope, actor=actor, allowed=allowed)
+    start, end = _period(scope, kind)
+    params = [start.isoformat(), end.isoformat()]
+    staff = ""
+    if scope["staff_id"] is not None:
+        staff = ("AND (v.staff_id=? OR EXISTS(SELECT 1 FROM visit_staff c "
+                 "WHERE c.visit_id=v.visit_id AND c.staff_id=?))")
+        params += [scope["staff_id"]] * 2
+    order = "v.visit_date,v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id"
+    if kind == "month":
+        # 曜日ごと: Mondays of the month first, each in date order; untimed visits close their day.
+        order = ("strftime('%w',v.visit_date) IS NULL, (CAST(strftime('%w',v.visit_date) AS INTEGER)+6)%7,"
+                 "v.visit_date,v.start_time IS NULL,v.start_time,p.kana,p.name,v.visit_id")
+    found = [homecare_visits.visit_row(row) for row in db.execute(
+            "SELECT v.*, p.name AS patient_name, p.address, p.residence, p.phone, p.preferred_contact, p.contact_phone, "
+            "s.name AS staff_name FROM visits v JOIN patients p USING(patient_id) "
+            "LEFT JOIN staff s ON v.staff_id=s.staff_id "
+            "WHERE v.visit_date BETWEEN ? AND ? " + staff + " ORDER BY " + order, params)
+             if patients is None or row["patient_id"] in patients]
+    return found, start, end
+
+
+def _period_rows(db, registry, scope, kind, *, actor, allowed=None):
+    found, start, end = _period_found(db, scope, kind, actor=actor, allowed=allowed)
+    rows = []
+    # Residencies are read on each visit's own day, so a mid-period move prints the room of that day.
+    for row in found:
+        built = _build_daily_rows(db, registry, {**scope, "date": row["visit_date"]}, [row])[0]
+        weekday = _WEEK[date.fromisoformat(row["visit_date"]).weekday()]
+        rows.append({name: [row["visit_date"], weekday, *cells] for name, cells in built.items()})
+    return rows
+
+
+def _weekly_rows(db, registry, scope, *, actor, allowed=None):
+    return _period_rows(db, registry, scope, "week", actor=actor, allowed=allowed)
+
+
+def _monthly_rows(db, registry, scope, *, actor, allowed=None):
+    return _period_rows(db, registry, scope, "month", actor=actor, allowed=allowed)
+
+
+PERIOD_FIELDSETS = {name: ("日付", "曜日", *columns) for name, columns in FIELDSETS.items()}
+
 REPORTS = {"daily-visits": Report("その日の訪問の一覧", ("print", "csv"), FIELDSETS, day_scope, _daily_rows,
-                                  expects_visits=True)}
+                                  expects_visits=True),
+           "weekly-visits": Report("週の訪問の一覧", ("print", "csv"), PERIOD_FIELDSETS, day_scope, _weekly_rows),
+           "monthly-visits": Report("月の訪問の一覧", ("print", "csv"), PERIOD_FIELDSETS, day_scope, _monthly_rows)}
 
 
 def _safe(value):
@@ -332,7 +389,7 @@ def output(db, registry, body, *, actor, allowed=None):
         else:
             answer = {"title": spec.label, "date": scope["date"], "columns": list(columns),
                       "rows": [["" if value is None else str(value) for value in row[fieldset]] for row in rows],
-                      "count": len(rows)}
+                      "count": len(rows), "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}
         audit_scope = {**scope, **({"review": receipt} if expected_check is not None or receipt["n"] else {})}
         record_output(db, actor, report, audit_scope, fmt, fieldset, len(rows))
     return answer
