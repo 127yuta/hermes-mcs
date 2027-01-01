@@ -574,19 +574,19 @@ def _work_audit(u):
                     "quality_repeats", "quality_reask_at", "quality_refused_sig"):
             result.pop(key, None)
         return
+    rescan_key = u.rescan_signal_key if u.rescan else None
     try:
         quality_status, quality_result = u.quality_step(
             ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
-            source_rescan_key=u.rescan_signal_key if u.rescan else None)
+            source_rescan_key=rescan_key)
+        if quality_status == "source_candidate":
+            quality_status, quality_result = u.quality_step(
+                ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
+                source_candidate_ref=quality_result, source_rescan_key=rescan_key)
     except (patient_context_refresh_state.Deferred, ValueError, RuntimeError) as exc:
         u.result = None
         raise patient_context_refresh_state.Deferred(
             "source_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
-    if quality_status == "source_candidate":
-        quality_status, quality_result = u.quality_step(
-            ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
-            source_candidate_ref=quality_result,
-            source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
         if quality_status in ("unknown", "deferred") and "repair_stopped" in (quality_result or {}):

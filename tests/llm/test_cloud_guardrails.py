@@ -506,10 +506,11 @@ def test_cloud_result_and_circuit_roll_back_together_on_interruption(tmp_path, n
         before = [dict(row) for row in ledger.artifacts("cloud_circuit")]
         original = cloud_circuit._write_circuit_state
 
-        def fail_after_circuit_write(db, state, when, *, kind, provider=None):
-            assert db.db.in_transaction and len(db.artifacts("cloud_usage_result")) == 1
-            original(db, state, when, kind=kind, provider=provider)
-            assert len(db.artifacts("cloud_circuit")) == len(before) + 1
+        def fail_after_circuit_write(write, state, when, *, kind, provider=None):
+            assert write == ledger.artifact_add_tx
+            assert ledger.db.in_transaction and len(ledger.artifacts("cloud_usage_result")) == 1
+            original(write, state, when, kind=kind, provider=provider)
+            assert len(ledger.artifacts("cloud_circuit")) == len(before) + 1
             raise failure("synthetic interruption")
 
         monkeypatch.setattr(cloud_circuit, "_write_circuit_state", fail_after_circuit_write)

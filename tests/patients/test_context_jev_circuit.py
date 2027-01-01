@@ -264,3 +264,35 @@ def test_drain_success_after_a_patient_stop_preserves_the_wait(tmp_path):
         assert not ledger.db.in_transaction
         assert not cloud_circuit.record_circuit_result(ledger, None, reset=True)
         assert not cloud_circuit.circuit_open(other)
+
+
+def test_repair_audit_defers_if_another_worker_stops_the_judge(tmp_path):
+    import patient_context_refresh_sources as sources
+    import patient_context_refresh_work as work
+
+    with closing(Ledger(str(tmp_path / 'audit.db'))) as ledger:
+        candidate = {'candidate_key': 'a' * 64}
+        for rescan in (False, True):
+            calls = []
+
+            def check(*args, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    return 'source_candidate', candidate
+                raise semantic_runtime.RuntimeStale('jev_attempt')
+
+            unit = SimpleNamespace(ledger=ledger, cfg={}, pid=1, snapshot={'route': {}}, meta={}, workday_id=1,
+                                   source={'message_id': 1}, saved={'_chunks_sig': 'b' * 64}, rescan=rescan,
+                                   cloud_requested=True, quality_step=check, deadline=time.monotonic() + 30,
+                                   admit=None, rescan_signal_key='synthetic')
+            with (patch.object(sources, '_source_chunks', return_value=[]),
+                  patch.object(sources, '_rescan_chunks', return_value=[])):
+                try:
+                    work._work_audit(unit)
+                except state.Deferred as error:
+                    assert str(error).startswith('source_quality_unavailable:')
+                else:
+                    raise AssertionError('interrupted review did not defer')
+            assert unit.result is None and len(calls) == 2
+            assert calls[1]['source_candidate_ref'] == candidate
+            assert all(call['source_rescan_key'] == ('synthetic' if rescan else None) for call in calls)
