@@ -808,7 +808,11 @@ def reextract_planned(cfg):
 def route_open(route, cfg):
     """send_route, plus stored-message sends inside the bounded window. Only the
     backlog worker process may make them: its selection is the receipted
-    history scope, so resident and tick passes stay local."""
+    history scope, so resident and tick passes stay local.
+    A facility restricting patient information to local inference opens no route at all."""
+    import inference_boundary
+    if inference_boundary.local_only(cfg):
+        return False
     window = {"reextract": reextract_backlog_window, "semantic_backlog": semantic_backlog_window}.get(route)
     return send_route(route) or (window is not None and os.environ.get(BACKLOG_WORKER_ENV) == "1"
                                and window(cfg))
@@ -820,6 +824,9 @@ def semantic_summary_route_open(cfg):
     Unlike facts extraction, summary generation is phase-bound in the
     reservation owner, so non-worker backlog passes may use the same window
     without widening extraction or realtime traffic."""
+    import inference_boundary
+    if inference_boundary.local_only(cfg):
+        return False
     return send_route("semantic_backlog") or semantic_backlog_window(cfg)
 
 
@@ -850,6 +857,11 @@ def scope_revoked(cfg, route, project_id):
     explicit off/dry_run, or a verifiable route/project exclusion. A
     computed 'off' — mode omitted, key unreadable — proves nothing about
     an existing reservation, so unverifiable config never revokes."""
+    import inference_boundary
+    if inference_boundary.local_only(cfg):
+        # The restriction is a verifiable facility declaration: a stored unit must not resume
+        # into an external send. Its reservation is settled as not sent, never duplicated.
+        return True
     block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
     if not isinstance(block, dict) or cfg.get("provider_unavailable"):
         return False

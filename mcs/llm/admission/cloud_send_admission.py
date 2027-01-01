@@ -79,6 +79,9 @@ PRE_SEND_LOCAL = frozenset({
     "daily_cap_unreachable", "provider_daily_cap_unreachable",
     # a source that already continues locally after a verified replacement
     "local_pinned",
+    # the facility restricts patient information to local inference: a definitive stop,
+    # so the unit continues locally rather than waiting for a cloud it never uses
+    "local_only",
     # owner decision LP4: an absent key file or absent key does not return by itself,
     # so cloud-owned progress is replaced locally instead of waiting forever
     "env_file_missing", "key_missing",
