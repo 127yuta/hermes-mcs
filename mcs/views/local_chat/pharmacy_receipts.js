@@ -38,7 +38,7 @@ function rxPaperAction(label, build) {
 
 function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
   {preview = null, reviewInputs = null, inline = null, failure = null, guard = null, onReviewChanged = null,
-    draft = null, clock = null} = {}) {
+    draft = null, clock = null, verifyResult = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -96,7 +96,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       onDenied: reload?.onDenied, onReadBack: reload?.onReadBack, readBackRoot: reload?.readBackRoot,
       blocked: inline?.blocked,
       failure: inline ? error => inline.recover?.(error, reset) || (error.code === "outcome_unknown" ?
-        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message) : failure,
+        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message) : failure && (error => failure(error, body)),
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";
@@ -105,9 +105,14 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
         if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()], inline?.current);
         return result;
       } : null,
-      verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
-        (!inline || inline.verify(record, body.values || body)) &&
-        (body.item_key ? record.item_key === body.item_key : body.id ? (record.receipt_id ?? record.inquiry_id ?? record.work_item_id) === body.id : record.patient_id === body.values.patient_id)};
+      verify: data => {
+        const {record} = data;
+        return record?.version === (body.expected_version || 0) + 1 && (!verifyResult || verifyResult(data, body)) &&
+          (!inline || inline.verify(record, body.values || body)) &&
+          (body.item_key ? record.item_key === body.item_key : body.id ?
+            (record.receipt_id ?? record.adjustment_id ?? record.inquiry_id ?? record.work_item_id) === body.id :
+            record.patient_id === body.values.patient_id);
+      }};
     return actions.submit(preview ? async () => {
       try {
         fields.push(...await preview(body));

@@ -240,8 +240,9 @@ def test_inquiry_link_and_atomic_resolve(tmp_path):
                                                "role": "continue", "reason": "残薬のため"}]}
         before = db.execute("SELECT version,status FROM pharmacy_inquiries WHERE inquiry_id=?",
                             (answered["inquiry_id"],)).fetchone()
-        with pytest.raises(InvalidFields):
+        with pytest.raises(InvalidFields) as error:
             w.write("inquiry.resolve", body)
+        assert error.value.batch_index == 1
         after = db.execute("SELECT version,status FROM pharmacy_inquiries WHERE inquiry_id=?",
                            (answered["inquiry_id"],)).fetchone()
         assert tuple(after) == tuple(before)
@@ -254,6 +255,7 @@ def test_inquiry_link_and_atomic_resolve(tmp_path):
         linked = resolved["zero_dispense_adjustments"][0]
         assert linked["inquiry_id"] == resolved["record"]["inquiry_id"]
         assert linked["prescription_id"] == second_target["prescription_id"]
+        assert w.read_zero(inquiry=linked["inquiry_id"])["items"] == [dict(linked, valid=True)]
 
 
 def test_positional_inquiry_scope_uses_line_numbers_not_display_order(tmp_path):

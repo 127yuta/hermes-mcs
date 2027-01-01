@@ -283,13 +283,17 @@ def save_many_tx(db, items, *, patient_id, prescription, actor, registry, allowe
     implicit = dict(zip(_IMPLICIT_TARGET, (patient_id, prescription["prescription_id"], prescription["version"])))
     if inquiry is not None:
         implicit.update(zip(_IMPLICIT_INQUIRY, (inquiry["inquiry_id"], inquiry["version"])))
-    for item in items:
+    for index, item in enumerate(items, 1):
         values = dict(item)
         conflicts = [key for key, value in implicit.items() if key in values and values[key] != value]
         if conflicts:
             raise InvalidFields(conflicts)
         values.update({key: value for key, value in implicit.items() if key not in values})
-        saved.append(save_tx(db, values, actor=actor, registry=registry, allowed=allowed))
+        try:
+            saved.append(save_tx(db, values, actor=actor, registry=registry, allowed=allowed))
+        except (Conflict, InvalidFields) as error:
+            error.batch_index = index
+            raise
     return saved
 
 
@@ -300,6 +304,9 @@ def listing(db, patient, params):
     if "id" in params:
         where += " AND a.adjustment_id=?"
         args.append(params["id"])
+    if "inquiry" in params:
+        where += " AND a.inquiry_id=?"
+        args.append(params["inquiry"])
     if "prescription" in params:
         rx = params["prescription"]
         where += " AND (a.prescription_id=? OR a.source_prescription_id=? OR i.prescription_id=? OR i.reflected_prescription_id=?)"
