@@ -102,7 +102,9 @@ def _observed_snapshot(unit, latest):
     """
     original = unit.snapshot
     if (unit.lane != "A" or latest is None or latest["source_sig"] == original["source_sig"]
-            or latest["input_sig"] != original["input_sig"] or unit.mode != "on"):
+            or latest["input_sig"] != original["input_sig"]
+            # A resumed overview was signed for its sender when the unit opened, whatever the mode is now.
+            or unit.mode != "on" and not unit.resumed_overview):
         return latest
     sender = original["route"]["provider"]
     live = latest["route"]["provider"]
@@ -147,7 +149,9 @@ class _Unit:
         self.pid = claim.pid
         self.lane = claim.lane
         self.snapshot = snapshot
-        self.resumed_overview = self.lane == "A" and snapshot["source_sig"] != claim.snapshot["source_sig"]
+        # The selection signs the live route; a resumed overview is signed for its original sender.
+        self.selected_source_sig = claim.snapshot["source_sig"]
+        self.resumed_overview = self.lane == "A" and snapshot["source_sig"] != self.selected_source_sig
         self.source_keys = claim.source_keys
         self.progress = (patient_context_refresh_readiness._reopened(claim.progress, cfg)
                          if claim.lane == "A" else claim.progress)
