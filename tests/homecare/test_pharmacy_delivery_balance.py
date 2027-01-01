@@ -48,6 +48,19 @@ class DeliveryBalance(TestCase):
                 self.assertFalse(row["not_dispensed"] or row["zero_delivery_check"])
         self.assertEqual(self.read(days=21)["lines"][0]["delivery_reasons"], [])
 
+    def test_explicit_zero_with_only_partial_stock_is_short_even_without_a_book(self):
+        self.case.use(self.rx, self.case.count(14), used_quantity=14)
+        before = self.read()
+        self.assertEqual(before["lines"][0]["delivery_reasons"], [])
+        for inputs in (dict(days=0), dict(amount="0", unit="錠")):
+            row, second = self.read(**inputs)["lines"]
+            self.assertEqual(second, before["lines"][1])
+            self.assertEqual(row["delivery_reasons"], ["delivery_shortage"])
+            self.assertEqual(row["reported_quantity"], "0")
+            self.assertTrue(row["delivery_conflict"])
+            self.assertFalse(row["zero_delivery_check"] or row["not_dispensed"])
+        self.assertEqual(self.read(), before)
+
     def test_repeated_record_and_report_describe_one_delivery_and_split_scope_stays_unknown(self):
         self.case.use(self.rx, self.case.count(14), used_quantity=14)
         key = self.read()["lines"][0]["line_key"]

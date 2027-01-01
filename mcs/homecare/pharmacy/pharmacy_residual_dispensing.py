@@ -186,7 +186,9 @@ def delivery_balance(eff, use, delivery, books, *, required, unit, full, explici
           or positive(delivery.get("days")) and any(b.get("days") and b["days"] != delivery["days"]
               for b in books if not b["recheck_required"]) and "delivery_incomplete" not in reasons):
         reasons.add("delivery_inconsistent")
-    elif supplied and comparable and required is not None and "delivery_incomplete" not in reasons:
+    # 明示した0も充当量との合計に含める。使用量の記録と交付量の両方がそろわないときは補わない。
+    elif ((supplied or explicit_zero and use) and comparable and required is not None
+          and "delivery_incomplete" not in reasons):
         quantity = reported if reported is not None else recorded
         if quantity is not None:
             balance = quantity + (Decimal(str(use["used_quantity"])) if use else 0) - required

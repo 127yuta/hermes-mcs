@@ -806,7 +806,9 @@ class ResidualReconciliation(TestCase):
                     self.assertEqual((row["double_reduction_guard"], row["prior_inquiry_id"]), (True, inquiry["inquiry_id"]))
                 self.assertFalse(self.evidence(rx)["reconciliation"]["lines"][0]["zero_delivery_check"])
                 zero, = self.read(rx, **INFORM, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
-                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (True, "prior_inquiry"))
+                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (False, "review"))
+                self.assertTrue(zero["delivery_conflict"])
+                self.assertIn("delivery_shortage", zero["delivery_reasons"])
                 other = self.count(supplied)
                 separate, = self.read(after, **INFORM, draft_uses=[draft(other, used_quantity=supplied)])["lines"]
                 self.assertEqual((separate["prior_inquiry_id"], separate["zero_delivery_check"]), (None, False))
