@@ -275,6 +275,7 @@ MODULE = Module(
     delivered_kinds={
         pharmacy_settings.CONTACT_DOC_KIND: DeliveredKind(
             "連絡先と緊急時の注意事項の文書",
+            methods=pharmacy_settings.CONTACT_DOC_METHODS,
             version_setting=pharmacy_settings.CONTACT_DOC_VERSION_KEY,
             version_triggers=pharmacy_settings.CONTACT_DOC_TRIGGERS,
         ),

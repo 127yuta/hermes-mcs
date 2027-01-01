@@ -281,6 +281,10 @@ def contact_document_status(db, registry, patient_id) -> dict:
         "delivery_id": delivery.get("delivery_id"),
         "method": method,
         "method_label": delivered_docs.METHODS.get(method, method),
+        "methods": ({code: delivered_docs.METHODS[code] for code in pharmacy_settings.CONTACT_DOC_METHODS}
+                    if registry is None else
+                    delivered_docs.method_labels(registry.delivered_kinds[pharmacy_settings.CONTACT_DOC_KIND])
+                    if pharmacy_settings.CONTACT_DOC_KIND in registry.delivered_kinds else {}),
         "recipient": delivery.get("recipient", ""),
         "source": "delivered_documents" if latest is not None else delivery.get("source", ""),
         "has_completed_visit": has_visit,

@@ -1302,6 +1302,7 @@ async function checkPharmacyRulesDom() {
           label: "連絡先などの設定が変わっています。新しい版（第2版）の渡し直し候補です（前回の記録: 2026-06-01・第1版）",
           current_version: 2, delivered_on: "2026-06-01", delivered_version: 1,
           method: "hand", method_label: "手渡し", recipient: "本人",
+          methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
         },
         joint_multi_checks: [{
           check_kind: "physician_joint", visit_id: 42, visit_date: "2026-07-10",
@@ -2521,7 +2522,8 @@ async function checkContactDocUnifiedAndHistory() {
     const latest = active[0] || null;
     return {
       patient_id: 1, items,
-      kinds: enabled ? {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: currentVersion}} : {},
+      kinds: enabled ? {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: currentVersion,
+        methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}}} : {},
       methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
       summary: enabled ? {[docKind]: {
         label: "連絡先と緊急時の注意事項の文書", current_version: currentVersion,
@@ -2571,6 +2573,58 @@ async function checkContactDocUnifiedAndHistory() {
       assert.equal(values.method, "bag");
       section.remove();
     }
+
+    // The review uses the server-declared ordered choices. A declaration without bag neither shows nor defaults to it.
+    {
+      const limited = {...doc, methods: {mail: "郵送", hand: "手渡し"}};
+      const section = h.run("contactDocumentSection")(1, limited, () => {});
+      document.body.append(section);
+      let values = null, initial = null;
+      h.review(({controls}) => {
+        const method = controls.map(c => c.querySelector?.('[name="method"]')).find(Boolean);
+        values = Array.from(method.children).map(option => [option.value, content(option)]);
+        initial = method.value;
+        return false;
+      });
+      await button(section, "新しい版の渡し直しを記録").onclick();
+      await settle();
+      assert.deepEqual(values, [["mail", "郵送"], ["hand", "手渡し"]]);
+      assert.equal(initial, "mail");
+      section.remove();
+    }
+
+    // No declaration means no pharmacy-specific choices are supplemented: the write stays closed.
+    {
+      const declared = h.model.meta.delivered_methods;
+      delete h.model.meta.delivered_methods;
+      const undeclared = {...doc};
+      delete undeclared.methods;
+      const section = h.run("contactDocumentSection")(1, undeclared, () => {});
+      document.body.append(section);
+      assert.equal(button(section, "新しい版の渡し直しを記録").disabled, true);
+      section.remove();
+      h.model.meta.delivered_methods = declared;
+    }
+
+    // Even one declared method is only preselected. It never confirms the actual delivery by itself.
+    {
+      const single = {...doc, methods: {mail: "郵送"}};
+      const section = h.run("contactDocumentSection")(1, single, () => {});
+      document.body.append(section);
+      const postsBefore = h.posts.length;
+      let choices = null;
+      h.review(({controls}) => {
+        const method = controls.map(c => c.querySelector?.('[name="method"]')).find(Boolean);
+        choices = Array.from(method.children).map(option => [option.value, content(option)]);
+        return false;
+      });
+      await button(section, "新しい版の渡し直しを記録").onclick();
+      await settle();
+      assert.deepEqual(choices, [["mail", "郵送"]]);
+      assert.equal(h.posts.length, postsBefore);
+      section.remove();
+    }
+    h.review(options => options.collect ? options.collect() : true);
 
     for (const version of [0, 1, 2]) {
       const legacy = {...doc, source: "care_plan", current_version: version, delivered_version: 0, method_label: "手渡し",

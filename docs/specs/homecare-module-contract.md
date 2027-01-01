@@ -52,6 +52,7 @@
 | `workflows` | 利用者ごとの工程（`Workflow`）。符号は `<module>.<workflow>`（全体で32文字まで）で、状態と表示名・遷移表・最初の状態・期限・必要な資格を持つ（「利用者ごとの工程」を参照） |
 | `external_visit_kinds` | 他の事業所の訪問の種類の符号と表示名。core の4種類（`homecare_external_visits.KINDS`。往診・訪問看護など）は保存済みの符号のままで接頭辞を付けない。新しい予定に選べるのは core の4種類と有効なモジュールの種類だけで、宣言にない種類は `invalid_fields` で断る。無効にしたモジュールの種類の予定は残り、表示名は同梱の全モジュールの宣言から引く（`external-visits` の `labels`）。種類を変えなければ、日程やメモの変更と取り下げもできる。取り下げた予定を有効に戻すことは、新しい予定と同じく `invalid_fields` で断る |
 | `received_kinds` | 受け取る文書の種類（`ReceivedKind`）。符号は `<module>.<種類>` で、表示名と、期限の何日前から知らせるかの設定（`warn_days`。自分の `settings` にある0〜366日の整数）を持つ。指示書なら `order` を付け、有効期間の上限（`max_days`・`max_months` のどちらか一方）も書ける。上限を書けるのは指示書だけである（「指示書の型」を参照） |
+| `delivered_kinds` | 患者・家族へ交付した文書の種類（`DeliveredKind`）。符号は `<module>.<種類>` で、表示名と交付方法の順序付きの集合（`methods`）を持ち、必要なら版の設定（`version_setting`）と版を進める設定（`version_triggers`）を持つ。`methods` は core の `DELIVERY_METHODS` から1つ以上を重複なく選ぶ。一覧・初期値・書込はこの宣言だけを使い、無効化したモジュールや現在は選べない方法の履歴は保存済みの符号の表示名で読む（「交付した文書の台帳」を参照） |
 | `communication_subjects` | 施設・関係機関へ伝える内容の種類。`{"<module>.<種類>": 表示名}` で、符号は60文字まで。宣言したら `api.communication_subjects` が必要（「伝達と確認の記録」を参照） |
 | `contact_purposes` | 連絡の記録の用件（`homecare_contact_texts.ContactPurpose`）。符号は `<module>.<purpose>`（全体で60文字まで）で、表示名と、相手に伝える文面の書式を持つ。書式に使える項目と、項目ごとに渡してよい相手の区分は core の `homecare_contact_texts.FIELDS` が決め、モジュールは項目を足せない。知らない項目を使う書式は宣言の時点で拒む。無効にしたモジュールの用件は選べないが、記録済みの用件の表示名は同梱の全モジュールの宣言から引く |
 | `audit_kinds` / `audit_nouns` | 監査ログに出す表示名。`audit_kinds` は監査の種類の全体（`<module>.<record>.<verb>`）の名前、`audit_nouns` は記録（`<module>.<record>`、またはモジュール全体の `<module>`）の名前で、共通の動詞と組み合わせて「処方の登録」のように出す。`homecare_history.kind_label` が core の名前を先に、次に同梱の全モジュール（`bundled`）の宣言を引くので、無効にしたモジュールの記録にも名前が出る。どちらにもない種類は「その他の操作」と出し、内部の符号は出さない |
@@ -245,6 +246,16 @@ core から呼ぶ関数と引数は [homecare_module_hooks.py](../../mcs/homecar
 - 期間の検査と、切れた・切れそうの判定は `homecare_orders` にある。台帳を読み書きしない関数なので、指示書を発行するモジュールも自分の記録の検査に使える。
 - 職種ごとの項目は、モジュールが `receipt_id` を参照する自分の表に持つ。モジュールの経路でトランザクションを始め、`homecare_received_documents.record_tx` を呼んでから自分の行を書けば、途中で失敗したときに全部が戻る。
 - 発行の記録と、指示にもとづく実施の記録は、それぞれのモジュールが持つ。薬局の計画書にある医師の指示は、この型へ移していない。
+
+## 交付した文書の台帳
+
+患者・家族へ渡した文書について、種類・版・交付日・方法・相手を残す仕組みである。種類はモジュールが `delivered_kinds` で宣言し、保存・検査・履歴は core の `homecare_delivered_documents` が行う。文書の生成や、医師・関係機関への提供の記録とは別である。
+
+- 交付方法の符号と表示名の正本は core の `DELIVERY_METHODS` で、保存形式のSQL側のCHECKもこの全集合を許す。種類ごとに新しく選べる方法は `DeliveredKind.methods` の順序付きの部分集合だけである。省略時の初期値は宣言の先頭で、薬局固有の方法を core が補うことはない。選択肢が1つでも、確認画面で受取人・交付日・文書の版を確かめてから記録する。
+- `delivered-documents` の `methods` と `kinds.<種類>.methods` は、有効な種類が現在選べる方法だけを返す。`meta.delivered_methods` も有効な種類の同じ宣言を返す。画面は種類ごとの応答に方法があればそれを使い、なければ `meta.delivered_methods` を使う。どちらにもなければ交付を記録させない。無効にしたモジュールの履歴や、宣言変更前の方法で残った履歴は読め、`method_label` は `DELIVERY_METHODS` の表示名を使う。
+- 書込みは `delivered-document.record` が同じ宣言で方法を検査し、宣言外の方法は `invalid_fields`（`method`）で拒む。打ち消しは `delivered-document.reverse` が元の記録の方法を写す打ち消し行として残し、新しい交付を自動登録しない。打ち消し後の新しい記録も同じ宣言で検査する。
+- 無効にしたモジュールの記録は読めるが、追加と打ち消しは `module_disabled` で拒む。種類を宣言したモジュールがなければ、`meta` の `delivered_kinds`・画面の欄・交付方法の選択肢は増えない。
+- 切り戻しは、追加した方法の書込みを止め、履歴と保存済みの符号は保持する。旧SQLのCHECKを無効にしない。
 
 ## 患者の保険の別
 

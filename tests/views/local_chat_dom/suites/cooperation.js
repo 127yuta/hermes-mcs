@@ -1635,7 +1635,8 @@ async function checkCoopContactDeliveryReviewAndGuards() {
         const active = rows.filter(r => r.state === "active");
         return {
           patient_id: 1, items: rows,
-          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2}},
+          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2,
+            methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}}},
           methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
           summary: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2, latest: active[0] || null, redelivery_needed: false}},
         };
