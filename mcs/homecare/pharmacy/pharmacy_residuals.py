@@ -231,12 +231,15 @@ def write_tx(db, op, body, *, actor):
 
 def _attach_reservations(db, patient, rows):
     """当該処方の選択前は、全予約を除いた数量を別の値で示す。"""
-    reserved = reservations.reserved_quantities(db, patient, rows) if rows else {}
+    if not rows:
+        return
+    unconfirmed = set()
+    reserved = reservations.reserved_quantities(db, patient, rows, unconfirmed=unconfirmed)
     for row in rows:
         amount = reserved.get(row["item_key"], Decimal(0))
         row["reserved_quantity"] = float(amount)
         available = row["available_quantity"]
-        row["available_after_reservations"] = (None if available is None else
+        row["available_after_reservations"] = (None if available is None or row["item_key"] in unconfirmed else
                                                float(max(Decimal(0), Decimal(str(available)) - amount)))
 
 

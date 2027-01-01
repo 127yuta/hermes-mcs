@@ -137,7 +137,6 @@ def availability(db, rx, item):
 def _current_count(db, patient, item, line):
     if not item.get("recounted_on"):
         return item
-    import pharmacy_residual_counts as counts
 
     snapshot = counts.Counts(db, patient)
     candidates = [dict(snapshot.rows[key], **snapshot.review(key)) for key in item["related_item_keys"]
