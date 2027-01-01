@@ -10,6 +10,7 @@ import pharmacy_onetime_packaging as onetime
 from rx_separate_testkit import separate_decision
 import test_pharmacy_mixed_registration as mixed
 from test_pharmacy_regular_history import _Routes
+from test_pharmacy_zero_dispense_adjustments import _World as ZeroWorld
 
 NEXT_DAY = "2027-02-07"
 # 次回定期に残る薬。臨時の C と、今回の処方にない F は戻らない。
@@ -116,7 +117,7 @@ class StaffMixedRegistration(TestCase):
         self.refused("事務", "prescription.create", dict(request, confirm_periods=True),
                      error="pharmacist_required")
         before = self.count()
-        self.call("事務", "prescription.create", deepcopy(request))  # 応答は受け取れなかったものとして使わない
+        self.screens["事務"].request("prescription.create", deepcopy(request), drop_response=True)
         stored = self.ledger()
         saved = self.call("事務", "prescription.create", request)["record"]  # 職員が同じ要求を明示して再送
         self.assertEqual(self.ledger(), stored)
@@ -170,6 +171,23 @@ class StaffMixedRegistration(TestCase):
         self.assertEqual([(e["step"], e["action"]) for e in first["events"]], [("input", "done")])
         self.assertEqual([(e["step"], e["action"]) for e in partial["events"]], [("input", "start")])
         self.assertEqual(partial["content_version"], corrected["version"])
+
+    def test_explicit_zero_for_f_after_lost_response_and_correction_never_adds_a_line(self):
+        saved = self.correct(self.register_after_lost_response())
+        path = (f"zero-dispense-followups?patient={self.w.pid}&prescription={saved['prescription_id']}"
+                f"&version={saved['version']}")
+        for role in self.screens:
+            self.assertEqual(self.unchanged(role, path)["candidates"], [])
+        zero = ZeroWorld(self.db).save_zero(self.old, self.earlier, position=5, outcome="not_dispensed")["record"]
+        for role in self.screens:
+            item, = self.unchanged(role, path)["candidates"]
+            self.assertEqual((item["source_info"]["drug_name"], item["source_prescription_id"], item["state"]),
+                             ("合成薬F", self.earlier["prescription_id"], "pending"))
+            self.assertEqual(item["evidence"][0]["adjustment_id"], zero["adjustment_id"])
+            record = next(r for r in self.regular(role) if r["prescription_id"] == saved["prescription_id"])
+            self.assertEqual(record["positions"], [n for n in range(1, 21) if n != 3])
+        self.assertEqual([row["drug_name"] for row in self.w.saved_course(saved)["lines"]],
+                         ["合成薬" + key for key in mixed._NOW])
 
     def test_next_regular_carries_no_temporary_drug_once_only_packing_or_confirmation(self):
         saved = self.correct(self.register_after_lost_response())

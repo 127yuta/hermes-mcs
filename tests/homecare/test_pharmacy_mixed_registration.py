@@ -39,7 +39,7 @@ class MixedRegistration(TestCase):
         self.addCleanup(self.db.close)
         self.w = self.enterContext(_world(self.db))
         self.clerk = kit.staff(self.db, self.w.actor)["staff_id"]
-        self.w.create("2026-11-15", _lines(_PRIOR))
+        self.earlier = self.w.create("2026-11-15", _lines(_PRIOR))
         self.old = self.w.create("2026-12-13", _lines(_PRIOR, previous=True), prep_groups=[
             _group(1, "one_pack", [1], "morning", "evening"), _group(2, "one_pack", [2, 4], "evening")])
         self.w.create("2027-01-05", [_drug("Z", days=3)], kind="temporary", institution="合成別施設")

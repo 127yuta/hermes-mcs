@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import urlencode
 
 from homecare_records import InvalidFields
@@ -47,7 +47,7 @@ class _Routes:
         staff = homecare_sessions.resolve(db, self.cookie, self.login)
         self.csrf = hc.browser_csrf(self.server.csrf, self.cookie, staff)
 
-    def request(self, path, body=None, *, status=200):
+    def request(self, path, body=None, *, status=200, drop_response=False):
         handler = chat.ChatHandler.__new__(chat.ChatHandler)
         handler.server, handler.serve_peer = self.server, True
         handler.path = "/api/hc/pharmacy/" + path
@@ -59,6 +59,17 @@ class _Routes:
                            (chat.IDENTITY, self.login), ("Cookie", f"{hc.SESSION_COOKIE}={self.cookie}"),
                            ("X-MCS-CSRF", self.csrf)):
             handler.headers[key] = value
+        if drop_response:
+            # コミット後の本文送信だけを失敗させ、常駐画面の切断処理を通す。
+            assert body is not None
+            handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+            handler.wfile = Mock()
+            handler.wfile.write.side_effect = BrokenPipeError
+            handler.do_POST()
+            handler.send_response.assert_called_once_with(status)
+            handler.wfile.write.assert_called_once()
+            assert handler.close_connection
+            return None
         replies = []
         handler._send = lambda code, data=b"", *args, **kwargs: replies.append((code, data))
         if body is None:
@@ -902,6 +913,32 @@ class TestRegularHistory(TestCase):
         corrected = screen.preview(dict(update, regular_references={}))
         assert corrected["regular_references"] == stored
         screen.preview(dict(update, expected_version=2, regular_references={}), status=409)
+
+    def test_e01_to_e06_resident_staff_see_the_same_regular_rows_and_timing_boundaries(self):
+        from test_pharmacy_medication_changes import _timeline
+
+        self.enterContext(patch("mcs_util.load_config", return_value={}))
+        clerk = kit.staff(self.db, self.w.actor)["staff_id"]
+        screens = [_Routes(self.db, staff, self.w.pid) for staff in (clerk, self.w.actor)]
+        for case, day, positions in (("E01", "04", [1]), ("E02", "04", [1]), ("E03", "09", [1, 3]),
+                                     ("E04", "09", [1, 3]), ("E05", "09", [3]), ("E06", "04", [2])):
+            with self.subTest(case=case):
+                self.w.pid = kit.patient(self.db, self.w.actor)["patient_id"]
+                rx = _timeline(self.w, case)
+                for screen in screens:
+                    screen.patient = self.w.pid
+                    source, = screen.read(on="2027-01-" + day)["items"]
+                    assert source["prescription_id"] == rx["prescription_id"]
+                    assert source["positions"] == positions
+                    if case == "E06":
+                        assert screen.read(on="2027-01-06")["items"][0]["positions"] == [1, 2]
+                    if case in ("E03", "E04", "E05"):
+                        for date, applies in (("06", "both" if case == "E03" else "after"),
+                                              ("09", "review" if case == "E05" else "before")):
+                            event, = screen.read(part="medication-changes", id=rx["prescription_id"],
+                                                 version=rx["version"], on="2027-01-" + date)["events"]
+                            assert event["timings"]["morning"]["applies"] == applies
+                            assert event["timings"]["evening"]["applies"] == "none"
 
     def test_resident_medication_detail_scopes_actor_timing_and_a_hold_reason(self):
         w = self.w
