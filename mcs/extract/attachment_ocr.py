@@ -19,7 +19,7 @@ import writer_lock
 import patient_priority
 from safe_io import atomic_write, read_json_nofollow
 from mcs_util import ProviderSettingsUnreadable, load_config, valid_hash, strict_json
-from patient_read_scope import PATIENT_SCOPE_VALUE_SQL, patient_scope_valid
+from patient_read_scope import patient_scope_valid, patient_scope_value_sql
 from worker_process import reap_worker
 
 KIND = "attachment_ocr_v1"
@@ -170,20 +170,17 @@ def _nonnegative_number(value):
                 or type(value) is float and not math.isfinite(value))
 
 
-_SOURCE_SQL = ("SELECT a.*,m.project_id,m.body_state,m.parent_id FROM attachments a "
-               "JOIN messages m ON m.message_id=a.message_id WHERE a.attachment_id=?")
-_VISIBLE_SOURCE_SQL = _SOURCE_SQL + (
-    f" AND (SELECT {PATIENT_SCOPE_VALUE_SQL} FROM patients WHERE project_id=m.project_id)=1"
-)
-
-
 def _source(db, attachment_id, project_id=None, *, _scope_by_project=None):
     if (type(attachment_id) is not int or attachment_id <= 0
             or project_id is not None and (type(project_id) is not int or project_id <= 0)):
         return None
     # Only the failure counter can share scope checks inside its read snapshot.
     shared = _scope_by_project is not None and db.in_transaction
-    row = db.execute(_SOURCE_SQL if shared else _VISIBLE_SOURCE_SQL, (attachment_id,)).fetchone()
+    sql = ("SELECT a.*,m.project_id,m.body_state,m.parent_id FROM attachments a "
+           "JOIN messages m ON m.message_id=a.message_id WHERE a.attachment_id=?")
+    if not shared:
+        sql += f" AND (SELECT {patient_scope_value_sql()} FROM patients WHERE project_id=m.project_id)=1"
+    row = db.execute(sql, (attachment_id,)).fetchone()
     if row is None:
         return None
     row = dict(row)
