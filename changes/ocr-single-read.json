@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "添付の読取りと患者の閲覧可否の確認を一度に実施",
+  "summary": "患者コンテキストなどで添付を個別に読み取る際、添付の取得と患者の閲覧可否の確認を一度の問い合わせにまとめました。閲覧条件と取得範囲は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["添付ごとに、元の投稿と患者の状態を同じ時点で確認します。添付を再び読み取るときは、その都度、閲覧可否を確認します。"],
+  "refs": ["mcs/extract/attachment_ocr.py", "mcs/core/patient_read_scope.py"],
+  "meaning_contract": "unchanged"
+}
