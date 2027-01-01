@@ -513,7 +513,7 @@ def _read_care_plan_materials(db, params, ctx):
     if params.get("summary") == "1":
         return {"available": plan_document.material_availability(db, patient_id)}
     if params.get("summary") == "review":
-        return {"materials": plan_document.review_materials(db, patient_id)}
+        return {"materials": plan_document.review_materials(db, patient_id, registry=ctx.registry)}
     return {"materials": plan_document.draft_materials(db, ctx.registry, patient_id)}
 
 
@@ -661,7 +661,7 @@ def _read_rx_inquiries(db, params, ctx):
 
 def _read_rx_receipts(db, params, ctx):
     _, rx = _paper_rx(db, params)
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx, registry=ctx.registry)
 
 
 def _read_inquiry_timeline(db, params, ctx):
@@ -680,11 +680,11 @@ def _read_receipts(db, params, ctx):
         if selected is not None and patient not in selected:
             return {"items": []}
         return receipts.entry_candidate(db, patient, receipt, version)
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=False)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, registry=ctx.registry)
 
 
 def _read_pending_receipts(db, params, ctx):
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=True)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=True, registry=ctx.registry)
 
 
 def _read_receipt_entry_backlog(db, params, ctx):
