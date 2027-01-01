@@ -74,6 +74,7 @@ import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
 import pharmacy_deliveries
+import pharmacy_handover
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_handoff_read as handoff_read
 import pharmacy_dispensing_order_review as order_review
@@ -1116,11 +1117,25 @@ _WORK_ITEM = (("id", "pharmacy_work_items", "work_item_id", False),)
 _PAPER_RX = (("prescription", "pharmacy_prescriptions", "prescription_id", False),)
 
 
+def _write_handover_confirm(db, body, op, ctx):
+    return {"record": pharmacy_handover.confirm(db, {
+        "patient_id": _id(body.get("patient")), "item_key": _id(body.get("item")),
+        "expected_item_version": body.get("expected_item_version"), "result": body.get("result"),
+        "actual_quantity": body.get("actual_quantity"), "reason": body.get("reason"),
+        "corrects": _optional_id(body.get("corrects"))}, actor=ctx.actor, registry=ctx.registry)}
+
+
 def _write_delivery_assign(db, body, op, ctx):
     return {"record": pharmacy_deliveries.assign(db, _id(body.get("id")), _id(body.get("visit")),
                                                  expected_version=body.get("expected_version"),
                                                  expected_visit_version=body.get("expected_visit_version"),
                                                  actor=ctx.actor, registry=ctx.registry)}
+
+
+def _read_residual_handovers(db, params, ctx):
+    patient = _id(params.get("patient"))
+    return {"patient": patient, "unconfirmed": pharmacy_handover.unconfirmed(db, [patient]),
+            "history": pharmacy_handover.history(db, _id(params["item"])) if params.get("item") else []}
 
 
 def _read_deliveries(db, params, ctx):
@@ -1134,6 +1149,8 @@ READS = {
     "change-impact": homecare_registry.read(pharmacy_change_impact.read, subject="patient"),
     "change-reasons": homecare_registry.read(pharmacy_change_reasons.read, subject="patient"),
     "change-worklist": homecare_registry.read(pharmacy_change_worklist.read, subject="office"),
+    "residual-handovers": homecare_registry.read(_read_residual_handovers, subject="patient",
+        row_refs=(("item", "pharmacy_residual_items", "item_key", True),)),
     "deliveries": homecare_registry.read(_read_deliveries, subject="patient",
         row_refs=(("order", "pharmacy_dispensing_orders", "order_id", False),)),
     "my-interventions": homecare_registry.read(pharmacy_statistics.interventions, subject="office"),
@@ -2501,6 +2518,10 @@ WRITES = {
     "delivery.assign": homecare_registry.write(_write_delivery_assign, level="clinical_confirm",
         row_refs=(("id", "pharmacy_deliveries", "delivery_id", False),
                   ("visit", "visits", "visit_id", False))),
+    "residual-handover.confirm": homecare_registry.write(_write_handover_confirm, level="clinical_confirm",
+        idempotent=True,
+        row_refs=(("item", "pharmacy_residual_items", "item_key", False),
+                  ("corrects", "pharmacy_handover_confirmations", "confirmation_id", True))),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm",
         row_refs=(("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
                   ("observation", "pharmacy_supply_observations", "observation_id", False))),
