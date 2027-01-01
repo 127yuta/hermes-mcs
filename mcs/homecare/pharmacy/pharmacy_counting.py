@@ -30,7 +30,7 @@ def month_counts(db, module_decl, patient_id, year_month):
 
 
 def staff_week_counts(db, module_decl, week_start):
-    """Done visits per staff member in the 7 days from ``week_start``, in the module's weekly counting kinds.
+    """Done visits per staff member in the 7 days from ``week_start``, in the counting group the staff rule names.
 
     The weekly-40 check counts what happened per pharmacist; this is a reference tally for the
     confirmation display, never a billing decision (#441 一次情報の正本).
@@ -39,13 +39,13 @@ def staff_week_counts(db, module_decl, week_start):
     start = datetime.date.fromisoformat(week_start)
     end = (start + datetime.timedelta(days=7)).isoformat()
     start = start.isoformat()
-    weekly_kinds = set()
-    for group, members in (module_decl.visit_counting or {}).items():
-        if "weekly" in group or "monthly" in group:
-            weekly_kinds.update(members)
-    rows = db.execute(
-        "SELECT staff_id, COUNT(*) AS n FROM visits WHERE status='done' AND visit_date>=? AND visit_date<? "
-        "AND kind IN (%s) GROUP BY staff_id" % ",".join("?" * len(weekly_kinds)) if weekly_kinds else
-        "SELECT staff_id, 0 AS n WHERE 0",
-        (start, end, *sorted(weekly_kinds)) if weekly_kinds else ()).fetchall()
-    return {"week_start": start, "per_staff": {row["staff_id"]: row["n"] for row in rows}, "limit": limits.applicable("staff", start).value}
+    rule = limits.applicable("staff", start)
+    weekly_kinds = set((module_decl.visit_counting or {}).get(rule.group, ()))
+    if weekly_kinds:
+        rows = db.execute(
+            "SELECT staff_id, COUNT(*) AS n FROM visits WHERE status='done' AND visit_date>=? AND visit_date<? "
+            "AND kind IN (%s) GROUP BY staff_id" % ",".join("?" * len(weekly_kinds)),
+            (start, end, *sorted(weekly_kinds))).fetchall()
+    else:
+        rows = []
+    return {"week_start": start, "per_staff": {row["staff_id"]: row["n"] for row in rows}, "limit": rule.value}

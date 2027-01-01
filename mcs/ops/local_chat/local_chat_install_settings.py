@@ -55,11 +55,12 @@ def read(handler, query):
         with closing(homecare_store.connect(handler.server.homecare, (), existing_only=True, migrate=False)) as db:
             with homecare_store.transaction(db):
                 _, cfg, _, _, version = _review(handler, db)
+        homecare_catalog.configured(cfg)
         if query:
             view = {"dictionary": install_dictionary.view(cfg)}
         else:
             # Historical modules and the current operator do not determine the installation type.
-            module = homecare_catalog.AVAILABLE.get(mcs_config.INSTALLATION_MODULE)
+            module = homecare_catalog.installation_module()
             if module is None:
                 return handler._error(503, "settings_unavailable")
             view = {"sections": install_settings.sections(cfg), "tenant_label": module.label}

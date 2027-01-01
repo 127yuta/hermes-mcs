@@ -12,7 +12,7 @@ function rxPaperReadGuard() {
 }
 
 // Load the choices only when the operator opens the form, including after a new prescription was saved.
-function rxPaperAction(label, build) {
+function rxPaperAction(label, build, buttonClass = "button") {
   const add = adder(label, () => {
     const area = el("div");
     const load = async () => {
@@ -32,6 +32,7 @@ function rxPaperAction(label, build) {
     load();
     return area;
   });
+  add.button.className = buttonClass;
   add.button.style.minHeight = "44px";
   return el("div", null, "", add.button, add.area);
 }
@@ -337,6 +338,216 @@ function rxPaperList(title, route, patient, current, render, create = null, para
   return root;
 }
 
+
+const RECEIPT_BACKLOG_FILTERS = {"": ["すべて", "receipts"], mine: ["自分", "mine"],
+  unassigned: ["担当なし", "unassigned"], no_visit: ["訪問なし", "no_visit"]};
+const RECEIPT_BACKLOG_ASSIGNMENTS = new Set(["mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"]);
+const RECEIPT_BACKLOG_MATCHES = new Set(["unlinked", "voided_prescription", "unknown"]);
+
+function receiptBacklogPlace() {
+  const key = ["receipt-backlog", hc.actor ?? "", hc.scope ?? ""].join("|");
+  hc.receiptBacklogPlaces ||= new Map();
+  if (!hc.receiptBacklogPlaces.has(key)) hc.receiptBacklogPlaces.set(key, {filter: ""});
+  return hc.receiptBacklogPlaces.get(key);
+}
+
+function receiptBacklogValid(data) {
+  const counts = data?.counts;
+  if (!data || !Array.isArray(data.items) || typeof data.more !== "boolean" || typeof data.history_revision !== "string" ||
+      !counts || Object.values(RECEIPT_BACKLOG_FILTERS).some(([, key]) => !Number.isSafeInteger(counts[key]) || counts[key] < 0)) {
+    throw new Error("invalid_receipt_backlog");
+  }
+  for (const row of data.items) {
+    if (![row.receipt_id, row.patient_id, row.version].every(id => Number.isSafeInteger(id) && id > 0) ||
+        typeof row.patient_name !== "string" || typeof row.received_at !== "string" ||
+        !RECEIPT_BACKLOG_ASSIGNMENTS.has(row.assignment) || !RECEIPT_BACKLOG_MATCHES.has(row.match) ||
+        !scopeAllowsPatient(row.patient_id)) throw new Error("invalid_receipt_backlog");
+  }
+  return data;
+}
+
+async function receiptBacklogPage(filter, offset, options = {}) {
+  const params = {actor: hc.actor, offset, scope: hc.scope || "all"};
+  if (filter) params.assignment = filter;
+  return receiptBacklogValid(await api("hc/pharmacy/receipts.entry-backlog", params, options));
+}
+
+function receiptBacklogState(filter, list, rowNode, row) {
+  const rows = [...list.querySelectorAll(".rx-entry-backlog-row")];
+  return {origin: "receipt-entry-backlog", receipt: row.receipt_id, version: row.version, filter,
+    index: rows.indexOf(rowNode), order: rows.map(node => Number(node.dataset.receiptId)),
+    actor: hc.actor, scope: hc.scope};
+}
+
+function receiptBacklogResumeValid(resume) {
+  return resume && resume.origin === "receipt-entry-backlog" && resume.actor === hc.actor && resume.scope === hc.scope &&
+    Object.hasOwn(RECEIPT_BACKLOG_FILTERS, resume.filter || "") && Number.isSafeInteger(resume.receipt) && resume.receipt > 0 &&
+    Number.isSafeInteger(resume.version) && resume.version > 0 && Number.isSafeInteger(resume.index) && resume.index >= 0 &&
+    Array.isArray(resume.order) && resume.order.every(id => Number.isSafeInteger(id) && id > 0);
+}
+
+// Open the existing blank-entry path only after the exact receipt edition still proves unlinked.
+async function receiptOpenInput(row, reload) {
+  const patient = row.patient_id, actor = hc.actor, scope = careRangeGuard();
+  let selected = row, back = null;
+  if (row.entryBacklog) {
+    const report = row.entryBacklog.report || (() => {});
+    const resume = row.entryBacklog.state?.();
+    report("受取を確認しています…");
+    try {
+      const data = await api("hc/pharmacy/receipts", {...scopeParams({patient, id: row.receipt_id, version: row.version}), actor});
+      if (!scope() || actor !== hc.actor) return;
+      const item = data?.items?.length === 1 && data.items[0];
+      const same = item && ["patient_id", "receipt_id", "version", "received_at", "channel", "issued_on", "institution", "prescriber"]
+        .every(key => (item[key] ?? null) === (row[key] ?? null));
+      if (!same) {
+        report("受取 " + row.receipt_id + " は既に処理された可能性があります。一覧を更新します。");
+        reload?.();
+        return;
+      }
+      selected = {...row, ...item, entryReturn: resume};
+      if (receiptBacklogResumeValid(resume)) {
+        back = {screen: "pharmacy.office", label: "受取一覧へ戻る", options: {receiptBacklog: resume}};
+      }
+      report("");
+    } catch (error) {
+      if (scope() && actor === hc.actor) report("受取を確認できませんでした。もう一度お試しください。");
+      return;
+    }
+  }
+  const onShown = tab => {
+    if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patient || actor !== hc.actor ||
+        !scope() || !scopeAllowsPatient(patient) || hc.patientIdentity?.patient_id !== patient ||
+        !canWriteNonclinical()) return;
+    hc.page?.querySelector('[data-register-section="prescriptions"]')?.openReceipt?.(selected);
+  };
+  if (back) return openPatient(patient, {back, tab: "edit", section: "prescriptions", onShown});
+  return setScreen("patients", {patient, tab: "edit", section: "prescriptions", onShown});
+}
+
+function receiptEntryBacklog(current, request = null) {
+  const place = receiptBacklogPlace();
+  if (request && Object.hasOwn(RECEIPT_BACKLOG_FILTERS, request.filter || "")) place.filter = request.filter || "";
+  const box = el("section", null, "rx-entry-backlog actor-restricted", {"aria-label": "入力待ちの受取", hidden: true});
+  const notice = el("p", "", "hc-quiet", {role: "status"});
+  let generation = 0, noticeText = "", heldFilter, todayArrival = request?.origin === "today" && !receiptBacklogResumeValid(request);
+
+  async function read(resume = null, focusFilter = false, nextFilter = undefined) {
+    const turn = ++generation, actor = hc.actor, scope = careRangeGuard();
+    if (nextFilter !== undefined) heldFilter = nextFilter;
+    if (preserveEditors(box, () => read(resume, focusFilter, nextFilter), "入力待ちの受取")) return;
+    const chosen = nextFilter !== undefined ? nextFilter : heldFilter;
+    if (chosen !== undefined) {
+      place.filter = chosen;
+      heldFilter = undefined;
+    }
+    const live = () => turn === generation && actor === hc.actor && scope() && box.isConnected;
+    box.hidden = false;
+    box.replaceChildren(el("p", "入力待ちの受取を確認しています…", "hc-quiet", {role: "status"}));
+    if (!actor) {
+      box.replaceChildren(el("h3", "入力待ち"), el("p", "操作者を選ぶと、入力待ちの受取を確認できます。", "hc-quiet"));
+      return;
+    }
+    const wanted = receiptBacklogResumeValid(resume) ? resume.index + 1 : 0;
+    try {
+      const first = await receiptBacklogPage(place.filter, 0, {signal: current.signal});
+      let items = [...first.items], more = first.more;
+      // A return to a row beyond the first page restores its position by receipt ID, not by the row number alone.
+      while (more && items.length <= wanted && items.length < 500) {
+        const page = await receiptBacklogPage(place.filter, items.length, {signal: current.signal});
+        if (page.history_revision !== first.history_revision) throw new Error("receipt_backlog_changed");
+        items.push(...page.items);
+        more = page.more;
+      }
+      if (!live()) return;
+      draw({...first, items, more}, resume, focusFilter);
+    } catch (error) {
+      if (!live()) return;
+      const retry = () => read(resume, focusFilter);
+      box.replaceChildren(el("h3", "入力待ち"), readProblem("入力待ちの受取を取得できませんでした。", error, retry));
+    }
+  }
+
+  function draw(data, resume, focusFilter) {
+    const counts = data.counts;
+    notice.textContent = noticeText;
+    if (!counts.receipts && !receiptBacklogResumeValid(resume)) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.hidden = false;
+    const title = el("h3", "入力待ち " + counts.receipts + "枚", "", {tabIndex: -1});
+    const picks = el("div", null, "today-work-filters", {role: "group", "aria-label": "入力待ちの絞り込み"});
+    for (const [value, [label, key]] of Object.entries(RECEIPT_BACKLOG_FILTERS)) {
+      if (value && value !== place.filter && !counts[key]) continue;
+      picks.append(el("button", label + " " + counts[key] + "件", "chip chip-filter", {type: "button",
+        "aria-pressed": String(value === place.filter), onclick: () => {
+          noticeText = "";
+          return read(null, true, value);
+        }}));
+    }
+    const list = el("ol", null, "care-records rx-entry-backlog-list");
+    const render = row => {
+      const li = el("li", null, "rx-entry-backlog-row");
+      li.dataset.receiptId = String(row.receipt_id);
+      li.receiptVersion = row.version;
+      const shown = {...row, name: row.patient_name, voided_at: row.match === "voided_prescription" ? 1 : null,
+        entryBacklog: {report: text => {noticeText = text; notice.textContent = text;}, state: () => receiptBacklogState(place.filter, list, li, row)}};
+      const entry = receiptEntry(shown, () => read(visibleState()), true);
+      if (row.match === "voided_prescription") {
+        entry.prepend(el("p", "紐付けを確認：紐付いた処方は取消済みです。", "hc-caution"));
+      }
+      if (row.assignment !== "mine") {
+        const text = {unassigned: "担当なし", no_visit: "訪問なし", other_staff: "ほかの職員の担当",
+          assignment_conflict: "担当の競合を確認", no_work: "入力作業なし", unknown: "担当を確認できません"}[row.assignment];
+        entry.append(el("p", text, "hc-quiet"));
+      }
+      li.append(entry);
+      return li;
+    };
+    const fetchPage = offset => receiptBacklogPage(place.filter, offset, {signal: current.signal});
+    const visibleState = () => {
+      const rows = [...list.querySelectorAll(".rx-entry-backlog-row")];
+      if (!rows.length) return null;
+      const active = rows.find(row => row.contains(document.activeElement)) || rows[0];
+      const index = rows.indexOf(active);
+      return {origin: "receipt-entry-backlog", receipt: Number(active.dataset.receiptId),
+        version: active.receiptVersion,
+        filter: place.filter, index, order: rows.map(row => Number(row.dataset.receiptId)), actor: hc.actor, scope: hc.scope};
+    };
+    const more = historyPages(list, data, render, fetchPage, "さらに表示", current, () => read(visibleState()));
+    const empty = !data.items.length ? el("p", "この絞り込みに該当する受取はありません。", "hc-quiet") : null;
+    box.replaceChildren(title, picks, notice, ...(empty ? [empty] : [list, more]));
+    if (todayArrival) {
+      todayArrival = false;
+      if (canFocusCareTarget({allowPanel: true})) {
+        title.focus({preventScroll: true});
+        title.scrollIntoView?.({block: "start", inline: "nearest"});
+      }
+    }
+    if (focusFilter) [...picks.children].find(pick => pick.getAttribute("aria-pressed") === "true")?.focus({preventScroll: true});
+    if (!receiptBacklogResumeValid(resume)) return;
+    const rows = [...list.querySelectorAll(".rx-entry-backlog-row")];
+    const byId = new Map(rows.map(node => [Number(node.dataset.receiptId), node]));
+    let target = byId.get(resume.receipt);
+    if (!target) {
+      if ((resume.filter || "") === (place.filter || "")) {
+        notice.textContent = "受取 " + resume.receipt + " は一覧にありません。紐付け済みか取消された可能性があります。一覧を再取得しました。";
+      }
+      target = byId.get(resume.order[resume.index + 1]) || rows[resume.index] || null;
+    }
+    const focus = target || title;
+    focus.tabIndex = -1;
+    focus.focus({preventScroll: true});
+    focus.scrollIntoView?.({block: "start", inline: "nearest"});
+  }
+
+  box.refreshActor = () => {noticeText = ""; return read();};
+  read(receiptBacklogResumeValid(request) ? request : null);
+  return box;
+}
+
 function receiptState(row) {
   return row.cancelled_at != null ? "取消" : row.voided_at != null ? "処方は取消済み" :
     row.prescription_id ? "入力済" : "未入力";
@@ -349,48 +560,48 @@ function receiptEntry(row, reload, office) {
     node.append(...coopScopedOpen("処方入力・紐付けの確認", false, pharmacyPatientOpen(row.patient_id, "prescriptions")));
     return node;
   }
-  node.append(el("strong", label), el("p", [row.visit_id && "訪問 " + row.visit_id, "受取 " + row.receipt_id,
-    "第" + row.version + "版"].filter(Boolean).join(" ・ "), "hc-quiet"), el("p", [row.name, row.receiver && "受領者 " + row.receiver,
+  node.append(el("strong", label), el("p", [office && row.patient_id && "患者ID " + row.patient_id,
+    row.visit_id && "訪問 " + row.visit_id, "受取 " + row.receipt_id,
+    "第" + row.version + "版"].filter(Boolean).join(" ・ "), "hc-quiet"), el("p", [row.name || row.patient_name, row.receiver && "受領者 " + row.receiver,
     row.visit_date && "訪問 " + row.visit_date, row.institution, row.prescriber,
     row.issued_on && "交付日 " + row.issued_on, row.prescription_date && "登録処方 " + row.prescription_date,
     row.note].filter(Boolean).join("・")));
   const instruction = RECEIPT_INSTRUCTION[3][row.residual_instruction] || "未確認";
-  node.append(el("p", RECEIPT_INSTRUCTION[1] + "　" + instruction));
+  if (!row.entryBacklog) node.append(el("p", RECEIPT_INSTRUCTION[1] + "　" + instruction));
   if (row.file_id) node.append(el("p", "患者のファイル　番号 " + row.file_id));
   if (row.cancelled_at != null) return node;
   const base = {id: row.receipt_id, expected_version: row.version};
-  const context = [["患者", row.name], ["受取", label]];
-  node.append(rxPaperAction("残薬の指示を訂正", () => rxPaperForm("指示を訂正", "receipt.instruction",
-    [RECEIPT_INSTRUCTION, ["reason", "訂正理由（必須）"]], row, reload,
-    values => ({...base, ...values}), [...context, ["訂正前", instruction]], {draft: [row.patient_id, base.id, base.expected_version]})));
+  const context = [["患者", row.name || row.patient_name], ["受取", label]];
+  const actions = el("div", null, "receipt-entry-actions");
+  if (!canWriteNonclinical() || !scopeAllowsPatient(row.patient_id)) return node;
+  if (!row.entryBacklog) {
+    actions.append(rxPaperAction("残薬の指示を訂正", () => rxPaperForm("指示を訂正", "receipt.instruction",
+      [RECEIPT_INSTRUCTION, ["reason", "訂正理由（必須）"]], row, reload,
+      values => ({...base, ...values}), [...context, ["訂正前", instruction]], {draft: [row.patient_id, base.id, base.expected_version]})));
+  }
   const reason = (text, op) => rxPaperAction(text, () => rxPaperForm(text, op,
-    [["reason", "理由（必須）"]], {}, reload, values => ({...base, ...values}), context, {draft: [row.patient_id, base.id, base.expected_version]}));
-  if (row.prescription_id) node.append(reason("処方との紐付けを解除", "receipt.unlink"));
+    [["reason", "理由（必須）"]], {}, reload, values => ({...base, ...values}), context, {draft: [row.patient_id, base.id, base.expected_version]}), "text-button");
+  if (row.prescription_id) actions.append(reason("処方との紐付けを解除", "receipt.unlink"));
   else {
     if (office) {
-      const entry = el("button", "処方を入力", "button rx-create-entry", {type: "button",
-        onclick: () => {
-          const patient = row.patient_id, actor = hc.actor, scope = careRangeGuard();
-          return setScreen("patients", {patient, tab: "edit", section: "prescriptions", onShown: tab => {
-            if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patient || actor !== hc.actor ||
-                !scope() || !scopeAllowsPatient(patient) || hc.patientIdentity?.patient_id !== patient ||
-                !canWriteNonclinical()) return;
-            hc.page?.querySelector('[data-register-section="prescriptions"]')?.openReceipt?.(row);
-          }});
-        }});
+      const entry = el("button", "処方を入力", "button button-primary rx-create-entry" +
+        (rxSupportsMobileEntry() ? " rx-create-entry-mobile" : ""), {type: "button",
+        onclick: () => receiptOpenInput(row, reload)});
       entry.style.minHeight = "44px";
-      node.append(entry);
+      actions.append(el("div", null, "receipt-primary-action", entry));
     }
-    node.append(rxPaperAction("既存の処方に結ぶ", async () => rxPaperForm("処方に結ぶ", "receipt.link",
+    actions.append(rxPaperAction("既存の処方に結ぶ", async () => rxPaperForm("処方に結ぶ", "receipt.link",
       [["prescription", "登録済みの処方（必須）", "select", await rxPaperChoices(row.patient_id)]],
       {}, reload, values => ({...base, prescription: Number(values.prescription)}), context, {draft: [row.patient_id, base.id, base.expected_version]})));
   }
-  node.append(reason("受取を取り消す", "receipt.cancel"));
+  actions.append(reason("受取を取り消す", "receipt.cancel"));
+  node.append(actions);
   return node;
 }
 
-function pharmacyReceipts(patient, current) {
-  if (!patient) return card("処方箋", [rxPaperList("処方入力・紐付けの確認", "receipts.pending", null, current,
+function pharmacyReceipts(patient, current, options = {}) {
+  if (!patient) return card("処方箋", [receiptEntryBacklog(current, options.receiptBacklog),
+    rxPaperList("処方入力・紐付けの確認", "receipts.pending", null, current,
     (row, reload) => receiptEntry(row, reload, true))], {wide: true});
   return rxPaperList("処方箋の受取", "receipts", patient, current, receiptEntry, reload =>
     rxPaperAction("受取を記録", async () => rxPaperForm("受取を記録", "receipt.record", [

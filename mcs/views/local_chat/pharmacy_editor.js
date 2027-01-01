@@ -1092,7 +1092,12 @@ function rxEntryCounter(form, origin, now = rxVisibleTime) {
   };
 }
 
-// A receipt is a reference for a blank form, never a link or a prescription date.
+function rxSupportsMobileEntry() {
+  return globalThis.CSS?.supports?.("container-type", "inline-size") &&
+    typeof globalThis.HTMLDialogElement?.prototype?.showModal === "function";
+}
+
+// A receipt pre-fills a blank form before saving. The receipt-origin save atomically links it.
 function rxReceiptReference(row, fields, canUse, edits) {
   const {patient_id: patient, receipt_id: id, version} = row;
   const actor = hc.actor, scope = careRangeGuard();
@@ -1102,8 +1107,9 @@ function rxReceiptReference(row, fields, canUse, edits) {
     row.issued_on && "交付日 " + row.issued_on, row.institution, row.prescriber].filter(Boolean).join("・")));
   if (!row.institution && !row.prescriber) return panel;
   const use = el("button", "医療機関・処方医を空欄に入れる", "button", {type: "button"});
-  note.textContent = "原本と照合してください。処方への紐付けは別に行います。";
+  note.textContent = "原本と照合してください。保存するとこの受取に紐付けます。";
   panel.append(use, note);
+  panel.copying = () => {use.hidden = true;};
   const active = () => panel.isConnected && canUse() && scope() && actor === hc.actor &&
     hc.patient === patient && scopeAllowsPatient(patient) && canWriteNonclinical();
   bindReadButton(use, async () => {
@@ -1137,7 +1143,7 @@ function rxReceiptReference(row, fields, canUse, edits) {
         rxNotify(fields[key], {byStaff: true});
       }
     }
-    note.textContent = "受取の内容を反映しました。処方日と受付日時は変えていません。紐付けは別に行います。";
+    note.textContent = "受取の内容を反映しました。処方日と受付日時は変えていません。保存するとこの受取に紐付けます。";
     if (document.activeElement === use) fields.issued.focus();
     use.remove();
   }, active);
@@ -1643,7 +1649,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     el("div", null, "rx-kind-field", rxLabeled("定期・臨時", kind), kindNote));
 
   // ---- Reception, dates and source. The original document opens next to the medicine count.
-  const received = control("received_at", record?.prescription_id ? record.received_at : rxReceivedNow(), "受付日時（日本時間）", {type: "datetime-local"});
+  const received = control("received_at", record?.prescription_id ? record.received_at : options.receipt?.received_at || rxReceivedNow(),
+    "受付日時（日本時間）", {type: "datetime-local"});
   const startAll = control("start_all", "", "服用開始日（まとめて）", {type: "date"});
   const origin = el("span", current ? "登録済みの処方を訂正" : "手入力", "rx-origin-note");
   const doButton = el("button", null, "button rx-do", {type: "button", disabled: true, "aria-haspopup": "menu"});
@@ -2550,6 +2557,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
       ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
       ...(link ? {dispensing_link: link} : {}),
+      ...(options.receipt ? {receipt: options.receipt.receipt_id, expected_receipt_version: options.receipt.version} : {}),
     };
   };
   // A text field can fire change on blur after its input has already been compared.
@@ -3941,7 +3949,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     priorNotes.replaceChildren(el("summary", label),
       ...references.map(text => el("p", text, "hc-note")));
     for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
-    receipt?.remove();
+    receipt?.copying();
     counter?.previous(options.fromList && sameDoSource(latest, options.doFrom));
     if (!replacement?.follow.size) startAll.value = "";
     showStarts(copied, !needsChoice);
@@ -4532,6 +4540,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], institutionField,
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`],
         ["作成される記録", current ? "既存の処方を更新（新規受付 +0・調剤作業 +0）" : "処方 +1・調剤作業 +1"]];
+      if (!current && options.receipt) {
+        const source = options.receipt;
+        details.push(["受取の紐付け", [`受取番号 ${source.receipt_id}`, source.received_at?.replace("T", " "),
+          source.channelLabel, source.institution, source.prescriber].filter(Boolean).join("　")]);
+      }
       if (current?.period_confirmed_at && checked.period_confirmation_kept !== undefined) {
         details.splice(1, 0, ["訂正後の服用期間", checked.period_confirmation_kept ? "確定済みのままです。" :
           checked.carryover_invalidated ? "前回から採用した日付の根拠が変わります。日付は残り、処方全体が確定待ちに戻ります。" :
@@ -4733,7 +4746,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (sample) body.entry_stats = sample;
       if (!current && choice?.confirm) body.confirm_periods = true;
       const key = !current && newRequestKey();
-      if (!current && (input.regular_copy || body.onetime || body.prep_default) && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
+      if (!current && (input.regular_copy || body.onetime || body.prep_default || options.receipt) && !key) throw new Error("登録の再送に必要な識別子を作成できません。画面を開き直してください。");
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
       return send({op, body, scope, actor, before, review, checked, at, positions});
@@ -4851,6 +4864,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
           rxDispensingReceipt(response.dispensing_source, record, body.dispensing_link)) && (!body.read || record.entry_method === "read" &&
           record.dispensed_on === options.read.dispensed_on && record.read_source_kind === options.read.source_kind &&
           record.read_source_version === options.read.source_version) &&
+        (!body.receipt || response.linked_receipt?.receipt_id === body.receipt &&
+          response.linked_receipt.patient_id === patientId && response.linked_receipt.prescription_id === record.prescription_id &&
+          response.linked_receipt.version === body.expected_receipt_version + 1) &&
         matchesPeriod(record)));
       offerRegular = selectedSource?.prescription_kind === "temporary" && regular?.mayHave(selectedSource);
       current = result.record;

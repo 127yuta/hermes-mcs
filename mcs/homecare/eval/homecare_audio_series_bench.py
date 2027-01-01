@@ -57,7 +57,6 @@ APPROVAL_ELIGIBLE = False
 DEFAULT_CHUNKING_VERSION = "chunk_v2"
 DEFAULT_MERGE_VERSION = "overlap_weighted"
 
-RUNS_DIR_REL = Path("data/homecare_audio_runs")
 STATE_FILENAME = "state.json"
 PLAN_FILENAME = "plan.json"
 SUMMARY_FILENAME = "summary.json"
@@ -238,10 +237,6 @@ def _ensure_no_symlinks(root: Path, *parts: str) -> Path:
             raise ValueError("symlink_rejected")
     return cur
 
-
-def runs_root_dir(root: str | Path) -> Path:
-    """音声ベンチマーク実行ディレクトリの親経路を返す。"""
-    return Path(root) / RUNS_DIR_REL
 
 
 def run_dir_for(root: str | Path, run_id: str) -> Path:
@@ -1557,19 +1552,6 @@ def get_run_status(
         raise ValueError("bad_status")
     return {**state, "alive": _is_run_lock_held(run_dir)}
 
-
-def read_summary(root: str | Path, run_id: str) -> dict[str, Any]:
-    """保存済みの診断集計 ``summary.json`` を読み取る。"""
-    valid_id = validate_run_id(run_id)
-    run_dir = run_dir_for(root, valid_id)
-    summary_path = run_dir / SUMMARY_FILENAME
-    try:
-        data = _read_private_json_file(summary_path, MAX_SUMMARY_BYTES)
-    except FileNotFoundError as exc:
-        raise ValueError("not_found") from exc
-    if not isinstance(data, dict) or data.get("run_id") != valid_id:
-        raise ValueError("bad_status")
-    return data
 
 
 def _build_initial_state(run_id: str, plan: dict[str, Any], now: float) -> dict[str, Any]:

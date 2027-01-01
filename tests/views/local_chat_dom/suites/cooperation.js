@@ -1635,7 +1635,8 @@ async function checkCoopContactDeliveryReviewAndGuards() {
         const active = rows.filter(r => r.state === "active");
         return {
           patient_id: 1, items: rows,
-          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2}},
+          kinds: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2,
+            methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}}},
           methods: {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"},
           summary: {[docKind]: {label: "連絡先と緊急時の注意事項の文書", current_version: 2, latest: active[0] || null, redelivery_needed: false}},
         };
@@ -2161,7 +2162,7 @@ async function checkPharmacyOfficeScreen() {
     assert.doesNotMatch(content(section("休日準備")), /日数か終了日の入った定期の薬がありません/);
     // #624: the day is never bare — the prescription it comes from and the derivation are named next to it.
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
-      /計算のもと（交付日を代用）\s*11\/13\(.+\) 合成医院の処方・服用は12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
+      /計算のもと（交付日を代用）\s*(?:2026\/)?11\/13\(.+\) 合成医院の処方・服用は(?:2026\/)?12\/10\(.+\)まで（開始日の入力がないため交付日から計算）/);
     const basis = section("次回処方の見込み日を過ぎた患者").querySelectorAll(".rx-estimate-source")
       .find(item => item.parentNode.className === "rx-estimate-date");
     assert.ok(basis && !basis.open, "the substituted date remains labelled with the full explanation folded");

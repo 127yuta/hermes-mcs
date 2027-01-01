@@ -186,12 +186,13 @@ async function checkPatientProfile() {
   }
   const site = run("hc"), prior = {enabled: site.enabled, readOnly: site.readOnly, patientIdentity: site.patientIdentity};
   const oldApi = sandbox.api, open = sandbox.openPatientTab;
-  const pages = ["basic", "clinical", "medication", "living", "team", "request"].map(key => ({
-    key, title: key, groups: [{title: key, rows: [[{key, kind: "text", label: key, limit: 30}]]}],
+  const pages = ["request", "basic", "clinical", "medication", "living", "team", "office"].map(key => ({
+    key, title: key, groups: [{key: key + "_group", title: key, rows: [[{key, kind: "text", label: key, limit: 30, owner: "core"}]]}],
   }));
-  pages[1].groups[0].rows.push([{key: "course", label: "病状・経過", kind: "textarea", limit: 100}]);
-  pages[2].groups[0].rows.push([{key: "preparations", label: "特別な準備", kind: "multi",
-    options: {sterile: "無菌調剤", none: "なし", unknown: "不明"}, exclusive: ["none", "unknown"]}]);
+  pages[2].groups[0].rows.push([{key: "course", label: "病状・経過", kind: "textarea", limit: 100, owner: "core"}]);
+  pages[3].groups[0].rows.push([{key: "preparations", label: "特別な準備", kind: "multi",
+    options: {sterile: "無菌調剤", none: "なし", unknown: "不明"}, exclusive: ["none", "unknown"], owner: "pharmacy"}]);
+  pages[3].groups[0].rows.push([{key: "clinic_preparations", label: "特別な準備", kind: "text", limit: 100, owner: "clinic"}]);
   const apiCalls = [];
   let target;
   try {
@@ -216,6 +217,7 @@ async function checkPatientProfile() {
     assert.equal(run("profileMatches")({...patient, patient_id: 10}, schema), false);
     assert.equal(run("profileMatches")({...patient, profile: {otherPatient: "unknown"}}, schema), false);
     const editor = run("profileEditor")(schema, patient.profile);
+    assert.deepEqual(editor.pages.map(page => page.key), pages.map(page => page.key), "the screen keeps the API page order and count");
     const form = document.createElement("form");
     const sex = run("field")(["sex", "性別", "select", {"": "未登録", female: "女性"}], "", "patient");
     form.append(sex, ...editor.pages.flatMap(page => page.groups));
@@ -266,6 +268,18 @@ async function checkPatientProfile() {
     assert.equal(boxes[0].checked, false);
     editor.collect(null, draft);
     assert.deepEqual(JSON.parse(JSON.stringify(draft.profile)), {course: "", preparations: ["none"]});
+    const clinicPages = pages.map(page => ({...page, groups: page.groups.map(group => ({...group,
+      rows: group.rows.map(row => row.filter(spec => spec.owner !== "pharmacy")).filter(row => row.length)}))
+      .filter(group => group.rows.length)}));
+    const clinicSchema = {pages: clinicPages, fields: new Map(clinicPages.flatMap(page =>
+      page.groups.flatMap(group => group.rows.flat())).map(spec => [spec.key, spec]))};
+    const clinicEditor = run("profileEditor")(clinicSchema, {course: "合成経過"});
+    assert.equal(clinicEditor.entries.get("preparations"), undefined, "a disabled owner's field is not rendered");
+    assert.equal(clinicEditor.entries.get("clinic_preparations").spec.label, "特別な準備");
+    assert.equal(clinicEditor.entries.get("course").input.value, "合成経過");
+    const clinicBox = document.createElement("div");
+    clinicBox.append(...clinicEditor.pages.flatMap(page => page.groups));
+    assert.doesNotMatch(content(clinicBox), /無菌調剤/);
     assert.equal(editor.problems({fields: ["profile_course"]})[0].input, course.input);
     const condition = run("patientConditionsEditor")(patient), changes = {};
     condition.collect(null, changes); assert.deepEqual(changes, {});

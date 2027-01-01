@@ -1984,18 +1984,18 @@ async function checkNavBadgesAndPatientView() {
   await Promise.resolve();
   assert.equal(reads, before, "no re-read on a redraw");
   counts = {signal: 5};
+  const realFetch = sandbox.fetch;
   sandbox.fetch = async () => reply({record: {}, warnings: []});
   await run('hcPost("check.dismiss", {})');
   for (let i = 0; i < 30; i++) await Promise.resolve();
   assert.equal(run("hc.navCounts.today"), 5, "re-read after a write");
   let releaseWrite;
-  const replyNow = sandbox.fetch;
   sandbox.fetch = async () => new Promise(resolve => {releaseWrite = resolve;});
   const earlier = run('hcPost("visit.update", {})');
   run('++hc.view; hc.notice = {text:"次の画面", tone:"done"}');
   releaseWrite(reply({record: {}, warnings: [{code:"patient_has_visit", patient_name:"合成 前患者"}]}));
   await earlier; await new Promise(setImmediate);
-  sandbox.fetch = replyNow;
+  sandbox.fetch = realFetch;
   assert.equal(run("hc.notice.text"), "次の画面", "a late response cannot replace another chart's notice");
   run("hc.notice = null");
   // No honest number, no badge.
@@ -2101,6 +2101,8 @@ async function checkNavBadgesAndPatientView() {
   sandbox.api = realApi;
 }
 async function checkPeriodReport() {
+  const savedState = {api: sandbox.api, fetch: sandbox.fetch, window: sandbox.window, Blob: sandbox.Blob, URL: sandbox.URL,
+    hadWindow: "window" in sandbox, hadBlob: "Blob" in sandbox, hadURL: "URL" in sandbox};
   const run = code => vm.runInContext(code, sandbox);
   run('hc.enabled = true; hc.actor = 1; hc.csrf = "synthetic"; hc.printSheet = null; hc.staff = []');
   const rows = (a, b) => [["訪問", a], ["中止", b]];
@@ -2265,7 +2267,10 @@ async function checkPeriodReport() {
   sandbox.api = async () => payload;
   calculate.focus(); await calculate.onclick();
   assert.ok(document.activeElement === panel.querySelector(".period-heading"));
-  delete sandbox.window; delete sandbox.Blob; delete sandbox.URL;
+  Object.assign(sandbox, {api: savedState.api, fetch: savedState.fetch});
+  for (const [key, had] of [["window", savedState.hadWindow], ["Blob", savedState.hadBlob], ["URL", savedState.hadURL]]) {
+    if (had) sandbox[key] = savedState[key]; else delete sandbox[key];
+  }
 }
 async function checkAdminUx() {
   const run = code => vm.runInContext(code, sandbox);
@@ -2340,7 +2345,9 @@ async function checkAdminUx() {
                  stale: [{patient_id: 7, name: "合成 患者", days_since: 15, has_planned: false}]},
       notices: {open: 4}, collaboration: {tasks: {overdue: 3}},
       staff_load: {items: [{staff_id: 1, name: "合成 薬剤師", week_count: 45, week_target: 40}],
-                   over_weekly_guide: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}]}}));
+                   weekly_guides: [{owner: "pharmacy", owner_label: "薬局", unit: "visits", limit: 40,
+                                    kinds: ["synthetic.visit"], period: ["2026-12-28", "2027-01-03"], status: "ok",
+                                    over: [{staff_id: 1, name: "合成 薬剤師", week_count: 41}], source: "合成の根拠"}]}}));
     const button = label => cards.querySelectorAll("button").find(node => (node["aria-label"] || node.textContent).startsWith(label));
     const counted = /「今日」の「連絡が未確定の訪問」に出る分も含みます/, meta = run("hc").meta, enabled = run("hc").enabled;
     try {
@@ -2376,31 +2383,47 @@ async function checkAdminUx() {
     const model = run("hc"), original = model.meta;
     try {
       model.meta = {visit_kinds: {"synthetic.visit": "合成の定期訪問"}, visit_kind_labels: {"synthetic.off": "無効な職種の訪問"}};
-      const description = kinds => text(run("staffOverview")({items: [], weekly_guide_kinds: kinds, over_weekly_guide: []}, "2027-01-03"));
-      assert.match(description(["synthetic.off"]), /「無効な職種の訪問」/, "a module that is off keeps the names of its kinds");
-      const current = description(["synthetic.visit"]);
-      assert.match(current, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)/);
-      assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);
-      assert.doesNotMatch(current, /が対象です。\d/, "an answer without the check's own period names none");
-      const guided = text(run("staffOverview")({items: [], weekly_guide_kinds: ["synthetic.visit"], over_weekly_guide: [],
-        weekly_guide_periods: [["2027-01-03", "2027-01-09"]]}, "2027-01-03"));
-      assert.match(guided, /12\/28\(月\)〜(?:2027\/)?1\/3\(日\)の実施と予定/);
-      assert.match(guided, /が対象です。(?:2027\/)?1\/3\(日\)〜(?:2027\/)?1\/9\(土\)の実施と予定を数えます/);
-      assert.match(current, /予定チェックとは数え方が異なる場合があります/);
-      assert.match(description([]), /週40件の確認はすべての訪問が対象です/);
-      assert.match(description(["synthetic.visit", "synthetic.unknown"]), /確認対象は未取得/);
-      assert.doesNotMatch(description(["synthetic.unknown"]), /synthetic\.unknown/);
-      const week = extra => text(run("staffOverview")({
+      const guide = extra => text(run("staffOverview")({
         items: [{staff_id: 2, name: "合成薬剤師", week_count: 43, week_target: 40}],
-        weekly_guide_kinds: ["synthetic.visit"], weekly_guide_periods: [["2027-01-03", "2027-01-09"]], ...extra,
+        weekly_guides: [{owner: "synthetic", owner_label: "合成職種", unit: "visits", limit: 40,
+                         kinds: ["synthetic.visit"], period: ["2027-01-03", "2027-01-09"], status: "ok", over: [],
+                         source: "合成の根拠", ...extra}],
       }, "2027-01-03").querySelector(".stats-staff-guide"));
-      assert.match(week({over_weekly_guide: []}), /40件を超えた職員はいません/);
-      assert.match(week({}), /確認結果は未取得/);
-      for (const periods of [null, [null], [["2027-01-03", "2027-01-08"]], [["bad", "bad"]]]) {
-        const missing = week({over_weekly_guide: [], weekly_guide_periods: periods});
+      assert.match(guide({kinds: ["synthetic.off"]}), /「無効な職種の訪問」/, "a module that is off keeps the names of its kinds");
+      const current = guide({});
+      assert.match(current, /週40件の確認は「合成の定期訪問」が対象です/);
+      assert.match(current, /(?:2027\/)?1\/3\(日\)〜(?:2027\/)?1\/9\(土\)の実施と予定を数えます/);
+      assert.match(current, /施設巡回の子の訪問も1件ずつ数えます。根拠: 合成の根拠/);
+      assert.match(current, /40件を超えた職員はいません/);
+      assert.match(guide({over: [{staff_id: 2, name: "合成薬剤師", week_count: 41}]}),
+                   /週40件を超えた職員　合成薬剤師（職員ID 2）41件/);
+      assert.match(guide({status: "unavailable"}), /週40件の確認結果は未取得です/);
+      assert.match(guide({status: "out_of_scope"}), /この週に適用される確認はありません/);
+      assert.match(guide({criteria: [{value: 30}, {value: 40}]}), /期間の途中で適用が変わる分は、訪問日ごとの規則で数えます/);
+      assert.doesNotMatch(guide({criteria: [{value: 40}, {value: 40}]}), /期間の途中で適用が変わる/);
+      assert.match(guide({kinds: ["synthetic.unknown"]}), /確認対象は未取得/);
+      assert.doesNotMatch(guide({kinds: ["synthetic.unknown"]}), /synthetic\.unknown/);
+      for (const period of [null, ["2027-01-03", "2027-01-08"], ["bad", "bad"]]) {
+        const missing = guide({period});
         assert.match(missing, /確認期間は未取得/);
         assert.doesNotMatch(missing, /職員はいません|NaN/);
       }
+      const absentNode = run("staffOverview")({items: [{staff_id: 2, name: "合成医師", week_count: 41, week_target: 40}],
+        weekly_guides: []}, "2027-01-03");
+      const absent = text(absentNode);
+      assert.match(absent, /合成医師/);
+      assert.equal(absentNode.querySelector(".stats-staff-guide"), null, "outside every occupation rule leaves no confirmation section in the DOM");
+      assert.doesNotMatch(absent, /職種固有の週の確認/);
+      const unavailable = text(run("staffOverview")({items: [{staff_id: 2, name: "合成医師", week_count: 41, week_target: 40}]}, "2027-01-03"));
+      assert.match(unavailable, /職種固有の週の確認結果は未取得です/);
+      const multi = text(run("staffOverview")({items: [{staff_id: 2, name: "合成医師", week_count: 41, week_target: 40}],
+        weekly_guides: [
+          {owner: "clinic", owner_label: "診療所", unit: "visits", limit: 30, kinds: ["synthetic.visit"],
+           period: ["2027-01-03", "2027-01-09"], status: "ok", over: []},
+          {owner: "pharmacy", owner_label: "薬局", unit: "visits", limit: 40, kinds: ["synthetic.visit"],
+           period: ["2027-01-03", "2027-01-09"], status: "ok", over: []},
+        ]}, "2027-01-03"));
+      assert.match(multi, /診療所の週30件の確認[\s\S]*薬局の週40件の確認/);
     } finally {model.meta = original;}
   } finally {Object.assign(sandbox, saved);}
   // A configuration error leads the system page; the cloud mode is said in words.
@@ -2748,6 +2771,8 @@ async function checkRoundFailures() {
 
 async function exerciseRoundFailures() {
   const run = code => vm.runInContext(code, sandbox), tick = async () => {for (let i = 0; i < 40; i++) await Promise.resolve();};
+  const hc = run("hc"), savedHc = {enabled: hc.enabled, csrf: hc.csrf, resident: hc.resident, user: hc.user, navLoaded: hc.navLoaded};
+  const savedState = {api: sandbox.api, fetch: sandbox.fetch, opsPost: sandbox.opsPost, queue: sandbox.queue, hadQueue: "queue" in sandbox};
   run('hc.enabled = true; hc.csrf = "synthetic"; hc.resident = true; hc.user = "u"; hc.navLoaded = true');
   const mark = (index, id) => ({item_id: `i${index}`, project_id: id, message_id: 10 + index, patient_name: `合成 ${index}`, kind: "mention", reason: "合成", first_seen_at: 1});
   sandbox.queue = [mark(1, 1), mark(2, 2)];
@@ -2819,6 +2844,9 @@ async function exerciseRoundFailures() {
   } finally {
     sandbox.submitExternalDoneAction = prevSubmitExternal;
   }
+  Object.assign(sandbox, {api: savedState.api, fetch: savedState.fetch, opsPost: savedState.opsPost});
+  if (savedState.hadQueue) sandbox.queue = savedState.queue; else delete sandbox.queue;
+  Object.assign(hc, savedHc);
 }
 
 async function checkSuggestionDecisionFocus() {

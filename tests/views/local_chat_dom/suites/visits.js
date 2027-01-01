@@ -2037,18 +2037,25 @@ async function checkScheduleFromOrder() {
   try {
     visitTimesSetup(run);
     Object.assign(model, {scope: "all", readOnly: false, patient: 4});
-    let save, update, destination;
+    model.meta = {...model.meta, visit_cause_targets: {
+      "pharmacy/prescription": {label: "処方", causes: ["core.cause.rx_change"]}}};
+    let save, update, destination, saveOptions;
     const updates = [];
     model.meta.modules = [{name: "pharmacy"}];
     model.modules = {pharmacy: {visitWork: {patientFlow: sandbox.pharmacyPatientFlow, supportsFlow: sandbox.pharmacyWorkVisit,
       visitFlow: sandbox.pharmacyVisitFlow, marks: () => null, control: () => null,
-      updatedVisit: (...args) => {updates.push("pharmacy"); return sandbox.pharmacyVisitUpdated(...args);}}},
+      updatedVisit: (...args) => {updates.push("pharmacy"); return sandbox.pharmacyVisitUpdated(...args);}},
+      causeTargets: {prescription: {fromWorkTarget: (patient, target) => target?.patient === patient &&
+        Number.isSafeInteger(target.prescriptionVersion) ?
+        {id: target.prescription, version: target.prescriptionVersion, cause: "core.cause.rx_change"} : null}}},
       nursing: {visitWork: {updatedVisit: () => {updates.push("nursing"); return false;}}}};
     sandbox.loadHcPatients = async () => {};
     sandbox.setScreen = (screen, options) => {destination = {screen, ...options};};
-    sandbox.patientVisitForm = (patient, record, saved) => {
-      if (!record) save = saved;
-      else update = saved;
+    sandbox.patientVisitForm = (patient, record, saved, date, options) => {
+      if (!record) {
+        save = saved;
+        saveOptions = options;
+      } else update = saved;
       return document.createElement("form");
     };
     const created = {patient_id: 4, visit_id: 19, visit_date: "2026-12-17", kind: "pharmacy.home_visit",
@@ -2107,12 +2114,14 @@ async function checkScheduleFromOrder() {
     model.meta.modules = [{name: "pharmacy"}];
     for (const variation of [{created_at: 126}, {patient_id: 5}, {status: "cancelled"}, {}]) {
       const current = sandbox.careScopeGuard();
-      current.workTarget = {patient: 4, prescription: 23, order: 9, current};
+      current.workTarget = {patient: 4, prescription: 23, prescriptionVersion: 7, order: 9, current};
       const read = async (route, params) => ({items: params.on ? [{...created, ...variation}] : []});
       const {card} = sandbox.patientVisitSection({patient_id: 4, name: "合成 四"}, current, "訪問・業務", read, "", true);
       host.replaceChildren(card);
       await card.registerReady;
       button(card, "＋ 訪問を予定する").click();
+      assert.equal(saveOptions?.defaults?.cause, "core.cause.rx_change");
+      assert.equal(saveOptions?.defaults?.cause_ref, "record:pharmacy/prescription/23/7");
       await save(created);
       parts.keep(card);
       const flow = card.querySelector(".pharmacy-flow");
@@ -5206,6 +5215,145 @@ const checkDayVisitHistory = () => withVisitHistory(async h => {
   assert.deepEqual([...round.querySelectorAll("li")].map(item => /変更履歴/.test(content(item))), [true, false]);
 });
 
+async function checkVisitCauseRecordPicker() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc");
+  const before = {meta: home.meta, scope: home.scope, actor: home.actor, scopeResolved: home.scopeResolved,
+    api: sandbox.api, modules: home.modules, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost,
+    newRequestKey: sandbox.newRequestKey};
+  const reads = [];
+  try {
+    home.scope = "mine";
+    home.actor = 1;
+    home.scopeResolved = {patients: [4], projects: []};
+    home.meta = {...home.meta, modules: [{name: "pharmacy"}],
+      visit_causes: {"core.cause.rx_change": "処方の変更", "core.cause.phone": "電話", "core.cause.mcs_post": "MCS の投稿"},
+      visit_cause_targets: {
+        "core/visit": {label: "訪問", causes: ["core.cause.rx_change", "core.cause.phone"]},
+        "pharmacy/prescription": {label: "処方", causes: ["core.cause.rx_change"]},
+      }};
+    sandbox.api = async (route, params) => {
+      reads.push([route, {...params}]);
+      if (route === "hc/pharmacy/prescriptions") return params.offset ? {items: [
+        {prescription_id: 34, version: 2, issued_on: "2026-11-01", institution: "合成旧医院", drug_name: "合成旧薬"}],
+        more: false} : {items: [
+        {prescription_id: 31, version: 4, issued_on: "2026-12-01", institution: "合成医院", drug_name: "合成薬"}], more: true};
+      if (route === "hc/visits") return {items: [
+        {visit_id: 71, patient_id: 4, visit_date: "2026-12-20", start_time: "10:00", kind: "core.other",
+          status: "planned", version: 2},
+        {visit_id: 72, patient_id: 4, visit_date: "2026-12-19", start_time: null, kind: "core.other",
+          status: "cancelled", version: 3}], more: false};
+      throw new Error(route);
+    };
+    const form = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, null, async () => {});
+    const cause = actualField(form, "cause"), ref = actualField(form, "cause_ref");
+    cause.value = "core.cause.rx_change";
+    cause.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(ref.closest(".hc-field").hidden, true, "the reference number is never typed");
+    assert.match(content(form), /関連する記録は未選択/);
+
+    await button(form, "記録を選ぶ").onclick();
+    assert.deepEqual(reads, []);
+    await button(form, "処方から選ぶ").onclick();
+    await settle();
+    assert.deepEqual(reads.at(-1), ["hc/pharmacy/prescriptions", {patient: 4, offset: 0, part: "cause-targets", scope: "mine", actor: 1}]);
+    await button(form, "前の記録を表示").onclick();
+    await settle();
+    assert.deepEqual(reads.at(-1), ["hc/pharmacy/prescriptions",
+      {patient: 4, offset: 1, part: "cause-targets", scope: "mine", actor: 1}]);
+    assert.match(content(form), /合成旧医院/);
+    find(form, node => node.className?.split(" ").includes("sheet-post") && content(node).includes("処方 34")).onclick();
+    assert.equal(ref.value, "record:pharmacy/prescription/34/2");
+    assert.match(content(form), /処方 34（版 2）/);
+    assert.ok(button(form, "記録を外す"));
+
+    await button(form, "記録を選ぶ").onclick();
+    await button(form, "訪問から選ぶ").onclick();
+    await settle();
+    assert.deepEqual(reads.at(-1), ["hc/visits", {patient: 4, offset: 0, scope: "mine", actor: 1}]);
+    assert.doesNotMatch(content(form), /訪問 72/);
+    find(form, node => node.className?.split(" ").includes("sheet-post") && content(node).includes("訪問 71")).onclick();
+    assert.equal(ref.value, "record:core/visit/71/2");
+
+    cause.value = "core.cause.phone";
+    cause.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(ref.value, "record:core/visit/71/2", "a visit reference remains valid for another visit-based cause");
+    cause.value = "core.cause.mcs_post";
+    cause.dispatchEvent(new StubEvent("change", {bubbles: true}));
+    assert.equal(ref.value, "", "an incompatible record is not silently kept");
+    assert.match(content(form), /投稿は未選択/);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    try {
+      home.meta = {...home.meta, visit_kinds: {"core.other": "その他"}};
+      sandbox.reviewAction = async () => true;
+      sandbox.newRequestKey = () => "synthetic-only";
+      const read = sandbox.api;
+      sandbox.api = async (route, params) => {
+        if (route === "hc/visit-move-preview") return {preview: {visit_id: null, patient_id: 4, version: null,
+          visit_date: params.visit_date, start_time: params.start_time === "none" ? null : params.start_time,
+          staff_id: params.staff_id === "none" ? null : Number(params.staff_id)}, warnings: [], day_token: "synthetic-day"};
+        return read(route, params);
+      };
+      sandbox.csrfPost = async () => ({ok: false, data: {error: "invalid_fields", fields: ["cause_ref"]}});
+      const refused = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, null, async () => {}, "2026-12-20",
+        {defaults: {cause: "core.cause.rx_change", cause_ref: "record:pharmacy/prescription/31/4"}});
+      host.append(refused);
+      const choose = button(refused, "記録を選ぶ");
+      await refused.onsubmit({preventDefault() {}});
+      const issue = refused.querySelector(".form-problems")?.querySelector("button");
+      assert.ok(issue, "the refused reference is listed in the input-error summary");
+      assert.equal(choose.closest(".hc-field").classList.contains("invalid"), true,
+        "the explanation is beside the record choice, not inside the hidden input's box");
+      issue.onclick();
+      assert.equal(document.activeElement, choose, "the error summary moves to the record choice button");
+      actualField(refused, "cause_ref").dispatchEvent(new StubEvent("input", {bubbles: true}));
+      assert.equal(choose.closest(".hc-field").classList.contains("invalid"), false, "choosing again clears the picker error");
+      assert.equal(choose.getAttribute("aria-describedby"), null);
+      refused.remove();
+    } finally {host.remove();}
+    form.remove();
+
+    const turn = sandbox.careScopeGuard();
+    turn.workTarget = {patient: 4, prescription: 31, prescriptionVersion: 4, current: turn};
+    const inherited = run("visitCauseContextDefault")(4, turn);
+    assert.equal(inherited.cause, "core.cause.rx_change");
+    assert.equal(inherited.cause_ref, "record:pharmacy/prescription/31/4");
+    const carried = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, null, async () => {}, "", {defaults: inherited});
+    assert.equal(actualField(carried, "cause").value, "core.cause.rx_change");
+    assert.equal(actualField(carried, "cause_ref").value, "record:pharmacy/prescription/31/4");
+    assert.match(content(carried), /処方 31（版 4）/);
+    carried.remove();
+
+    const activeTargets = {...home.meta.visit_cause_targets};
+    home.meta = {...home.meta, known_visit_cause_targets: activeTargets,
+      visit_cause_targets: {}};
+    const disabledOwner = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, null, async () => {}, "", {defaults: inherited});
+    assert.match(content(disabledOwner), /処方 31（版 4）/, "a stored reference remains visible after its owner is disabled");
+    assert.equal(find(disabledOwner, node => node.textContent === "記録を選ぶ").hidden, true);
+    assert.equal(find(disabledOwner, node => node.textContent === "記録を外す").hidden, false);
+    assert.equal(actualField(disabledOwner, "cause_ref").closest(".hc-field").hidden, true);
+    disabledOwner.remove();
+    home.meta = {...home.meta, visit_cause_targets: activeTargets};
+
+    home.meta.visit_cause_targets["clinic/instruction"] = {label: "診療指示", causes: ["core.cause.physician_order"]};
+    home.modules = {...home.modules, clinic: {causeTargets: {instruction: {
+      fromWorkTarget: () => ({id: 31, version: 1, cause: "core.cause.physician_order"})}}}};
+    assert.deepEqual(Object.keys(run("visitCauseContextDefault")(4, turn)), [], "two possible owners are never guessed");
+  } finally {
+    run("changedEditors.clear(); syncUnloadGuard()");
+    home.meta = before.meta;
+    home.scope = before.scope;
+    home.actor = before.actor;
+    home.scopeResolved = before.scopeResolved;
+    sandbox.api = before.api;
+    sandbox.reviewAction = before.reviewAction;
+    sandbox.csrfPost = before.csrfPost;
+    sandbox.newRequestKey = before.newRequestKey;
+    home.modules = before.modules;
+  }
+}
+
 module.exports = [
   collected("1843 checkTimeGridOverlaps", checkTimeGridOverlaps),
   collected("N07 a changed visit on the day", checkDayVisitHistory),
@@ -5247,6 +5395,7 @@ module.exports = [
   collected("状態の表にない訪問の操作を出さない", checkVisitStateControls),
   whenPharmacy(collected("同日の実績確定後に履歴から使用回ごとに確認", checkVisitSplitHistory)),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
+  whenPharmacy(collected("訪問のきっかけの記録を番号入力なしで選ぶ", checkVisitCauseRecordPicker)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   direct(checkVisitTargetReads),
   collected("A2-13d checkVisitTargetFirstRow", checkVisitTargetFirstRow),

@@ -19,6 +19,13 @@ async function receiptStates() {
   assert.match(content(pending), /理由（必須）/);
   assert.match(content(draw({prescription_id: 1, voided_at: 1})), /処方は取消済み/);
   assert.equal(button(draw({cancelled_at: 1}), "既存の処方に結ぶ"), null);
+  const model = require("node:vm").runInContext("hc", sandbox), readOnly = model.readOnly;
+  try {
+    model.readOnly = true;
+    const restricted = draw({});
+    assert.equal(button(restricted, "既存の処方に結ぶ"), null);
+    assert.equal(button(restricted, "受取を取り消す"), null);
+  } finally {model.readOnly = readOnly;}
 }
 function savedEvidenceStates() {
   const entries = [["previous_regular", "recorded", []], ["previous_temporary", "recorded", ["same_day_cancelled"]],
@@ -338,7 +345,7 @@ async function receiptToPrescription() {
     assert.ok(form);
     assert.match(content(form), /受取番号 17.*FAX/);
     const received = header(form)[4];
-    assert.ok(received && received !== receipt.received_at);
+    assert.equal(received, receipt.received_at);
     assert.deepEqual(header(form), ["", "", "", "", received]);
     assert.deepEqual(requests(), []);
     assert.equal(h.run("changedEditors").has(form), false);
@@ -356,6 +363,235 @@ async function receiptToPrescription() {
   }
 }
 module.exports.push(whenPharmacy(collected("receipt to new prescription", receiptToPrescription)));
+
+async function receiptCopyKeepsReference() {
+  const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+  const h = rxWorkspaceHarness(), previous = rxPreviousRecord();
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => ({items: id ? [previous].filter(row => row.prescription_id === id) : [previous],
+      previous: [previous], more: false});
+    const form = h.run("rxForm")(1, null, () => {}, {receipt});
+    await settle();
+    const reference = form.querySelector(".rx-receipt-reference");
+    assert.ok(reference);
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.ok(form.contains(reference), "copying the previous prescription keeps the receipt reference visible");
+    assert.match(content(form), /受取番号 17/);
+  } finally {
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt copy keeps reference", receiptCopyKeepsReference)));
+
+function backlogRow(id, attrs = {}) {
+  return {receipt_id: id, patient_id: id, patient_name: "同姓 患者", visit_id: null, visit_date: null,
+    received_at: "2026-12-10T08:" + String(id % 60).padStart(2, "0"), channel: "fax", institution: "合成医院" + id,
+    prescriber: "合成 医", issued_on: "2026-12-09", prescription_id: null, prescription_version: null, version: 2,
+    match: "unlinked", assignment: "mine", visit_version: null, episode_id: null, episode_version: null,
+    work_items: [], assignee_staff_id: 1, ...attrs};
+}
+function backlogAnswer(rows, revision = "backlog-1") {
+  const counts = {receipts: rows.length, patients: new Set(rows.map(row => row.patient_id)).size,
+    work_items: rows.reduce((count, row) => count + row.work_items.length, 0),
+    unlinked: rows.filter(row => row.match === "unlinked").length,
+    voided_prescription: rows.filter(row => row.match === "voided_prescription").length};
+  for (const key of ["mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"])
+    counts[key] = rows.filter(row => row.assignment === key).length;
+  return params => {
+    const filtered = rows.filter(row => !params.assignment || row.assignment === params.assignment);
+    return {items: filtered.slice(params.offset, params.offset + 50), more: filtered.length > params.offset + 50,
+      limit: 50, counts, history_revision: revision};
+  };
+}
+async function receiptBacklogNavigationAndReturn() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), active = document.activeElement;
+  const original = {setScreen: sandbox.setScreen, support: sandbox.rxSupportsMobileEntry,
+    page: h.model.page, places: h.model.receiptBacklogPlaces};
+  try {
+    delete h.model.receiptBacklogPlaces;
+    const rows = [backlogRow(1), backlogRow(2)];
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer(rows);
+    sandbox.rxSupportsMobileEntry = () => true;
+    const current = h.run("careScopeGuard")();
+    current.signal = new AbortController().signal;
+    const box = h.run("receiptEntryBacklog")(current);
+    document.body.append(host);
+    host.append(box);
+    await settle();
+    assert.match(content(box), /入力待ち 2枚/);
+    const entries = box.querySelectorAll(".rx-entry-backlog-row");
+    assert.equal(entries.length, 2);
+    const input = button(entries[0], "処方を入力");
+    assert.match(input.className, /\bbutton-primary\b/);
+    assert.match(input.className, /\brx-create-entry-mobile\b/);
+    assert.match(content(entries[0]), /患者ID 1[\s\S]*同姓 患者[\s\S]*合成医院1/);
+    assert.match(content(entries[1]), /患者ID 2[\s\S]*同姓 患者[\s\S]*合成医院2/);
+
+    const moves = [], opened = [];
+    const history = {openReceipt: row => opened.push(row)};
+    h.model.page = {querySelector: selector => selector === '[data-register-section="prescriptions"]' ? history : null};
+    sandbox.setScreen = async (key, options) => {
+      moves.push([key, options]);
+      if (key === "patients") options.onShown("edit");
+    };
+    h.answers["hc/pharmacy/receipts"] = params => {
+      assert.equal(JSON.stringify(params), JSON.stringify({patient: 1, id: 1, version: 2, actor: 1}));
+      return {items: [{receipt_id: 1, patient_id: 1, version: 2, received_at: rows[0].received_at, channel: "fax",
+        issued_on: rows[0].issued_on, institution: rows[0].institution, prescriber: rows[0].prescriber}]};
+    };
+    await button(entries[0], "処方を入力").onclick();
+    await settle();
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].entryReturn.receipt, 1);
+    assert.equal(JSON.stringify(opened[0].entryReturn.order), JSON.stringify([1, 2]));
+    assert.equal(opened[0].entryReturn.index, 0);
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0][0], "patients");
+    const origin = moves[0][1].chartOrigin;
+    assert.equal(origin.screen, "pharmacy.office");
+    assert.equal(origin.label, "受取一覧へ戻る");
+    assert.equal(origin.options.receiptBacklog.receipt, 1);
+    assert.equal(h.posts.length, 0);
+    assert.deepEqual(h.reads.filter(([route]) => route === "hc/pharmacy/receipts").length, 1);
+
+    h.answers["hc/pharmacy/receipts"] = {items: []};
+    await button(entries[1], "処方を入力").onclick();
+    await settle();
+    assert.equal(opened.length, 1, "a receipt no longer unlinked never opens a new input");
+    assert.match(content(box), /受取 2 は既に処理された可能性があります/);
+    assert.equal(h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length, 2);
+    assert.equal(h.posts.length, 0);
+  } finally {
+    host.remove();
+    Object.assign(sandbox, {setScreen: original.setScreen, rxSupportsMobileEntry: original.support});
+    Object.assign(h.model, {page: original.page, receiptBacklogPlaces: original.places});
+    if (original.places === undefined) delete h.model.receiptBacklogPlaces;
+    document.activeElement = active;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt backlog navigation and return state", receiptBacklogNavigationAndReturn)));
+
+async function receiptBacklogTodayArrivalFocus() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), active = document.activeElement;
+  try {
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer([backlogRow(1)]);
+    const current = h.run("careScopeGuard")();
+    current.signal = new AbortController().signal;
+    const box = h.run("receiptEntryBacklog")(current, {filter: "mine", origin: "today"});
+    document.activeElement = document.body;
+    document.body.append(host);
+    host.append(box);
+    await settle();
+    const title = box.querySelector("h3");
+    assert.equal(document.activeElement, title);
+    assert.equal(title.scrollOptions?.block, "start");
+    assert.match(title.textContent, /入力待ち 1枚/);
+  } finally {
+    host.remove();
+    document.activeElement = active;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt backlog today arrival focus", receiptBacklogTodayArrivalFocus)));
+
+async function receiptBacklogFilterKeepsUnsavedEditor() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), priorPlaces = h.model.receiptBacklogPlaces;
+  try {
+    delete h.model.receiptBacklogPlaces;
+    const rows = [backlogRow(1, {assignment: "unassigned", assignee_staff_id: null, prescription_id: 10}),
+      ...Array.from({length: 50}, (_, index) => backlogRow(index + 2))];
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer(rows);
+    h.writes["pharmacy/receipt.unlink"] = () => ({ok: true,
+      data: {record: {...rows[0], prescription_id: null, version: rows[0].version + 1}}});
+    const current = h.run("careScopeGuard")();
+    current.signal = new AbortController().signal;
+    const box = h.run("receiptEntryBacklog")(current);
+    document.body.append(host);
+    host.append(box);
+    await settle();
+    const row = box.querySelector(".rx-entry-backlog-row");
+    button(row, "処方との紐付けを解除").onclick();
+    await settle();
+    const form = row.querySelector("form"), reason = form.querySelector('[name="reason"]');
+    h.type(form, "合成の解除理由", reason);
+    const reads = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length;
+    button(box, "自分 50件").onclick();
+    await settle();
+    assert.equal(reason.value, "合成の解除理由");
+    assert.ok(box.contains(form), "changing the filter does not discard the unsaved cancellation");
+    assert.ok(box.querySelector(".draft-refresh"));
+    assert.match(content(box), /入力待ちの受取の再表示を保留しています/);
+    assert.equal(h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").length, reads);
+    button(box, "さらに表示").onclick();
+    await settle();
+    const pages = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog");
+    assert.equal(pages.at(-1)[1].assignment, undefined, "the held filter does not change pagination of the shown list");
+    assert.ok(box.querySelector('[data-receipt-id="51"]'), "the next row of the shown filter is not skipped");
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, 1);
+    assert.deepEqual(h.posts[0][1], {id: 1, expected_version: 2, reason: "合成の解除理由", actor: 1});
+    const filtered = h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog").at(-1);
+    assert.equal(filtered[1].assignment, "mine", "saving or finishing the edit applies the held filter");
+    assert.equal(box.querySelector('[data-receipt-id="1"]'), null, "the row outside the new filter leaves the list");
+    assert.doesNotMatch(content(box), /紐付け済みか取消された可能性があります/,
+      "absence caused only by the newly applied filter is not reported as a completed cancellation or link");
+  } finally {
+    host.remove();
+    h.model.receiptBacklogPlaces = priorPlaces;
+    if (priorPlaces === undefined) delete h.model.receiptBacklogPlaces;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt backlog filter keeps unsaved editor", receiptBacklogFilterKeepsUnsavedEditor)));
+
+async function receiptBacklogPagedReturnFocus() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), active = document.activeElement;
+  const priorPlaces = h.model.receiptBacklogPlaces;
+  try {
+    delete h.model.receiptBacklogPlaces;
+    const rows = Array.from({length: 51}, (_, index) => backlogRow(index + 1));
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = backlogAnswer(rows);
+    const order = rows.map(row => row.receipt_id);
+    const resume = {origin: "receipt-entry-backlog", receipt: 51, version: 2, filter: "", index: 50, order,
+      actor: 1, scope: "all"};
+    const current = h.run("careScopeGuard")();
+    current.signal = new AbortController().signal;
+    const box = h.run("receiptEntryBacklog")(current, resume);
+    document.body.append(host);
+    host.append(box);
+    await settle();
+    assert.deepEqual(h.reads.filter(([route]) => route === "hc/pharmacy/receipts.entry-backlog")
+      .map(([, params]) => params.offset), [0, 50]);
+    const target = box.querySelector('[data-receipt-id="51"]') || [...box.querySelectorAll(".rx-entry-backlog-row")]
+      .find(row => row.dataset.receiptId === "51");
+    assert.ok(target);
+    assert.equal(document.activeElement, target);
+    assert.equal(target.scrollOptions?.block, "start");
+
+    rows.pop();
+    host.remove();
+    delete h.model.receiptBacklogPlaces;
+    const again = h.run("receiptEntryBacklog")(current, resume);
+    host.append(again);
+    document.body.append(host);
+    await settle();
+    assert.match(content(again), /受取 51 は一覧にありません/);
+  } finally {
+    host.remove();
+    Object.assign(h.model, {receiptBacklogPlaces: priorPlaces});
+    if (priorPlaces === undefined) delete h.model.receiptBacklogPlaces;
+    document.activeElement = active;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt backlog return across pages", receiptBacklogPagedReturnFocus)));
 
 async function receiptFillGuards() {
   const {document} = require("../runtime"), active = document.activeElement;

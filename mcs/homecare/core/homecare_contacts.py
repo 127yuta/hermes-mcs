@@ -49,8 +49,9 @@ _FOLLOW = ("next_staff_id", "due_date", "due_time")
 FIELDS = (*_SUBJECT, "recipient_kind", "recipient_id", "channel", "direction", "result", "decision", "contacted_at",
           "visit_id", *_FOLLOW, "memo")
 _AUDITED = ("patient_id", "thread_id", "visit_id", "purpose", "recipient_kind", "recipient_id", "channel", "direction",
-            "result", "decision", "contacted_at", *_FOLLOW, "notice_key", "inquiry_id", "reverses_id",
-            "settles_id")
+            "result", "decision", "contacted_at", *_FOLLOW, "notice_key", "inquiry_module", "inquiry_kind",
+            "inquiry_id", "inquiry_version", "reverses_id", "settles_id")
+_INQUIRY = ("inquiry_module", "inquiry_kind", "inquiry_id", "inquiry_version")
 THREADS_SHOWN = 50
 FOLLOWUPS_SHOWN = 200
 REPORT = "contact-text"
@@ -197,7 +198,8 @@ def _clean(db, registry, patient_id, values, last):
 def _insert(db, row, *, actor):
     # 追記だけの表なので番号は戻らない。最初の行は、自分の番号をそのまま用件の番号にする。
     ident = db.execute("SELECT COALESCE(max(contact_id),0)+1 FROM contact_logs").fetchone()[0]
-    row = {"visit_id": None, "decision": "", "memo": "", "notice_key": "", "inquiry_id": None, "reverses_id": None,
+    row = {"visit_id": None, "decision": "", "memo": "", "notice_key": "", "inquiry_module": "", "inquiry_kind": "",
+           "inquiry_id": None, "inquiry_version": None, "reverses_id": None,
            "settles_id": None, **row, "contact_id": ident, "thread_id": row.get("thread_id") or ident, "actor": actor,
            "created_at": visits.site_now().timestamp()}
     db.execute(f"INSERT INTO contact_logs({','.join(row)}) VALUES({','.join('?' for _ in row)})", tuple(row.values()))
@@ -226,9 +228,28 @@ def _require_write(db, actor):
     records.require_actor(db, actor)
 
 
-def record_tx(db, registry, patient_id, values, *, actor, after=None, inquiry_id=None):
+def inquiry_reference(module, kind, ident, version):
+    """The composite key of one module-owned inquiry: occupation, target kind, ID and version."""
+    return {"inquiry_module": module, "inquiry_kind": kind, "inquiry_id": ident, "inquiry_version": version}
+
+
+def _checked_inquiry(registry, inquiry):
+    """The composite reference a module gives when it binds one of its inquiries to a contact."""
+    empty = {"inquiry_module": "", "inquiry_kind": "", "inquiry_id": None, "inquiry_version": None}
+    if inquiry is None:
+        return empty
+    if not isinstance(inquiry, dict) or set(inquiry) != set(_INQUIRY):
+        raise ValueError("bad_inquiry")
+    module, kind, ident, version = (inquiry[key] for key in _INQUIRY)
+    if (module not in {m.name for m in registry.modules} or not isinstance(kind, str) or not 1 <= len(kind) <= 60
+            or type(ident) is not int or ident < 1 or type(version) is not int or version < 1):
+        raise ValueError("bad_inquiry")
+    return dict(inquiry)
+
+
+def record_tx(db, registry, patient_id, values, *, actor, after=None, inquiry=None):
     """Add one contact. ``after`` is the last contact the screen showed for the same matter; without it a new matter
-    starts. ``inquiry_id`` is set only by the module whose inquiry this contact carried."""
+    starts. ``inquiry`` is set only by the module whose inquiry this contact carried."""
     _require_write(db, actor)
     records.get(db, "patient", patient_id)
     last = None
@@ -240,27 +261,29 @@ def record_tx(db, registry, patient_id, values, *, actor, after=None, inquiry_id
         last = _last(db, shown["thread_id"])
         if last is None or last["contact_id"] != after:
             raise Conflict("version_conflict")
-        inquiry_id = last["inquiry_id"]
     elif isinstance(values, dict) and values.get("purpose") == _VISIT_PURPOSE:
         # 訪問の画面から記録しないと、訪問の番号があっても訪問は「連絡の記録なし」のまま残る。
         raise records.InvalidFields(["purpose"])
     visit = _continued_visit(db, registry, last, values, actor=actor)
-    return _add(db, registry, patient_id, values, last, actor=actor, inquiry_id=inquiry_id, visit=visit)
+    return _add(db, registry, patient_id, values, last, actor=actor, inquiry=inquiry, visit=visit)
 
 
-def _add(db, registry, patient_id, values, last, *, actor, inquiry_id=None, visit=None, call_id=None):
+def _add(db, registry, patient_id, values, last, *, actor, inquiry=None, visit=None, call_id=None):
     """One checked contact row, and with ``visit`` the note of the appointment it was about."""
     if visit is not None:
         values = {**values, "visit_id": visit["visit_id"]}
     row = _clean(db, registry, patient_id, values, last)
+    if last:
+        row.update({field: last[field] for field in _INQUIRY})
+    else:
+        row.update(_checked_inquiry(registry, inquiry))
     recipient = _chosen(db, patient_id, values)
     if last:
         if row["result"] in OPEN and _settled_by_ledger(db, registry, [last], visits.site_today()):
             _end(db, last, actor=actor)  # お知らせはもう消えている。続きの記録まで一緒に終わらせない
         row.update({field: last[field] for field in (*_SUBJECT, "thread_id")})
     saved = _insert(db, {**row, "patient_id": patient_id, "recipient_kind": recipient["kind"],
-                         "recipient_id": recipient["id"], "recipient_name": recipient["name"],
-                         "inquiry_id": inquiry_id}, actor=actor)
+                         "recipient_id": recipient["id"], "recipient_name": recipient["name"]}, actor=actor)
     if visit is not None:
         db.execute("INSERT INTO contact_log_visits(contact_id,visit_id,call_id,visit_date,start_time,staff_id) "
                    "VALUES(?,?,?,?,?,?)", (saved["contact_id"], visit["visit_id"], call_id or saved["contact_id"],
@@ -268,27 +291,73 @@ def _add(db, registry, patient_id, values, last, *, actor, inquiry_id=None, visi
     return saved
 
 
-def _open_of_inquiry(db, inquiry_id):
-    """The last record of each matter of the inquiry that still waits for a reply."""
-    threads = [row[0] for row in db.execute("SELECT DISTINCT thread_id FROM contact_logs WHERE inquiry_id=?", (inquiry_id,))]
-    return [last for last in (_last(db, thread_id) for thread_id in threads) if last and last["result"] in OPEN]
+def _open_inquiry_threads(db, patient_id, inquiry, *, versioned):
+    condition = " AND (inquiry_version=? OR inquiry_version IS NULL)" if versioned else ""
+    args = (patient_id, inquiry["inquiry_module"], inquiry["inquiry_id"], inquiry["inquiry_kind"])
+    if versioned:
+        args += (inquiry["inquiry_version"],)
+    return [row[0] for row in db.execute(
+        "SELECT DISTINCT thread_id FROM contact_logs WHERE patient_id=? AND inquiry_module=? AND inquiry_id=? "
+        "AND (inquiry_kind=? OR inquiry_kind='')" + condition, args)]
 
 
-def record_reply_tx(db, inquiry_id, answered_at, *, actor):
+def _open_inquiry_rows(db, patient_id, inquiry, *, versioned):
+    threads = _open_inquiry_threads(db, patient_id, inquiry, versioned=versioned)
+    rows = []
+    for thread_id in threads:
+        last = _last(db, thread_id)
+        if not last or last["result"] not in OPEN:
+            continue
+        # A live reply earlier in the same thread is the boundary of the answered matter. A later open row is a
+        # follow-up after that answer, not the inquiry waiting to be answered again by a correction.
+        answered_before = db.execute(
+            f"SELECT 1 FROM ({_LIVE}) live WHERE live.thread_id=? AND live.contact_id<? AND live.result='replied' LIMIT 1",
+            (thread_id, last["contact_id"])).fetchone()
+        if answered_before is None:
+            rows.append(last)
+    return rows
+
+
+def open_inquiry_reference(db, patient_id, inquiry):
+    """The reference carried by the inquiry's one open matter, or ``inquiry`` when none is unambiguous.
+
+    An answer correction names the ledger's current version, while the matter keeps the version sent to the window.
+    The module uses this lookup only after the ledger write itself succeeded, so a stale or wrong version never widens
+    the match; it only reuses the version the open matter already carries."""
+    rows = _open_inquiry_rows(db, patient_id, inquiry, versioned=False)
+    if len(rows) != 1:
+        return dict(inquiry)
+    row = rows[0]
+    return {"inquiry_module": inquiry["inquiry_module"],
+            "inquiry_kind": row["inquiry_kind"] or inquiry["inquiry_kind"],
+            "inquiry_id": inquiry["inquiry_id"],
+            "inquiry_version": row["inquiry_version"] if row["inquiry_version"] is not None else inquiry["inquiry_version"]}
+
+
+def _open_of_inquiry(db, patient_id, inquiry):
+    """The one matter of the inquiry that still waits for a reply, matched by its composite reference.
+
+    Legacy rows may not carry the inquiry's kind or version. A new row must match both; when several open matters
+    claim the same reference, none is closed automatically because choosing one by arrival order is how matters are lost."""
+    rows = _open_inquiry_rows(db, patient_id, inquiry, versioned=True)
+    return rows if len(rows) == 1 else []
+
+
+def record_reply_tx(db, patient_id, inquiry, answered_at, *, actor):
     """Close the matter of an inquiry whose answer staff just recorded, so that they do not enter it twice.
-    Without an open matter there is nothing to add."""
+    Without exactly one open matter there is nothing to add."""
     _require_write(db, actor)
-    for last in _open_of_inquiry(db, inquiry_id):
+    for last in _open_of_inquiry(db, patient_id, inquiry):
         kept = ("thread_id", "patient_id", "purpose", "recipient_kind", "recipient_id", "recipient_name", "channel",
-                "notice_key", "inquiry_id")
+                "notice_key", *_INQUIRY)
         _insert(db, {**{field: last[field] for field in kept}, "direction": "in", "result": "replied",
                      "contacted_at": answered_at, "next_staff_id": None, "due_date": "", "due_time": ""}, actor=actor)
 
 
-def end_inquiry_tx(db, inquiry_id, *, actor):
+def end_inquiry_tx(db, patient_id, inquiry, *, actor):
     """End the matter of an inquiry staff just withdrew: nobody waits for its answer, and none is said to have come."""
     _require_write(db, actor)
-    for last in _open_of_inquiry(db, inquiry_id):
+    for last in _open_of_inquiry(db, patient_id, inquiry):
         _end(db, last, actor=actor)
 
 
@@ -682,7 +751,7 @@ def _shown(row, registry, names):
     return {**{field: row[field] for field in (
                 "contact_id", "thread_id", "patient_id", "visit_id", "purpose", "recipient_kind", "recipient_id",
                 "recipient_name", "channel", "direction", "result", "decision", "contacted_at", *_FOLLOW, "memo",
-                "notice_key", "inquiry_id", "created_at")},
+                "notice_key", *_INQUIRY, "created_at")},
             "purpose_label": purpose.label if purpose else "その他の連絡", "channel_label": CHANNELS.get(row["channel"], ""),
             "direction_label": DIRECTIONS[row["direction"]], "result_label": RESULTS.get(row["result"], ""),
             "decision_label": DECISIONS.get(row["decision"], ""), "actor_name": names.get(row["actor"], ""),

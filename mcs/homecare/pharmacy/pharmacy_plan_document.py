@@ -65,13 +65,13 @@ def _coverage_label(coverage):
     return " ・ ".join(filter(None, (coverages.KINDS[coverage["kind"]], coverage["care_level"])))
 
 
-def review_materials(db, patient_id):
+def review_materials(db, patient_id, *, registry):
     """Keep visit dates out of the printed paper and its digest."""
     materials = _materials(db, patient_id)
     day = materials["as_of"]
     current = care_plans.current(db, patient_id)
     dates = {
-        "received": homecare_profiles.for_patient(db, patient_id).get("received_date"),
+        "received": homecare_profiles.for_patient(db, patient_id, registry=registry).get("received_date"),
         "first_visit": homecare_visits.first_done_date(db, patient_id),
         "review": care_plans.review_status(db, patient_id, as_of=day).get("deadline"),
         "next_visit": homecare_visits.next_planned_dates(db, day, [patient_id]).get(patient_id),

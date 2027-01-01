@@ -127,7 +127,8 @@ function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
     resident: true, readOnly: false, navLoaded: false,
     patientIdentity: {patient_id: 1, name: "合成 花子"}, patients: [], people: [], notice: null,
     staff: [{staff_id: 1, name: "合成 一郎", active: true, qualifications: [pharmacist ? "pharmacy.pharmacist" : "core.clerk"]}],
-    meta: {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}]}});
+    meta: {write_level: "clinical_confirm", qualifications: {}, roles: {}, visit_kinds: {}, modules: [{name: "pharmacy"}],
+      delivered_methods: {"pharmacy.emergency_contact_doc": {hand: "手渡し", bag: "薬袋に記載", mail: "郵送", other: "その他"}}}});
   sandbox.Event = StubEvent;
   sandbox.AbortController = AbortController;
   sandbox.TextDecoder = TextDecoder;

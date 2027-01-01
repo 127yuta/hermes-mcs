@@ -2369,7 +2369,7 @@ async function checkFacilityBoard() {
   // The row breaks its open items down by kind in the inbox's words, urgent first and emphasised.
   const kinds = view.querySelector(".facility-kind-list");
   assert.deepEqual(kinds.children.map(node => [node.textContent, node.className]), [["緊急 1", "chip chip-urgent"], ["依頼 1", "facility-kinds"]]);
-  assert.match(text, /合成 花子（201）[\s\S]*次回訪問 11\/5/);
+  assert.match(text, /合成 花子（201）[\s\S]*次回訪問 (?:2026\/)?11\/5/);
   assert.doesNotMatch(text, /緊急1・依頼1/, "the server's status string is not repeated beside the breakdown");
   // Kinds this version does not know never show their internal name, and are added up under one label.
   assert.equal(run('itemKindLabel("synthetic_kind")'), "その他の確認項目");
@@ -2381,7 +2381,7 @@ async function checkFacilityBoard() {
   assert.doesNotMatch(summary, /次の施設訪問/);
   const partiallyCovered = run(`facilityBoardRow({...boardData.items[1], days: boardData.items[1].days.map(
     (day, i) => i === 4 || i === 5 ? {...day, state: "unverified"} : day)})`);
-  assert.match(content(partiallyCovered.querySelector(".board-coverage")), /11\/1.*〜11\/2.*取得未確認/);
+  assert.match(content(partiallyCovered.querySelector(".board-coverage")), /(?:2026\/)?11\/1.*〜(?:2026\/)?11\/2.*取得未確認/);
   assert.equal(run('facilityBoardRow(boardData.items[1])').querySelector(".board-coverage"), null);
   assert.equal(run('facilityBoardRow({...boardData.items[2], waiting: null})').querySelector(".board-coverage").textContent, "取得不足");
   // The meaning of 取得不足 shows because a resident has it; 未確認 does not appear on this board.

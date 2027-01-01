@@ -8,7 +8,7 @@ import datetime
 from typing import NamedTuple
 
 from homecare_facilities import resident_rows
-import homecare_profiles
+import pharmacy_profile
 import homecare_settings
 from homecare_visits import CARE_VISITS
 from mcs_util import search_fold
@@ -182,7 +182,10 @@ def _without_visit(db, today):
                            "GROUP BY patient_id").fetchall())
     linked = {row[0] for row in db.execute(
         "SELECT CAST(substr(cause_ref,14) AS INTEGER) FROM visits WHERE cause_ref GLOB 'prescription:*' "
-        "AND status IN ('planned','done') UNION SELECT o.prescription_id FROM pharmacy_dispensing_orders o "
+        "AND status IN ('planned','done') UNION "
+        "SELECT CAST(substr(cause_ref,30) AS INTEGER) FROM visits "
+        "WHERE cause_ref GLOB 'record:pharmacy/prescription/*' AND status IN ('planned','done') "
+        "UNION SELECT o.prescription_id FROM pharmacy_dispensing_orders o "
         "JOIN pharmacy_visit_episodes e USING(episode_id) JOIN visits v ON v.visit_id=e.visit_id "
         "WHERE o.status<>'cancelled' AND e.phase<>'cancelled' AND v.status IN ('planned','done')")}
     rows = {}
@@ -267,7 +270,7 @@ def tallies(db, today):
         {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, states, day, grace)},
         {"label": "受取あり・処方元未照合", "patients": people(unverified)},
         {"label": "処方箋を受け取り、処方が未入力", "patients": people((patients & receipts.keys()) - unverified)},
-        {"label": f"プロフィールに「{homecare_profiles.FIELDS['rx_status']['options']['issued']}」",
+        {"label": f"プロフィールに「{pharmacy_profile.FIELDS['rx_status']['options']['issued']}」",
          "patients": people(issued)},
         {"label": "処方元を確認できない", "patients": having("no_source")},
         {"label": "処方の取込状況を確認できない", "patients": having("import_unknown")},

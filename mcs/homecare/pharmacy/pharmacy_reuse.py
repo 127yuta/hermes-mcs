@@ -89,7 +89,7 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
 
     if "profile" in uses:
         yield from targets("profile", patient, records.get(db, "patient", patient)["version"], _PROFILE,
-                           profiles.for_patient(db, patient), day=site_today())
+                           profiles.for_patient(db, patient, registry=ctx.registry), day=site_today())
     if "plan" in uses:
         for plan in db.execute("SELECT * FROM pharmacy_care_plans WHERE patient_id=? AND status='draft' ORDER BY plan_id",
                                (patient,)):

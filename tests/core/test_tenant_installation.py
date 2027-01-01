@@ -8,9 +8,11 @@ import stat
 
 import pytest
 
+import homecare_catalog
 import homecare_modules
 import homecare_store
 import ledger
+import mcs_config
 import mcs_tenant
 import tenant_enrollment
 import mcs_util
@@ -51,6 +53,31 @@ def _marks(root):
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
             result[kind] = tenant_database.read(db, kind)
     return result
+
+
+def test_enrollment_separates_installation_identity_from_enabled_modules(monkeypatch, tmp_path):
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "nursing", homecare_modules.Module("nursing", "合成看護"))
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset({"pharmacy", "nursing"}))
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", "nursing")
+    nursing_root = tmp_path / "nursing"
+    nursing_root.mkdir()
+    tenant_enrollment.enroll(nursing_root, {**BOUND, "homecare": {"modules": ["nursing"]}})
+    assert tenant_record.read(nursing_root / tenant_record.NAME)["profession"] == "nursing"
+
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", "pharmacy")
+    pharmacy_root = tmp_path / "pharmacy"
+    pharmacy_root.mkdir()
+    tenant_enrollment.enroll(pharmacy_root, {**BOUND, "homecare": {"modules": ["nursing"]}})
+    assert tenant_record.read(pharmacy_root / tenant_record.NAME)["profession"] == "pharmacy"
+
+
+def test_an_extra_unknown_module_does_not_pass_registration_validation(tmp_path):
+    tenant_enrollment.enroll(tmp_path, BOUND)
+    record = tenant_record.read(tmp_path / tenant_record.NAME)
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.validate_registration(record, {**BOUND, "homecare": {"modules": ["pharmacy", "unknown"]}})
+    with pytest.raises(mcs_tenant.TenantError):
+        mcs_tenant.validate_registration({**record, "profession": "nursing"}, BOUND)
 
 
 def test_device_owner_is_fixed_across_users_and_config_loss(device):
@@ -129,6 +156,7 @@ def test_bad_installation_never_becomes_an_unassigned_database(tmp_path, defect)
 @pytest.mark.parametrize("new", [FOREIGN, BASE, {**BOUND, "mcs_account_user_id": "91001"},
                                   {**BOUND, "stamps": {"account_user_id": False}},
                                   {**BOUND, "homecare": {"modules": ["nursing"]}},
+                                  {**BOUND, "homecare": {"modules": ["pharmacy", "unknown"]}},
                                   {**BOUND, "stamps": {"account_user_id": 91002}}, None, "bad"])
 def test_bad_legacy_configuration_never_falls_back_to_defaults(tmp_path, new):
     tenant_enrollment.enroll(tmp_path, BOUND)

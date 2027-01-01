@@ -157,7 +157,7 @@ def _premises(db, patient, ctx, uses):
     return result
 
 
-def _internal(db, patient, visit, uses):
+def _internal(db, patient, visit, uses, *, registry):
     groups = defaultdict(list)
     for use in uses.values():
         if use["purpose"] not in RELATIONS.values():
@@ -174,7 +174,7 @@ def _internal(db, patient, visit, uses):
                 "WHERE patient_id=? AND visit_id=?", (patient, visit)):
             targets["record", row["record_id"]] = dict(row)
     if "profile" in groups:
-        targets["profile", patient] = dict(profiles.for_patient(db, patient),
+        targets["profile", patient] = dict(profiles.for_patient(db, patient, registry=registry),
                                             version=records.get(db, "patient", patient)["version"])
     removed = set()
     if "plan" in groups:
@@ -272,7 +272,7 @@ def read(db, patient, params, ctx):
             candidates.update(r[0] for r in db.execute(
                 "SELECT document_id FROM documents WHERE patient_id=? AND visit_id=? AND kind=? AND status!='discarded'",
                 (patient, visit, reports.KIND)))
-        entries = list(_internal(db, patient, visit, uses))
+        entries = list(_internal(db, patient, visit, uses, registry=ctx.registry))
         entries.extend(_documents(db, patient, candidates, uses, history=True, allowed=ctx.allowed, keys=keys, cache=cache))
         if keys:
             entries.extend(_legacy(db, patient, keys, cache))

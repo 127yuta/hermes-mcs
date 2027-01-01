@@ -2,6 +2,7 @@
 import hashlib
 import argparse
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -342,8 +343,8 @@ def test_backlog_setting_blockers_do_not_claim_live_key_or_accounting_status(mon
     monkeypatch.setattr(semantic_jev, "api_key", lambda *a: pytest.fail("not a key observation"))
     key = "semantic_backlog_until" if route == "semantic_backlog" else "reextract_backlog_until"
     cfg = {"cloud_llm": {"mode": "on", "project_ids": [1], "provider": "anthropic",
-        "window_start": "2026-11-01T00:00:00+09:00", "window_budget_usd": 60,
-        key: "2999-01-01T00:00:00+09:00"}}
+        "window_start": datetime.now(cloud_policy.JST).replace(hour=0, minute=0, second=0, microsecond=0).isoformat(),
+        "window_budget_usd": 60, key: "2999-01-01T00:00:00+09:00"}}
     monkeypatch.setattr(cloud_policy, "provider_key", lambda *a: pytest.fail("not a key observation"))
     settings = cloud_policy.cloud_config(cfg)[0]
     assert cloud_budget_cli._backlog_setting_blockers(settings, route, cfg) == []

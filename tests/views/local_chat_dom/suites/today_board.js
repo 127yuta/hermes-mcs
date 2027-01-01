@@ -13,8 +13,31 @@ const progress = (phase, version = 2) => ({phase, version, departed_at: null, on
 const work = (id, attrs = {}) => ({work_item_id: id, kind: "audit", title: "合成の作業" + id, visit_id: 40 + id, patient_id: id, patient_name: "合成 患者" + id,
   visit_date: DAY, due_date: "2026-06-20", status: "open", priority: "normal", assignee_staff_id: 1, assignee_name: "合成 一",
   blocked_reason: null, ...attrs});
+const receipt = (id, attrs = {}) => ({receipt_id: id, patient_id: id, patient_name: "同姓 患者", visit_id: null, visit_date: null,
+  received_at: "2026-06-16T08:" + String(id % 60).padStart(2, "0"), channel: "fax", institution: "合成医院", prescriber: "合成 医",
+  issued_on: DAY, prescription_id: null, prescription_version: null, version: 2, match: "unlinked", assignment: "mine",
+  visit_version: null, episode_id: null, episode_version: null, work_items: [], assignee_staff_id: 1, ...attrs});
+function receiptAnswer(rows) {
+  const counts = {receipts: rows.length, patients: new Set(rows.map(row => row.patient_id)).size,
+    work_items: rows.reduce((count, row) => count + row.work_items.length, 0),
+    unlinked: rows.filter(row => row.match === "unlinked").length,
+    voided_prescription: rows.filter(row => row.match === "voided_prescription").length};
+  for (const key of ["mine", "other_staff", "unassigned", "assignment_conflict", "no_visit", "no_work", "unknown"])
+    counts[key] = rows.filter(row => row.assignment === key).length;
+  return params => {
+    const filtered = rows.filter(row => !params.assignment || row.assignment === params.assignment);
+    return {items: filtered.slice(params.offset, params.offset + 50), more: filtered.length > params.offset + 50,
+      limit: 50, counts, history_revision: "receipts-1"};
+  };
+}
 const labels = row => content(row.querySelector(".today-board-name").querySelector(".today-item-open"));
 const part = (page, name) => page.querySelectorAll("section").find(node => node.getAttribute("aria-label") === name);
+
+function emptyReceiptBacklog() {
+  return {items: [], more: false, limit: 50, history_revision: "empty",
+    counts: {receipts: 0, patients: 0, work_items: 0, unlinked: 0, voided_prescription: 0,
+      mine: 0, other_staff: 0, unassigned: 0, assignment_conflict: 0, no_visit: 0, no_work: 0, unknown: 0}};
+}
 
 // One operator in front of the today screen. Every read is answered here; an unknown read is an empty list.
 async function withBoard(check, attrs = {}) {
@@ -40,6 +63,7 @@ async function withBoard(check, attrs = {}) {
     run("Date.now = () => Date.UTC(2026, 5, 16, 0)");
     sandbox.api = async (route, params, options) => {
       h.asked.push([route, {...params}]);
+      if (route === "hc/pharmacy/receipts.entry-backlog" && !h.answers[route]) return emptyReceiptBacklog();
       return h.answers[route]?.(params, options) ?? {items: [], acked_items: [], visits: [], counts: {}, next_cursor: null, not_counted: [],
         truncated: false, more: false};
     };
@@ -57,6 +81,7 @@ async function withBoard(check, attrs = {}) {
       run("closingSession = false");
       if (!("chartOrigin" in before)) delete home.chartOrigin;
       if (!("assignmentRevision" in before)) delete home.assignmentRevision;
+      if (!("receiptBacklogPlaces" in before)) delete home.receiptBacklogPlaces;
       Object.assign(home, before);
       Object.assign(sandbox, saved);
       Object.assign(document, {title, documentElement});
@@ -1002,6 +1027,45 @@ async function checkBoardRecords() {
   });
 }
 
+async function checkReceiptBacklogRow() {
+  await withBoard(async h => {
+    const rows = [receipt(1), receipt(2), receipt(3, {assignment: "unassigned", assignee_staff_id: null}),
+      receipt(4, {assignment: "no_visit", assignee_staff_id: null})];
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = receiptAnswer(rows);
+    const tasks = part(await h.open(), "やること");
+    assert.equal(tasks.querySelector("h4").textContent, "処方箋", "the receipt row is the first compact row");
+    const main = tasks.querySelector(".rx-entry-backlog-open");
+    assert.match(content(main), /入力待ち 4枚/);
+    assert.match(content(main), /自分 2枚・担当なし 1枚・訪問なし 1枚/);
+    assert.deepEqual(h.reads("hc/pharmacy/receipts.entry-backlog").map(params => [params.actor, params.assignment, params.offset, params.scope]),
+      [[1, undefined, 0, "all"]]);
+    await main.onclick();
+    assert.equal(JSON.stringify(h.moves.at(-1)), JSON.stringify(["pharmacy.office", {receiptBacklog: {filter: "mine", origin: "today"}}]));
+    await button(tasks, "訪問なし 1件").onclick();
+    assert.equal(JSON.stringify(h.moves.at(-1)), JSON.stringify(["pharmacy.office", {receiptBacklog: {filter: "no_visit", origin: "today"}}]));
+    assert.deepEqual(h.posts, []);
+  });
+  await withBoard(async h => {
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = () => emptyReceiptBacklog();
+    const tasks = part(await h.open(), "やること");
+    assert.equal(tasks.querySelector(".rx-entry-backlog-open"), null);
+    assert.doesNotMatch(content(tasks), /入力待ち/);
+    assert.equal(h.reads("hc/pharmacy/receipts.entry-backlog").length, 1);
+  });
+  await withBoard(async h => {
+    let failures = 1;
+    h.answers["hc/pharmacy/receipts.entry-backlog"] = () => {
+      if (failures--) throw new Error("合成の通信失敗");
+      return emptyReceiptBacklog();
+    };
+    const tasks = part(await h.open(), "やること");
+    assert.match(content(tasks), /入力待ちの受取を取得できませんでした/);
+    await button(tasks, "もう一度読み込む").onclick();
+    await settle();
+    assert.equal(tasks.querySelector(".rx-entry-backlog-open"), null);
+    assert.equal(h.reads("hc/pharmacy/receipts.entry-backlog").length, 2);
+  });
+}
 async function checkBoardOrderByOccupation() {
   await withBoard(async h => {
     h.answers["hc/pharmacy/work-items"] = workAnswer([work(1)]);
@@ -1509,6 +1573,7 @@ module.exports = [
   whenPharmacy(collected("today board failures stay apart", checkBoardFailuresStayApart)),
   collected("today board without a module", checkBoardWithoutModule),
   whenPharmacy(collected("today board records", checkBoardRecords)),
+  whenPharmacy(collected("today receipt backlog row", checkReceiptBacklogRow)),
   whenPharmacy(collected("today board order by occupation", checkBoardOrderByOccupation)),
   collected("today walkthrough and session end", checkTodayWalkthrough),
 ];

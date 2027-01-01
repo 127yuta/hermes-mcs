@@ -59,6 +59,7 @@ ROUTES = HttpRoutes(
         "dispensing.board": frozenset({
             "status", "offset", "step", "due_on", "patient", "prescription", "active", "focus_patient", "focus_prescription",
         }),
+        "receipts.entry-backlog": frozenset({"actor", "offset", "assignment", "scope"}),
         "work-items": frozenset({
             "patient", "id", "on", "episode", "status", "assignee", "before", "offset",
             "through", "scope", "actor", "order", "overdue", "completed_on", "unrecorded",

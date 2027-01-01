@@ -134,12 +134,6 @@ def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=Non
         pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
-def visit_prescription_exists(db, patient_id, prescription_id):
-    """Only link a visit to a prescription owned by that patient."""
-    return db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",
-                      (patient_id, prescription_id)).fetchone() is not None
-
-
 def _optional_id(value):
     return None if value in (None, "") else _id(value)
 
@@ -513,7 +507,7 @@ def _read_care_plan_materials(db, params, ctx):
     if params.get("summary") == "1":
         return {"available": plan_document.material_availability(db, patient_id)}
     if params.get("summary") == "review":
-        return {"materials": plan_document.review_materials(db, patient_id)}
+        return {"materials": plan_document.review_materials(db, patient_id, registry=ctx.registry)}
     return {"materials": plan_document.draft_materials(db, ctx.registry, patient_id)}
 
 
@@ -661,7 +655,7 @@ def _read_rx_inquiries(db, params, ctx):
 
 def _read_rx_receipts(db, params, ctx):
     _, rx = _paper_rx(db, params)
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, prescription=rx, registry=ctx.registry)
 
 
 def _read_inquiry_timeline(db, params, ctx):
@@ -680,11 +674,15 @@ def _read_receipts(db, params, ctx):
         if selected is not None and patient not in selected:
             return {"items": []}
         return receipts.entry_candidate(db, patient, receipt, version)
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=False)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=False, registry=ctx.registry)
 
 
 def _read_pending_receipts(db, params, ctx):
-    return receipts.listing(db, params, allowed=ctx.allowed, pending=True)
+    return receipts.listing(db, params, allowed=ctx.allowed, pending=True, registry=ctx.registry)
+
+
+def _read_receipt_entry_backlog(db, params, ctx):
+    return receipts.entry_backlog(db, params, allowed=ctx.allowed, actor_context=ctx.actor_context)
 
 
 def _read_missing_starts(db, params, ctx):
@@ -835,6 +833,15 @@ def _read_prescriptions(db, params, ctx):
     if params.get("part") == "source-comparison":
         return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
+    if params.get("part") == "cause-targets":
+        # The visit editor's chooser needs only effective headers and the version the operator saw.
+        result = page(lambda limit, offset: prescriptions.effective_for_patient(
+            db, patient_id, limit=limit, offset=offset), params, size=20)
+        return {"items": [{"prescription_id": row["prescription_id"], "version": row["version"],
+                           "issued_on": row["issued_on"], "institution": row["institution"],
+                           "drug_name": next((line.get("drug_name") for line in row["lines"] if line.get("drug_name")), "")}
+                          for row in result["items"]],
+                "more": result["more"]}
     if params.get("part") in ("medication-changes", "previous-regular"):
         if "actor" in params:
             # 常駐時に HTTP 層が追加した職員だけを、薬の照合条件から外す。
@@ -1218,6 +1225,7 @@ READS = {
     "receipts": homecare_registry.read(_read_receipts, subject="patient"),
     "receipts.of-prescription": homecare_registry.read(_read_rx_receipts, subject="patient", row_refs=_PAPER_RX),
     "receipts.pending": homecare_registry.read(_read_pending_receipts, subject="office"),
+    "receipts.entry-backlog": homecare_registry.read(_read_receipt_entry_backlog, subject="office", actor="required"),
     "prescriptions": homecare_registry.read(_read_prescriptions, subject="patient"),
     "dispensing-sources": homecare_registry.read(dispensing_api.read, subject="patient"),
     "prescription-copy": homecare_registry.read(_read_prescription_copy, subject="patient"),
@@ -1547,6 +1555,16 @@ def _allergies_review(body):
     return body.get("expected_allergies_digest", prescriptions.UNREVIEWED)
 
 
+def _create_receipt_link(body):
+    """One receipt chosen as the origin of this registration, checked and linked in the same transaction."""
+    if "receipt" not in body and "expected_receipt_version" not in body:
+        return None
+    receipt, version = body.get("receipt"), body.get("expected_receipt_version")
+    if not positive(receipt) or not positive(version):
+        raise InvalidFields(["receipt"])
+    return receipt, version
+
+
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     if "schedule_preview" in body:
@@ -1567,7 +1585,7 @@ def _write_prescription_create(db, body, op, ctx):
         # Only the dated receipt can establish that outcome without a second write.
         values = body.get("values")
         if (body.get("read") is not None or body.get("dispensing_link") is not None
-                or registration_evidence.requested(body)
+                or registration_evidence.requested(body) or _create_receipt_link(body) is not None
                 or isinstance(values, dict) and (values.get("medication_changes") or "regular_copy" in values)):
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
@@ -1595,6 +1613,8 @@ def _write_prescription_create(db, body, op, ctx):
         dispensing_api.recheck_combined(db, body, answer, ctx)
         # A source merge or undo does not change the prescription's version.
         result = _prescription_result(db, record)
+        if "linked_receipt" in answer:
+            result["linked_receipt"] = answer["linked_receipt"]
         if "dispensing_source" in answer:
             result["dispensing_source"] = answer["dispensing_source"]
         return result
@@ -1639,6 +1659,12 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_allergies_digest=_allergies_review(body),
                                          expected_patient_version=body.get("expected_patient_version"), read=read,
                                          evidence=evidence)
+        linked_receipt = None
+        if link := _create_receipt_link(body):
+            receipt, receipt_version = link
+            linked_receipt = receipts.link_tx(db, receipt, record["prescription_id"], expected_version=receipt_version,
+                                              actor=ctx.actor, preserve_reception=True)
+            record = prescriptions.prescription(db, record["prescription_id"])
         if read and read["remember"]:
             read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
@@ -1651,6 +1677,9 @@ def _register_prescription(db, body, ctx, sample):
         if read is not None:
             ctx.confirmed_reads.add(read["id"])
         result = _prescription_result(db, record)
+        if linked_receipt is not None:
+            result["linked_receipt"] = {key: linked_receipt[key] for key in
+                                        ("receipt_id", "patient_id", "prescription_id", "version", "received_at")}
         if linked_source is not None:
             result["dispensing_source"] = linked_source
         return result
@@ -1973,13 +2002,20 @@ def _write_inquiry(db, body, op, ctx):
                 homecare_contacts.record_tx(db, ctx.registry, record["patient_id"], {
                     **contact, "purpose": "pharmacy.proposal", "channel": record["channel"], "direction": "out",
                     "result": "waiting", "contacted_at": record["sent_at"], "visit_id": record["visit_id"]},
-                    inquiry_id=record["inquiry_id"], actor=ctx.actor)
+                    inquiry=homecare_contacts.inquiry_reference(
+                        "pharmacy", record["kind"], record["inquiry_id"], record["version"]), actor=ctx.actor)
             except InvalidFields as exc:  # 連絡した日時は、照会の入力欄では実施日時
                 raise InvalidFields(["sent_at" if name == "contacted_at" else name for name in exc.fields]) from exc
         elif op == "inquiry.answer":
-            homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
+            reference = homecare_contacts.open_inquiry_reference(
+                db, record["patient_id"], homecare_contacts.inquiry_reference(
+                    "pharmacy", record["kind"], record["inquiry_id"], fields["expected_version"]))
+            homecare_contacts.record_reply_tx(db, record["patient_id"], reference, record["answered_at"], actor=ctx.actor)
         elif op == "inquiry.withdraw":
-            homecare_contacts.end_inquiry_tx(db, record["inquiry_id"], actor=ctx.actor)
+            reference = homecare_contacts.open_inquiry_reference(
+                db, record["patient_id"], homecare_contacts.inquiry_reference(
+                    "pharmacy", record["kind"], record["inquiry_id"], fields["expected_version"]))
+            homecare_contacts.end_inquiry_tx(db, record["patient_id"], reference, actor=ctx.actor)
         return {"record": record}
 
 
@@ -2335,7 +2371,8 @@ WRITES = {
     "prep-default.save": homecare_registry.write(_write_prep_default, level="nonclinical_write"),
     "prescription.create": homecare_registry.write(
         _write_prescription_create, level="nonclinical_write", dated_request_key=True,
-        row_refs=(("copied_from", "pharmacy_prescriptions", "prescription_id", True),)),
+        row_refs=(("copied_from", "pharmacy_prescriptions", "prescription_id", True),
+                  ("receipt", "pharmacy_rx_receipts", "receipt_id", False))),
     "prescription.preview": homecare_registry.write(
         _write_prescription_preview, actor="none", transactional=False, idempotent=True, level="nonclinical_write",
         snapshot=True),

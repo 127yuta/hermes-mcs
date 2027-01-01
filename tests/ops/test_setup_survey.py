@@ -8,7 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
+import homecare_catalog
+import homecare_modules
 import mcs_cli
+import mcs_config
 import mcs_setup
 import mcs_util
 import setup_config_snapshot
@@ -73,6 +76,16 @@ def test_first_install_answers_generate_only_selected_steps(config, capsys):
     assert "ログインする前" in "".join(plan["notes"])
     assert "「参加メンバーの職種の取得」がオフ" in "".join(plan["notes"])
     assert not list(config.parent.iterdir())
+
+
+def test_install_survey_uses_the_installation_occupation_label(config, capsys, monkeypatch):
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", "clinic")
+    data = _json(capsys, "install")
+    assert "合成診療" in data["notice"] and "薬局" not in data["notice"]
+    yomitoku = next(row for row in data["questions"] if row["id"] == "yomitoku")
+    assert "合成診療業務には導入しません" in yomitoku["note"]
+    assert "薬局業務" not in yomitoku["note"]
 
 
 def test_review_options_do_not_assume_consent(config, capsys):

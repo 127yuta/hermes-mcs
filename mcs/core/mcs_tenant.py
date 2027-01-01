@@ -1,4 +1,4 @@
-"""Bind a pharmacy installation once. Staff, provider settings and the office display name are independent."""
+"""Bind one installation once. Staff, provider settings and the office display name are independent."""
 from __future__ import annotations
 
 from contextlib import ExitStack, closing, contextmanager
@@ -90,10 +90,11 @@ def configured_account(cfg):
 
 def validate_registration(record, cfg, *, confirm=False):
     import mcs_config
-    uid = configured_account(cfg)
-    modules, error = mcs_config.homecare_module_list(cfg.get("homecare", {}))
-    if (error or modules != [record["profession"]] or (confirm and uid is None)
-            or record["login_sha256"] != login_digest(cfg.get("mcs_login_id"), record["tenant_id"])
+    source = cfg if isinstance(cfg, dict) else {}
+    uid = configured_account(source)
+    error = mcs_config.homecare_enabled_modules_problem(cfg)
+    if (error or not tenant_record.profession_permitted(record["profession"]) or (confirm and uid is None)
+            or record["login_sha256"] != login_digest(source.get("mcs_login_id"), record["tenant_id"])
             or record["account_id"] != uid and not (confirm and record["account_id"] is None)):
         raise TenantError(CHANGED)
 

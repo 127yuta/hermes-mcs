@@ -51,6 +51,20 @@ LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days",
 MAX_LINES = 60
 
 
+def visit_cause_target(db, patient_id, prescription_id, version, *, self_id=None):
+    """Whether this prescription may be newly named as a visit's cause.
+
+    A legacy reference carried no version and keeps its historical existence check. A new reference names the version
+    the operator saw, and a voided prescription is never a new cause."""
+    row = db.execute("SELECT version,voided_at FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",
+                     (patient_id, prescription_id)).fetchone()
+    if row is None:
+        return False
+    if version is None:
+        return True
+    return row["version"] == version and row["voided_at"] is None
+
+
 def _prn_minutes_supported(values):
     # This handshake belongs to the request, never to a stored instruction or its digest.
     return instructions.PRN_INTERVAL_MINUTES_ENABLED is True and values.get("prn_interval_minutes") is True

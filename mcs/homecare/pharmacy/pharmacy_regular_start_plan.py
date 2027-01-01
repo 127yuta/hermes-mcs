@@ -18,8 +18,6 @@ def _md(iso, with_year=False):
     return f"{day.year}/{day.month}/{day.day}" if with_year else f"{day.month}/{day.day}"
 def normalize_origin(raw):
     return raw if isinstance(raw, str) and raw in VALID_ORIGINS else ORIGIN_UNKNOWN_DRAFT
-def is_protected_origin(origin):
-    return origin != ORIGIN_AUTO
 def _valid_uid(value):
     return cont._pos_int(value) or (isinstance(value, str) and bool(value.strip()))
 def _line_uid(line):

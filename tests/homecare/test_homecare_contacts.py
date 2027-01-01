@@ -482,18 +482,72 @@ def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(wo
     assert sent["status"] == "sent" and "contact" not in sent
     (thread,) = _threads(db, patient)
     assert thread["open"] and [row["inquiry_id"] for row in thread["rows"]] == [draft["inquiry_id"]]
+    assert [(row["inquiry_module"], row["inquiry_kind"], row["inquiry_version"]) for row in thread["rows"]] == [
+        ("pharmacy", "proposal", 2)]
     # 連絡を続けて記録しても、照会は確定しない
     _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values={
         "recipient_kind": "organization", "recipient_id": doctor, "channel": "phone", "direction": "out",
         "result": "voicemail", "contacted_at": "2026-12-21T09:30"})
     row = db.execute("SELECT status,version,answered_at FROM pharmacy_inquiries").fetchone()
     assert tuple(row) == ("sent", 2, None)
+    refs = db.execute("SELECT inquiry_module,inquiry_kind,inquiry_id,inquiry_version FROM contact_logs "
+                      "ORDER BY contact_id").fetchall()
+    assert [tuple(row) for row in refs] == [("pharmacy", "proposal", draft["inquiry_id"], 2)] * 2
     _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
            answer="合成の回答", answer_source="合成医")
     assert _open(db) == [] and _threads(db, patient)[0]["rows"][0]["result"] == "replied"
     _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
            answer="合成の回答の訂正", answer_source="合成医", reason="誤記")
     assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
+
+
+def test_an_answer_correction_does_not_close_a_later_callback_in_the_same_thread(world):
+    db, actor, patient, _outside, _family = world
+    doctor = _office(db, actor, patient)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
+           answer="合成の回答", answer_source="合成医")
+    (thread,) = _threads(db, patient)
+    callback = _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values={
+        "recipient_kind": "organization", "recipient_id": doctor, "channel": "phone", "direction": "out",
+        "result": "callback", "contacted_at": "2026-12-21T09:50"})["record"]
+    assert _open(db) == [callback["contact_id"]]
+
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
+           answer="合成の回答の訂正", answer_source="合成医", reason="誤記")
+
+    assert _open(db) == [callback["contact_id"]]
+    (thread,) = _threads(db, patient)
+    assert thread["open"] and thread["last_id"] == callback["contact_id"]
+    assert [row["result"] for row in thread["rows"]] == ["callback", "replied", "waiting"]
+
+
+def test_a_reopened_inquiry_matter_is_closed_by_a_correction_and_ended_by_withdrawal(world):
+    db, actor, patient, _outside, _family = world
+    doctor = _office(db, actor, patient)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
+           answer="合成の回答", answer_source="合成医")
+    reply = db.execute("SELECT contact_id FROM contact_logs WHERE result='replied'").fetchone()["contact_id"]
+    _write(db, actor, "contact.reverse", id=reply, reason="合成の取り消し")
+    assert len(_open(db)) == 1
+
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
+           answer="合成の訂正回答", answer_source="合成医", reason="誤記")
+    assert _open(db) == []
+    corrected = db.execute("SELECT contact_id,inquiry_version FROM contact_logs WHERE result='replied' ORDER BY contact_id DESC").fetchone()
+    assert corrected["inquiry_version"] == 2
+    _write(db, actor, "contact.reverse", id=corrected["contact_id"], reason="合成の再確認")
+    assert len(_open(db)) == 1
+
+    _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=4, reason="合成の取下げ")
+    assert _open(db) == []
+    thread = next(item for item in _threads(db, patient) if item["rows"][0]["inquiry_id"])
+    assert thread["settled"] and not thread["open"]
 
 
 def test_withdrawing_an_inquiry_ends_its_matter_without_a_reply(world):
@@ -532,6 +586,86 @@ def test_an_inquiry_without_a_recipient_is_sent_as_before_and_a_wrong_one_saves_
     assert not db.execute("SELECT 1 FROM contact_logs").fetchone()
 
 
+# ---- 照会の複合参照（#1990） ----
+
+def _inquiry_registry():
+    purposes = {"inquiry": ContactPurpose("合成の照会")}
+    clinic = Module("clinic", "合成診療", contact_purposes={"clinic.inquiry": purposes["inquiry"]})
+    nursing = Module("nursing", "合成看護", contact_purposes={"nursing.inquiry": purposes["inquiry"]})
+    return Registry([clinic, nursing])
+
+
+def _inquiry_contact(db, actor, patient, family, registry, module, *, kind="instruction", ident=100, version=1):
+    return contacts.record_tx(db, registry, patient, _values(
+        family, purpose=f"{module}.inquiry", result="waiting", recipient_kind="keyperson", recipient_id=family),
+        inquiry=contacts.inquiry_reference(module, kind, ident, version), actor=actor)
+
+
+def _contact_results(db, patient):
+    return {row["thread_id"]: row for row in db.execute(
+        "SELECT thread_id,result,inquiry_module,inquiry_kind,inquiry_version FROM contact_logs WHERE patient_id=?",
+        (patient,))}
+
+
+@pytest.mark.parametrize("clinic_first", [True, False])
+def test_the_same_inquiry_number_in_two_professions_closes_only_the_matching_matter(world, clinic_first):
+    db, actor, patient, _outside, family = world
+    registry = _inquiry_registry()
+    pair = [("clinic", "instruction"), ("nursing", "instruction")]
+    if not clinic_first:
+        pair.reverse()
+    with transaction(db):
+        rows = {module: _inquiry_contact(db, actor, patient, family, registry, module, kind=kind)
+                for module, kind in pair}
+        contacts.record_reply_tx(db, patient, contacts.inquiry_reference("clinic", "instruction", 100, 1),
+                                 "2026-12-21T09:30", actor=actor)
+    found = _contact_results(db, patient)
+    assert found[rows["clinic"]["thread_id"]]["result"] == "replied"
+    assert found[rows["nursing"]["thread_id"]]["result"] == "waiting"
+    reply = db.execute("SELECT inquiry_module,inquiry_kind,inquiry_id,inquiry_version FROM contact_logs "
+                       "WHERE result='replied'").fetchone()
+    assert tuple(reply) == ("clinic", "instruction", 100, 1)
+
+
+@pytest.mark.parametrize(("part", "value"), [
+    ("patient", "other"), ("module", "nursing"), ("kind", "order"), ("id", 101), ("version", 2)])
+def test_an_inquiry_reply_needs_the_patient_owner_kind_id_and_version(world, part, value):
+    db, actor, patient, outside, family = world
+    registry = _inquiry_registry()
+    with transaction(db):
+        row = _inquiry_contact(db, actor, patient, family, registry, "clinic")
+        inquiry = {"patient": patient, "module": "clinic", "kind": "instruction", "id": 100, "version": 1,
+                   part: outside if value == "other" else value}
+        contacts.record_reply_tx(db, inquiry.pop("patient"), contacts.inquiry_reference(
+            inquiry["module"], inquiry["kind"], inquiry["id"], inquiry["version"]), "2026-12-21T09:30", actor=actor)
+        assert _contact_results(db, patient)[row["thread_id"]]["result"] == "waiting"
+        contacts.record_reply_tx(db, patient, contacts.inquiry_reference("clinic", "instruction", 100, 1),
+                                 "2026-12-21T09:30", actor=actor)
+    assert _contact_results(db, patient)[row["thread_id"]]["result"] == "replied"
+
+
+def test_duplicate_open_threads_for_one_inquiry_are_left_for_confirmation(world):
+    db, actor, patient, _outside, family = world
+    registry = _inquiry_registry()
+    inquiry = contacts.inquiry_reference("clinic", "instruction", 100, 1)
+    with transaction(db):
+        first = _inquiry_contact(db, actor, patient, family, registry, "clinic")
+        second = _inquiry_contact(db, actor, patient, family, registry, "clinic")
+        contacts.record_reply_tx(db, patient, inquiry, "2026-12-21T09:30", actor=actor)
+    found = _contact_results(db, patient)
+    assert [found[row["thread_id"]]["result"] for row in (first, second)] == ["waiting", "waiting"]
+
+
+def test_new_inquiry_contacts_must_carry_their_composite_reference(world):
+    db, actor, patient, _outside, family = world
+    registry = _inquiry_registry()
+    inquiry = contacts.inquiry_reference("clinic", "instruction", 100, 1)
+    for change in ({"inquiry_module": ""}, {"inquiry_kind": ""}, {"inquiry_id": 0}, {"inquiry_version": 0}):
+        with transaction(db), pytest.raises(ValueError, match="bad_inquiry"):
+            contacts.record_tx(db, registry, patient, _values(family, purpose="clinic.inquiry"),
+                               inquiry={**inquiry, **change}, actor=actor)
+
+
 # ---- 履歴の名前と更新 ----
 
 def test_the_audit_kinds_have_names():
@@ -555,6 +689,28 @@ def test_a_ledger_before_the_contacts_upgrades_with_its_rows(tmp_path):
     with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
         row = _record(db, actor, patient, None, recipient_kind="patient", recipient_id=patient)
         assert row["thread_id"] == row["contact_id"] == 1
+
+
+def test_a_legacy_pharmacy_inquiry_contact_keeps_its_owner_and_can_be_closed(tmp_path):
+    core = kit.through(REGISTRY.modules[0], "contact_inquiry_references", tmp_path / "core", before=True)
+    path = tmp_path / "homecare.db"
+    with closing(homecare_store.connect(path, [core, REGISTRY.modules[1]])) as db:
+        actor = kit.first_staff(db)["staff_id"]
+        patient = kit.patient(db, actor)["patient_id"]
+        db.execute(
+            "INSERT INTO contact_logs(contact_id,thread_id,patient_id,visit_id,purpose,recipient_kind,recipient_id,"
+            "recipient_name,channel,direction,result,decision,contacted_at,next_staff_id,due_date,due_time,notice_key,"
+            "inquiry_id,memo,reverses_id,settles_id,actor,created_at) "
+            "VALUES(1,1,?,NULL,'pharmacy.proposal','patient',?,'合成 患者','phone','out','waiting','',"
+            "'2026-12-20T09:00',NULL,'','','',100,'',NULL,NULL,?,0)", (patient, patient, actor))
+    with closing(homecare_store.connect(path, REGISTRY.modules)) as db:
+        row = db.execute("SELECT inquiry_module,inquiry_kind,inquiry_version FROM contact_logs").fetchone()
+        assert tuple(row) == ("pharmacy", "", None)
+        with transaction(db):
+            contacts.record_reply_tx(db, patient, contacts.inquiry_reference("pharmacy", "proposal", 100, 2),
+                                     "2026-12-21T09:30", actor=actor)
+        row = db.execute("SELECT result,inquiry_module FROM contact_logs ORDER BY contact_id DESC LIMIT 1").fetchone()
+        assert tuple(row) == ("replied", "pharmacy")
 
 
 def test_change_list_refers_to_one_waiting_thread_even_after_reversal(world):

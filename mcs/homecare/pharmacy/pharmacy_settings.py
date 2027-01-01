@@ -3,6 +3,7 @@
 DOCUMENT_FORM = "pharmacy.report.document_form"
 CONTACT_DOC_KIND = "pharmacy.emergency_contact_doc"
 CONTACT_DOC_VERSION_KEY = "pharmacy.contact_doc.template_version"
+CONTACT_DOC_METHODS = ("hand", "bag", "mail", "other")
 # 連絡先文書で事業所と協力薬局を識別する名称、連絡先、注意事項の変更で版を進める。
 CONTACT_DOC_TRIGGERS = (
     "core.office.name",

@@ -500,7 +500,7 @@ function showPharmacyOfficeScreen(options = {}) {
   shell.heading("薬局の確認", "事業所全体");
   const page = el("div");
   if (hc.scope !== "all") page.append(el("p", "この画面は事業所全体の記録です。選んだ患者の範囲の外の行は「全体に切り替えて開く」から開けます。", "hc-note"));
-  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current),
+  page.append(...overdueCard(current), holidayPrepCard(current, options), careHoldsCard(current), pharmacyReceipts(null, current, options),
     missingStartsCard(current), usageReviewCard(current), contactDocRedeliveryCard(current, api, coopScopedOpen));
   if ((hc.resident ? hc.staffAdmin === true : staffCanManage()) && hc.actor && hc.officeWide) page.append(rxEntryStatsCard(current));
   hcMain(page);
@@ -511,6 +511,20 @@ hcScreens.register("pharmacy.office", {
   available: () => hc.enabled && Boolean(hc.meta?.modules?.some(m => m.name === "pharmacy")),
   listKind: "none", show: options => showPharmacyOfficeScreen(options)
 });
+
+// The records the common visit editor can offer as the cause of a prescription-change visit.
+async function pharmacyVisitCausePrescriptions(patient, offset = 0) {
+  const data = await api("hc/pharmacy/prescriptions", scopeParams({patient, offset, part: "cause-targets"}));
+  if (!Array.isArray(data?.items)) throw new Error();
+  const items = data.items.map(row => {
+    const drug = row.drug_name;
+    const where = [row.issued_on ? `${dayLabel(row.issued_on)}交付` : null, row.institution || null, drug]
+      .filter(Boolean).join("　");
+    return {id: row.prescription_id, version: row.version,
+      label: `${where || "処方"}　処方 ${row.prescription_id}（版 ${row.version}）`};
+  });
+  return {items, more: data.more, nextOffset: offset + data.items.length};
+}
 
 hc.registerModule("pharmacy", {
   lookupOps: ["pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"],
@@ -589,7 +603,7 @@ hc.registerModule("pharmacy", {
       return setScreen("patients", options);
     };
     const actions = [];
-    if (inquiry || place === "form") {
+    if ((inquiry && inquiry.module === "pharmacy") || place === "form") {
       actions.push({label: "提案・照会の画面で記録", open: () => go("inquiries")});
     }
     if (place === "form") {
@@ -610,6 +624,13 @@ hc.registerModule("pharmacy", {
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
+  causeTargets: {prescription: {
+    choices: pharmacyVisitCausePrescriptions,
+    fromWorkTarget: (patient, target) => target?.patient === patient &&
+      Number.isSafeInteger(target.prescription) && target.prescription > 0 &&
+      Number.isSafeInteger(target.prescriptionVersion) && target.prescriptionVersion > 0 ?
+      {id: target.prescription, version: target.prescriptionVersion, cause: "core.cause.rx_change"} : null,
+  }},
   canReadChangeWork: rxProfession,
   todayChangeWork, appendScheduleWork,
   dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),

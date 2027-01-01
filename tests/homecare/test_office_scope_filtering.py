@@ -1,8 +1,7 @@
 """#1206: office-wide core reads drop out-of-scope patient rows in a restricted launch,
 while the whole office keeps every row — fully synthetic."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import sqlite3
-import time
 
 import pytest
 
@@ -18,7 +17,7 @@ import homecare_testkit
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
-TODAY = time.strftime("%Y-%m-%d", time.localtime())
+TODAY = datetime.now(timezone.utc).astimezone(timezone(timedelta(hours=9))).date().isoformat()
 
 ROOMS = [{"project_id": 11, "patient_name": "合成 中", "project_type": "patient"},
          {"project_id": 12, "patient_name": "合成 外", "project_type": "patient"},

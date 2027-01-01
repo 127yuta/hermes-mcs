@@ -96,7 +96,7 @@ def test_patient_profile_audit_uses_the_form_labels_even_when_modules_share_keys
         homecare_profiles.save_tx(db, patient, {
             "institution": "合成の医療機関", "received_by": "合成の受付者", "requester": "合成の依頼元",
             "decision": "accepted", "visit_date": "2026-12-29",
-        }, actor=actor)
+        }, actor=actor, registry=REGISTRY)
     pharmacy = REGISTRY.modules[1]
     nursing = Module("nursing", "合成看護", audit_field_labels={"received_by": "看護の担当者"})
     registry = Registry([nursing], bundled=[pharmacy])

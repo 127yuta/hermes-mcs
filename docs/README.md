@@ -33,7 +33,7 @@
 | 画面をまたぐ操作と改修の経緯を調べる | [共通の指針と版ごとの画面台帳](development/ui-ux/README.md) · [1.5.4の引き継ぎ](development/ui-ux/1.5.4-handoff.md) |
 | 画面・通知・操作案内を設計し、合成データで試す | [まちそいと外部通知の設計方針](specs/interaction-model.md) |
 | 患者情報の整理と表示を確認する | [患者背景の構造化契約](specs/patient-context.md) · [在宅薬局で扱う情報](specs/pharmacy-visit-information.md) · [介護・医療介入イベントの記録契約](specs/care-intervention-events.md) · [ローカル管理画面の語と状態](specs/local-chat-vocabulary.md) |
-| 事業所の外へ送信するときの宛先確認や承認の条件を調べる | [外へ送る操作の共通契約](specs/outbound-send-contract.md) |
+| 事業所の外へ送信するときの宛先確認や承認の条件を調べる | [外へ送る操作の共通契約](specs/outbound-send-contract.md) · [予定を外へ知らせる経路の決定](specs/outbound-route-decision.md) |
 | MCSスタンプの操作と安全条件を確認する | [スタンプ管理の設定・責務・送信契約](specs/stamp-management.md) |
 | 通知の添付と訪問前ノートの配信を確認する | [Discordの原文と添付の一括配信](specs/discord-file-groups.md) · [訪問前ノートの個別配信（LINE WORKS）](specs/private-previsit.md) |
 | 医薬品マスターの配布と利用を確認する | [公式マスターの契約](specs/official-drug-master.md) · [照会・更新の手順](specs/DRUG_MASTER_WORKFLOWS.md) · [同梱原本](../resources/drug-master/README.md) |
@@ -57,6 +57,7 @@
 | 推論の候補を人がどう扱ったかの記録を確認する | [推論の候補の扱いを残す記録の契約](specs/homecare-document-feedback.md) |
 | 薬局の訪問の報告書の項目・宛先・値の起こし方を確認する | [訪問の報告書の様式と作り手](specs/pharmacy-visit-report.md) |
 | 訪問地図の資材の利用条件・通信先・試験表を確認する | [訪問地図の資材と通信先](specs/visit-map-materials.md) |
+| 近くの事業所の公開名簿の利用条件を調べる | [近くの事業所の公開名簿の調査](roadmap/public-office-directories.md) |
 | 薬局で処方に使う数量の決め方を確認する | [処方の入力と残薬の活用](specs/pharmacy-prescription-entry.md) |
 | 処方箋とお薬手帳の読取条件、処方・調剤の変換条件を確認する | [JAHIS の読取と JP Core 変換](specs/pharmacy-jp-core.md) |
 | 処方の合成例ごとに、期待値と実際の結果を比べる | [処方の72例で確かめたこと（1.5.4）](development/pharmacy-timeline-acceptance-1.5.4.md) |

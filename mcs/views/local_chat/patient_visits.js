@@ -3,6 +3,31 @@
 function patientVisitTarget(target) {
   return Number.isSafeInteger(target?.visit) && /^\d{4}-\d{2}-\d{2}$/.test(target?.date || "") ? target : null;
 }
+
+// A module that recognizes the work in hand offers the exact record version as the new visit's cause. Two claims
+// cancel each other: the editor never guesses which occupation's same-numbered record was meant.
+function visitCauseContextDefault(patient, current) {
+  const source = current?.workTarget;
+  if (!source || source.patient !== patient || !source.current?.()) return {};
+  const found = [];
+  for (const [owner, module] of Object.entries(hc.modules || {})) {
+    for (const [kind, provider] of Object.entries(module?.causeTargets || {})) {
+      let chosen;
+      try {
+        chosen = provider.fromWorkTarget?.(patient, source);
+      } catch (error) {
+        continue;
+      }
+      const target = hc.meta.visit_cause_targets?.[`${owner}/${kind}`];
+      if (Number.isSafeInteger(chosen?.id) && chosen.id > 0 && Number.isSafeInteger(chosen.version) && chosen.version > 0 &&
+          target?.causes?.includes(chosen.cause)) {
+        found.push({cause: chosen.cause, cause_ref: `record:${owner}/${kind}/${chosen.id}/${chosen.version}`});
+      }
+    }
+  }
+  const unique = [...new Map(found.map(value => [value.cause_ref, value])).values()];
+  return unique.length === 1 ? unique[0] : {};
+}
 // target ({visit, date}) opens one visit on that day; audioResume ({audio_id, version, segment}) then its statement. A work-item search shows its
 // current details first, leaving the visit editor closed until the reader opens it.
 function patientVisitSection(patient, current, title, readPart = api, target = null, standalone = false) {
@@ -80,7 +105,7 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     await added();
     calendar?.refresh();
     if (current()) await loadHcPatients();
-  }, planDay || date)});
+  }, planDay || date, {defaults: visitCauseContextDefault(patient.patient_id, current)})});
   if (standalone) {
     const planOn = day => leaveEditors(adding.area, () => {
       adding.close();
@@ -189,27 +214,78 @@ async function reviewPatientVisit(patient, values, record, form, reviewed = {}, 
   return reviewAction({title: record ? "訪問の変更を確認" : "訪問の登録を確認", fields, controls, accept: action[values.status]});
 }
 
-function visitCauseLabel(ref) {
-  const post = /^mcs:(\d+):(\d+)$/.exec(ref || "");
-  return post ? "部屋 " + post[1] + " の投稿 " + post[2] : ref;
+function visitCauseRecordParts(ref) {
+  const match = /^record:([a-z][a-z0-9]{1,30})\/([a-z][a-z0-9_]{0,31})\/(\d+)\/(\d+)$/.exec(ref || "");
+  return match && {owner: match[1], kind: match[2], id: match[3], version: match[4], key: match[1] + "/" + match[2]};
 }
 
-// Only the two numbers enter the form. Discard the visible posts when the reader or cause changes.
-function visitCausePicker(patient, cause, ref) {
+function visitCauseTargetMeta(key) {
+  return hc.meta.known_visit_cause_targets?.[key] || hc.meta.visit_cause_targets?.[key];
+}
+
+// The core itself offers the visits it owns, in the same module-hook shape as every occupation's ledger.
+async function coreVisitCauseChoices(patient, offset = 0, editing = null) {
+  const data = await api("hc/visits", scopeParams({patient, offset}));
+  if (!Array.isArray(data?.items)) throw new Error();
+  return {items: data.items.filter(row => row.visit_id !== editing?.visit_id && row.status !== "cancelled" &&
+      Number.isSafeInteger(row.version) && row.version > 0)
+    .map(row => ({id: row.visit_id, version: row.version,
+      label: `${dayLabel(row.visit_date)} ${row.start_time || "時刻未定"}　${kindLabel(row.kind)}　訪問 ${row.visit_id}（版 ${row.version}）`})),
+    more: data.more, nextOffset: offset + data.items.length};
+}
+
+hc.registerModule("core", {causeTargets: {visit: {choices: coreVisitCauseChoices}}});
+
+function visitCauseLabel(ref) {
+  const post = /^mcs:(\d+):(\d+)$/.exec(ref || "");
+  if (post) return "部屋 " + post[1] + " の投稿 " + post[2];
+  const record = visitCauseRecordParts(ref);
+  if (record) {
+    const target = visitCauseTargetMeta(record.key);
+    return `${target?.label || record.kind} ${record.id}（版 ${record.version}）`;
+  }
+  const legacy = /^(visit|prescription):(\d+)$/.exec(ref || "");
+  return legacy ? (legacy[1] === "visit" ? "訪問 " : "処方 ") + legacy[2] : ref;
+}
+
+// Only a chosen record enters the form. Its owner, kind, number and version are composed here, never typed by hand.
+function visitCausePicker(patient, cause, ref, record = null) {
   const area = el("div", null, "hc-field actor-restricted");
   const selected = el("p", "", "hc-quiet", {role: "status"});
-  const choose = el("button", "投稿を選ぶ", "button", {type: "button"});
-  const remove = el("button", "投稿を外す", "text-button", {type: "button"});
+  const choose = el("button", "記録を選ぶ", "button", {type: "button"});
+  const remove = el("button", "記録を外す", "text-button", {type: "button"});
   const list = el("div", null, "sheet-posts-list");
   area.append(selected, choose, remove, list);
   ref.closest(".hc-field").after(area);
+  // The stored reference itself is never typed. Put server-side refusals beside the choice control and
+  // let the input-error summary move there, rather than to the hidden text input.
+  ref.errorBox = area;
+  ref.errorFocusTarget = choose;
   let turn = 0;
+  const targetEntries = () => Object.entries(hc.meta.visit_cause_targets || {})
+    .filter(([, target]) => target.causes?.includes(cause.value));
+  const allowed = value => {
+    if (!value) return true;
+    if (!cause.value) return false;
+    if (value.startsWith("mcs:")) return cause.value === "core.cause.mcs_post";
+    const chosen = visitCauseRecordParts(value);
+    if (chosen) return Boolean(hc.meta.visit_cause_targets?.[chosen.key]?.causes?.includes(cause.value));
+    if (/^visit:\d+$/.test(value)) return Boolean(hc.meta.visit_cause_targets?.["core/visit"]?.causes?.includes(cause.value));
+    if (/^prescription:\d+$/.test(value)) return cause.value === "core.cause.rx_change";
+    return false;
+  };
   const sync = () => {
     ++turn;
     list.replaceChildren();
-    area.hidden = cause.value !== "core.cause.mcs_post";
-    ref.closest(".hc-field").hidden = !area.hidden;
-    selected.textContent = visitCauseLabel(ref.value) || "投稿は未選択";
+    const posts = cause.value === "core.cause.mcs_post", targets = targetEntries(), choosable = posts || targets.length;
+    // A stored reference stays visible even when its owner has since been disabled; only a new choice needs that owner.
+    area.hidden = !choosable && !ref.value;
+    ref.closest(".hc-field").hidden = true;
+    selected.textContent = visitCauseLabel(ref.value) ||
+      (posts ? "投稿は未選択" : targets.length ? "関連する記録は未選択" : "");
+    choose.textContent = posts ? "投稿を選ぶ" : "記録を選ぶ";
+    remove.textContent = posts ? "投稿を外す" : "記録を外す";
+    choose.hidden = !choosable;
     remove.hidden = !ref.value;
   };
   function select(value) {
@@ -218,7 +294,7 @@ function visitCausePicker(patient, cause, ref) {
     sync();
     choose.focus();
   }
-  async function load(room = null, cursor = null) {
+  async function loadPosts(room = null, cursor = null) {
     const id = ++turn, guard = careScopeGuard();
     const current = () => id === turn && area.isConnected && !area.hidden && guard() && scopeAllowsPatient(patient);
     list.replaceChildren(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
@@ -237,19 +313,69 @@ function visitCausePicker(patient, cause, ref) {
       })));
       if (!rows.length) list.append(el("p", "選べる投稿が見つかりません。", "hc-quiet"));
       if (data.timeline.next_cursor) list.append(el("button", "前の投稿を表示", "button",
-        {type: "button", onclick: () => current() && load(data.mcs, data.timeline.next_cursor)}));
+        {type: "button", onclick: () => current() && loadPosts(data.mcs, data.timeline.next_cursor)}));
       list.append(el("button", "選択を閉じる", "text-button", {type: "button", onclick: () => {sync(); choose.focus();}}));
       list.querySelector("button").focus();
     } catch (error) {
-      if (current()) list.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => load(room, cursor)));
+      if (current()) list.replaceChildren(readProblem("投稿を読み込めませんでした。", error, () => loadPosts(room, cursor)));
     }
   }
-  choose.onclick = () => load();
+  async function recordChoices(owner, kind, offset) {
+    const provider = hc.modules[owner]?.causeTargets?.[kind];
+    if (!provider?.choices) throw new Error();
+    const data = await provider.choices(patient, offset, record);
+    if (!Array.isArray(data?.items)) throw new Error();
+    return data;
+  }
+  async function loadRecords(owner, kind, offset = 0) {
+    const id = ++turn, guard = careScopeGuard(), key = owner + "/" + kind;
+    const target = visitCauseTargetMeta(key);
+    const current = () => id === turn && area.isConnected && !area.hidden && guard() && scopeAllowsPatient(patient);
+    list.replaceChildren(el("p", `${target?.label || "記録"}を読み込んでいます…`, "hc-quiet", {role: "status"}));
+    try {
+      const data = await recordChoices(owner, kind, offset);
+      if (!current()) return;
+      const rows = data.items.filter(row => Number.isSafeInteger(row.id) && row.id > 0 &&
+        Number.isSafeInteger(row.version) && row.version > 0 && row.label);
+      const parts = [];
+      if (targetEntries().length > 1) parts.push(el("button", "別の種類を選ぶ", "text-button",
+        {type: "button", onclick: () => current() && chooseTarget()}));
+      parts.push(...rows.map(row => el("button", row.label, "sheet-post cause-record-choice", {type: "button",
+        onclick: () => current() && select(`record:${owner}/${kind}/${row.id}/${row.version}`)})));
+      if (!rows.length) parts.push(el("p", "選べる記録が見つかりません。", "hc-quiet"));
+      if (data.more) parts.push(el("button", "前の記録を表示", "button",
+        {type: "button", onclick: () => current() && loadRecords(owner, kind, data.nextOffset ?? offset + rows.length)}));
+      parts.push(el("button", "選択を閉じる", "text-button", {type: "button", onclick: () => {sync(); choose.focus();}}));
+      list.replaceChildren(...parts);
+      list.querySelector("button")?.focus();
+    } catch (error) {
+      if (current()) list.replaceChildren(readProblem(`${target?.label || "記録"}を読み込めませんでした。`, error,
+        () => loadRecords(owner, kind, offset)));
+    }
+  }
+  function chooseTarget() {
+    const targets = targetEntries();
+    if (!targets.length) return;
+    if (targets.length === 1) {
+      const [key] = targets[0], [owner, kind] = key.split("/");
+      loadRecords(owner, kind);
+      return;
+    }
+    list.replaceChildren(...targets.map(([key, target]) => {
+      const [owner, kind] = key.split("/");
+      return el("button", `${target.label}から選ぶ`, "button", {type: "button", onclick: () => loadRecords(owner, kind)});
+    }), el("button", "選択を閉じる", "text-button", {type: "button", onclick: () => {sync(); choose.focus();}}));
+    list.querySelector("button").focus();
+  }
+  choose.onclick = () => cause.value === "core.cause.mcs_post" ? loadPosts() : chooseTarget();
   remove.onclick = () => select("");
   area.refreshActor = sync;
   for (const input of [cause, ref]) input.addEventListener("input", event => {if (event.draftRestored) sync();});
   cause.addEventListener("change", () => {
-    if (!cause.value || cause.value === "core.cause.mcs_post" || ref.value.startsWith("mcs:")) ref.value = "";
+    if (!allowed(ref.value)) {
+      ref.value = "";
+      ref.dispatchEvent(new Event("input", {bubbles: true}));
+    }
     sync();
   });
   sync();
@@ -518,7 +644,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     ["kind", "種類（必須）", "select", {...(kind || record ? {} : {"": "選択してください"}), ...kinds}],
     ["purpose_note", "目的の一言（100字）", "text"],
     ["cause", "きっかけ", "select", {"": "未記入", ...hc.meta.visit_causes}],
-    ["cause_ref", "関連する記録（訪問は visit:番号、処方の変更は prescription:番号）", "text"],
+    ["cause_ref", "関連する記録", "text"],
     ["request_on", "要請を受けた日", "date"], ["request_note", "要請の内容（200字）", "textarea"],
     ["staff_id", "訪問する職員", "staff"], ["status", "状態", "select", states], ...VISIT_ACTUAL_SPEC,
     ["outcome", "結果（1行・100字）", "text"],
@@ -585,7 +711,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   for (const input of times) {
     input.draftEnabledBy = {select: status, container: actual, allows: values => values.get(status) === "done"};
   }
-  visitCausePicker(patient.patient_id, field("cause"), field("cause_ref"));
+  visitCausePicker(patient.patient_id, field("cause"), field("cause_ref"), record);
   field("purpose_note").maxLength = field("outcome").maxLength = 100;
   field("request_note").maxLength = 200;
   const sync = () => {

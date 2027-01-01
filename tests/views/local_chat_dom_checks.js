@@ -59,7 +59,7 @@ function takeOptions() {
 }
 
 const {list, partial, selected} = takeOptions();
-const {pharmacyLoaded, releaseDetachedIds, storageUses} = require("./local_chat_dom/runtime");
+const {pharmacyLoaded, releaseDetachedIds, resetAudioParts, storageUses, timers} = require("./local_chat_dom/runtime");
 const {collectCheck, collectedFailures, reportFailure} = require("./local_chat_dom/registry");
 const suites = selected.map(name => ({name, checks: require(`./local_chat_dom/suites/${name}`)}));
 
@@ -79,6 +79,8 @@ async function main() {
         }
       }
     }
+    timers.splice(0);
+    resetAudioParts();
     releaseDetachedIds();
   }
   assert.deepEqual(collectedFailures, [], "collected DOM checks failed");

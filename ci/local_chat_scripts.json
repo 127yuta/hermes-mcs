@@ -2731,6 +2731,7 @@
    "provides": [
     "carryoverActions",
     "carryoverSummary",
+    "coreVisitCauseChoices",
     "nextCarryoverForm",
     "nextVisitLine",
     "patientVisitForm",
@@ -2739,8 +2740,11 @@
     "patientVisits",
     "previousCarryovers",
     "reviewPatientVisit",
+    "visitCauseContextDefault",
     "visitCauseLabel",
     "visitCausePicker",
+    "visitCauseRecordParts",
+    "visitCauseTargetMeta",
     "visitDescription",
     "visitHistoryFilter",
     "visitHistoryMarks",
@@ -2866,7 +2870,11 @@
      "visitQuickTaskButton"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare_registry.js": [
+     "hc"
+    ]
+   }
   },
   {
    "name": "visit_run.js",
@@ -8677,6 +8685,7 @@
     "rxServerProblem",
     "rxSourceLabel",
     "rxSourcePicker",
+    "rxSupportsMobileEntry",
     "rxVisibleTime",
     "rxWrite",
     "rxWriteScope",
@@ -8910,10 +8919,20 @@
   {
    "name": "pharmacy_receipts.js",
    "provides": [
+    "RECEIPT_BACKLOG_ASSIGNMENTS",
+    "RECEIPT_BACKLOG_FILTERS",
+    "RECEIPT_BACKLOG_MATCHES",
     "RECEIPT_CHANNELS",
     "RECEIPT_INSTRUCTION",
     "pharmacyReceipts",
+    "receiptBacklogPage",
+    "receiptBacklogPlace",
+    "receiptBacklogResumeValid",
+    "receiptBacklogState",
+    "receiptBacklogValid",
     "receiptEntry",
+    "receiptEntryBacklog",
+    "receiptOpenInput",
     "receiptState",
     "rxChoicePages",
     "rxPagedChoices",
@@ -8935,10 +8954,12 @@
      "readProblem"
     ],
     "homecare_registry.js": [
+     "canFocusCareTarget",
      "careRangeGuard",
      "careScopeGuard",
      "hc",
      "historyPages",
+     "openPatient",
      "recordActions",
      "scopeAllowsPatient",
      "setScreen",
@@ -8946,7 +8967,8 @@
      "visitWhen"
     ],
     "app_runtime.js": [
-     "api"
+     "api",
+     "scopeParams"
     ],
     "editor_drafts.js": [
      "bindEditorDraft"
@@ -8958,6 +8980,7 @@
      "formValues",
      "guardForm",
      "hasEditors",
+     "preserveEditors",
      "staffLabel",
      "trackEditor"
     ],
@@ -8968,7 +8991,8 @@
      "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxReceivedNow"
+     "rxReceivedNow",
+     "rxSupportsMobileEntry"
     ],
     "pharmacy_residuals.js": [
      "residualLatestRx"
@@ -9549,7 +9573,6 @@
     "rxSourceFold",
     "rxSourceManagement",
     "rxSummary",
-    "rxSupportsMobileEntry",
     "rxTable",
     "rxVisitCandidates",
     "rxVoidForm",
@@ -9707,10 +9730,12 @@
      "rxPatientReview",
      "rxPreviousMenu",
      "rxSourceLabel",
+     "rxSupportsMobileEntry",
      "rxWriteScope"
     ],
     "pharmacy_receipts.js": [
      "RECEIPT_CHANNELS",
+     "receiptBacklogResumeValid",
      "receiptEntry",
      "rxPaperList",
      "rxPaperReadGuard"
@@ -10408,6 +10433,9 @@
     "pharmacy_visit_effort.js": [
      "pharmacyVisitEffort"
     ],
+    "pharmacy_receipts.js": [
+     "receiptBacklogPage"
+    ],
     "pharmacy_care_reviews.js": [
      "careHoldReason"
     ],
@@ -10476,9 +10504,9 @@
   {
    "name": "pharmacy_requirements.js",
    "provides": [
-    "CONTACT_DELIVERY_METHODS",
     "CONTACT_DOC_KIND",
     "buildingReview",
+    "contactDeliveryMethods",
     "contactDocAction",
     "contactDocAsked",
     "contactDocDeliveryControl",
@@ -12470,6 +12498,7 @@
     "pharmacyFollowupCards",
     "pharmacyHolidayPeriod",
     "pharmacyPatientCell",
+    "pharmacyVisitCausePrescriptions",
     "rxEntryStatsCard",
     "showPharmacyOfficeScreen",
     "uncomputableList",
@@ -12555,7 +12584,8 @@
      "rxReadMappings"
     ],
     "pharmacy_editor.js": [
-     "rxDoLabel"
+     "rxDoLabel",
+     "rxSupportsMobileEntry"
     ],
     "pharmacy_receipts.js": [
      "pharmacyReceipts"
@@ -12578,8 +12608,7 @@
      "rxCanEnter",
      "rxHistory",
      "rxReviewEvents",
-     "rxSheetEntry",
-     "rxSupportsMobileEntry"
+     "rxSheetEntry"
     ],
     "pharmacy_change_worklist.js": [
      "appendScheduleWork",

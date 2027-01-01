@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from inspect import signature
 from pathlib import Path
 import re
 
@@ -13,6 +14,7 @@ from homecare_http import HttpRoutes
 import homecare_inference_contract as inference_contract
 import homecare_meeting_summary as meeting_summary
 import homecare_module_hooks
+import homecare_profile_fields
 import homecare_registry
 from homecare_report_contract import Report
 from homecare_schema_contract import Table
@@ -25,6 +27,10 @@ VISIT_CAUSES = {"core.cause.routine": "定期", "core.cause.physician_order": "�
                 "core.cause.rx_change": "処方の変更", "core.cause.mcs_post": "MCS の投稿",
                 "core.cause.phone": "電話", "core.cause.discharge": "退院", "core.cause.other": "その他"}
 
+# Method codes the delivered-document ledger can store. A module chooses the ordered subset each of its
+# document kinds offers; the ledger keeps these labels even for a historical method no longer offered.
+DELIVERY_METHODS = {"hand": "手渡し", "bag": "薬袋に記載", "mail": "郵送", "other": "その他"}
+
 # Qualifications more than one occupation employs. Holding one is recorded once, and it exists on an installation
 # only while an enabled module names it in ``shared_qualifications``.
 SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准看護師", "core.physician": "医師"}
@@ -32,6 +38,7 @@ SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _LIMIT = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_GUIDE_TOPIC = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 
 
 def read_hook(hook, *args):
@@ -168,18 +175,23 @@ class ReceivedKind:
 class DeliveredKind:
     """A kind of document handed to a patient or family whose deliveries the core keeps (#1344).
 
-    ``version_setting`` names the module's own non-null integer setting. Its default must be within
+    ``methods`` is the ordered subset of core ``DELIVERY_METHODS`` this kind currently offers. ``version_setting``
+    names the module's own non-null integer setting. Its default must be within
     its bounds, which must lie in 1..2**63-1 (the default range). Zero is reserved for unversioned
     kinds and historical deliveries. For enabled kinds, changing any of ``version_triggers`` increments
     the version once per settings update, even when several kinds share it. An explicit higher
     version in the same update replaces that increment. At the upper bound the whole update fails
     if a bump is needed."""
     label: str
+    methods: tuple[str, ...]
     version_setting: str | None = None
     version_triggers: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (not isinstance(self.label, str) or not self.label
+                or not isinstance(self.methods, tuple) or not self.methods
+                or any(not isinstance(method, str) or method not in DELIVERY_METHODS for method in self.methods)
+                or len(set(self.methods)) != len(self.methods)
                 or self.version_setting is not None and not isinstance(self.version_setting, str)
                 or not isinstance(self.version_triggers, tuple)
                 or any(not isinstance(key, str) or not key for key in self.version_triggers)):
@@ -257,6 +269,20 @@ class RecordRetention:
     label: str
     setting: str
     completed_on: Callable
+
+
+@dataclass(frozen=True)
+class VisitCauseTarget:
+    """One kind of ledger record a visit may name as its cause.
+
+    The declaring module is the owner in the stored reference. ``validate(db, patient_id, target_id, version, *,
+    self_id=None)`` answers whether the target is the patient's current usable record of exactly that version;
+    ``version`` is None only for a legacy reference that carried none, and ``self_id`` is the visit being written.
+    Cancellation, assignment and every module-specific condition belong to this function."""
+    label: str
+    kind: str
+    causes: tuple[str, ...]
+    validate: Callable
 
 
 @dataclass(frozen=True)
@@ -378,6 +404,16 @@ class Module:
     # Dated visit-limit / spacing guideline rules contributed to the shared rule-table engine (#1343).
     visit_limit_rules: tuple[visit_limits_engine.Rule, ...] = ()
     http: HttpRoutes = field(default_factory=HttpRoutes)
+    # Read-only setup-guide topics owned by this occupation: topic key -> (title, steps).
+    # New declaration slots are appended so the existing positional fields keep their meaning.
+    setup_topics: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Patient-profile row groups and cross-field checks owned by this occupation (#1991).
+    # Rows carry the historical flat storage keys; ownership decides when they are visible and writable.
+    profile_rows: tuple[dict, ...] = ()
+    profile_checks: tuple[dict, ...] = ()
+    # Records a visit may name as its cause. The reference stores the declaring module as owner, so same-numbered
+    # records of two occupations never identify the same target.
+    visit_cause_targets: tuple[VisitCauseTarget, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -430,6 +466,25 @@ class Module:
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        if (not isinstance(self.profile_rows, (tuple, list))
+                or any(not homecare_profile_fields.valid_contribution(contribution) for contribution in self.profile_rows)
+                or len({spec["key"] for contribution in self.profile_rows for row in contribution["rows"] for spec in row})
+                   != sum(len(row) for contribution in self.profile_rows for row in contribution["rows"])):
+            raise ValueError(f"{self.name} declares malformed patient profile rows")
+        object.__setattr__(self, "profile_rows", tuple(self.profile_rows))
+        if (not isinstance(self.profile_checks, (tuple, list))
+                or any(not homecare_profile_fields.valid_check(check) for check in self.profile_checks)):
+            raise ValueError(f"{self.name} declares malformed patient profile checks")
+        own_profile_keys = {spec["key"] for contribution in self.profile_rows for row in contribution["rows"] for spec in row}
+        if any(homecare_profile_fields.check_keys(check) - (set(homecare_profile_fields.FIELDS) | own_profile_keys)
+               for check in self.profile_checks):
+            raise ValueError(f"{self.name} declares a patient profile check outside its ownership")
+        object.__setattr__(self, "profile_checks", tuple(self.profile_checks))
+        for key, topic in self.setup_topics.items():
+            if (not _GUIDE_TOPIC.fullmatch(key) or not (key == self.name or key.startswith(self.name + "-"))
+                    or not isinstance(topic, tuple) or len(topic) != 2
+                    or any(not isinstance(part, str) or not part for part in topic)):
+                raise ValueError(f"{self.name} declares a malformed setup guide topic: {key}")
         for kind, retention in self.record_retention.items():
             if (not isinstance(retention, RecordRetention) or not isinstance(retention.label, str) or not retention.label
                     or not isinstance(retention.setting, str) or not callable(retention.completed_on)):
@@ -513,7 +568,25 @@ class Module:
             slot = (rule.group, rule.unit, rule.coverage, rule.exception, rule.count_unit, rule.since)
             if slot in seen_rules:
                 raise ValueError(f"{self.name} declares a duplicate dated visit limit rule: {rule.name}")
+            if rule.unit == "staff" and rule.group not in self.visit_counting:
+                raise ValueError(f"{self.name} declares a staff weekly limit without its counting group: {rule.group}")
             seen_rules.add(slot)
+        if not isinstance(self.visit_cause_targets, (tuple, list)):
+            raise ValueError(f"{self.name} requires a sequence of visit cause targets")
+        object.__setattr__(self, "visit_cause_targets", tuple(self.visit_cause_targets))
+        kinds = [target.kind for target in self.visit_cause_targets if isinstance(target, VisitCauseTarget)]
+        if len(set(kinds)) != len(kinds):
+            raise ValueError(f"{self.name} declares a visit cause target kind twice")
+        for target in self.visit_cause_targets:
+            malformed = (not isinstance(target, VisitCauseTarget) or not isinstance(target.label, str) or not target.label
+                         or not _LIMIT.fullmatch(target.kind) or not isinstance(target.causes, tuple) or not target.causes
+                         or not set(target.causes) <= set(VISIT_CAUSES) or not callable(target.validate))
+            if malformed:
+                raise ValueError(f"{self.name} declares a malformed visit cause target")
+            try:
+                signature(target.validate).bind(None, None, None, None, self_id=None)
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"{self.name} declares an invalid visit cause target validation") from error
 
     def check_audit_names(self):
         """Only a noun for the entire occupation may omit the dot and record name."""
@@ -528,6 +601,16 @@ class Module:
 
 CONFERENCES = {"core.discharge_conference": "退院前カンファレンス", "core.care_team_meeting": "サービス担当者会議",
                "core.death_conference": "デスカンファレンス"}
+
+
+def _core_visit_cause_target(db, patient_id, target_id, version, *, self_id=None):
+    """The visit the core itself owns as a cause target, with assignment and cancellation fixed by its version."""
+    if self_id == target_id:
+        return False
+    row = db.execute("SELECT version,status FROM visits WHERE visit_id=? AND patient_id=?",
+                     (target_id, patient_id)).fetchone()
+    return (row is not None and row["version"] == version and row["status"] != "cancelled")
+
 
 CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
               qualifications={"core.clerk": "事務", "core.other": "その他"},
@@ -551,7 +634,10 @@ CORE = Module("core", "共通", Path(__file__).resolve().parent / "migrations",
                   validate_report=inference_contract.retention_reported,
                   check_level=inference_contract.retention_met)},
               code_labels={"core.visit.status": homecare_states.VISIT_LABELS},
-              contact_purposes=contact_texts.CORE_PURPOSES)
+              contact_purposes=contact_texts.CORE_PURPOSES,
+              visit_cause_targets=(VisitCauseTarget(
+                  "訪問", "visit", tuple(cause for cause in VISIT_CAUSES if cause != "core.cause.mcs_post"),
+                  _core_visit_cause_target),))
 
 inference_contract.register_contracts(CORE.inference_contracts)
 
@@ -590,6 +676,16 @@ class Registry:
             raise ValueError("two modules own tasks for core.other")
         known = {module.name: module for module in (*bundled, *self.modules)}
         self.bundled = (*self.modules, *(module for name, module in known.items() if name not in {CORE.name, *names}))
+        profile_owners = {key: CORE.name for key in homecare_profile_fields.FIELDS}
+        for module in self.bundled:
+            if module is CORE:
+                continue
+            for contribution in module.profile_rows:
+                for row in contribution["rows"]:
+                    for spec in row:
+                        owner = profile_owners.setdefault(spec["key"], module.name)
+                        if owner != module.name:
+                            raise ValueError(f"duplicate profile field: {spec['key']}")
         for module in self.bundled:
             if module is CORE:
                 continue
@@ -669,6 +765,11 @@ class Registry:
         self.delivered_kinds = {kind: value for module in self.modules for kind, value in module.delivered_kinds.items()}
         self.known_delivered_kinds = {kind: value for module in self.bundled
                                       for kind, value in module.delivered_kinds.items()}
+        # A cause target may be chosen while its owner is enabled; history keeps the label afterwards.
+        self.visit_cause_targets = {f"{module.name}/{target.kind}": target
+                                    for module in self.modules for target in module.visit_cause_targets}
+        self.known_visit_cause_targets = {f"{module.name}/{target.kind}": target
+                                          for module in self.bundled for target in module.visit_cause_targets}
         # Told only while its module is enabled, named afterwards as well.
         self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
         self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
@@ -820,6 +921,10 @@ class Registry:
     def _report_names(report):
         return {"label": report.label, "fieldsets": {name: list(columns) for name, columns in report.fieldsets.items()}}
 
+    @staticmethod
+    def _cause_targets_described(targets):
+        return {key: {"label": target.label, "causes": list(target.causes)} for key, target in targets.items()}
+
     def describe(self):
         """The browser's view of the enabled modules, their qualifications and roles."""
         # Like the two report keys, present only when some module declares it: the screen then asks for the periods.
@@ -830,6 +935,9 @@ class Registry:
                           for code, role in self.roles.items()},
                 "visit_purposes": self.visit_purposes, "purpose_labels": self.purpose_labels,
                 "urgent_kinds": sorted(self.urgent_kinds), "visit_causes": VISIT_CAUSES,
+                "visit_cause_targets": self._cause_targets_described(self.visit_cause_targets),
+                **({"known_visit_cause_targets": self._cause_targets_described(self.known_visit_cause_targets)}
+                   if self.known_visit_cause_targets.keys() - self.visit_cause_targets.keys() else {}),
                 "visit_kinds": self.visit_kinds,
                 # Present only when a disabled module's visits may still need a name; they cannot be chosen.
                 **({"visit_kind_labels": self.visit_kind_labels} if self.visit_kind_labels.keys() - self.visit_kinds.keys()
@@ -859,6 +967,9 @@ class Registry:
                    if self.known_received_kinds else {}),
                 **({"delivered_kinds": {kind: value.label for kind, value in self.known_delivered_kinds.items()}}
                    if self.known_delivered_kinds else {}),
+                **({"delivered_methods": {kind: {code: DELIVERY_METHODS[code] for code in value.methods}
+                                          for kind, value in self.delivered_kinds.items()}}
+                   if self.delivered_kinds else {}),
                 "contact_purposes": contact_texts.described(self.contact_purposes),
                 "event_kinds": self.event_kinds,
                 "meeting_kinds": self.meeting_kinds,
