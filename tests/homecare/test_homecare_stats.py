@@ -1,5 +1,6 @@
 """統計の読取り: 台帳の数字を1面に — 完全合成。書込みがないことを確かめる。"""
 import datetime
+import sqlite3
 
 import pytest
 
@@ -10,6 +11,7 @@ import homecare_stats
 import homecare_store
 import homecare_testkit
 import homecare_visits
+import homecare_visit_limits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -180,43 +182,48 @@ def test_over_weekly_guide_flags_over_40(world):
             homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                                   "visit_date": day, "start_time": "10:00", "status": "planned"}, actor=actor)
     result = homecare_api.read(db, "stats", {"day": "2026-01-17"}, registry=REGISTRY, mcs_patients=list)
-    flagged = result["staff_load"]["over_weekly_guide"]
-    assert len(flagged) == 1 and flagged[0]["week_count"] == 48
+    guide, = result["staff_load"]["weekly_guides"]
+    assert len(guide["over"]) == 1 and guide["over"][0]["week_count"] == 48
     assert "請求" in result["staff_load"]["note"]
 
 
-def test_staff_weekly_guide_identifies_its_kinds_and_counts_overnight_work_once(world):
+def test_staff_weekly_guide_uses_the_rule_counting_group_and_counts_overnight_work_once(world):
     db, actor, pid = world
     values = {"patient_id": pid, "staff_id": actor, "visit_date": "2026-05-31", "kind": "pharmacy.home_visit"}
     # Sunday closes the load table's week and opens the week of the 40-visit check (#1342).
     for _ in range(40):
         homecare_visits.create(db, REGISTRY, {**values, "visit_date": "2026-06-01", "status": "planned"}, actor=actor)
-    assert _read(db, "2026-05-31")["staff_load"]["over_weekly_guide"] == []
+    assert _read(db, "2026-05-31")["staff_load"]["weekly_guides"][0]["over"] == []
     homecare_visits.create(db, REGISTRY, {**values, "status": "done", "actual_start_time": "23:40",
                                           "actual_end_time": "00:25", "actual_end_next_day": 1}, actor=actor)
     homecare_visits.create(db, REGISTRY, {**values, "kind": "pharmacy.online", "status": "done"}, actor=actor)
     homecare_visits.create(db, REGISTRY, {**values, "status": "cancelled"}, actor=actor)
     load = _read(db, "2026-05-31")["staff_load"]
-    assert load["weekly_guide_kinds"] == ["pharmacy.home_visit"]
-    assert load["weekly_guide_periods"] == [["2026-05-31", "2026-06-06"]]
+    guide, = load["weekly_guides"]
+    assert guide["kinds"] == list(REGISTRY.module("pharmacy").visit_counting["pharmacy.monthly"])
+    assert guide["period"] == ["2026-05-31", "2026-06-06"]
+    assert (guide["limit"], guide["unit"], guide["source"]) == (40, "visits", "まちそいの従来の目安（#646・#442）")
     assert load["items"][0]["week_count"] == 2
-    assert load["over_weekly_guide"][0]["week_count"] == 41
+    assert guide["over"][0]["week_count"] == 42
     following = _read(db, "2026-06-01")["staff_load"]
-    assert following["items"][0]["week_count"] == 40 and following["over_weekly_guide"][0]["week_count"] == 41
+    assert following["items"][0]["week_count"] == 40 and following["weekly_guides"][0]["over"][0]["week_count"] == 42
     saturday = _read(db, "2026-05-30")["staff_load"]
-    assert saturday["items"][0]["week_count"] == 2 and saturday["over_weekly_guide"] == []
+    assert saturday["items"][0]["week_count"] == 2 and saturday["weekly_guides"][0]["over"] == []
 
 
-def test_staff_load_counts_a_round_once_and_orders_guides_by_week_start(world):
+def test_staff_load_counts_round_children_separately_and_keeps_each_occupations_week_apart(world):
     db, actor, pid = world
-    monday = homecare_modules.Module("synthetic", "合成", week_first_day=0,
-                                     visit_kinds={"synthetic.visit": "合成訪問"},
-                                     visit_counting={"synthetic.weekly": ("synthetic.visit",)})
+    monday = homecare_modules.Module(
+        "synthetic", "合成", week_first_day=0,
+        visit_kinds={"synthetic.visit": "合成訪問"},
+        visit_counting={"synthetic.weekly": ("synthetic.visit",)},
+        visit_limit_rules=(homecare_visit_limits.Rule("staff_weekly", "staff", 40, group="synthetic.weekly",
+                                                      source="合成の週の目安"),))
     registry = homecare_modules.Registry([REGISTRY.module("pharmacy"), monday])
     with homecare_store.transaction(db):
         db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
                        [(pid, actor, "synthetic.visit", "2026-05-25")] * 42
-                       + [(pid, actor, "pharmacy.home_visit", "2026-06-01")] * 40)
+                       + [(pid, actor, "pharmacy.home_visit", "2026-06-01")] * 39)
         facility = homecare_testkit.old_row(db, "facilities", name="合成施設")
         rid = homecare_testkit.old_row(db, "visit_rounds", facility_id=facility, staff_id=actor, round_date="2026-05-31")
         for patient in (pid, homecare_testkit.old_row(db, "patients", name="合成患者")):
@@ -226,15 +233,131 @@ def test_staff_load_counts_a_round_once_and_orders_guides_by_week_start(world):
                                  visit_date="2026-05-31")
     load = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 31))
     assert load["items"][0]["week_count"] == 43
-    assert load["weekly_guide_kinds"] == ["pharmacy.home_visit", "synthetic.visit"]
-    assert load["weekly_guide_periods"] == [["2026-05-25", "2026-05-31"], ["2026-05-31", "2026-06-06"]]
-    assert [row["week_count"] for row in load["over_weekly_guide"]] == [42, 41]
+    assert [guide["owner"] for guide in load["weekly_guides"]] == ["synthetic", "pharmacy"]
+    assert [guide["period"] for guide in load["weekly_guides"]] == [["2026-05-25", "2026-05-31"],
+                                                                    ["2026-05-31", "2026-06-06"]]
+    assert [guide["over"][0]["week_count"] for guide in load["weekly_guides"]] == [42, 41]
 
 
-def test_the_weekly_guide_without_a_module_covers_every_visit_of_the_monday_week(world):
+def test_one_occupations_visit_is_not_added_to_anothers_weekly_threshold(world):
+    db, actor, pid = world
+    clinic = homecare_modules.Module("clinic", "診療所", visit_kinds={"clinic.visit": "診療"},
+                                     visit_counting={"clinic.monthly": ("clinic.visit",)})
+    registry = homecare_modules.Registry([REGISTRY.module("pharmacy"), clinic])
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                       [(pid, actor, "pharmacy.home_visit", "2026-01-12")] * 40
+                       + [(pid, actor, "clinic.visit", "2026-01-12")])
+    load = homecare_stats._staff_load(db, registry, datetime.date(2026, 1, 12))
+    assert load["items"][0]["week_count"] == 41
+    guide, = load["weekly_guides"]
+    assert guide["owner"] == "pharmacy" and guide["over"] == []
+
+
+def test_a_staff_weekly_guide_can_count_visit_days_instead_of_visits(world):
+    db, actor, pid = world
+    rule = homecare_visit_limits.Rule("staff_weekly_days", "staff", 3, group="clinic.weekly",
+                                      count_unit="days", source="合成の日数の目安")
+    clinic = homecare_modules.Module("clinic", "診療所", visit_kinds={"clinic.visit": "診療"},
+                                     visit_counting={"clinic.weekly": ("clinic.visit",)}, visit_limit_rules=(rule,))
+    registry = homecare_modules.Registry([clinic])
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                       [(pid, actor, "clinic.visit", day) for day in
+                        ("2026-05-25", "2026-05-25", "2026-05-26", "2026-05-27", "2026-05-27")])
+    load = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 27))
+    guide, = load["weekly_guides"]
+    assert load["items"][0]["week_count"] == 5
+    assert (guide["unit"], guide["limit"], guide["over"]) == ("days", 3, [])
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                   (pid, actor, "clinic.visit", "2026-05-28"))
+    guide, = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 28))["weekly_guides"]
+    assert guide["over"][0]["week_count"] == 4
+
+
+def test_a_monthly_counting_group_alone_is_not_a_staff_weekly_guide(world):
+    db, actor, pid = world
+    clinic = homecare_modules.Module("clinic", "診療所", visit_kinds={"clinic.visit": "診療"},
+                                     visit_counting={"clinic.monthly": ("clinic.visit",)})
+    registry = homecare_modules.Registry([clinic])
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                       [(pid, actor, "clinic.visit", "2026-01-12")] * 41)
+    load = homecare_stats._staff_load(db, registry, datetime.date(2026, 1, 12))
+    assert load["items"][0]["week_count"] == 41 and load["weekly_guides"] == []
+
+
+def test_companions_count_in_general_load_but_not_in_an_occupations_own_weekly_check(world):
+    db, actor, pid = world
+    companion = homecare_testkit.staff(db, actor, "合成 同行", ("pharmacy.pharmacist",))["staff_id"]
+    with homecare_store.transaction(db):
+        ids = []
+        for _ in range(41):
+            cursor = db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) "
+                                "VALUES(?,?,?,?,1,1)", (pid, actor, "pharmacy.home_visit", "2026-01-12"))
+            ids.append(cursor.lastrowid)
+        db.executemany("INSERT INTO visit_staff(visit_id,staff_id,role) VALUES(?,?,?)",
+                       [(visit_id, companion, "同行") for visit_id in ids])
+    load = homecare_stats._staff_load(db, REGISTRY, datetime.date(2026, 1, 12))
+    assert {row["staff_id"]: row["week_count"] for row in load["items"]} == {actor: 41, companion: 41}
+    guide, = load["weekly_guides"]
+    assert [row["staff_id"] for row in guide["over"]] == [actor]
+
+
+def test_a_staff_weekly_guide_uses_the_revision_effective_on_each_visit_date(world):
+    db, actor, pid = world
+    rules = (homecare_visit_limits.Rule("staff_weekly", "staff", 2, group="clinic.weekly", source="合成旧規則"),
+             homecare_visit_limits.Rule("staff_weekly", "staff", 4, group="clinic.weekly", since="2026-05-27",
+                                        source="合成新規則"))
+    clinic = homecare_modules.Module("clinic", "診療所", week_first_day=0,
+                                     visit_kinds={"clinic.visit": "診療"},
+                                     visit_counting={"clinic.weekly": ("clinic.visit",)},
+                                     visit_limit_rules=rules)
+    registry = homecare_modules.Registry([clinic])
+    with homecare_store.transaction(db):
+        db.executemany("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                       [(pid, actor, "clinic.visit", day) for day in
+                        ("2026-05-25", "2026-05-26", "2026-05-27", "2026-05-28")])
+    guide, = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 28))["weekly_guides"]
+    assert guide["over"] == [] and guide["limit"] == 4
+    assert [criterion["source"] for criterion in guide["criteria"]] == ["合成旧規則", "合成新規則"]
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                   (pid, actor, "clinic.visit", "2026-05-29"))
+    guide, = homecare_stats._staff_load(db, registry, datetime.date(2026, 5, 28))["weekly_guides"]
+    assert guide["over"][0]["week_count"] == 5
+
+
+def test_a_weekly_guide_read_failure_is_explicit_and_the_general_load_remains(db, monkeypatch):
+    homecare_testkit.first_staff(db)
+    monkeypatch.setattr(homecare_stats, "_weekly_guide_rows",
+                        lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError("synthetic read failure")))
+    load = homecare_stats._staff_load(db, REGISTRY, datetime.date(2026, 1, 12))
+    assert len(load["items"]) == 1
+    guide, = load["weekly_guides"]
+    assert guide["status"] == "unavailable" and guide["over"] == []
+
+
+def test_a_staff_weekly_guide_without_target_kinds_is_unavailable_and_the_general_load_remains(world):
+    db, actor, pid = world
+    rule = homecare_visit_limits.Rule("staff_weekly", "staff", 40, group="clinic.weekly", source="合成の週の目安")
+    clinic = homecare_modules.Module("clinic", "診療所", visit_kinds={"clinic.visit": "診療"},
+                                     visit_counting={"clinic.weekly": ()}, visit_limit_rules=(rule,))
+    registry = homecare_modules.Registry([clinic])
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO visits(patient_id,staff_id,kind,visit_date,created_at,updated_at) VALUES(?,?,?,?,1,1)",
+                   (pid, actor, "clinic.visit", "2026-01-12"))
+    load = homecare_stats._staff_load(db, registry, datetime.date(2026, 1, 12))
+    assert load["items"][0]["week_count"] == 1
+    guide, = load["weekly_guides"]
+    assert guide["status"] == "unavailable" and guide["over"] == []
+
+
+def test_the_weekly_guide_without_a_module_is_out_of_scope_instead_of_all_visits(world):
     db, _, _ = world
     load = homecare_stats._staff_load(db, homecare_modules.Registry([]), datetime.date(2026, 1, 14))
-    assert (load["weekly_guide_kinds"], load["weekly_guide_periods"]) == ([], [["2026-01-12", "2026-01-18"]])
+    assert load["weekly_guides"] == []
 
 
 def test_stats_is_a_pure_read(world):

@@ -14,6 +14,7 @@ import homecare_profile_fields
 import homecare_records as records
 import homecare_retention
 import homecare_store
+import homecare_visit_limits
 import homecare_team as team
 import mcs_config
 import mcs_local_chat as chat
@@ -564,6 +565,13 @@ def test_a_visit_limit_names_its_own_kinds_and_a_labelled_finding(code, kinds, r
     with pytest.raises(ValueError, match=message):
         homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, check_rules=rules,
                                 visit_limits={code: homecare_modules.CountRule(kinds, "訪問日数", limit=3)})
+
+
+def test_a_staff_weekly_rule_requires_its_declared_counting_group():
+    rule = homecare_visit_limits.Rule("staff_weekly", "staff", 40, group="clinic.weekly")
+    with pytest.raises(ValueError, match="staff weekly limit without its counting group"):
+        homecare_modules.Module("clinic", "診療所", visit_kinds={"clinic.visit": "診療"},
+                                visit_counting={"clinic.monthly": ("clinic.visit",)}, visit_limit_rules=(rule,))
 
 
 # --- core screen text and names do not name a profession (#620) ---------------------------------------------------

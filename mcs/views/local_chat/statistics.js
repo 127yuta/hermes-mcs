@@ -34,8 +34,8 @@ function visitsOverview(visits) {
 }
 
 function staffOverview(load, date) {
-  // The table compares each person with their own weekly guide only. The fixed 40-a-week check counts
-  // a narrower set of visits, so it is listed under the table with its own basis, never in the same column.
+  // The table compares each person with their own workload guide only. Occupation-specific checks are
+  // listed under the table with the rule's own week, target kinds, unit and source, never in the same column.
   const {table, body} = rowTable(["職員", "今週の訪問", "週の目安"], {label: "職員別の実施と予定", className: "overview-table"});
   for (const row of load.items || []) {
     const name = el("th", row.name, "", {scope: "row"}, el("small", `職員ID ${row.staff_id}`));
@@ -50,26 +50,43 @@ function staffOverview(load, date) {
   const parts = [el("p", `${period}の実施と予定を訪問日で数えます。過ぎた日の予定も含みます。`, "hc-quiet"),
     load.items?.length ? table : el("p", Array.isArray(load.items) ? "有効な職員の登録はありません。" : "職員別の件数は未取得です。", "hc-quiet"),
     el("p", "「目安超」は今週の訪問が週の目安（勤務日数×1日の目安）を超えた職員です。施設巡回は1件に数え、同行した訪問も含みます。", "hc-quiet")];
-  const over = load.over_weekly_guide;
-  const guide = el("div", null, "stats-staff-guide", el("h4", "週40件の確認"));
-  if (Array.isArray(over)) {
-    const labels = Array.isArray(load.weekly_guide_kinds) && load.weekly_guide_kinds.map(visitKindName);
-    const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") || "すべての訪問" : null;
-    // The fee rules set the week of this check, so its days can differ from the table's.
-    const periods = load.weekly_guide_periods;
-    const weeks = Array.isArray(periods) && periods.every(pair => Array.isArray(pair) && pair.length === 2
-      && Number.isFinite(dayOf(pair[0]).valueOf()) && shiftDay(pair[0], 0) === pair[0] && shiftDay(pair[0], 6) === pair[1])
-      ? periods.map(([from, to]) => `${dayLabel(from)}〜${dayLabel(to)}`).join("、") : "";
-    if (over.length) guide.append(el("p", "週40件を超えた職員　" +
-      over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"), "hc-caution"));
-    else if (target && weeks && load.items?.length) guide.append(el("p", "40件を超えた職員はいません。"));
-    const scope = target ? `週40件の確認は${target}が対象です。` : "週40件の確認対象は未取得です。";
-    const dates = weeks ? `${weeks}の実施と予定を数えます。` : "確認期間は未取得です。";
-    guide.append(el("p", scope + dates + "予定チェックとは数え方が異なる場合があります。", "hc-quiet"));
-    parts.push(guide);
+  const guides = load.weekly_guides;
+  if (Array.isArray(guides)) {
+    // No enabled occupation rule means no occupation-specific section at all; the general workload table stays above.
+    for (const weekly of guides) {
+      const unit = weekly.unit === "days" ? "日" : "件";
+      const threshold = Number.isSafeInteger(weekly.limit) ? `${weekly.limit}${unit}` : "目安";
+      const baseTitle = Number.isSafeInteger(weekly.limit) ? `週${threshold}の確認` : "職種固有の週の確認";
+      const title = guides.length > 1 && weekly.owner_label ? `${weekly.owner_label}の${baseTitle}` : baseTitle;
+      const guide = el("div", null, "stats-staff-guide", el("h4", title));
+      const labels = Array.isArray(weekly.kinds) && weekly.kinds.map(visitKindName);
+      const target = labels && labels.every(Boolean) ? labels.map(name => `「${name}」`).join("、") : null;
+      const period = Array.isArray(weekly.period) && weekly.period.length === 2
+        && Number.isFinite(dayOf(weekly.period[0]).valueOf()) && shiftDay(weekly.period[0], 0) === weekly.period[0]
+        && shiftDay(weekly.period[0], 6) === weekly.period[1] ? weekly.period : null;
+      if (weekly.status === "out_of_scope") {
+        guide.append(el("p", "この週に適用される確認はありません。", "hc-quiet"));
+      } else if (weekly.status !== "ok" || !Array.isArray(weekly.over)) {
+        guide.append(el("p", `${title}結果は未取得です。`, "hc-quiet"));
+      } else if (weekly.over.length) {
+        guide.append(el("p", `週${threshold}を超えた職員　` +
+          weekly.over.map(person => `${person.name}（職員ID ${person.staff_id}）${observedCount(person.week_count)}`).join("、"),
+          "hc-caution"));
+      } else if (target && period && load.items?.length) {
+        guide.append(el("p", `${threshold}を超えた職員はいません。`));
+      }
+      const scope = target ? `${title}は${target}が対象です。` : `${title}対象は未取得です。`;
+      const dates = period ? `${dayLabel(period[0])}〜${dayLabel(period[1])}の実施と予定を数えます。` : "確認期間は未取得です。";
+      const counting = weekly.unit === "days" ? "同じ日の複数の訪問は1日に数え" : "施設巡回の子の訪問も1件ずつ数え";
+      const revised = Array.isArray(weekly.criteria) && new Set(weekly.criteria.map(rule => rule?.value)).size > 1
+        ? "期間の途中で適用が変わる分は、訪問日ごとの規則で数えます。" : "";
+      const source = weekly.source ? `根拠: ${weekly.source}。` : "";
+      guide.append(el("p", scope + dates + `主担当だけを対象にし、${counting}ます。` + revised + source, "hc-quiet"));
+      parts.push(guide);
+    }
   } else if (load.items?.length) {
-    guide.append(el("p", "週40件の確認結果は未取得です。", "hc-quiet"));
-    parts.push(guide);
+    parts.push(el("div", null, "stats-staff-guide", el("h4", "職種固有の週の確認"),
+      el("p", "職種固有の週の確認結果は未取得です。", "hc-quiet")));
   }
   return card("職員の負荷", parts);
 }
