@@ -39,6 +39,7 @@ import homecare_outputs
 import homecare_scope
 from homecare_scope import empty_list as _empty_list, no_items as _no_items
 import homecare_sheet
+import homecare_trial
 from homecare_settings import launch_level
 import homecare_mcs_context
 import homecare_mcs_import
@@ -1752,7 +1753,7 @@ _AUDIO_VISIT = (("visit", "visits", "visit_id", False),)
 # be placed in one of the three groups.
 _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "meeting.create", "visit-suggestions.generate", "suggestion.propose", "visit-proposal.confirm",
-    "route.map", "route.location", "route.location.save", "route.candidates", "route.suggest", "route.apply",
+    "route.map", "route.location", "route.location.save", "route.candidates", "route.suggest", "route.apply", "route.trial",
     "inference.start", "inference.cancel",
     "map.download", "map.cancel", "map.restore", "route.background",
     "visit-proposal.preview",
@@ -3018,6 +3019,7 @@ WRITES = {
     # Heavy local route calculations run outside the write transaction. Check their inputs again before saving.
     "route.plan": homecare_registry.write(_write_route_plan, transactional=False, level="nonclinical_write"),
     "route.candidates": homecare_registry.write(homecare_route_candidates.handle, transactional=False, level="nonclinical_write"),
+    "route.trial": homecare_registry.write(homecare_trial.handle, transactional=False, level="nonclinical_write"),
     "route.suggest": homecare_registry.write(homecare_route_suggestions.handle, transactional=False, level="nonclinical_write"),
     "route.apply": homecare_registry.write(homecare_route_suggestions.handle, transactional=False, level="nonclinical_write"),
     "route.map": homecare_registry.write(homecare_visit_map.handle, transactional=False, level="nonclinical_write"),
