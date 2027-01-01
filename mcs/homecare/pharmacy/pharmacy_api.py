@@ -73,6 +73,7 @@ import pharmacy_matching
 import pharmacy_brief_digest
 import pharmacy_outcomes
 import pharmacy_problems as problems
+import pharmacy_deliveries
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_handoff_read as handoff_read
 import pharmacy_dispensing_order_review as order_review
@@ -1115,10 +1116,18 @@ _WORK_ITEM = (("id", "pharmacy_work_items", "work_item_id", False),)
 _PAPER_RX = (("prescription", "pharmacy_prescriptions", "prescription_id", False),)
 
 
+def _read_deliveries(db, params, ctx):
+    order = _id(params.get("order"))
+    return {"order": order, "deliveries": pharmacy_deliveries.of_order(db, order),
+            "remainder": pharmacy_deliveries.remainder(db, order)}
+
+
 READS = {
     "change-impact": homecare_registry.read(pharmacy_change_impact.read, subject="patient"),
     "change-reasons": homecare_registry.read(pharmacy_change_reasons.read, subject="patient"),
     "change-worklist": homecare_registry.read(pharmacy_change_worklist.read, subject="office"),
+    "deliveries": homecare_registry.read(_read_deliveries, subject="patient",
+        row_refs=(("order", "pharmacy_dispensing_orders", "order_id", False),)),
     "my-interventions": homecare_registry.read(pharmacy_statistics.interventions, subject="office"),
     "hearings": homecare_registry.read(pharmacy_hearings.read, subject="patient"),
     "hearing-reuse": homecare_registry.read(pharmacy_reuse.read, subject="patient"),
@@ -2048,6 +2057,24 @@ def _write_supply_adjust(db, body, op, ctx):
                                              expected_observation_version=body.get("expected_observation_version"))}
 
 
+def _write_delivery_create(db, body, op, ctx):
+    lines = body.get("lines")
+    return {"record": pharmacy_deliveries.create(db, {
+        "patient_id": _id(body.get("patient")), "order_id": _id(body.get("order")), "kind": body.get("kind"),
+        "lines": lines, "expected_order_version": body.get("expected_order_version"),
+        "visit_id": _optional_id(body.get("visit")), "planned_on": body.get("planned_on"),
+        "time_band": body.get("time_band"), "method": body.get("method"), "assignee": _optional_id(body.get("assignee")),
+        "redelivers": _optional_id(body.get("redelivers"))}, actor=ctx.actor, registry=ctx.registry)}
+
+
+def _write_delivery_advance(db, body, op, ctx):
+    return {"record": pharmacy_deliveries.advance(db, _id(body.get("id")), {
+        "expected_version": body.get("expected_version"), "state": body.get("state"),
+        "recipient_kind": body.get("recipient_kind"), "recipient_name": body.get("recipient_name"),
+        "recipient_note": body.get("recipient_note"), "method": body.get("method"),
+        "failure_reason": body.get("failure_reason")}, actor=ctx.actor, registry=ctx.registry)}
+
+
 def _write_supply_observation(db, body, op, ctx):
     return {"record": supply_observations.save(db, body, actor=ctx.actor, registry=ctx.registry)}
 
@@ -2457,6 +2484,12 @@ WRITES = {
     "supply-observation.save": homecare_registry.write(_write_supply_observation, level="nonclinical_write",
         row_refs=(("visit_id", "visits", "visit_id", True),
                   ("basis_prescription_id", "pharmacy_prescriptions", "prescription_id", True))),
+    "delivery.create": homecare_registry.write(_write_delivery_create, level="clinical_confirm",
+        row_refs=(("order", "pharmacy_dispensing_orders", "order_id", False),
+                  ("visit", "visits", "visit_id", True),
+                  ("redelivers", "pharmacy_deliveries", "delivery_id", True))),
+    "delivery.advance": homecare_registry.write(_write_delivery_advance, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_deliveries", "delivery_id", False),)),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm",
         row_refs=(("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
                   ("observation", "pharmacy_supply_observations", "observation_id", False))),

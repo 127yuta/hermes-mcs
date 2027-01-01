@@ -1,0 +1,9 @@
+{
+  "category": "pharmacy",
+  "title": "配達の明細・状態・受領確認の正本を追加",
+  "summary": "薬局から患者側への配達を、調剤の指図の明細・版・単位ごとに記録できるようになりました。準備→配送→引渡し→受領確認は別々の事実で、受領待ちの分が自動で再配達されることはありません。不在・返戻は完了と区別し、再配達は元の配達に結び付きます。残りの数量は引渡し済みを差し引いて示しますが、返戻や訂正で内訳が合わないときは計算を止めて照合を求めます。持ち帰り・抜薬は配達に含めません。",
+  "upgrade": "既存の訪問・調剤の画面は変わりません。配達の一覧・受領確認の画面部品はこのPRに含みません。",
+  "meaning_contract": "配達は pharmacy_deliveries（版つき）と不変の明細行 pharmacy_delivery_lines に記録します。状態は preparing→ready→out_for_delivery→delivered→confirmed で、例外は failed・returned・cancelled。delivered は受領確認待ちで、確認者・受領者区分・日時は confirmed で初めて残ります。remainder は明細ごとに total・handed・awaiting_receipt・planned・remaining を返し、返戻・不在の未照合・単位や総量の不一致・負の残りがあるときは reconcilable=false で計算を止めます。配達のために訪問を作ることはありません。",
+  "details": "調剤セット完了からの導線・配達一覧・訪問予定への表示・スマホ受領確認の画面は後続です。指示変更時の照合は、明細が作成時の指図版を持つため版のずれ（review）として検出でき、#2085 が使います。",
+  "refs": [438]
+}
