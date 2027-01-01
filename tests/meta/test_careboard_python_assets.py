@@ -252,6 +252,23 @@ class PythonAssetsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid_migration"):
                 self.collect()
 
+    def test_a_module_without_tables_needs_no_migrations_folder_but_shipped_still_lists_it(self):
+        self.write("mcs/homecare/homecare_shipped.py", 'SHIPPED = ("pharmacy", "clinic")\n')
+        self.write("mcs/homecare/clinic/clinic_tables.py", "TABLES = {}\n")
+        self.assertEqual(assets.shipped_modules(self.root), ("pharmacy", "clinic"))
+        self.assertNotIn("mcs/homecare/clinic/migrations", assets.migration_locations(self.root))
+        self.collect()
+        for broken in ('TABLES = {"clinic_visits": 1}\n', "no declaration\n"):
+            with self.subTest(broken=broken):
+                self.write("mcs/homecare/clinic/clinic_tables.py", broken)
+                self.assertIn("mcs/homecare/clinic/migrations", assets.migration_locations(self.root))
+                with self.assertRaisesRegex(ValueError, "missing_or_linked"):
+                    self.collect()
+        (self.root / "mcs/homecare/clinic/clinic_tables.py").unlink()
+        self.assertIn("mcs/homecare/clinic/migrations", assets.migration_locations(self.root))
+        with self.assertRaisesRegex(ValueError, "missing_or_linked"):
+            self.collect()
+
 
 if __name__ == "__main__":
     unittest.main()

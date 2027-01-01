@@ -341,6 +341,11 @@ class Module:
     outlook_kinds: dict[str, str] = field(default_factory=dict)
     # A kind listed here is a clinical record once done: only staff with one of these qualifications record it.
     done_requires: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # A kind listed here may be completed only within the patient's care team: the writer and the visit's staff
+    # must each hold a current assignment of one of these roles of this module (#2007). The declaration only ever
+    # names roles; it never substitutes another holder when none is assigned, when two would overlap, or when
+    # the assignment has ended — such input is refused, never reassigned.
+    done_roles: dict[str, tuple[str, ...]] = field(default_factory=dict)
     # Forward-compatible declaration slots of the module contract. The core owns their common handling;
     # a module supplies only namespaced codes and labels while the individual feature issues fill in behavior.
     # A notice rule is its label, or {"label", "priority"} when its weight is not the default (homecare_notices).
@@ -498,6 +503,11 @@ class Module:
             raise ValueError(f"{self.name} marks a kind as both regular and urgent")
         if not {*self.done_requires, *self.companion_requires} <= set(self.visit_kinds):
             raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if not set(self.done_roles) <= set(self.visit_kinds):
+            raise ValueError(f"{self.name} restricts a visit kind it does not declare")
+        if any(not isinstance(roles, tuple) or not roles or not set(roles) <= set(self.roles)
+               for roles in self.done_roles.values()):
+            raise ValueError(f"{self.name} requires a care-team role it does not declare")
         if (not isinstance(self.shared_qualifications, tuple)
                 or not set(self.shared_qualifications) <= set(SHARED_QUALIFICATIONS)):
             raise ValueError(f"{self.name} uses an unknown shared qualification")
@@ -804,6 +814,8 @@ class Registry:
                                    for kind, codes in module.companion_requires.items()}
         # An old visit keeps its qualification rules even when its module no longer offers new visits.
         self.known_done_requires = {kind: codes for m in self.bundled for kind, codes in m.done_requires.items()}
+        # A completed visit keeps its team-scope rules even when its module no longer offers new visits.
+        self.known_done_roles = {kind: roles for m in self.bundled for kind, roles in m.done_roles.items()}
         self.known_companion_requires = {kind: codes for m in self.bundled for kind, codes in m.companion_requires.items()}
         for slot in ("outlook_kinds", "notices", "schedule_checks", "importers", "suggesters", "drafters", "outputs",
                      "event_kinds", "meeting_kinds", "system_actors", "check_rules",

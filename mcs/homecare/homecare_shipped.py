@@ -9,4 +9,4 @@ its package and its line here, never editing the distribution or backup scripts.
 """
 from __future__ import annotations
 
-SHIPPED = ("pharmacy",)
+SHIPPED = ("pharmacy", "clinic")

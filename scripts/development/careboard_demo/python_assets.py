@@ -18,15 +18,13 @@ DATA = ("mcs/views/local_chat/enroll.html", "mcs/extract/llm/extract_llm_histori
 _LEGACY_MIGRATIONS = ("mcs/homecare/core/migrations", "mcs/homecare/pharmacy/migrations")
 
 
-def migration_locations(root):
-    """The migration folders of the occupations this tree declares in ``homecare_shipped.SHIPPED``.
+def shipped_modules(root):
+    """The occupations this tree declares in ``homecare_shipped.SHIPPED``, parsed, never imported.
 
-    SQL files never decide the occupations on their own: a folder the declaration does not name is not
-    collected here and is rejected as an unknown location by the caller. Older trees without the
-    declaration file follow the fixed history. The file is parsed, never imported."""
+    Older trees without the declaration file follow the fixed history."""
     decl = root / "mcs/homecare/homecare_shipped.py"
     if not decl.is_file():
-        return _LEGACY_MIGRATIONS
+        return tuple(location.split("/")[2] for location in _LEGACY_MIGRATIONS[1:])
     tree = ast.parse(decl.read_text(encoding="utf-8"))
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SHIPPED" for t in node.targets):
@@ -38,8 +36,40 @@ def migration_locations(root):
                     or any(not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in names)
                     or len(set(names)) != len(names) or "core" in names):
                 break
-            return ("mcs/homecare/core/migrations", *(f"mcs/homecare/{name}/migrations" for name in names))
+            return names
     raise ValueError("invalid_shipped_declaration")
+
+
+def migration_locations(root):
+    """The migration folders of the occupations this tree declares in ``homecare_shipped.SHIPPED``.
+
+    SQL files never decide the occupations on their own: a folder the declaration does not name is not
+    collected here and is rejected as an unknown location by the caller. Older trees without the
+    declaration file follow the fixed history."""
+    decl = root / "mcs/homecare/homecare_shipped.py"
+    if not decl.is_file():
+        return _LEGACY_MIGRATIONS
+    names = shipped_modules(root)
+    return ("mcs/homecare/core/migrations",
+            *(f"mcs/homecare/{name}/migrations" for name in names if _needs_migrations(root, name)))
+
+
+def _needs_migrations(root, name):
+    """A module whose table classification is the empty literal declares no tables of its own (#2007:
+    clinic stage 1 reuses the core care tables), so it has no migrations folder. Anything else — a
+    missing or unparseable classification included — keeps the folder mandatory, so a real module's
+    forgotten migrations still fail the build."""
+    tables = root / f"mcs/homecare/{name}/{name}_tables.py"
+    if not tables.is_file():
+        return True
+    try:
+        tree = ast.parse(tables.read_text(encoding="utf-8"))
+    except (SyntaxError, ValueError):
+        return True
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "TABLES" for t in node.targets):
+            return not (isinstance(node.value, ast.Dict) and not node.value.keys)
+    return True
 # The browser has no host services, delivery clients or external card commands. Do not
 # include a host SDK just because an off-browser handler imports it on demand.
 HOST_ONLY = {
@@ -311,7 +341,7 @@ def runtime_files(root: Path, *, entries: tuple[Path, ...], resources: tuple[str
                 raise ValueError(f"invalid_resource: {name}") from None
         files.add(path)
     seen = set()
-    shipped = tuple(location.split("/")[2] for location in migration_locations(root) if location.split("/")[2] != "core")
+    shipped = shipped_modules(root)
     adapters = []
     for name in shipped:
         module_file = root / f"mcs/homecare/{name}/{name}_module.py"

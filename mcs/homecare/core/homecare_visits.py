@@ -382,9 +382,23 @@ def _require_clinical(db, registry, row, companions, actor, before=None):
         needed = declared.get(kind)
         return not needed or bool(set(qualifications(db, staff)) & set(needed))
 
+    def in_scope(staff, kind, patient_id):
+        needed = registry.known_done_roles.get(kind)
+        if not needed or not staff:
+            return not needed
+        marks, params = in_values(needed)
+        return bool(db.execute(
+            f"SELECT 1 FROM care_team WHERE patient_id=? AND staff_id=? AND role IN ({marks}) AND ended_at IS NULL",
+            (patient_id, staff, *params)).fetchone())
+
+    def scoped(record):
+        return record["status"] != "done" or in_scope(actor, record["kind"], record["patient_id"]) \
+            and in_scope(record["staff_id"], record["kind"], record["patient_id"])
+
     if row["status"] == "done" and not (holds(actor, row["kind"]) and holds(row["staff_id"], row["kind"]) and all(
             holds(entry["staff_id"], row["kind"], registry.known_companion_requires) for entry in companions)) \
-            or before is not None and before["status"] == "done" and not holds(actor, before["kind"]):
+            or before is not None and before["status"] == "done" and not holds(actor, before["kind"]) \
+            or not scoped(row) or before is not None and not scoped(before):
         raise ValueError("visit_not_qualified")
 
 
