@@ -29,6 +29,12 @@ MAX_ITEMS = 64
 # Code syntax alone cannot distinguish a short identifier from a known state.
 CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 TYPES = ("int", "number", "bool", "code", "codes", "counts")
+_STATUS_CODES = {
+    # health_report.patient_context_health and carried_measurement
+    "patient_context_status": ("recorded", "stale_measurement", "unknown"),
+    # Only the recognized llama-server /health success is shared. Other replies are unavailable.
+    "llm_health": ("ok",),
+}
 
 
 def load_fields(path=FIELDS_PATH) -> dict:
@@ -181,7 +187,7 @@ def host_status(root) -> dict:
         "disk": {"free_mb": usage.free // 2**20 if usage else None,
                  "total_mb": usage.total // 2**20 if usage else None},
         "uptime_s": int(time.time()) - int(boot) if boot is not None else None,
-        "llm": {"health": _typed("code", _dig(health, "status")),
+        "llm": {"health": _typed("code", _dig(health, "status"), name="llm_health"),
                 "slots_total": len(slots) if valid_slots else None,
                 "slots_busy": sum(1 for s in slots if s["is_processing"]) if valid_busy else None},
         "network": _network(),
@@ -214,8 +220,7 @@ def _typed(kind, value, *, name=None):
         return value if type(value) in (int, float) and value == value \
             and abs(value) != float("inf") else None
     if kind == "code":
-        # health_report.patient_context_health and carried_measurement publish only these states.
-        if name == "patient_context_status" and value not in ("recorded", "stale_measurement", "unknown"):
+        if name in _STATUS_CODES and value not in _STATUS_CODES[name]:
             return None
         return value if isinstance(value, str) and CODE.fullmatch(value) else None
     if kind == "codes":

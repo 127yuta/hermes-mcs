@@ -156,14 +156,27 @@ def test_context_snapshot_keeps_only_measurement_states_and_independent_counts(t
     assert "synthetic_detail" not in json.dumps(result)
 
 
-@pytest.mark.parametrize("status", ["synthetic detail", {"message": "synthetic detail"}])
-def test_host_drops_non_code_llm_status_before_sharing_slot_counts(tmp_path, monkeypatch, status):
+@pytest.mark.parametrize("status", ["synthetic_detail", "synthetic detail", {"message": "synthetic detail"}])
+def test_host_drops_unrecognized_llm_status_before_sharing_slot_counts(tmp_path, monkeypatch, status):
     monkeypatch.setattr(status_snapshot.mcs_util, "load_config", lambda: {})
     monkeypatch.setattr(status_snapshot, "_run", lambda argv: None)
     monkeypatch.setattr(status_snapshot, "_llm_get", lambda path, **kwargs:
                         {"status": status} if path == "/health" else [{"is_processing": False}])
     host = status_snapshot.host_status(str(tmp_path))
     assert host["llm"] == {"health": None, "slots_total": 1, "slots_busy": 0}
+
+
+def test_snapshot_rechecks_llm_health_without_losing_slot_counts_or_down_since(tmp_path, monkeypatch):
+    spec = status_snapshot.load_fields()
+    names = {"llm_health", "llm_slots_total", "llm_slots_busy", "llm_down_since"}
+    spec["fields"] = [field for field in spec["fields"] if field["name"] in names]
+    (tmp_path / "health.json").write_text(json.dumps({"stall_marks": {"llm_down_since": 12.5}}))
+    monkeypatch.setattr(status_snapshot, "host_status", lambda root: {
+        "llm": {"health": "synthetic_detail", "slots_total": 2, "slots_busy": 0}})
+    result = status_snapshot.snapshot(str(tmp_path), spec)
+    assert result["fields"] == {"llm_slots_total": 2, "llm_slots_busy": 0, "llm_down_since": 12.5}
+    assert result["unavailable"] == ["llm_health"]
+    assert "synthetic_detail" not in json.dumps(result)
 
 
 def test_empty_worker_directory_is_observed_zero(tmp_path):
