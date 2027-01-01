@@ -1632,6 +1632,7 @@ def _ending_contacts(write_op):
 
 @_module_errors
 @_ending_contacts
+@homecare_audio.prepare_implicit_close
 def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_settings=None, followup_items=_no_items,
           actor_context=None, room_posts=None, professional_posts=None, sheet_reader=None, map_downloads=None, inference_runs=None,
           care_events=None):

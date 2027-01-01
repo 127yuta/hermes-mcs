@@ -15,6 +15,9 @@ from __future__ import annotations
 import base64
 import binascii
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+import functools
 import hashlib
 import os
 import re
@@ -521,7 +524,45 @@ def meeting_status(db, meeting_id, *, actor=None, actor_context=None, now=None, 
     }
 
 
-def _close(db, where, args, *, whole, now):
+class _PrepareClose(Exception):
+    """録音終了を伴う台帳操作を、書込みロックを離してから照合する。"""
+
+
+@dataclass
+class _CloseProbe:
+    db: sqlite3.Connection
+    prepared: bool = False
+    refusal: str | None = None
+
+
+_CLOSE_PROBE = ContextVar("audio_close_probe", default=None)
+
+
+def prepare_implicit_close(write):
+    """訪問の完了や片の拒否で実際に録音が終わるときだけ、取引の外で事前照合する。"""
+    @functools.wraps(write)
+    def run(db, *args, **kwargs):
+        if db.in_transaction:
+            # 巡回や候補採用など、複数の操作をまとめる最外の呼出しに戻す。
+            return write(db, *args, **kwargs)
+        probe = _CloseProbe(db)
+        token = _CLOSE_PROBE.set(probe)
+        try:
+            try:
+                return write(db, *args, **kwargs)
+            except _PrepareClose:
+                # ここまでの変更は台帳だけで、取引全体がロールバック済み。片の追記前に限る。
+                import homecare_audio_pipeline
+                with homecare_audio_pipeline.prepare_intake(db):
+                    # 範囲・権限・版・同意・片の順序をすべて再判定する。再実行は一度だけ。
+                    probe.prepared = True
+                    return write(db, *args, **kwargs)
+        finally:
+            _CLOSE_PROBE.reset(token)
+    return run
+
+
+def _close(db, where, args, *, whole, now, implicit=False):
     """The one way a recording segment ends: sealed when whole, otherwise interrupted with a gap. Its text is queued.
     The ids of the segments closed."""
     from homecare_transcription import enqueue
@@ -530,6 +571,9 @@ def _close(db, where, args, *, whole, now):
         "UPDATE visit_audio SET state=?,has_gap=max(has_gap,?),version=version+1,updated_at=? "
         f"WHERE state='recording' AND {where} RETURNING audio_id",
         ("sealed" if whole else "interrupted", 0 if whole else 1, now, *args)).fetchall()]
+    probe = _CLOSE_PROBE.get()
+    if ids and implicit and probe is not None and probe.db is db and not probe.prepared:
+        raise _PrepareClose
     for audio_id in ids:
         enqueue(db, audio_id)
     return ids
@@ -546,7 +590,7 @@ def close_for_visit_tx(db, visit_id, *, now=None):
     sound is kept for its period; undoing a cancellation never continues the same segment."""
     if not db.in_transaction:
         raise RuntimeError("audio write outside transaction")
-    return _close(db, "visit_id=?", (visit_id,), whole=False, now=time.time() if now is None else now)
+    return _close(db, "visit_id=?", (visit_id,), whole=False, now=time.time() if now is None else now, implicit=True)
 
 
 def playable(db, row, *, now=None):
@@ -811,8 +855,12 @@ def _commit_piece_tx(db, row, audio_id, seq, data, refusal, audit_context, *, ac
     samples = len(data) // SAMPLE_BYTES
     if row["state"] != "recording":
         raise Conflict(refusal or "audio_out_of_order")  # already closed (or deleted): nothing more to close
+    probe = _CLOSE_PROBE.get()
+    if probe is not None and probe.db is db:
+        # 照合中に時間が進んだり先行の片が届いたりしても、一度拒んだ片は追記しない。
+        probe.refusal = refusal = refusal or probe.refusal
     if refusal is not None:
-        _close(db, "audio_id=?", (audio_id,), whole=False, now=now)
+        _close(db, "audio_id=?", (audio_id,), whole=False, now=now, implicit=True)
         audit(db, actor, "audio.stop", audio_id, None, {
             **audit_context, "state": "interrupted", "samples": row["samples"], "has_gap": True, "reason": refusal,
         })

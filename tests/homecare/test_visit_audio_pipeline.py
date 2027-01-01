@@ -24,6 +24,7 @@ from visit_audio_testkit import synthetic_engine
 import homecare_catalog
 import homecare_inference_contract as contract
 import homecare_links as links
+import homecare_meetings as meetings
 import homecare_records as records
 import homecare_store as store
 import homecare_transcription as transcription
@@ -1287,6 +1288,96 @@ def test_api_intake_verifies_once_before_its_write_and_rejects_a_changed_model(e
     assert request("audio.transcribe", audio=aid, expected_version=None)["queued"]
     job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
     assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
+
+
+@pytest.mark.parametrize(("action", "change"), [
+    ("visit.update", "none"), ("visit.update", "model"), ("visit.update", "scope"),
+    ("visit.update", "consent"), ("direct", "none"), ("audio.piece", "none"), ("audio.piece", "model"),
+    ("audio.piece", "scope"), ("audio.piece", "clock"), ("meeting", "none"),
+])
+def test_implicit_close_prepares_only_for_a_real_close_and_rechecks(env, monkeypatch, action, change):
+    db, root, actor, patient = env["db"], env["root"], env["actor"], env["patient"]
+    now = NOW_BASE + 2
+    clock = SimpleNamespace(time=lambda: now)
+    for module in (approval, audio, pipeline):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare, hash_file = pipeline.prepare_intake, reg._stream_sha256_nofollow
+    checked = []
+
+    def track_hash(path):
+        assert not db.in_transaction
+        checked.append(path)
+        return hash_file(path)
+
+    @contextmanager
+    def prepare_close(conn):
+        nonlocal now
+        assert not conn.in_transaction
+        assert conn.execute("SELECT state FROM visit_audio WHERE audio_id=?", (aid,)).fetchone()[0] == "recording"
+        with prepare(conn, root=root):
+            if change == "model":
+                _switch_active_pointer(root, env["rec_diar_b"], now=now)
+            elif change == "scope":
+                links.unlink(conn, patient, 11, actor=actor)
+            elif change == "consent":
+                _revoke_recording_consent(conn, actor, patient)
+            elif change == "clock":
+                now += 2
+            yield
+
+    def request(op, **values):
+        return homecare_api.write(db, op, {"actor": actor, **values}, registry=REGISTRY,
+                                  allowed={11}, actor_context=_session(actor))
+
+    pcm = base64.b64encode(b"\x05" * 32000).decode()
+    if action == "meeting":
+        with transaction(db):
+            meeting = meetings.create_tx(db, REGISTRY, patient, {
+                "kind": "core.discharge_conference", "meeting_date": visits.site_today(), "staff_ids": [actor],
+            }, actor=actor)
+            mid = meeting["meeting_id"]
+            shown = audio.meeting_status(db, mid, actor_context=_session(actor), now=NOW_BASE)
+            aid = audio.start_meeting_tx(db, REGISTRY, mid, meeting["version"], shown["consent_id"],
+                                         actor=actor, actor_context=_session(actor), now=NOW_BASE)["audio_id"]
+        target = {"meeting": mid}
+    else:
+        visit = _new_visit(db, actor, patient)
+        aid = _record_audio(db, actor, visit, stop_reason=None, seconds=0)
+        target = {"visit": visit}
+
+    monkeypatch.setattr(reg, "_stream_sha256_nofollow", track_hash)
+    monkeypatch.setattr(pipeline, "prepare_intake", prepare_close)
+    for seq in (0, 1, 1):  # 通常の追記と同じ片の再送は照合しない。
+        assert request("audio.piece", **target, audio=aid, seq=seq, pcm=pcm)["next_seq"] == seq + 1
+    assert not checked
+
+    expected = nullcontext()
+    if change == "scope":
+        expected = pytest.raises(ValueError, match="project_not_allowed")
+    elif action in ("audio.piece", "meeting"):
+        expected = pytest.raises(store.Conflict, match="audio_out_of_order")
+    with expected:
+        if action == "visit.update":
+            assert request(action, id=visit, expected_version=1, values={"status": "done"})["record"]["version"] == 2
+        elif action == "direct":
+            assert visits.update(db, REGISTRY, visit, {"status": "done"}, expected_version=1, actor=actor)["version"] == 2
+        else:
+            if change == "clock":
+                monkeypatch.setattr(audio, "CLOCK_SLACK_SECONDS", 0)
+            request("audio.piece", **target, audio=aid, seq=2 if change == "clock" else 3, pcm=pcm)
+
+    assert pipeline._INTAKE_CHECKS.get() is None and audio._CLOSE_PROBE.get() is None
+    assert len(checked) == len(set(checked))
+    assert {path.relative_to(root / reg.V2_GENERATIONS_REL).parts[0] for path in checked} == {"g-diar-a", "g-none-a"}
+    row = db.execute("SELECT state,has_gap,next_seq FROM visit_audio WHERE audio_id=?", (aid,)).fetchone()
+    assert tuple(row) == {"scope": ("recording", 0, 2), "consent": ("deleted", 0, 2)}.get(change, ("interrupted", 1, 2))
+    job = db.execute("SELECT * FROM visit_transcript_jobs WHERE audio_id=?", (aid,)).fetchone()
+    if change in ("model", "scope", "consent"):
+        assert job is None
+    else:
+        assert (job["config_digest"], job["fallback_none_config_digest"]) == (env["digest_diar"], env["digest_none"])
 
 
 @pytest.mark.parametrize("change", ["none", "model", "recording"])

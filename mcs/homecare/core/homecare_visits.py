@@ -479,9 +479,15 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
 
 def update(db, registry, visit_id, values, *, expected_version, actor, expected_leaves_round=None, check_post=None):
     """Edit a visit; the patient stays fixed, so a visit never moves to another patient's history."""
-    with transaction(db):
-        return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor,
-                         expected_leaves_round=expected_leaves_round, check_post=check_post)
+    import homecare_audio
+
+    @homecare_audio.prepare_implicit_close
+    def edit(db):
+        with transaction(db):
+            return update_tx(db, registry, visit_id, values, expected_version=expected_version, actor=actor,
+                             expected_leaves_round=expected_leaves_round, check_post=check_post)
+
+    return edit(db)
 
 
 def history_revision(db, patient_id):

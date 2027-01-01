@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問完了などで録音が終わるときもモデルの照合中にほかの記録を保存できるように修正",
+  "summary": "文字起こしモデルを照合している間も、ほかの記録を台帳に保存できます。録音中に訪問を完了した場合と、訪問や会議で音声データを受け付けられず録音が中断した場合が対象です。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["照合後に権限、録音状態、同意とモデルの構成を再確認します。通常の録音片の受信や同じ片の再送ではモデルを照合しません。"],
+  "refs": ["mcs/homecare/core/homecare_audio.py", "mcs/homecare/core/homecare_api.py", "mcs/homecare/core/homecare_visits.py"]
+}
