@@ -197,6 +197,10 @@ function monthlyChecks(report, place = null) {
   const list = el("div"), count = el("p", "", "hc-quiet", {role: "status"});
   const needsCheck = patient => patient.visits.some(v => flags.has(v.visit_id));
   const patients = [...report.patients].sort((a, b) => Number(needsCheck(b)) - Number(needsCheck(a)));
+  const listState = () => {
+    const shown = [...list.querySelectorAll(".month-person")];
+    return {shown: shown.length, opened: shown.filter(person => person.open).map(person => person.patientId)};
+  };
   let appliedSearch = "";
   const change = () => {
     const key = directoryKey(appliedSearch);
@@ -208,15 +212,13 @@ function monthlyChecks(report, place = null) {
       (matches.length < patients.length ? `　CSVと月の確認は全${patients.length}人が対象` : "");
     // Kept in memory for this trip only. The search words never reach the URL or the stored settings.
     const back = (row, visit) => {
-      const shown = [...list.querySelectorAll(".month-person")];
       const from = {current: careScopeGuard(), month: report.month, query: appliedSearch, filter: filter.value, patient: row.patient_id,
-        name: row.name, visit: visit.visit_id, date: visit.date, index: matches.indexOf(row), shown: shown.length,
-        comparison: Boolean(wanted && !wanted(visit)),
-        opened: shown.filter(person => person.open).map(person => person.patientId)};
+        name: row.name, visit: visit.visit_id, date: visit.date, index: matches.indexOf(row),
+        comparison: Boolean(wanted && !wanted(visit)), ...listState()};
       return {current: from.current, label: "月の実績に戻る",
         open: () => setScreen("office", {section: "outputs", monthReturn: from})};
     };
-    const opened = new Set([...list.querySelectorAll(".month-person")].filter(person => person.open).map(person => person.patientId));
+    const opened = new Set(listState().opened);
     const openThrough = Math.max(-1, ...matches.map((row, index) => opened.has(row.patient_id) ? index : -1));
     const through = Math.max(openThrough, place ? Math.max(place.shown - 1, matches.findIndex(row => row.patient_id === place.patient)) : -1);
     const nextList = outputList(matches, row => monthlyPatient(row, flags, {wanted, back}), "条件に合う患者はいません。", "人", through);
