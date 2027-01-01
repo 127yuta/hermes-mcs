@@ -186,7 +186,11 @@
 
 ### そろえる処理 `prepare(db, registry, record_id, *, expected_record_version, expected_visit_version, recipients, actor, expected_visit_created_at=records_reports.VISIT_TIME_UNSET, seen_old_reports=(), key_message="", allowed=None, now=None, today=None)`
 
-`recipients` は `[{organization_id, contact_id, relation}]` で、関係は `physician` か `caremanager`、同じ関係は1件だけ（違えば `invalid_fields`）。生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
+`recipients` には宛先を1件以上、配列で渡す。各宛先には事業所の番号 `organization_id` と関係 `relation`（`physician` か `caremanager`）を指定する。同じ関係は1件だけとする。担当者がいないときは `contact_id` を省くか `null` を渡す。
+
+材料の `document.retarget` が `true` のときだけ、その宛先に `retarget` を付け、表示した下書きの `{document_id, version}` を渡す。どちらも1以上、2の63乗未満の整数とする。宛先や `retarget` の形式が違えば `invalid_fields`、宛先変更の要否や下書きの番号・版が現状と違えば `version_conflict` を返す。
+
+生成は transaction の中では動かないので、呼出し側は transaction を開かずに呼ぶ。
 
 1. 1つの transaction で、範囲、記録と訪問の版（どちらも整数で渡す。違えば `version_conflict`）、記録の確定（`not_confirmed`）、訪問が対象であること（下の「作れる条件」の符号）、事業所の名前（`office_profile_missing`）を確かめる。記録の確かめ方は旧い様式の作成と同じ関数（`pharmacy_records_reports.confirmed_record`）を使う。
 2. 同じ記録・同じ宛先の種類の旧い様式の報告があるときは、その番号の組を `seen_old_reports` で渡さない限り1件も開かず、`old_reports` に返す。

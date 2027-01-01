@@ -96,7 +96,7 @@ def _publish(stage, prepared, args):
     receipts.mkdir(mode=0o700, exist_ok=True)
     _private(receipts)
     require(not any(receipts.glob(f"{install.TAG}-*.json")), "prior delivery attempt recorded")
-    switched = False
+    switch_recorded = False
 
     def record(event, version):
         _save(receipts / f"{install.TAG}-{event}.json",
@@ -104,7 +104,7 @@ def _publish(stage, prepared, args):
                "reason": args.reason, "confirm_human": True, **prepared})
 
     def write(action, *values):
-        nonlocal switched
+        nonlocal switch_recorded
         # A 404 with insufficient variable access must not enable this route.
         listing = github("actions/variables?per_page=1")
         require(isinstance(listing, dict) and type(listing.get("total_count")) is int
@@ -117,11 +117,10 @@ def _publish(stage, prepared, args):
                 and github("actions/variables/MACHISOI_MANUAL_PUBLIC", allow_missing=True) is None,
                 "manual delivery requires MACHISOI_MANUAL_PUBLIC to be unset")
         record(action, plan["active"] if action == "upload" else values[0])
+        switch_recorded = action == "switch"
         reply = manual.cf(stage, action, *values)
         if action == "upload":
             record("uploaded", reply)
-        else:
-            switched = True
         return reply
 
     def confirm_source():
@@ -135,7 +134,7 @@ def _publish(stage, prepared, args):
     version = manual.deliver(stage, plan, digest, confirm_source=confirm_source, target=match,
                              read_upload=lambda number: manual.cf(stage, "version", number), write=write)
     _confirm(stage, prepared, version)
-    if switched:
+    if switch_recorded:
         record("confirmed", version)
 
 

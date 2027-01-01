@@ -5,6 +5,7 @@ import pytest
 
 import notify_render
 import processing_route
+from adapters.common.provider_spec import validate_provider_states
 from adapters.discord.cards import _zones
 from adapters.lineworks.cards import _face_nodes
 from adapters.slack.presentation import render_parts
@@ -36,13 +37,18 @@ def _context_parts(display_version):
     visible = ["jev", "local"]
     progress = {"proof_version": 1, "percent": 45, "stage": "sources", "held": True,
                 "source_sig": "a" * 64, "observed_at": 1.0}
-    text = "1投稿 · 解析中 · 👤 45% ⏸ · " + processing_route.provider_text(states, visible)
+    status = "💬 0% ⚠" if display_version == 5 else "解析中"
+    text = f"1投稿 · {status} · 👤 45% ⏸ · " + processing_route.provider_text(states, visible)
+    if display_version == 5:
+        extra = {"extraction_progress": {"proof_version": 1, "percent": 0, "total": 1, "attention": 1}}
+    else:
+        extra = {}
     return {"provider_states_version": 4, "processing_display_version": display_version,
             "containers": [
                 {"type": "heading", "text": "合成患者"},
                 {"type": "text", "provider_scope": "header", "provider_states": states.copy(),
                  "visible_providers": visible, "processing_status": "processing",
-                 "provider_sequence": None, "context_progress": progress, "text": text},
+                 "provider_sequence": None, "context_progress": progress, "text": text, **extra},
                 {"type": "text", "rule": True, "text": "10-01 09:00 合成投稿",
                  "provider_states": states.copy()},
                 {"type": "text", "text": "📋 合成要約"}],
@@ -98,10 +104,12 @@ def test_sequence_header_output_is_frozen_for_every_display_version(display_vers
 ]""".replace("OPENAI_ICON", OPENAI_ICON).replace("JEV_ICON", JEV_ICON).replace("MARK", mark)))
 
 
-@pytest.mark.parametrize("display_version,mark", [(3, "…"), (4, "⏳")])
-def test_context_header_output_is_frozen_for_context_display_versions(display_version, mark):
+@pytest.mark.parametrize("display_version,mark,status", [
+    (3, "…", "◐ 未完了"), (4, "⏳", "◐ 未完了"), (5, "⏳", "💬 0% ⚠")])
+def test_context_header_output_is_frozen_for_context_display_versions(display_version, mark, status):
     parts = _context_parts(display_version)
-    line = f"1投稿 · ◐ 未完了 · 👤 45% ⏸ · Jev ✓  💻 {mark}"
+    validate_provider_states({"kind": "thread"}, parts)
+    line = f"1投稿 · {status} · 👤 45% ⏸ · Jev ✓  💻 {mark}"
     assert notify_render.display_text(parts) == (
         f"合成患者\n{line}\n────────────\n10-01 09:00 合成投稿\n📋 合成要約")
     assert _zones({"kind": "thread", "parts": parts}, str) == (
@@ -112,26 +120,26 @@ def test_context_header_output_is_frozen_for_context_display_versions(display_ve
     assert _json(slack) == _json(json.loads("""[
 {"type":"header","text":{"type":"plain_text","text":"合成患者"}},
 {"type":"context","elements":[
-{"type":"plain_text","text":"1投稿 · ◐ 未完了 · 👤 45% ⏸"},
+{"type":"plain_text","text":"1投稿 · STATUS · 👤 45% ⏸"},
 {"type":"image","image_url":"JEV_ICON","alt_text":"Jev 実行済み"},
 {"type":"plain_text","text":"✓"},
 {"type":"plain_text","text":"💻 MARK"}]},
 {"type":"divider"},
 {"type":"context","elements":[{"type":"plain_text","text":"10-01 09:00 合成投稿"}]},
 {"type":"section","expand":true,"text":{"type":"plain_text","text":"📋 合成要約"}}
-]""".replace("JEV_ICON", JEV_ICON).replace("MARK", mark)))
+]""".replace("JEV_ICON", JEV_ICON).replace("MARK", mark).replace("STATUS", status)))
 
     lineworks = _face_nodes(parts, [])
     assert _json(lineworks) == _json(json.loads("""[
 {"type":"text","text":"合成患者","wrap":true,"weight":"bold","size":"lg"},
-{"type":"text","text":"1投稿 · ◐ 未完了 · 👤 45% ⏸","wrap":true},
+{"type":"text","text":"1投稿 · STATUS · 👤 45% ⏸","wrap":true},
 {"type":"box","layout":"baseline","spacing":"sm","contents":[
 {"type":"icon","url":"JEV_ICON","size":"sm"},
 {"type":"text","text":"✓","wrap":true},
 {"type":"text","text":"💻 MARK","wrap":true}]},
 {"type":"separator"},
 {"type":"text","text":"10-01 09:00 合成投稿\\n📋 合成要約","wrap":true}
-]""".replace("JEV_ICON", JEV_ICON).replace("MARK", mark)))
+]""".replace("JEV_ICON", JEV_ICON).replace("MARK", mark).replace("STATUS", status)))
 
 
 @pytest.mark.parametrize("sequence,proven", [

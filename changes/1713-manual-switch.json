@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "マニュアルの配信切替で応答が届かないときに結果を照合",
+  "summary": "切替の応答が途絶えたときは再送せず、配信履歴と稼働中の版を読み直します。予定どおり切り替わった場合だけ公開先の確認に進みます。",
+  "upgrade": "追加操作は不要です。公開に必要な承認条件は変わりません。",
+  "details": ["直前の版から予定した版に配信がすべて切り替わったことを確認します。履歴や公開内容を確認できない場合は停止します。"],
+  "refs": ["scripts/development/manual_site/publish.py", "scripts/development/manual_site/install_operator.py"]
+}

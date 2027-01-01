@@ -110,6 +110,7 @@ RELEASED_COUNTS = {
     "v1.5.0": {"core": 50, "pharmacy": 27},
     "v1.5.1": {"core": 55, "pharmacy": 30},
     "v1.5.2": {"core": 66, "pharmacy": 48},
+    "v1.5.3": {"core": 85, "pharmacy": 81},
 }
 
 
