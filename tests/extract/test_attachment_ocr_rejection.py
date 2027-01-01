@@ -131,6 +131,24 @@ def test_ack_and_policy_intersection_does_not_hide_another_timeout(case, monkeyp
     assert ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)['reason'] == 'attachment_ocr_processing_failed'
 
 
+def test_enabled_policy_without_a_rejection_keeps_the_acknowledged_input_gap(case, monkeypatch):
+    case.doc['input_limits_version'] = ocr.INPUT_LIMITS_VERSION
+    bind(case, reason='input_limits')
+    cfg = configured()
+    live = copy.deepcopy(cfg)
+    monkeypatch.setattr(ocr, 'load_config', lambda: live)
+    assert operator.apply(case.root, request(case))['outcome'] == 'applied'
+    counts = observed(case, cfg)
+    assert counts['acknowledged_exhausted'] == 1 and counts['policy_rejected_failed'] == 0
+    _status(case.data, **counts)
+    report = ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)
+    assert report['reason'] == 'attachment_ocr_acknowledged_gap' and report['alert_required'] is False
+    assert report['state'] == 'failed' and report['source_coverage'] == 'unrecovered'
+    live['attachment_ocr']['reject_uncertain'] = False
+    stale = ocr_health.attachment_ocr_health(str(case.data), cfg, 1000)
+    assert stale['state'] == 'unknown' and stale.get('alert_required') is not False
+
+
 def test_policy_quiet_requires_live_settings_and_current_bounded_proof(case, monkeypatch):
     bind(case)
     cfg = configured()
