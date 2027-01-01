@@ -107,6 +107,7 @@ import pharmacy_holiday_prep
 import pharmacy_plan_document as plan_document
 import pharmacy_previsit as previsit
 import pharmacy_visit_choices
+import pharmacy_dose_timing
 import pharmacy_memo_draft
 import pharmacy_notices
 import pharmacy_outlook
@@ -264,6 +265,13 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
 
 
 # ---- read route handlers: one function per route, gathered in READS below (#933) ----
+
+def _read_dose_timing(db, params, ctx):
+    import time as _time
+    today = params.get("today") or _time.strftime("%Y-%m-%d")
+    facility = _optional_id(params.get("facility"))
+    return pharmacy_dose_timing.concentration(db, facility_id=facility, today=today)
+
 
 def _read_requirements(db, params, ctx):
     return {"requirements": requirements.check(db, ctx.registry, _id(params.get("patient")),
@@ -1195,6 +1203,7 @@ READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
+    "dose-timing": homecare_registry.read(_read_dose_timing, subject="office"),
     "requirements": homecare_registry.read(_read_requirements, subject="office"),
     "building-candidates": homecare_registry.read(_read_building_candidates, subject="office"),
     "filing": homecare_registry.read(_read_filing, subject="office"),
