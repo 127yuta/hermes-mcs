@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "デモで前回交付しなかった薬の確認を試せるように",
+  "summary": "合成データを使ったデモで、前回の残薬調整で交付しなかった薬の確認候補を開き、確認や撤回を記録できます。外部への照会は送信しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["非交付の確認履歴を追加する前後と、残薬の実測時刻を記録できるようにした後のバックアップについて、復元時の件数照合を試験します。"],
+  "refs": ["scripts/development/careboard_demo/operations.json", "tests/meta/test_careboard_operations.py", "tests/homecare/test_homecare_composition.py", "tests/ops/test_mcs_backup_homecare.py"]
+}
