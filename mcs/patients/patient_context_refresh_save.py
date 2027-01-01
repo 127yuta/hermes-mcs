@@ -678,6 +678,8 @@ def _save_overview(u):
     quality_refused_input = not published and bool(prior_failure) and not quality_ok and not waits_for_quality
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**u.meta, "summary_checked": True,
         "scan_sig": u.frozen_scan_sig,
+        # Scoped coverage counts omitted sources only. A failed scan can be inside the published scope.
+        "all_scans_usable": all(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows),
         "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
         "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
         "published": published},

@@ -155,7 +155,7 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         raise ValueError('patient_context_generation_unverified')
     prior_coverage = prior_coverage or {}
     partial = bool(prior_coverage and (prior_coverage.get('unreflected')
-        or prior_coverage.get('acquisition_complete') is False))
+        or prior_coverage.get('acquisition_complete') is False or meta.get('all_scans_usable') is False))
     coverage = snapshot.get('source_coverage') or {}
     full = (snapshot['acquisition']['complete'] and not coverage.get('unreflected')
         and snapshot['dependencies']['complete'] and snapshot['attachment_coverage']['complete'])
