@@ -9597,6 +9597,8 @@
     "rxVoidForm",
     "rxVoidKinds",
     "rxWholeTransferNotes",
+    "rxZeroDispenseActions",
+    "rxZeroDispenseReview",
     "scheduleDayButton"
    ],
    "needs": {
@@ -9608,12 +9610,14 @@
      "readProblem",
      "reviewField",
      "rowTable",
+     "sectionRuntime",
      "watchActionFocus"
     ],
     "homecare_registry.js": [
      "HC_ERRORS",
      "PATIENT_OUT_OF_SCOPE",
      "canFocusCareTarget",
+     "careOperatorReadGuard",
      "careRangeGuard",
      "copyOrSelect",
      "dayLabel",
@@ -9645,9 +9649,11 @@
      "bindEditorDraft"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
      "canWriteNonclinical",
      "directoryKey",
      "guardForm",
+     "newRequestKey",
      "preserveEditors",
      "recordTasks",
      "revealEditorField",
@@ -9665,6 +9671,7 @@
     ],
     "pharmacy_parts.js": [
      "isDayValue",
+     "pharmacyEvidence",
      "pharmacyReadPanel",
      "rxPatient",
      "rxProfession"
@@ -9734,7 +9741,12 @@
     ],
     "pharmacy_read_review.js": [
      "rxIssueBasisLabel",
-     "rxThreeLayerView"
+     "rxThreeLayerView",
+     "rxUnlistedEvidence",
+     "rxUnlistedHeld",
+     "rxUnlistedKey",
+     "rxUnlistedReview",
+     "rxUnlistedStatus"
     ],
     "pharmacy_editor.js": [
      "RX_KINDS",
@@ -9758,6 +9770,7 @@
      "rxPaperReadGuard"
     ],
     "pharmacy_inquiries.js": [
+     "inquiryEntry",
      "rxInquiryLinks"
     ],
     "pharmacy_matching.js": [
