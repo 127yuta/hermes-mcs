@@ -225,3 +225,66 @@ def of_order(db, order_id):
     """Every run of one order with its lines, oldest first."""
     return [dict(row, lines=_lines(db, row["delivery_id"])) for row in db.execute(
         "SELECT * FROM pharmacy_deliveries WHERE order_id=? ORDER BY delivery_id", (order_id,))]
+
+
+def assign_tx(db, delivery_id, visit_id, *, expected_version, expected_visit_version, actor, registry):
+    """Link one delivery to one existing planned visit of the same patient, both versions rechecked (#1952).
+
+    The visit must exist already: a delivery never spawns one, and a cancelled or different
+    patient's visit is refused. Relinking keeps the audit of both facts."""
+    if not db.in_transaction:
+        raise RuntimeError("delivery assign outside transaction")
+    require_pharmacist(db, actor, registry)
+    row = db.execute("SELECT * FROM pharmacy_deliveries WHERE delivery_id=?", (delivery_id,)).fetchone()
+    if row is None:
+        raise ValueError("not_found")
+    if type(expected_version) is not int or expected_version != row["version"]:
+        raise Conflict("version_conflict")
+    if row["state"] in ("delivered", "confirmed", "cancelled"):
+        raise InvalidFields(["state"])
+    import homecare_visits as visits
+    visit = visits.visit(db, visit_id)
+    if visit["version"] != expected_visit_version:
+        raise Conflict("version_conflict")
+    if visit["patient_id"] != row["patient_id"] or visit["status"] == "cancelled":
+        raise InvalidFields(["visit_id"])
+    now = time.time()
+    db.execute("UPDATE pharmacy_deliveries SET visit_id=?,version=?,updated_at=? WHERE delivery_id=? AND version=?",
+               (visit_id, row["version"] + 1, now, delivery_id, row["version"]))
+    audit(db, actor, "pharmacy_delivery.assign", delivery_id, None,
+          {"visit_id": visit_id, "version": row["version"] + 1})
+    return dict(get(db, delivery_id))
+
+
+def assign(db, delivery_id, visit_id, *, expected_version, expected_visit_version, actor, registry):
+    from homecare_store import transaction
+    with transaction(db):
+        return assign_tx(db, delivery_id, visit_id, expected_version=expected_version,
+                         expected_visit_version=expected_visit_version, actor=actor, registry=registry)
+
+
+def candidates(db, order_id, *, today):
+    """Existing visits that could carry what is left of one order (#1952).
+
+    Only the same patient's planned, non-cancelled visits on or after today qualify — never a
+    building-mate's visit, never a fabricated one. The answer carries what each visit is so the
+    pharmacist compares; nothing is assigned and nothing is filtered away silently: when no visit
+    qualifies, the reason says which fact is missing."""
+    order = db.execute("SELECT * FROM pharmacy_dispensing_orders WHERE order_id=?", (order_id,)).fetchone()
+    if order is None:
+        raise ValueError("not_found")
+    rest = remainder(db, order_id)
+    carry = [row for row in rest["lines"] if row["remaining"]]
+    if not rest["reconcilable"]:
+        return {"order_id": order_id, "remainder": rest, "candidates": [], "reason": "reconcile_first"}
+    if not carry:
+        return {"order_id": order_id, "remainder": rest, "candidates": [], "reason": "nothing_left"}
+    rows = [dict(row) for row in db.execute(
+        "SELECT visit_id,visit_date,start_time,staff_id,status FROM visits WHERE patient_id=? AND status='planned' "
+        "AND visit_date>=? ORDER BY visit_date,start_time,visit_id", (order["patient_id"], today))]
+    if not rows:
+        return {"order_id": order_id, "remainder": rest, "candidates": [], "reason": "no_planned_visit"}
+    return {"order_id": order_id, "remainder": rest,
+            "candidates": [{"visit_id": row["visit_id"], "visit_date": row["visit_date"],
+                            "start_time": row["start_time"], "staff_id": row["staff_id"]} for row in rows],
+            "reason": ""}
