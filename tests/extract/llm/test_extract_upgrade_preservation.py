@@ -528,6 +528,56 @@ _REVIEWED_NOT_DECIDING = frozenset({
     "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries"})
 
 
+# Only these frame provenance checks are non-deciding. A new reference to
+# prompt construction or another member of this module needs its own review.
+_REVIEWED_FRAME_IMPORTS = {
+    ("patient_state_context", "extract_llm_context"): {"frozen_karte_current", "karte_source_meta"},
+}
+
+
+def test_karte_provenance_keeps_the_frozen_input_and_protected_hold(tmp_path):
+    import extraction_context as frames
+    from mcs_util import payload_hash
+
+    led, prior, row = seed(tmp_path)
+    try:
+        led.ensure_patient(1)
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
+        led.karte_summary_store(1, 10, {"comment": "合成の参考文", "updated_at": row["posted_at"]})
+        text = llm._thread_context(led.db, row)
+        assert "合成の参考文" in text
+        contract = llm._context_contract()
+        model = "synthetic-model"
+
+        def prepare():
+            return frames.prepare(led, row, model=model, contract=contract, attempt={}, enabled=False,
+                                  base_context=text, version=llm.EXTRACT_VERSION)
+
+        frame = prepare()
+        # The original pre-pin request and its digest contain no karte IDs.
+        source = frames._source(row)
+        binding = payload_hash({"target": source, "source_binding": row["_source_binding"], "model": model,
+                                "contract": contract, "attempt": {}, "enabled": False})
+        payload = {"source": source, "binding": binding, "text": text, "refs": {}, "enabled": False}
+        assert frame == {**payload, "digest": payload_hash(payload), "artifact_id": frame["artifact_id"]}
+        assert not llm._replace_current(led, {**row, "_frame": frame, "_target": ("", model)},
+                                        '{"summary":"合成の候補"}', ctx=True)
+        receipt = json.loads(led.artifacts(llm.UPGRADE_KIND)[0]["content"])
+        assert receipt["state"] == "held_prior" and receipt["prior_artifact_id"] == prior
+        assert receipt["reason"] == "protected_loss" and receipt["contract"] == llm._upgrade_contract()
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=20 WHERE project_id=1")
+        before = led.db.total_changes
+        with pytest.raises(ValueError, match="^context_source_changed$"):
+            prepare()
+        assert led.db.total_changes == before
+        assert led.db.execute(f"SELECT EXISTS ({llm._hold_sql()}) FROM messages m").fetchone()[0] == 1
+        assert not led.db.execute("SELECT 1 FROM messages m WHERE " + llm.pending_pred(led.db)).fetchone()
+    finally:
+        led.close()
+
+
 def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):
     import extract_llm_historical
     import extract_llm_prompts
@@ -556,6 +606,7 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
     modules = {path.stem: name for name, path in paths.items()}
     first_party = {path.stem for path in Path(llm.__file__).resolve().parents[2].rglob("*.py")}
     unclassified = {}
+    frame_imports = {}
     for name in sorted(extract_llm_source_contract._HOLD_SOURCES):
         tree = ast.parse(paths[name].read_text(encoding="utf-8"))
         imported = set()
@@ -563,13 +614,18 @@ def test_a_new_import_in_the_deciding_code_must_be_classified():
             if isinstance(node, ast.Import):
                 imported |= {alias.name.split(".")[0] for alias in node.names}
             elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
+                key = (name, node.module)
+                if key in _REVIEWED_FRAME_IMPORTS:
+                    frame_imports.setdefault(key, set()).update(alias.name for alias in node.names)
+                else:
+                    imported.add(node.module.split(".")[0])
         missing = {module for module in imported & first_party
                    if module != paths[name].stem and modules.get(module) not in extract_llm_source_contract._HOLD_SOURCES
                    and module not in _REVIEWED_NOT_DECIDING}
         if missing:
             unclassified[name] = sorted(missing)
     assert unclassified == {}
+    assert frame_imports == _REVIEWED_FRAME_IMPORTS
 
 
 _CONSTANT_MEMBERS = frozenset({

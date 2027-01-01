@@ -189,7 +189,10 @@ REVIEWED = {
     'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
-    'patient_state_context': 'fac3ff9bfaf7a1b40ef5acce4dcfe878793e6bc78749d78d1da989d69aaf6dda',
+    # The karte pin lives only in frame metadata. A stale retry stops before inference;
+    # neither the frozen candidate input nor the protected-fact comparison changes.
+    # OCR calls llm_extract directly with page text and never prepares a post frame.
+    'patient_state_context': 'f3b51aec5e6fd279b70ab6c0a4769146926ac443cd9e2a410590a06802e63634',
     'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
