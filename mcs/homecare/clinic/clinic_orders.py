@@ -279,6 +279,25 @@ def outlook(db, patient_ids, today):
     return rows
 
 
+def communication_subjects(db, kind, patient_ids):
+    """#1185 の対象: 系列ごとの現行版。版の番号と内容の要約だけを返し、本文は渡さない。"""
+    import hashlib
+    import json
+    out = {}
+    for row in db.execute("SELECT DISTINCT series_id,patient_id FROM clinic_instructions"):
+        series = _series(db, row["series_id"])
+        if series["patient_id"] not in patient_ids or series["current"] is None:
+            continue
+        current = series["current"]
+        digest = hashlib.sha256(json.dumps(
+            [current["version_no"], current["kind"], current["issued_on"], current["valid_from"],
+             current["valid_until"], current["issuer_name"]], ensure_ascii=False).encode()).hexdigest()[:32]
+        out[row["series_id"]] = {"patient_id": series["patient_id"],
+                                 "label": f"{KINDS.get(series['kind'], series['kind'])} 第{current['version_no']}版",
+                                 "version": current["version_no"], "digest": digest}
+    return out
+
+
 def deviations(db, start, end, *, today=None):
     """予定チェックへの寄与: 期限の近い・切れた指示書。系列と期限の組ごとに一度だけ出す。"""
     findings = []
