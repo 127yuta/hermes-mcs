@@ -13,6 +13,7 @@ _JST = datetime.timezone(datetime.timedelta(hours=9))
 # 知らない列は列名のまま出す（設計5）。
 FIELD_LABELS = {
     "file_id": "添付", "visit_id": "訪問", "inquiry_id": "提案・照会番号",
+    "inquiry_module": "提案・照会の職種", "inquiry_kind": "提案・照会の種類", "inquiry_version": "提案・照会の版",
     "category": "区分", "content": "内容", "quantity": "数量", "unit": "単位", "reason": "理由",
     "action": "対応", "started_on": "開始日",
     "state": "確認結果", "actor_staff_id": "記録者",

@@ -57,6 +57,13 @@
 | `room_confirmation` | 職員が確認した部屋だけを取込みに使うモジュールで真にする。有効なモジュールのどれかが真なら、患者の画面は未確認の部屋の確認を求める。既定は偽で、薬局は真 |
 | `statistics` | 統計の画面へのモジュールの寄与（#1025）。`LABELS`（事業所の件数の節の表示名）、`office_counts(db)`、`overview(db, day, month_start, month_end)`（台帳の統計の `patients`・`records` へ足す項目）、`office_report`（日付つき事業所レポートのフック。`office_report_homecare.py` の説明のとおり）を持てる。各寄与は自分の表だけを読む（薬局の `coverage_rows` は core の保険の表を読む）。自分の表が1つも無い台帳では、例外を出さずに「該当なし」を返す（`office_report` の節は足さない）。表の一部だけが無いときは「該当なし」にせず、読取りの失敗として扱う。統計のキーは従来の名前のまま接頭辞を付けず、core や別のモジュールと同じキーを出すと集約が拒む。表の有無で答えてきた従来の挙動を保つため、統計は有効・無効を問わず同梱の全モジュール（`bundled`）に尋ねる。薬局は `pharmacy_statistics.py` |
 
+
+## 連絡に結ぶ照会
+
+連絡の記録が職種モジュールの照会を担うときは、番号だけでなく `inquiry_module`（職種）・`inquiry_kind`（対象種別）・`inquiry_id`・`inquiry_version` を同じ行に残す。続きの連絡は用件スレッドのこの複合参照を引き継ぐ。照会の回答または取下げで連絡を閉じるときは、患者IDとこの複合参照に一致する未解決スレッドだけを同じ transaction で更新する。同じ参照の未解決スレッドが2つ以上あるときは先着順で選ばず、どれも自動では閉じない。種別・版を持たない旧薬局の行は、所有元が薬局と分かる範囲で従来どおり読み、所有元のない行を別の照会とみなさない。
+
+`api.inquiries_for_contacts(db, patient_id, refs)` は、その患者について core が表示しようとしている参照だけを読む。`refs` の各項目は `kind`・`id`・`version` を持ち、旧行では `kind`・`version` が `None` になることがある。返り値は `{(kind, id): row}` とし、row には少なくとも `kind`・`id` に対応する符号、現在の `version`、候補の短い件名 `subject`、連絡画面へ出す項目の並び `fields`（`[[表示名, 値], ...]`）を入れる。モジュールは自分の表だけを読み、core は `target_drug` など職種固有の項目名を解釈しない。読取りに失敗したモジュールの用件は、別のモジュールの同じ番号で埋めず、一部未取得として扱う。
+
 新しい監査の種類を足すときは、core の種類なら `homecare_history.py` の `KIND_LABELS` か `_KIND_NOUNS` に、職種の種類ならそのモジュールの `audit_kinds` か `audit_nouns` に表示名を1行足す。
 
 設定の画面は、設定の見出しを `describe` の `modules` の `label` から「薬局設定」のように作る。

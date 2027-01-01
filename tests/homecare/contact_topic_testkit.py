@@ -8,8 +8,9 @@ import homecare_testkit as kit
 
 
 class Calls:
-    def __init__(self, db):
+    def __init__(self, db, registry=kit.REGISTRY):
         self.db = db
+        self.registry = registry
         self.actor = kit.first_staff(db)["staff_id"]
         self.patient, self.other = [kit.patient(db, self.actor, name=name)["patient_id"]
                                     for name in ("合成 甲", "合成 乙")]
@@ -32,7 +33,7 @@ class Calls:
         return contact["contact_id"]
 
     def write(self, op, *, allowed=None, session=None, **body):
-        return homecare_api.write(self.db, op, {"actor": self.actor, **body}, registry=kit.REGISTRY, allowed=allowed,
+        return homecare_api.write(self.db, op, {"actor": self.actor, **body}, registry=self.registry, allowed=allowed,
                                   actor_context=self.session if session is None else session)["record"]
 
     def start(self, *, patient=None, recipient=None, **changes):
@@ -51,7 +52,7 @@ class Calls:
     def read(self, *, allowed=None, **params):
         return homecare_api.read(self.db, "contact-topics",
                                  {"patient": self.patient, "recipient_kind": "organization", "recipient_id": self.office,
-                                  **params}, allowed=allowed, registry=kit.REGISTRY, actor_context=self.session)
+                                  **params}, allowed=allowed, registry=self.registry, actor_context=self.session)
 
     def call(self, *results):
         import time

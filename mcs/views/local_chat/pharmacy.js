@@ -589,7 +589,7 @@ hc.registerModule("pharmacy", {
       return setScreen("patients", options);
     };
     const actions = [];
-    if (inquiry || place === "form") {
+    if ((inquiry && inquiry.module === "pharmacy") || place === "form") {
       actions.push({label: "提案・照会の画面で記録", open: () => go("inquiries")});
     }
     if (place === "form") {

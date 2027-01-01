@@ -318,7 +318,8 @@ async function checkTopicHandoffsAndSeparateBox() {
       return {recipient_version: "r1", source_stamp: "v1",
         contact: {contact_id: 7, contacted_at: "2026-12-20T09:00", recipient_name: "合成A院",
           result_label: "返事待ち", memo: "合成メモ"},
-        inquiry: {inquiry_id: 31, version: 2, to_whom: "合成A院", target_drug: "合成薬A", content: "増量確認", rationale: "根拠"},
+        inquiry: {inquiry_id: 31, version: 2, module: "pharmacy",
+          fields: [["照会先", "合成A院"], ["対象薬", "合成薬A"], ["照会内容", "増量確認"], ["根拠", "根拠"]]},
         notice: null};
     }
     return {recipient, recipient_version: "r1", items: [row], selected: params.selected === "4" ? [row] : [], carryovers: [],
@@ -346,6 +347,7 @@ async function checkTopicHandoffsAndSeparateBox() {
     assert.deepEqual(screens.pop(), {mode: "patients", patient: 1, tab: "visits"});
     button(box, "最終連絡と根拠").onclick();
     await settle();
+    assert.match(content(box.querySelector(".topic-source")), /対象薬[\s\S]*合成薬A/);
     button(box.querySelector(".topic-source"), "専用画面へ移動").onclick();
     assert.deepEqual(moduleCalls, [
       {place: "evidence", patient: 1, recipient: 5, recipientVersion: "r1", inquiry: 31, args: []},
@@ -354,6 +356,20 @@ async function checkTopicHandoffsAndSeparateBox() {
       button(box.querySelector(".topic-source"), "提案・照会の画面で記録").onclick();
       assert.equal(screens.pop().section, "inquiries");
     }
+    const pharmacyEvidence = sandbox.patientApi;
+    sandbox.patientApi = async (route, params) => params.thread ?
+      {recipient_version: "r1", source_stamp: "v1",
+        contact: {contact_id: 7, contacted_at: "2026-12-20T09:00", recipient_name: "合成A院",
+          result_label: "返事待ち", memo: "合成メモ"},
+        inquiry: {inquiry_id: 31, version: 2, module: "nursing", fields: [["照会内容", "看護の確認"]]},
+        notice: null} : pharmacyEvidence(route, params);
+    button(box.querySelector(".topic-source"), "用件に戻る").onclick();
+    button(box, "最終連絡と根拠").onclick();
+    await settle();
+    assert.match(content(box.querySelector(".topic-source")), /看護の確認/);
+    assert.doesNotMatch(content(box.querySelector(".topic-source")), /対象薬/);
+    assert.equal(button(box.querySelector(".topic-source"), "提案・照会の画面で記録"), null);
+    button(box.querySelector(".topic-source"), "用件に戻る").onclick();
     const check = box.querySelector(".topic-line").querySelector("input");
     check.checked = true;
     check.onchange();
