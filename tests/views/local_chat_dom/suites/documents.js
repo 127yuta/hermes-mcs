@@ -1574,6 +1574,126 @@ async function checkEditorComparesConfirmedInput() {
   });
 }
 
+// The same text can be addressed to two offices. Neither an edition change nor a provision in one editor
+// authorizes changing the other. A comparison never transfers a pending date to the new edition.
+async function checkConfirmedComparisonByRecipient() {
+  await withDelivery(async h => {
+    const docs = {}, boxes = {}, holders = [], history = [];
+    h.routes["hc/document"] = ({id}) => ({record: docs[id]});
+    h.routes["hc/document-version"] = ({id}) => ({record: h.version(docs[id])});
+    h.routes["hc/document-versions"] = () => ({versions: []});
+    h.routes["hc/document-provisions"] = ({id}) => ({methods: {hand: "手渡し"}, note_limit: 200,
+      provisions: history.filter(row => row.document_id === id)});
+    for (const id of [12, 13]) {
+      const recipient = {relation: "physician", organization_id: id, contact_id: null};
+      docs[id] = synthetic({document_id: id, recipient, status: "correcting", confirmed_version: 1, version: 4,
+        header: {patient: {name: "合成 花子"}, recipient: {organization: "合成医院" + id}}});
+      const holder = document.createElement("div");
+      holder.dataset.editingDocument = String(id);
+      boxes[id] = run("documentEditor")(id, {patientId: 3});
+      holder.append(boxes[id]);
+      document.body.append(holder);
+      holders.push(holder);
+    }
+    await settle();
+    const date = named(boxes[13], "provided_on"), initial = date.value;
+    const changeDate = value => {
+      date.value = value;
+      date.dispatchEvent({type: "input", bubbles: true});
+    };
+    changeDate("2026-06-12");
+    const confirm = id => {
+      docs[id] = {...docs[id], status: "confirmed", confirmed_version: 2, version: 5,
+        values: {...docs[id].values, observed: "合成の確定所見", count: 9}};
+      run("refreshDocumentConfirmation")(docs[id]);
+    };
+    for (const id of [12, 13]) type(boxes[id], "observed", "合成の未保存所見");
+    confirm(12);
+    assert.equal(button(boxes[13], "確定内容と照合"), null);
+    assert.equal(Boolean(named(boxes[13], "observed").readOnly), false);
+    assert.equal(date.value, "2026-06-12");
+    history.push({document_id: 12, confirmed_version: 2, provision_id: 42, provided_on: "2026-06-11", method: "hand", reversed: true});
+    confirm(13);
+    const panels = [];
+    for (const id of [12, 13]) {
+      await button(boxes[id], "確定内容と照合").onclick();
+      const panel = boxes[id].querySelector(".document-confirmed-compare");
+      panels.push(panel);
+      assert.doesNotMatch(content(panel), /回数|保存済みの内容に更新/);
+      assert.equal(named(boxes[id], "agreed").disabled, true);
+      const radio = find(panel, node => node.name === "compare-observed" && node.value === "draft");
+      assert.ok(radio.closest("form"));
+      radio.checked = true;
+    }
+    assert.notEqual(panels[0].querySelector("form"), panels[1].querySelector("form"));
+    await button(panels[1], "訂正する").onclick();
+    assert.match(content(panels[1]), /前の版の提供記録/);
+    assert.equal(date.value, "2026-06-12");
+    assert.equal(h.posts.length + h.reviews.length + h.printed.length, 0);
+    h.review = () => {document.body.focus(); return false;};
+    button(panels[0], "訂正する").focus();
+    await button(panels[0], "訂正する").onclick();
+    assert.equal(document.activeElement, button(panels[0], "訂正する"));
+    const fields = Object.fromEntries(h.reviews.at(-1).fields);
+    assert.equal(fields["宛先"], "合成医院12");
+    assert.equal(fields["文書番号"], "12");
+    assert.equal(h.posts.length, 0);
+    h.review = () => "合成の訂正理由";
+    h.write = async (op, {id}) => {
+      docs[id] = {...docs[id], status: "correcting", version: 6};
+      return {record: docs[id]};
+    };
+    await button(panels[0], "訂正する").onclick();
+    await settle();
+    assert.deepEqual(h.posts, [["document.correct", {id: 12, expected_version: 5, reason: "合成の訂正理由"}]]);
+    assert.equal(named(boxes[12], "count").value, "9", "remote-only edits stay on the new edition");
+    assert.match(content(boxes[12]), /打ち消し済み/);
+    assert.doesNotMatch(content(boxes[13]), /打ち消し済み/);
+    assert.equal(named(boxes[13], "provided_on"), date);
+    assert.equal(date.value, "2026-06-12");
+    changeDate(initial);
+    for (const holder of holders) holder.remove();
+  });
+}
+
+async function checkConfirmedComparisonSuperseded() {
+  await withEditor(async h => {
+    const first = confirmedAfterInput({observed: "合成の第1版"});
+    const box = await openConfirmedComparison(h, "合成の入力", first);
+    const next = confirmedAfterInput({observed: "合成の入力", count: 8}, {version: 5, confirmed_version: 2});
+    const panel = box.querySelector(".document-confirmed-compare");
+    const radio = find(panel, node => node.name === "compare-observed" && node.value === "draft");
+    radio.checked = true;
+    box.refreshConfirmed(first);
+    assert.ok(panel.contains(radio), "duplicate notices retain the choice");
+    h.review = () => {box.refreshConfirmed(next); return "合成の理由";};
+    await button(panel, "訂正する").onclick();
+    assert.equal(h.posts.length, 0, "a later confirmation invalidates even an open correction decision");
+    assert.doesNotMatch(content(panel), /合成の第1版/);
+    h.answers = [first, next];
+    await button(panel, "確定内容と照合").onclick();
+    await button(panel, "確定内容をもう一度読む").onclick();
+    assert.match(content(panel), /確定 第2版[\s\S]*差分はありません/);
+    assert.equal(button(panel, "訂正する"), null);
+    const third = confirmedAfterInput({observed: "合成の第3版"}, {version: 7, confirmed_version: 3});
+    const fourth = confirmedAfterInput({observed: "合成の第4版"}, {version: 9, confirmed_version: 4});
+    h.answers = [third, fourth];
+    let release;
+    h.pending = new Promise(resolve => {release = resolve;});
+    box.refreshConfirmed(third);
+    const pending = button(panel, "確定内容と照合").onclick();
+    box.refreshConfirmed(fourth);
+    release();
+    await pending;
+    assert.doesNotMatch(content(panel), /合成の第3版/);
+    await button(panel, "確定内容と照合").onclick();
+    assert.match(content(panel), /確定 第4版[\s\S]*合成の第4版/);
+    assert.equal(named(box, "observed").value, "合成の入力");
+    assert.equal(h.posts.length, 0);
+    box.remove();
+  });
+}
+
 // A second confirmation is compared against the version then confirmed. The correction starts from that newer
 // version, never from the draft this editor first showed.
 async function checkEditorComparesConfirmedRecorrection() {
@@ -7731,6 +7851,8 @@ module.exports = [
   whenPharmacy(each(checkCarePlanReferencesAndPreview)),
   each(checkEditorAsksWhenBothChangedAnItem),
   each(checkEditorComparesConfirmedInput),
+  each(checkConfirmedComparisonByRecipient),
+  each(checkConfirmedComparisonSuperseded),
   each(checkEditorComparesConfirmedRecorrection),
   each(checkEditorConfirmedComparisonGuards),
   each(checkEditorConfirmedComparisonDoesNotCarryQuoteRemoval),

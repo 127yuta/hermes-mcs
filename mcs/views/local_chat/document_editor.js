@@ -132,7 +132,7 @@ function documentConfirmationBlock(id, name = "同じ文書") {
 }
 function refreshDocumentConfirmation(record, source = null) {
   for (const editor of documentEditors(record.document_id)) {
-    if (!source || !editor.contains(source)) editor.refreshConfirmed();
+    if (!source || !editor.contains(source)) editor.refreshConfirmed(record);
   }
 }
 
@@ -270,7 +270,7 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     target = documentTarget(record);
     const parts = documentEditorParts(record, {load: changed, onChanged, kept, suggestion, compared,
       redraw: (latest, values) => draw(latest, "heading", {kept: typingProvision(), compared: values, signal}),
-      read: () => read({id: documentId}), belongs, here, intent, signal, denied, workReview});
+      read: () => read({id: documentId}), belongs, here, intent, signal, denied, workReview, typingProvision});
     retireReview = parts.retireReview;
     retirePaper = parts.retirePaper;
     compareConfirmed = parts.compareConfirmed || null;
@@ -291,12 +291,12 @@ function documentEditor(documentId, {patientId, read = (params, options) => api(
     if (!preserveEditors(box, () => load(), "文書")) load();
   };
   // Another editor or a batch can confirm the same paper. Never erase new input during that request.
-  box.refreshConfirmed = () => {
+  box.refreshConfirmed = confirmed => {
     if (!here() || actor !== hc.actor) return;
     if (!hasEditors(box.querySelector(".document-form"))) return load();
     retireReview?.();
     retirePaper?.("別の画面で確定されました。確定内容はこの画面の照合で確認できます。");
-    if (!compareConfirmed?.()) {
+    if (!compareConfirmed?.(confirmed)) {
       box.querySelector(".document-notice").textContent = "書面は確定済みです。確定中に入力した内容は保存されていません。内容を控えて、対象の文書を開き直してください。";
     }
   };
@@ -335,7 +335,7 @@ function documentLivePaper(live, editors, removals, nodes, here) {
   return {node: view.node, draw, retire};
 }
 
-function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, read, belongs, here, intent, signal, denied, workReview = null}) {
+function documentEditorParts(record, {load, onChanged, kept, suggestion, compared, redraw, read, belongs, here, intent, signal, denied, workReview = null, typingProvision}) {
   const draft = EDITABLE_DOCUMENT.includes(record.status);
   const editable = draft && canDraftClinical();
   const unmade = record.status === "draft" && record.generated === false && documentKinds[record.kind]?.paper?.live;
@@ -561,14 +561,15 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   }
   let compareConfirmed = null;
   if (editable && editors.size) {
-    if (!unmade) head.append(el("p", preview ? "プレビューは入力に合わせて変わります。編集を終えたら「変更を保存」を押してください。" :
-      "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
+    const saveHint = el("p", preview ? "プレビューは入力に合わせて変わります。編集を終えたら「変更を保存」を押してください。" :
+      "書面に反映するには「変更を保存」を押してください。", "hc-quiet");
+    if (!unmade) head.append(saveHint);
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
     const saving = documentSaving({live, form, editors, removals, recovery, save, problems, outputs, load,
       onDirty: dirty => {onDirty(dirty); preview?.draw(dirty);}, readFresh, here, intent, compared, redraw});
-    compareConfirmed = documentConfirmedComparison({live, form, editors, removals, save, notice, action, readFresh, here, intent,
-      redraw, belongs, startCorrection, saving});
+    compareConfirmed = documentConfirmedComparison({live, form, editors, removals, save, saveHint, notice, action, readFresh, here, intent,
+      redraw, belongs, startCorrection, saving, typingProvision});
   }
   preview?.draw(dirty());
   nodes.push(action.box);
@@ -860,7 +861,7 @@ function documentSaving({live, form, editors, removals, recovery, save, problems
     showNotice("文書を保存しました。", "done");
     await load({focus: "save"});
   };
-  return {texts, shown, original: () => original, lock,
+  return {texts, shown, original: () => original, lock, message,
     draft: () => Object.fromEntries([...editors].map(([item, {input}]) => [item, input.value]))};
 }
 function documentRecipientChange(held, latest, node) {
@@ -924,13 +925,13 @@ function documentConfirmedTargetProblem(held, latest) {
 
 // Compare a just-confirmed paper with the input left in this editor. The panel only reads and arranges a correction;
 // it never saves, copies, confirms, prints or hands over the document by itself.
-function documentConfirmedComparison({live, form, editors, removals, save, notice, action, readFresh, here, intent, redraw,
-  belongs, startCorrection, saving}) {
-  let opened = false, reading = false;
+function documentConfirmedComparison({live, form, editors, removals, save, saveHint, notice, action, readFresh, here, intent, redraw,
+  belongs, startCorrection, saving, typingProvision}) {
+  let opened = false, version = 0, generation = 0;
   const composing = new Set(), panel = el("div", null, "document-check document-confirmed-compare");
   const holdInput = ({input, node}) => {
     if (node) for (const control of node.querySelectorAll("button, input, select, textarea")) control.disabled = true;
-    else if (input.tagName === "select") input.disabled = true;
+    else if (input.matches("select")) input.disabled = true;
     else if (!composing.has(input)) input.readOnly = true;
   };
   form.addEventListener("compositionstart", event => {
@@ -947,13 +948,17 @@ function documentConfirmedComparison({live, form, editors, removals, save, notic
     heading.focus();
   };
 
-  return function openComparison() {
+  return function openComparison(confirmed) {
     if (!form.isConnected) return false;
-    if (opened) return true;
+    if (opened && confirmed?.version <= version) return true;
+    if (Number.isSafeInteger(confirmed?.version)) version = confirmed.version;
+    generation++;
     opened = true;
-    const typing = form.contains(document.activeElement);
+    const typing = form.contains(document.activeElement) || panel.contains(document.activeElement);
     save.disabled = true;
     save.hidden = true;
+    saveHint.remove();
+    if (saving.message.dataset.tone === "draft") saving.message.hidden = true;
     action.controls.hidden = true;
     for (const editor of editors.values()) holdInput(editor);
     const compare = el("button", "確定内容と照合", "button button-primary", {type: "button"});
@@ -962,18 +967,17 @@ function documentConfirmedComparison({live, form, editors, removals, save, notic
       el("p", "確定内容と照合すると、書き写さずにこの画面で違いを確認できます。", "hc-quiet"),
       el("div", null, "decision-actions", compare));
     notice.replaceChildren(el("p", "書面は確定済みです。確定中に入力した内容は保存されていません。", "hc-caution"));
-    notice.after(panel);
+    if (!panel.parentNode) notice.after(panel);
     if (typing && !composing.size) compare.focus();
     return true;
   };
 
   async function read() {
-    if (reading) return;
-    reading = true;
+    const request = ++generation;
     const actor = hc.actor, allowed = intent(), before = saving.original(), draft = saving.draft();
     const removalFields = removals ? [...(removals.fields?.() ||
       new Set([...editors].filter(([, {input}]) => input.hidden).map(([item]) => item)))] : [];
-    const active = () => panel.isConnected && form.isConnected && here() && allowed() && actor === hc.actor &&
+    const active = () => request === generation && panel.isConnected && form.isConnected && here() && allowed() && actor === hc.actor &&
       JSON.stringify(saving.draft()) === JSON.stringify(draft);
     if (!active()) return;
     finish([el("p", "確定内容を読み込んでいます…", "hc-quiet", {role: "status"})]);
@@ -985,32 +989,40 @@ function documentConfirmedComparison({live, form, editors, removals, save, notic
         finish([el("p", problem, "hc-caution")]);
         return;
       }
-      show(latest, before, draft, removalFields);
+      if (latest.version < version) throw new Error("確定版の更新を確認できませんでした。");
+      version = latest.version;
+      show(latest, before, draft, removalFields, active);
     } catch (error) {
       if (!active()) return;
       const retry = el("button", "確定内容をもう一度読む", "text-button", {type: "button"});
       retry.onclick = read;
       finish([el("p", "確定内容を読み込めませんでした。入力は残っています。", "hc-caution"), retry]);
-    } finally {
-      reading = false;
     }
   }
 
-  function show(latest, before, draft, removalFields) {
-    const saved = saving.texts(latest.values), differences = patientDifferences(before, saved, draft, saving.shown);
+  function show(latest, before, draft, removalFields, active) {
+    const saved = saving.texts(latest.values);
+    const edited = saving.shown.filter(([item]) => draft[item] !== before[item]);
+    const differences = patientDifferences(before, saved, draft, edited);
     const feedback = el("p", "", "hc-caution", {role: "status", tabIndex: -1});
     const children = [
       el("p", `${documentStage(latest)}とこの画面の未保存入力を比べました。ここで選んでも確定済みの版は変わりません。`, "hc-quiet")];
-    if (differences.node.children.length) children.push(differences.node);
+    // Separate form owners keep same-named radio groups independent across open documents.
+    if (differences.choices.length) children.push(el("form", null, "", {onsubmit: event => event.preventDefault()}, differences.node));
+    else if (differences.node.children.length) children.push(differences.node);
     else children.push(el("p", removalFields.length ? "文字の内容は同じです。入力した差分はありません。" : "内容は同じです。差分はありません。", "hc-quiet"));
     if (removalFields.length) {
       const names = removalFields.map(item => documentLabel(editors.get(item).entry)).join("、");
       children.push(el("p", `「${names}」の引用を外す指定は訂正へ引き継ぎません。訂正を始めたあと、最新の文書でもう一度確認してください。`, "hc-caution"));
     }
-    const correctable = canConfirmClinical() && canChange("core.document", latest.status, "correcting");
-    if ((differences.node.children.length || removalFields.length) && correctable) {
+    const correctable = () => canConfirmClinical() && canChange("core.document", latest.status, "correcting");
+    if ((differences.node.children.length || removalFields.length) && correctable()) {
       const correct = el("button", "訂正する", "button button-primary", {type: "button"});
-      correct.onclick = () => beginCorrection(latest, differences, correct, feedback, removalFields, saved);
+      const blocked = () => {
+        if (!active() || !correctable()) return "確定版または表示の範囲が変わりました。対象と権限を確認してください。";
+        return typingProvision() ? "前の版の提供記録を入力中です。新しい版には引き継げません。提供の入力を元に戻してから訂正してください。" : "";
+      };
+      correct.onclick = () => beginCorrection(latest, differences, correct, feedback, removalFields, saved, blocked);
       children.push(el("div", null, "decision-actions", correct));
     } else if (differences.node.children.length) {
       children.push(el("p", "この確定版はこの画面では訂正できません。入力は残っています。権限と担当を確認してください。", "hc-caution"));
@@ -1019,8 +1031,14 @@ function documentConfirmedComparison({live, form, editors, removals, save, notic
     finish(children);
   }
 
-  async function beginCorrection(latest, differences, correct, feedback, removalFields, saved) {
-    if (correct.disabled) return;
+  async function beginCorrection(latest, differences, correct, feedback, removalFields, saved, blocked) {
+    if (correct.disabled || !correct.isConnected || !here()) return;
+    const problem = blocked();
+    if (problem) {
+      feedback.textContent = problem;
+      feedback.focus();
+      return;
+    }
     const decided = new Set(differences.choices.filter(({radio}) => radio.checked).map(({radio}) => radio.name));
     if (differences.choices.some(({radio}) => !decided.has(radio.name))) {
       feedback.textContent = "両方で変更した欄は、使う内容を選んでください。";
@@ -1035,16 +1053,20 @@ function documentConfirmedComparison({live, form, editors, removals, save, notic
     try {
       await startCorrection(latest, async data => {
         const correcting = data?.record;
-        if (!belongs(correcting) || correcting.status !== "correcting" || correcting.version <= latest.version ||
+        if (blocked() || !belongs(correcting) || correcting.status !== "correcting" || correcting.version !== latest.version + 1 ||
             correcting.confirmed_version !== latest.confirmed_version) {
           live.preview?.retire();
           action.message.textContent = "訂正の結果を確かめられません。画面を更新してください。";
           return;
         }
         redraw(correcting, values);
-      });
+      }, {blocked, fields: [["文書番号", String(latest.document_id)],
+        ...(latest.header?.recipient ? [["宛先", documentRecipientText(latest.header.recipient)]] : [])]});
     } finally {
-      if (correct.isConnected) correct.disabled = false;
+      if (correct.isConnected) {
+        correct.disabled = false;
+        if (document.activeElement === document.body) correct.focus({preventScroll: true});
+      }
     }
   }
 }
@@ -1417,12 +1439,12 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       }};
   }, scope()));
   const correct = button("訂正する");
-  const startCorrection = (target, onResult = () => load({focus: "heading"})) => guarded(() => action.submit({op: "document.correct",
+  const startCorrection = (target, onResult = () => load({focus: "heading"}), {blocked, fields = []} = {}) => guarded(() => action.submit({op: "document.correct",
     body: reason => ({id, expected_version: target.version, reason}),
-    review: {title: "訂正を始めますか", fields: [["患者", target.header?.patient?.name || patient], ["文書", documentStage(target)]],
+    review: {title: "訂正を始めますか", fields: [["患者", target.header?.patient?.name || patient], ["文書", documentStage(target)], ...fields],
       description: "確定した版は残り、訂正の内容は次の版として確定します。", accept: "訂正を始める",
       reason: {label: "訂正の理由", limit: 200}},
-    ...errors, onResult}, scope()))();
+    ...errors, blocked, onResult}, scope()))();
   correct.onclick = () => startCorrection(live.record);
   const cancel = button("訂正をやめる");
   cancel.onclick = guarded(() => action.submit({op: "document.correct-cancel", body: {id, expected_version: live.record.version},
