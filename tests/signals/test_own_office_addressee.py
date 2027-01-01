@@ -70,10 +70,10 @@ def test_explicit_config_professions_never_inherit_pharmacist_words():
     clinic = own_target_words({"self_professions": ["医師"]}, None)
     assert clinic.role_words == ("医師", "先生", "クリニック")
     assert not target_text_matches("薬剤師", clinic) and not target_text_matches("薬局", clinic)
-    # explicit empty list: the office stated 'no self profession' — no substitution at all
+    # explicit empty list: no profession whose words could apply — like unset, it keeps
+    # the historical substitution so existing pharmacy candidates never change (#1193 compat)
     empty = own_target_words({"self_professions": []}, None)
-    assert empty.role_words == ()
-    assert not target_text_matches("薬剤師", empty)
+    assert empty.role_words == ("薬剤師", "薬局", "調剤")
     # explicit unknown profession: nothing matches the table, still no pharmacist words
     caremanager = own_target_words({"self_professions": ["ケアマネジャー"]}, None)
     assert caremanager.role_words == ()

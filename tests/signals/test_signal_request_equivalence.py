@@ -8,6 +8,7 @@ import pytest
 
 import mcs_signals
 import signal_detectors
+import pharmacy_unanswered
 import signal_policy
 from addressee import own_target_words, target_sql
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -98,7 +99,7 @@ def original_pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
         project_ids=reads.project_ids if reads is not None else None)
     groups = {}
     for pid, mid, ts, target, act, quote, meds in rows:
-        if not isinstance(target, str) or target.strip() not in signal_detectors.PHYSICIAN_TARGETS:
+        if not isinstance(target, str) or target.strip() not in pharmacy_unanswered.PHYSICIAN_TARGETS:
             continue
         if signal_detectors._medication_inquiry(act, quote, signal_detectors._med_names(meds)):
             groups.setdefault((pid, mid, ts), []).append(act)
@@ -133,8 +134,8 @@ CONFIGS = (
     {"self_organizations": [OWN], "self_professions": []},
     {"self_organizations": [], "self_professions": ["薬剤師"]},
 )
-PAIRS = ((signal_detectors._pharmacist_request, original_pharmacist_request),
-         (signal_detectors._pharmacist_inquiry, original_pharmacist_inquiry))
+PAIRS = ((mcs_signals._pharmacist_request, original_pharmacist_request),
+         (mcs_signals._pharmacist_inquiry, original_pharmacist_inquiry))
 
 
 def _seed(db):
@@ -211,8 +212,8 @@ def test_pharmacy_candidates_keep_their_type_and_wording(led):
                         json.dumps({VERSION_KEY: CURRENT_VERSION, "hash": f"h{mid}"})))
     led.db.commit()
     th, cfg = signal_policy.resolved_thresholds(led.db), {"self_organizations": [OWN]}
-    [request] = signal_detectors._pharmacist_request(led.db, NOW, th, cfg)
-    [inquiry] = signal_detectors._pharmacist_inquiry(led.db, NOW, th, cfg)
+    [request] = mcs_signals._pharmacist_request(led.db, NOW, th, cfg)
+    [inquiry] = mcs_signals._pharmacist_inquiry(led.db, NOW, th, cfg)
     assert request == ("pharmacist_request_unanswered:1:1", {
         "type": "pharmacist_request_unanswered", "project_id": 1,
         "evidence": {"message_ids": [1], "request_actions": ["残薬の確認"]},

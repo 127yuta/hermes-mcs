@@ -30,6 +30,16 @@ SIGNAL_TYPE_LABEL = {
 }
 
 
+# Unanswered-detection labels are owned by the occupation declarations (#1974):
+# the same declaration that drives detection and re-evaluation fixes this display.
+# The entries above stay as the pre-declaration fallback for non-declared types.
+from unanswered_configuration import modules_from_config as _unanswered_modules_from_config  # noqa: E402
+from unanswered_contract import by_signal_type as _unanswered_by_type  # noqa: E402
+
+for _module, _spec, _kind in _unanswered_by_type(_unanswered_modules_from_config(None)).values():
+    SIGNAL_TYPE_LABEL[_spec.signal_type] = _spec.label
+del _module, _spec, _kind
+
 SIGNAL_STATE_LABEL = {"open": "未解消", "resolved": "解消",
                       "dismissed": "却下"}
 

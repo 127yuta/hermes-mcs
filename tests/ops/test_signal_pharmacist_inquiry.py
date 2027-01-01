@@ -27,7 +27,7 @@ def _inquiry(db, mid, *, pid=1, to="主治医", action="処方変更の提案", 
 
 
 def _run(db, cfg=CFG):
-    return list(signal_detectors._pharmacist_inquiry(db, NOW, signal_policy.resolved_thresholds(db), cfg))
+    return list(mcs_signals._pharmacist_inquiry(db, NOW, signal_policy.resolved_thresholds(db), cfg))
 
 
 def test_own_inquiry_without_reply_is_a_candidate(store):

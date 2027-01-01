@@ -46,11 +46,14 @@ from signal_policy import (
     resolved_policy,
 )
 from signal_detectors import (
-    _request_overdue, _request_aging, _med_followup, _pharmacist_request,
-    _rx_request_visibility, _pharmacist_inquiry, _adherence_concern,
+    _request_overdue, _request_aging, _med_followup,
+    _rx_request_visibility, _adherence_concern,
     _discharge_notice, _inquiry_replied, _symptom_after_med, _comm_concentration,
     _rx_period_expiry, _rx_period_lapsed, _transition_reconciliation, _posting_silence,
+    unanswered_request_detector, unanswered_inquiry_detector,
     concentration_threshold, _profession_expansion)
+from unanswered_configuration import modules_from_config as _unanswered_modules_from_config
+from unanswered_contract import by_signal_type as _unanswered_by_type
 from signal_notices import _notify_opened
 from signal_store import (ARTIFACT_KIND, _insert, _signal_tier,
                           iter_latest_signal_states, latest_signal_states,
@@ -72,6 +75,19 @@ _GLOBAL_ARTIFACT_KINDS = (
     "signal_policy_v1",
 )
 
+
+# Unanswered detection is declaration-driven since #1974: the bundled occupations'
+# lightweight declarations resolve through the same configuration path the host uses,
+# and detection, re-evaluation and display all read the one declaration. Production
+# composes the pharmacy declaration only; additional occupations connect their own
+# declarations in composition and are never wired into this static registry silently.
+_UNANSWERED_MODULES = _unanswered_modules_from_config(None)
+UNANSWERED_BY_TYPE = _unanswered_by_type(_UNANSWERED_MODULES)
+_UNANSWERED_PHARMACY = next(m for m in _UNANSWERED_MODULES if m.owner == "pharmacy")
+# The two historical detector entry points keep their names and their exact positions
+# in DETECTORS; they are the pharmacy declaration passed through the generic builder.
+_pharmacist_request = unanswered_request_detector(_UNANSWERED_PHARMACY.request)
+_pharmacist_inquiry = unanswered_inquiry_detector(_UNANSWERED_PHARMACY.inquiry)
 
 DETECTORS = (("request_overdue", _request_overdue),
              ("request_aging", _request_aging),
@@ -138,14 +154,15 @@ def _message_causes(db, stype, pid, old, now, th, sig_cfg):
         causes.append("evidence_deleted")
     horizon = {
         "med_change_no_followup": th["followup_max_age_d"],
-        "pharmacist_request_unanswered": th["fyi_max_age_d"],
-        "pharmacist_inquiry_unanswered": th["fyi_max_age_d"],
         "rx_request_visibility": th["fyi_max_age_d"],
         "adherence_concern": th["fyi_max_age_d"],
         "symptom_after_med_change": th["fyi_max_age_d"],
         "discharge_notice": th["transition_lookback_d"],
         "transition_reconciliation": th["transition_lookback_d"],
     }.get(stype)
+    if horizon is None and stype in UNANSWERED_BY_TYPE:
+        # every declared unanswered detection ages its evidence out on the FYI horizon
+        horizon = th["fyi_max_age_d"]
     anchors = messages
     if stype == "transition_reconciliation":
         anchor = db.execute(
@@ -187,10 +204,12 @@ def _message_causes(db, stype, pid, old, now, th, sig_cfg):
 def _response_causes(db, stype, pid, mids, messages, complete, th, sig_cfg):
     """Responses observed after a single-message or medication-episode signal."""
     causes = []
+    unanswered = UNANSWERED_BY_TYPE.get(stype)
+    unanswered_kind = unanswered[2] if unanswered is not None else None
     engagement_types = (
-        "pharmacist_request_unanswered", "rx_request_visibility",
+        "rx_request_visibility",
         "adherence_concern", "symptom_after_med_change", "discharge_notice")
-    if stype in engagement_types and len(mids) == 1:
+    if (stype in engagement_types or unanswered_kind == "request") and len(mids) == 1:
         mid, message = mids[0], messages[0]
         if request_registered(db, mid):
             causes.append("request_registered")
@@ -198,16 +217,17 @@ def _response_causes(db, stype, pid, mids, messages, complete, th, sig_cfg):
         if (message is not None and message["posted_at_ts"] is not None
                 and _self_post_exists(db, pid, message["posted_at_ts"], profs, orgs)):
             causes.append("responder_post")
-        if (stype == "pharmacist_request_unanswered"
+        if (unanswered_kind == "request"
                 and isinstance(sig_cfg, dict)
                 and sig_cfg.get("self_reaction_response") is True
                 and _self_reaction_response(db, mid)):
             causes.append("self_reaction_observed")
-    elif stype == "pharmacist_inquiry_unanswered" and len(mids) == 1:
+    elif unanswered_kind == "inquiry" and len(mids) == 1:
         orgs, _, _ = self_sets(sig_cfg, db)
         message = messages[0]
         if (message is not None and message["posted_at_ts"] is not None
-                and _inquiry_replied(db, pid, mids[0], message["posted_at_ts"], orgs)):
+                and _inquiry_replied(db, pid, mids[0], message["posted_at_ts"], orgs,
+                                     addressee=unanswered[1].addressee)):
             causes.append("reply_observed")
     elif stype == "med_change_no_followup" and mids and complete:
         if all(request_registered(db, mid) for mid in mids):

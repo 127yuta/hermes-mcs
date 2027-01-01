@@ -552,12 +552,17 @@ def _unanswered_request(db, now, th, sig_cfg, reads, *, signal_type, occupation,
                     "の応答を確認できませんでした"}
 
 
-def _pharmacist_request(db, now, th, sig_cfg, reads=None):
-    """The pharmacist case of _unanswered_request. The target words follow
-    the configured/fetched own professions, not the 薬剤師 of the note."""
-    yield from _unanswered_request(
-        db, now, th, sig_cfg, reads, signal_type="pharmacist_request_unanswered",
-        occupation="薬剤師", words=own_target_words(sig_cfg, db))
+def unanswered_request_detector(spec):
+    """Build the detector of one occupation's UnansweredRequestSpec (#1974).
+
+    Every value the detection compares — the stored type key and the role display —
+    comes from the declaration. The target words still follow the configured/fetched
+    own professions at run time, never a fixed occupation of the note."""
+    def detect(db, now, th, sig_cfg, reads=None):
+        yield from _unanswered_request(
+            db, now, th, sig_cfg, reads, signal_type=spec.signal_type,
+            occupation=spec.occupation, words=own_target_words(sig_cfg, db))
+    return detect
 
 
 def _rx_request_visibility(db, now, th, sig_cfg, reads=None):
@@ -606,12 +611,9 @@ def _rx_request_visibility(db, now, th, sig_cfg, reads=None):
                     "（薬局側の準備・照合の機会としての記録上の言及です）"}
 
 
-# requests.to values meaning 'addressed to a physician' (the extractor's
-# enum is 医師; free spellings like 主治医・往診医師 also occur). Whole values,
-# not substrings: 医療事務 or a therapist called 先生 is not a physician.
-PHYSICIAN_TARGETS = frozenset(("医師", "ドクター", "Dr", "Dr.",
-                               *(f"{role}医{tail}" for role in ("主治", "担当", "往診", "訪問", "在宅")
-                                 for tail in ("", "師"))))
+# The physician whole-target set is owned by the pharmacy's unanswered declaration
+# (pharmacy_unanswered.PHYSICIAN_TARGETS) since #1974 — detection, re-evaluation and
+# display read the declaration, not a detector-side copy.
 # A medication word, or the name of a medicine extracted from the same post,
 # in the request's summary or quote is required: 変更・中止・提案・照会 alone
 # also describe visit scheduling and other non-medication requests.
@@ -734,13 +736,42 @@ def _unanswered_inquiry(db, now, th, sig_cfg, reads, *, signal_type, sender, add
                     "（電話・FAXなど記録外の返答は含みません。MCSの外で対応済みなら記録できます）"}
 
 
-def _pharmacist_inquiry(db, now, th, sig_cfg, reads=None):
-    """The pharmacy case of _unanswered_inquiry: medication inquiries and
-    proposals to a physician."""
-    yield from _unanswered_inquiry(
-        db, now, th, sig_cfg, reads, signal_type="pharmacist_inquiry_unanswered",
-        sender="薬局", addressee="医師", targets=PHYSICIAN_TARGETS,
-        is_inquiry=_medication_inquiry)
+# Inquiry-kind predicates an UnansweredInquirySpec may name by key, so a declaration
+# stays behavior-free data. ``medication`` is the pharmacy's drug-inquiry judgment.
+INQUIRY_KINDS = {"medication": _medication_inquiry}
+
+
+def unanswered_inquiry_detector(spec):
+    """Build the detector of one occupation's UnansweredInquirySpec (#1974).
+
+    The sender/addressee displays, the whole-target set and the inquiry judgment all
+    come from the declaration; a string ``inquiry`` names a shared INQUIRY_KINDS
+    predicate while a test-injected declaration may carry the predicate itself."""
+    is_inquiry = spec.inquiry
+    if isinstance(is_inquiry, str):
+        if is_inquiry not in INQUIRY_KINDS:
+            raise ValueError("unanswered_inquiry_kind_unknown")
+        is_inquiry = INQUIRY_KINDS[is_inquiry]
+    if not callable(is_inquiry):
+        raise ValueError("unanswered_inquiry_kind_unknown")
+
+    def detect(db, now, th, sig_cfg, reads=None):
+        yield from _unanswered_inquiry(
+            db, now, th, sig_cfg, reads, signal_type=spec.signal_type,
+            sender=spec.sender, addressee=spec.addressee, targets=spec.targets,
+            is_inquiry=is_inquiry)
+    return detect
+
+
+def unanswered_detectors(modules):
+    """(signal_type, detector) pairs of every declared module, in declaration order."""
+    out = []
+    for module in modules:
+        if module.request is not None:
+            out.append((module.request.signal_type, unanswered_request_detector(module.request)))
+        if module.inquiry is not None:
+            out.append((module.inquiry.signal_type, unanswered_inquiry_detector(module.inquiry)))
+    return tuple(out)
 
 
 # body phrases that flag adherence/management difficulty even when the

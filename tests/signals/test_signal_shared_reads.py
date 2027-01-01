@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+import mcs_signals
 import signal_detectors
 import signal_evidence_queries
 import signal_policy
@@ -157,7 +158,9 @@ def test_two_current_extractions_of_one_post_have_a_fixed_order(led, null_projec
     th = signal_policy.resolved_thresholds(db)
 
     def evidence(name):
-        found = dict(getattr(signal_detectors, name)(db, NOW, th, {}))
+        # the unanswered detectors are assembled from the occupation declarations in mcs_signals (#1974)
+        source = mcs_signals if name in ("_pharmacist_request", "_pharmacist_inquiry") else signal_detectors
+        found = dict(getattr(source, name)(db, NOW, th, {}))
         assert len(found) == 1
         return next(iter(found.values()))["evidence"]
 
