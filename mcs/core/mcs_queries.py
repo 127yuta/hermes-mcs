@@ -31,7 +31,7 @@ from patient_context import merged_context
 from projection_version import PROJECTION_VERSION
 from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS, FACT_KINDS_SQL, _newer_marked_extract,
                                    current_extract_pred, current_fact_pred, current_v4_id, json_or_null)
-from karte_summary_queries import karte_source_record, karte_summary_bound
+from karte_summary_queries import bound_karte_meta, karte_source_record
 from medication_queries import item_unverified
 
 # One-release re-exports: callers and running processes that loaded an older
@@ -40,7 +40,7 @@ from extraction_predicates import (  # noqa: F401
     CANONICAL_PROJECTION_KIND, ELIGIBLE_MESSAGE, HOLD_PROGRESS_SET, V4_PROJECTION_KIND, current_projection_id,
     current_projection_pred, current_qc_pred, current_v4_pred, json_object_or_null, qc_source_id,
     source_extract_pred)
-from karte_summary_queries import karte_summary_block, karte_summary_current, karte_summary_row  # noqa: F401
+from karte_summary_queries import karte_summary_block, karte_summary_bound, karte_summary_current, karte_summary_row  # noqa: F401
 from medication_queries import (  # noqa: F401
     CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL, MED_ACTIONS, MED_CAPABILITY_PATTERNS,
     MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL, iter_period_ends,
@@ -1697,8 +1697,7 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
     # audits require a later original of the same karte for history.
     seen_linked = False
     for index, row in enumerate(rows):
-        meta = loads_dict(row[2]) or {}
-        if not scope or not karte_summary_bound(meta, scope["karte_id"]):
+        if not scope or bound_karte_meta(row[2], scope["karte_id"]) is None:
             continue
         if not seen_linked:
             seen_linked = True

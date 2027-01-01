@@ -100,13 +100,7 @@ def _karte_block(db, project_id: int, posted_at: str | None) -> str:
         if str(error).startswith(("no such table:", "no such column:")):
             return ""  # A legacy snapshot cannot prove the link.
         raise
-    if not row or not mcs_util.positive(row[0]):
-        return ""
-    try:
-        meta = strict_json(row[1])
-    except (ValueError, TypeError, RecursionError):
-        return ""
-    if not mcs_queries.karte_summary_bound(meta, row[0]):
+    if not row or mcs_queries.bound_karte_meta(row[1], row[0]) is None:
         return ""
     ks = loads_dict(row[2]) or {}
     comment = ks.get("comment")

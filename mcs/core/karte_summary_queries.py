@@ -2,7 +2,7 @@
 import json
 from datetime import datetime
 
-from mcs_values import loads_dict, payload_hash
+from mcs_values import loads_dict, payload_hash, positive, strict_json
 
 
 def karte_summary_row(db, project_id: int):
@@ -44,6 +44,17 @@ def karte_summary_bound(meta, karte_id) -> bool:
             and type(karte_id) is int and meta["karte_id"] == karte_id)
 
 
+def bound_karte_meta(raw, karte_id) -> dict | None:
+    """Require an unambiguous stored link before using an original for a patient."""
+    if not positive(karte_id):
+        return None
+    try:
+        meta = strict_json(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return meta if karte_summary_bound(meta, karte_id) else None
+
+
 def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:
     """Read the newest stored summary, optionally requiring the patient's current ID.
 
@@ -55,10 +66,11 @@ def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:
         return None
     try:
         content = json.loads(row["content"])
-        meta = json.loads(row["meta"] or "{}")
+        meta = (json.loads(row["meta"] or "{}") if karte_id is ...
+                else bound_karte_meta(row["meta"], karte_id))
     except (ValueError, TypeError, RecursionError):
         return None
-    if not isinstance(content, dict) or (karte_id is not ... and not karte_summary_bound(meta, karte_id)):
+    if not isinstance(content, dict) or (karte_id is not ... and meta is None):
         return None
     content["fetched_at"] = (meta.get("fetched_at")
                              if isinstance(meta, dict) else None)

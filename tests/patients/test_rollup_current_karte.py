@@ -113,3 +113,16 @@ class RollupCurrentKarte(unittest.TestCase):
                                          project_id=1, meta=meta)
                 self.check_current(None)
                 self.assertEqual(self.sources(), [])
+
+    def test_duplicate_karte_id_cannot_bind_even_if_last_value_matches(self):
+        import extract_llm_context
+
+        self.link(10)
+        self.store(10, "合成A。")
+        original, = self.sources()
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                            ('{"karte_id":20,"karte_id":10}', original["source_artifact_id"]))
+        self.check_current(None)
+        self.assertEqual(self.sources(), [])
+        self.assertEqual(extract_llm_context._karte_block(self.db, 1, original["posted_at"]), "")
