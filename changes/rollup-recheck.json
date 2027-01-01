@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの進捗更新で患者別の集計が延期される問題を修正",
+  "summary": "通常収集で患者コンテキストの進捗や、概況作成・品質確認の作業予約だけが変わったときは、患者別の集計を保存します。元資料や採用済みの結果、品質確認の記録が変わったときや、有効期限を過ぎたときは、引き続き保存を見送ります。",
+  "details": ["同じ患者の同じ読取り時点で、元資料の変更や削除による影響を一度だけ調べます。別の接続から書き込みがあった場合は、保存前に入力を改めて照合します。"],
+  "upgrade": "追加操作は不要です。保存済みの集計はそのまま使えます。",
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/rollup.py", "mcs/patients/rollup_builder.py", "mcs/patients/rollup_source_signature.py"]
+}

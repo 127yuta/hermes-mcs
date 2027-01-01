@@ -3,10 +3,15 @@ import codecs
 import contextlib
 import hashlib
 import json
+import math
 import re
 import sqlite3
 
+import fetch_job_kinds
 import inference_dependency_loss as dependency_loss
+import inference_version as inference
+from mcs_values import strict_json, valid_hash
+import patient_context_quota as context_quota
 import rollup_builder
 import rollup_source_pages
 
@@ -35,14 +40,15 @@ def _newest_source_ts(db, project_id: int) -> float:
         " WHERE project_id=:p), 0))", {"p": project_id}).fetchone()[0]
 
 
-def _message_source_signature(db, project_id, now, *, deadline=None, shared=None):
+def _message_source_signature(db, project_id, now, *, deadline=None, shared=None, dependency_signature=None):
     """Rollup inputs and deletion heuristic, excluding mere message observation time.
 
     ``shared`` carries verified schemas between patients read on one snapshot."""
     rollup_source_pages._check_deadline(deadline)
     with rollup_source_pages._freshness_snapshot(db):
         try:
-            value = _message_source_signature_snapshot(db, project_id, now, deadline=deadline, shared=shared)
+            value = _message_source_signature_snapshot(db, project_id, now, deadline=deadline, shared=shared,
+                                                       dependency_signature=dependency_signature)
             rollup_source_pages._check_deadline(deadline)
             return value
         except sqlite3.Error as error:
@@ -255,7 +261,7 @@ def _verify_message_schema(db):
     return "body_html" in message_columns
 
 
-def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, shared=None):
+def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, shared=None, dependency_signature=None):
     from registered_data import registered_data
     shared = {} if shared is None else shared
     if "html_available" not in shared:
@@ -298,8 +304,47 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, sh
                [tuple(r[:-1]) for r in rows],
                rollup_source_pages._attachment_count(db, project_id), empty_sources,
                rollup_builder._unrefreshed_ids([(r[0], r[-1]) for r in rows], now),
-               dependency_loss.read(db, project_id)["signature"])
+               dependency_loss.read(db, project_id)["signature"] if dependency_signature is None else dependency_signature)
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()
+
+
+def _context_work_row(table, columns, row, project_id):
+    """Recognize only the context worker's progress, generation reservation and quality lease.
+
+    Use the bounded inline values already read for the witness. Unknown, large
+    or malformed rows still take the full validation and hashing path.
+    """
+    values = {}
+    for i, field in enumerate(columns):
+        kind, size, value = row[1 + 3 * i:4 + 3 * i]
+        if kind in ('text', b'text'):
+            if not isinstance(value, bytes) or size != len(value):
+                return False
+            value = value.decode('utf-8')
+        elif kind in ('blob', b'blob'):
+            return False
+        values[field] = value
+    if values.get('project_id') != project_id:
+        return False
+    try:
+        if table == 'artifacts' and values['kind'] == context_quota.KIND:
+            reservation = tuple(values[k] for k in ('artifact_id', 'content', 'created_at', 'model', 'meta', 'message_id'))
+            return context_quota._readable(reservation) is not None
+        times = ('created_at',) if table == 'artifacts' else ('created_at', 'updated_at', 'next_try')
+        if any(type(values[k]) not in (int, float) or not math.isfinite(values[k]) or values[k] < 0 for k in times):
+            return False
+        if table == 'artifacts':
+            return (values['message_id'] is None and values['model'] == ''
+                    and strict_json(values['meta']) == {inference.VERSION_KEY: inference.CURRENT_VERSION}
+                    and isinstance(strict_json(values['content']), dict))
+        payload = strict_json(values['payload'])
+        return (values['message_id'] == 0 and values['parent_id'] is None and values['state'] == 'pending'
+                and values['next_try'] > values['updated_at'] >= values['created_at']
+                and isinstance(payload, dict) and set(payload) == {'token', 'input_key'}
+                and valid_hash(payload['input_key']) and isinstance(payload['token'], str)
+                and re.fullmatch('[0-9a-f]{32}', payload['token']) is not None)
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return False
 
 
 def _publication_source_signature(db, project_id, *, deadline=None):
@@ -310,6 +355,10 @@ def _publication_source_signature(db, project_id, *, deadline=None):
     # Conservatively include unused patient rows: indirect progress/Loop readers
     # also depend on chunks, frozen context, attachments and withdrawal proofs.
     members = 'message_id IN (SELECT message_id FROM messages WHERE project_id=?)'
+    # Only the transient publication fence ignores bookkeeping. Scans,
+    # adopted versions, quality receipts and withdrawal proofs stay bound.
+    work_kinds = {'artifacts': (b'patient_context_progress_v1', context_quota.KIND.encode()),
+                  'fetch_jobs': (fetch_job_kinds.PATIENT_CONTEXT_SUMMARY_QUALITY_CLAIM.encode(),)}
     scopes = (('patients', 'project_id=?', (project_id,)),
               ('messages', 'project_id=?', (project_id,)),
               ('message_revisions', members, (project_id,)),
@@ -353,12 +402,17 @@ def _publication_source_signature(db, project_id, *, deadline=None):
             raise rollup_builder.RollupSourceUnverified('rollup_publication_schema_unverified')
         digest.update(definition.encode('utf-8') + b'\0')
         selected = ','.join(_inline_blob_sql(f'"{field}"') for field in columns)
+        ignored = work_kinds.get(table)
+        kind_value = 3 + 3 * columns.index('kind') if ignored and 'kind' in columns else None
         with contextlib.closing(db.execute(
                 f'SELECT _rowid_,{selected} FROM {table} WHERE {scope} ORDER BY _rowid_', params)) as rows:
             for row in rows:
                 rollup_source_pages._check_deadline(deadline)
                 if type(row[0]) is not int:
                     raise rollup_builder.RollupSourceUnverified('rollup_publication_rowid_unverified')
+                if kind_value is not None and row[kind_value] in ignored and _context_work_row(
+                        table, columns, row, project_id):
+                    continue
                 digest.update(b'row\0' + str(row[0]).encode('ascii') + b'\0')
                 for offset, field in enumerate(columns):
                     kind, size, value = row[1 + 3 * offset:4 + 3 * offset]
