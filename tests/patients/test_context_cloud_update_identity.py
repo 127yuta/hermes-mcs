@@ -18,6 +18,7 @@ import extract_llm as worker
 import ledger as ledger_module
 import mcs_queries
 import patient_context_plan as plan
+import patient_context_quota as quota
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import scan_wire_testkit
@@ -214,7 +215,32 @@ def test_a_profile_change_never_rebuilds_a_finished_context(runtime, real_cloud)
     assert len(posts) == count and not local_calls
 
 
-@pytest.mark.parametrize('changed', ['original', 'summary', 'delayed_ocr'])
+def _wait_for_late_ocr(runtime, cfg, posts):
+    """A complete first publication already used the one chance to skip the interval."""
+    ledger, clock, _ = runtime
+    for _ in range(12):
+        result = step(runtime, cfg=cfg, local_admit=lambda: False)
+        if result.get('reason') == 'patient_context_waiting':
+            break
+        assert result['status'] == 'progressed' or result.get('reason') in (
+            'source_quality_pending', 'summary_quality_pending'), result
+    assert result.get('reason') == 'patient_context_waiting'
+    assert result['generation_reason'] == 'patient_context_generation_interval'
+    assert readiness.context_view_input(ledger.db, 1, cfg=cfg)['coverage']['unreflected'] == 1
+    slots = ledger.artifacts(quota.KIND)
+    assert len(slots) == 2
+    due = max(json.loads(row['content'])['reserved_at'] for row in slots) + quota.INTERVAL
+    before = len(posts), receipts(ledger)
+    clock.mono += due - 1 - clock.wall
+    clock.wall = due - 1
+    result = step(runtime, cfg=cfg, local_admit=lambda: False)
+    assert result['generation_reason'] == 'patient_context_generation_interval'
+    assert (len(posts), receipts(ledger)) == before
+    assert len(ledger.artifacts(quota.KIND)) == 2
+    assert clock.wall == due
+
+
+@pytest.mark.parametrize('changed', ['original', 'summary', 'delayed_ocr', 'ocr_during_interval'])
 def test_changed_input_reaches_full_paid_payload_and_updates_context(runtime, real_cloud, changed):
     ledger, clock, _ = runtime
     cfg, posts = real_cloud
@@ -256,10 +282,16 @@ def test_changed_input_reaches_full_paid_payload_and_updates_context(runtime, re
     current = {plan.source_key(source): plan.source_signature(source)
                for source in mcs_queries.patient_context_sources(ledger.db, 1, cfg=cfg)}
     assert current != old_sources
-    # A distinct input is eligible after the three-hour generation interval.
+    if changed == 'ocr_during_interval':
+        scan = step(runtime, cfg=cfg, local_admit=lambda: False)
+        assert scan['status'] == 'progressed' and scan['lane'] == 'B', scan
     clock.wall += 3 * 60 * 60
     clock.mono += 3 * 60 * 60
+    if changed == 'delayed_ocr':
+        # The first update used a slot for the message before its attachment was scanned.
+        _wait_for_late_ocr(runtime, cfg, posts)
     finish(runtime, cfg)
+    assert len(ledger.artifacts(quota.KIND)) == (3 if changed == 'delayed_ocr' else 2)
     assert int(clock.wall // 86400) == same_day
     assert state.workday_window(clock.wall)[0] == same_jst_day
     fresh = [payload for payload in posts[count:] if scan_wire_testkit.is_scan(payload)]
@@ -274,6 +306,10 @@ def test_changed_input_reaches_full_paid_payload_and_updates_context(runtime, re
     assert all(row in after for row in before)
     view = readiness.context_view_input(ledger.db, 1, cfg=cfg)
     assert view and any(fact['quote'] == expected_body for fact in view['facts'])
+    assert view['coverage']['unreflected'] == 0
+    count_after = len(posts), len(ledger.artifacts(quota.KIND))
+    assert step(runtime, cfg=cfg, local_admit=lambda: False)['status'] == 'complete'
+    assert (len(posts), len(ledger.artifacts(quota.KIND))) == count_after
 
 
 @pytest.mark.parametrize('receipt', ['kept', 'missing'])
