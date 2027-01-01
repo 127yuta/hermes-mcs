@@ -1064,6 +1064,35 @@ def test_auto_archive_events_become_per_room_alerts_with_the_failure_guidance(db
     assert homecare_notifications.listing(db, actor=s2, category="system_alert")["items"] == []
 
 
+@pytest.mark.parametrize("action", ["read", "dismiss"])
+def test_pruned_archive_alert_stays_delivered_only_to_its_recipient(db, tmp_path, action):
+    """An old event is still new to a promoted admin, and a later archive is new to both."""
+    import local_chat_notifications
+
+    admin, promoted, _, _ = _setup_tenant(db)
+    live = _archive_event_ledger(tmp_path, [{"project_id": 101, "at": 1_800_000_000.0}])
+    server = SimpleNamespace(live_ledger=str(live), homecare=live.parent / "homecare.db")
+    sync = local_chat_notifications.sync_system_alerts
+    assert sync(db, server) == 1
+    nid = db.execute("SELECT notification_id FROM staff_notifications WHERE category='system_alert'").fetchone()[0]
+    if action == "read":
+        at = homecare_notifications.mark_read(db, [nid], actor=admin)["read_at"]
+    else:
+        at = homecare_notifications.dismiss(db, nid, actor=admin)["dismissed_at"]
+    cutoff = at + homecare_notifications.RETENTION_SECONDS
+    assert homecare_notifications.prune_notifications(db, now=cutoff)["deleted_notifications"] == 0
+    assert homecare_notifications.prune_notifications(db, now=cutoff + 1)["deleted_notifications"] == 1
+    assert sync(db, server, now=cutoff + 2) == 0
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET admin=1 WHERE staff_id=?", (promoted,))
+    assert sync(db, server, now=cutoff + 3) == 1
+    assert [r[0] for r in db.execute(
+        "SELECT recipient_staff_id FROM staff_notifications WHERE category='system_alert'")] == [promoted]
+    _archive_event_ledger(tmp_path, [{"project_id": 101, "at": cutoff + 4}])
+    assert sync(db, server, now=cutoff + 5) == 2
+    assert sync(db, server, now=cutoff + 6) == 0
+
+
 def test_a_restored_room_archived_again_is_announced_again(db, tmp_path):
     """The dedupe key carries the event's tick time, so a second archive cycle of the same
     room is a new alert, while malformed rows are skipped without breaking the rest."""

@@ -1118,6 +1118,20 @@ def sync_overdue_tasks(db, *, today=None, now_hhmm=None):
     return total
 
 
+_ARCHIVE_ALERT_PREFIX = "sysalert:frontier_auto_archived:"
+
+
+def _system_alert_recipients(db, admins, dedupe):
+    """Exclude readers whose copy of this persistent event has already expired."""
+    if not dedupe.startswith(_ARCHIVE_ALERT_PREFIX):
+        return admins
+    pending = {f"{dedupe}:{sid}": sid for sid in admins}
+    marks, params = in_values(pending)
+    for row in db.execute(f"SELECT key FROM notification_sync_state WHERE key IN ({marks})", params):
+        pending.pop(row[0])
+    return list(pending.values())
+
+
 def sync_system_alerts(db, alerts, *, now=None):
     """Deliver deduplicated operational ``system_alert`` notifications to active administrators."""
     if not alerts:
@@ -1140,7 +1154,7 @@ def sync_system_alerts(db, alerts, *, now=None):
             dedupe = str(alert.get("dedupe_key") or f"sysalert:{code}:{day}")
             created = emit_tx(
                 db,
-                recipients=admins,
+                recipients=_system_alert_recipients(db, admins, dedupe),
                 category="system_alert",
                 severity=severity,
                 title=title,
@@ -1179,12 +1193,20 @@ def prune_notifications_tx(db, now=None):
     now = time.time() if now is None else float(now)
     notif_cutoff = now - RETENTION_SECONDS
     sent_cutoff = now - URGENT_SENT_RETENTION_SECONDS
-    cur_notif = db.execute(
-        "DELETE FROM staff_notifications "
-        "WHERE ((read_at IS NOT NULL AND read_at < ?) OR (dismissed_at IS NOT NULL AND dismissed_at < ?)) "
-        "AND notification_id NOT IN (SELECT item_id FROM staff_bookmarks WHERE item_type='notification')",
-        (notif_cutoff, notif_cutoff),
+    expired = (
+        "((read_at IS NOT NULL AND read_at < ?) OR (dismissed_at IS NOT NULL AND dismissed_at < ?)) "
+        "AND notification_id NOT IN (SELECT item_id FROM staff_bookmarks WHERE item_type='notification')"
     )
+    cutoffs = (notif_cutoff, notif_cutoff)
+    # The ledger keeps archive events beyond inbox retention. Preserve only the
+    # per-recipient key, including for rows delivered before this change.
+    db.execute(
+        "INSERT OR IGNORE INTO notification_sync_state(key, value, updated_at) "
+        "SELECT dedupe_key || ':' || recipient_staff_id, '1', ? FROM staff_notifications "
+        f"WHERE category='system_alert' AND dedupe_key GLOB ? AND {expired}",
+        (now, _ARCHIVE_ALERT_PREFIX + "*", *cutoffs),
+    )
+    cur_notif = db.execute(f"DELETE FROM staff_notifications WHERE {expired}", cutoffs)
     cur_sent = db.execute(
         "DELETE FROM notification_sync_state "
         "WHERE key LIKE 'mcs\\_urgent\\_sent:%' ESCAPE '\\' AND updated_at < ?",
