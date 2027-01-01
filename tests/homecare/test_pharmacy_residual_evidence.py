@@ -303,3 +303,26 @@ def test_patient_and_request_scope(db):
     with pytest.raises(ValueError, match="bad_request"):
         api.read(db, "residuals", {"part": "evidence", "patient": patient, "prescription": record["prescription_id"],
                                    "visit": seen["visit_id"]}, registry=kit.REGISTRY)
+
+
+def test_later_visit_check_and_its_cancellation_change_only_the_count_basis_in_scope(db):
+    actor, patient = kit.staff_and_patient(db)
+    record = issue(db, actor, patient)
+    saved = count(db, actor, record, 14, counted_at="2026-01-01T09:00")
+    seen = visit(db, actor, patient)
+    initial, = read(db, record)["counts"]
+    api.write(db, "residual.check", {"expected_version": 0, "values": {
+        "patient_id": patient, "visit_id": seen["visit_id"], "state": "none"}}, actor=actor)
+    held, = read(db, record)["counts"]
+    assert (held["quantity"], held["remaining"], held["available_after_reservations"]) == (14, 14, None)
+    assert held["count_reasons"] == ["declared_none"] and held["related_visit_ids"] == [seen["visit_id"]]
+    api.write(db, "residual.save", {"item_key": saved["item_key"], "expected_version": saved["version"],
+                                    "values": {"note": "合成の注記"}}, actor=actor)
+    count(db, actor, record, 9, drug_code="690000002")
+    edited, = read(db, record)["counts"]
+    assert edited["count_revision"] == held["count_revision"]
+    visits.update(db, kit.REGISTRY, seen["visit_id"], {"status": "cancelled"},
+                  actor=actor, expected_version=seen["version"])
+    restored, = read(db, record)["counts"]
+    assert restored["available_after_reservations"] == 14
+    assert len({item["count_revision"] for item in (initial, held, restored)}) == 3

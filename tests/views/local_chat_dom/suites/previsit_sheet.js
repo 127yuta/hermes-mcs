@@ -805,7 +805,13 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   assert.equal(calls.filter(([kind]) => kind === route).length, 1, "the first page already carries both totals");
   assert.match(content(balances), /実測 14錠[\s\S]*今回使える量 0錠（全量活用済み）[\s\S]*活用済み 14錠 ・ 台帳残り 0錠/);
   assert.match(content(balances), /全量予定済み/);
-  assert.ok(button(balances, "2026-12-09 ・ 訪問 11 ・ 訪問全体で残薬なしの記録ありを見る"));
+  const previousScreen = sandbox.setScreen;
+  try {
+    let destination;
+    sandbox.setScreen = (screen, {patient, tab, section}) => { destination = [screen, patient, tab, section.visit, section.date]; };
+    button(balances, "「残薬なし」の記録を見る（2026-12-09 ・ 訪問 11）").onclick();
+    assert.deepEqual(destination, ["patients", 7, "visits", 11, "2026-12-09"]);
+  } finally {sandbox.setScreen = previousScreen;}
   assert.match(content(balances), /未計数[\s\S]*数えた順序が不明/);
   assert.equal((content(balances).match(/今回使える量 1錠/g) || []).length, 2);
   assert.equal((content(balances).match(/活用する/g) || []).length, 2);

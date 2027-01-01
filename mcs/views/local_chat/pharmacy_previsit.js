@@ -594,8 +594,9 @@ function previsitResiduals(patientId, current, readPart) {
       patientId, current, residualChange, null, {item_key: row.item_key}));
     for (const visit of row.review_visits || []) {
       if (!Number.isSafeInteger(visit.visit_id) || visit.visit_id <= 0 || visit.visit_id === row.visit_id) continue;
-      const label = [visit.visit_date, "訪問 " + visit.visit_id, RESIDUAL_COUNT_REASONS[visit.reason]].filter(Boolean).join(" ・ ");
-      node.append(el("button", label + "を見る", "text-button", {type: "button",
+      const reason = {declared_none: "「残薬なし」", unchecked: "残薬未確認", declaration_conflict: "回答不一致"}[visit.reason];
+      const label = [visit.visit_date, "訪問 " + visit.visit_id].filter(Boolean).join(" ・ ");
+      node.append(el("button", (reason || "再確認") + "の記録を見る（" + label + "）", "text-button", {type: "button",
         onclick: () => current() && node.isConnected && setScreen("patients", {patient: patientId, tab: "visits",
           section: {visit: visit.visit_id, date: visit.visit_date}})}));
     }

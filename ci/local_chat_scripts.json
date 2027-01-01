@@ -11077,7 +11077,6 @@
      "rxPaperList"
     ],
     "pharmacy_residuals.js": [
-     "RESIDUAL_COUNT_REASONS",
      "residualChange",
      "residualDescription",
      "residualRelated"
