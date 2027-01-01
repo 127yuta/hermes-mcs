@@ -373,6 +373,14 @@ def test_following_report_of_taking_the_requested_dose_has_its_own_polarity():
         for order in permutations([same, reported]):
             assert state.project(order)["groups"]["current"] == [f["id"] for f in order], suffix
         assert reported == original
+    for words in ("服用したいが、医師の指示は5mgです。同薬をその量で服用しました",
+                  "服用したい。同薬をその量で服用しました。実際の服用は未確認です",
+                  "服用したいが本人は別の薬を希望しています。その量で服用しました",
+                  "服用しないといけませんが、今は別薬です。同薬をその量で服用しました"):
+        ambiguous = _dose(7, "10mg", words)
+        for order in permutations([actual, ambiguous]):
+            groups = state.project(order)["groups"]
+            assert groups["current"] == [actual["id"]] and groups["unknown"] == [ambiguous["id"]], words
     not_taken = _dose(6, "10mg", "服用しないといけません。同薬をその量で服用していません")
     for order in permutations([same, not_taken]):
         assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order]

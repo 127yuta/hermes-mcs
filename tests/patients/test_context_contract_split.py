@@ -93,7 +93,7 @@ REVIEWED = {
     # nor an adjective describing a later outcome is a medication action. None of the 26
     # overview categories take this path, including medication_management.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: '7e9a5bca9f5434c994d61997ffdfd5c5a45c1ef6a1cba1c8f9fe6f14859021cd'},
+    'summary': {1: 'a2c0ec6edb80a065baa25d08819249cf1b7d660c581ce828360e6ce3808603a6'},
 }
 
 

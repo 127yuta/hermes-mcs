@@ -658,17 +658,27 @@ def _service_actions_only(sentence):
 def _following_dose_report(fact):
     """Only an adjacent, explicit report about the same dose can supply polarity."""
     from clinical_scope import MEDICATION_REFERENCE
+    from extract_schema import RX_DOSE_ONE, RX_PARTICLE
 
     if (fact.get("open_medication_quote") or fact.get("reported_subject") in ("family", "other")
-            or fact["temporal"].get("subject") != "patient"):
+            or fact["temporal"].get("subject") != "patient" or fact["temporal"].get("unknown")):
+        return None
+    doses = [d["value"] for d in fact["details"] if d["key"] == "actual_dose"]
+    if len(doses) != 1 or not isinstance(doses[0], str) or not re.fullmatch(RX_DOSE_ONE, doses[0]):
         return None
     name = next(d["value"] for d in fact["details"] if d["key"] == "drug_name")
     tail = fact["evidence"].partition(name)[2]
+    # Bind the complete first predicate. An intervening name, dose or clause
+    # can change what その量 refers to, even if the second sentence is clear.
     report = re.match(
-        rf"[^。．！!?？;；\n]*[。．！!;；\n]\s*(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
+        rf"{RX_PARTICLE}{re.escape(doses[0])}{RX_PARTICLE}(?:服用|内服|使用|投与)"
+        r"(?:しないと(?:いけません|いけない|なりません|ならない)|しなくては(?:いけません|なりません)|"
+        r"したい(?:です)?|したくない(?:です)?|しないでください|してください)"
+        rf"[ \t　]*[。．！!;；\n]\s*(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
         r"(?:その(?:用)?量|同量)で(?P<use>(?:服用|内服|使用|投与)(?:しました|した|しています|している|中(?:です)?|していません|していない))"
         r"[ \t　]*(?:[。．！!;；\n]|$)", tail)
-    if not report:
+    if not report or tail[report.end():].strip() and not re.fullmatch(
+            rf"{_SERVICE_ACTION.pattern}(?:しました|します|です)?[。．！!;；]?", tail[report.end():].strip()):
         return None
     return source_polarity(tail, 0, report.end("use"), target_end=report.start("use"), medication=True)
 
