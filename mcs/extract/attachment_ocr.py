@@ -170,7 +170,7 @@ def _nonnegative_number(value):
                 or type(value) is float and not math.isfinite(value))
 
 
-def _source(db, attachment_id, project_id=None):
+def _source(db, attachment_id, project_id=None, *, _scope_by_project=None):
     if (type(attachment_id) is not int or attachment_id <= 0
             or project_id is not None and (type(project_id) is not int or project_id <= 0)):
         return None
@@ -180,10 +180,16 @@ def _source(db, attachment_id, project_id=None):
     if row is None:
         return None
     row = dict(row)
-    if (project_id is not None and row["project_id"] != project_id
-            or not patient_scope_valid(db, row['project_id'])):
+    pid = row["project_id"]
+    if project_id is not None and pid != project_id:
         return None
-    return row if row["body_state"] != "deleted" else None
+    if _scope_by_project is None or type(pid) is not int or not db.in_transaction:
+        available = patient_scope_valid(db, pid)
+    else:
+        if pid not in _scope_by_project:
+            _scope_by_project[pid] = patient_scope_valid(db, pid)
+        available = _scope_by_project[pid]
+    return row if available and row["body_state"] != "deleted" else None
 
 
 
