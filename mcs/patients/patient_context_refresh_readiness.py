@@ -976,8 +976,10 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     ``read`` is the caller's source read of this observation (``_read_sources``), reused by
     every snapshot made here. A status count can also supply the progress and latest
     overview read in the same transaction."""
+    pending_parents = set() if observed_out is not None else None
     snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route,
-                                                         source_keys=source_keys, read=read)
+                                                         source_keys=source_keys, read=read,
+                                                         pending_parents=pending_parents)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
     if progress is None:
         progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
@@ -996,6 +998,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
     if observed_out is not None:
         observed_out["scans"] = stored
+        observed_out["pending_parents"] = pending_parents
     scans, required_scans, required_keys = [], [], []
     for source in snapshot["sources"]:
         patient_context_refresh_sources._scan_check(db)

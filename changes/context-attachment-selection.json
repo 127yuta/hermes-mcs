@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "概況の作成時に添付の処理状況を投稿ごとに読み直す処理を削減",
+  "summary": "処理待ちの添付がある場合、患者の概況に使える投稿を選ぶときの重複した読み取りを減らしました。採用する資料の範囲と公開条件は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["対象を選ぶ間だけ、未処理の添付が残る投稿を記憶します。次の選択時と保存前には改めて状態を確認します。"],
+  "refs": ["mcs/core/mcs_queries.py", "mcs/patients/patient_context_refresh_selection.py"],
+  "meaning_contract": "unchanged"
+}
