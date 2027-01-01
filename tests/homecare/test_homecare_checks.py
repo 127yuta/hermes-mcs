@@ -625,4 +625,6 @@ def test_run_batch_prefetch_keeps_core_query_count_bounded(db, world):
         homecare_checks.run(db, core_only, "2027-01-01", "2027-01-31")
     finally:
         db.set_trace_callback(None)
-    assert sql_count <= 20
+    # +1 over the pre-shift-table count: the shift findings probe once for corrections in the period
+    # (constant in the number of patients and visits, like the duty findings' tables).
+    assert sql_count <= 21

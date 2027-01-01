@@ -18,6 +18,7 @@ import homecare_facilities as facilities
 import homecare_preferences as preferences
 import homecare_records as records
 import homecare_series as series
+import homecare_shifts
 import homecare_schedule as schedule
 import homecare_store
 import homecare_visits
@@ -363,6 +364,8 @@ def run(db, registry, start, end, *, patient_ids=None):
                             prefs_by_patient=prefs_by_patient)
     _without_plans(db, start, end, visits, findings, patient_ids)
     findings.extend(homecare_duty.findings(db, registry, start, end))
+    findings.extend(homecare_shifts.findings(db, registry, start, end,
+                                                rows=[row for row in rows if row["status"] == "planned"]))
     for module in registry.modules:
         module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)
         if module_checks is not None:

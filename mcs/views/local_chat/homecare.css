@@ -5230,4 +5230,6 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 .duty-grid thead th { position: sticky; top: 0; background: var(--paper, Canvas); }
 .duty-grid tbody th { text-align: left; white-space: nowrap; }
 .duty-cell-editable { cursor: pointer; }
+.shift-cell-off { background: var(--wash, ButtonFace); color: var(--ink-quiet, GrayText); }
+.shift-grid td small { color: var(--ink-quiet, GrayText); }
 .duty-cell-editable:is(:hover, :focus-visible) { background: var(--accent-soft); outline: none; }
