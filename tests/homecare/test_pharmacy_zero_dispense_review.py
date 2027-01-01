@@ -259,6 +259,35 @@ def test_later_not_continuing_closes_only_earlier_adjustments(tmp_path):
         assert c["source_position"] == 3
 
 
+def test_prescription_inquiries_remember_prior_link_even_after_withdrawal(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, _, current = _case(w)
+        sent = _sent(w, source)
+        fresh = _sent(w, source)
+
+        def listing(offset=0):
+            params = dict(patient=w.pid, prescription=source["prescription_id"], offset=offset)
+            return homecare_api.read(db, "pharmacy/inquiries.of-prescription", params, registry=kit.REGISTRY)
+
+        before = listing()
+        assert all(i["zero_dispense_reviewed"] is False for i in before["items"])
+        link = dict(inquiry_id=sent["inquiry_id"], inquiry_version=sent["version"])
+        item, = _read(w, current)["candidates"]
+        w.write("zero-dispense.review", _body(w, current, item, "inquire", **link))
+        linked = listing()
+        assert linked["history_revision"] != before["history_revision"]
+        item, = _read(w, current)["candidates"]
+        w.write("zero-dispense.review", _body(w, current, item, "withdraw"))
+        assert listing() == linked
+        new, used = linked["items"]
+        assert new["inquiry_id"] == fresh["inquiry_id"] and new["zero_dispense_reviewed"] is False
+        assert used["inquiry_id"] == sent["inquiry_id"] and used["zero_dispense_reviewed"] is True
+        assert listing(1)["history_revision"] == linked["history_revision"]
+        item, = _read(w, current)["candidates"]
+        with pytest.raises(Conflict, match="version_conflict"):
+            w.write("zero-dispense.review", _body(w, current, item, "inquire", **link))
+
+
 def test_changed_target_blocks_answer_but_allows_unlinking(tmp_path):
     with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
         _, _, current = _case(w)

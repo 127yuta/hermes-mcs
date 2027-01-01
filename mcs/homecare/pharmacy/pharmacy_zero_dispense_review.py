@@ -326,7 +326,7 @@ def _link(db, values, item, courses, result):
             or sum(search_fold(c["source_info"]["drug_name"]) == drug for c in
                    result["candidates"] + result["confirmed"]) != 1):
         raise InvalidFields(["inquiry_id"])
-    if db.execute("SELECT 1 FROM pharmacy_zero_dispense_reviews WHERE inquiry_id=?", (ident,)).fetchone():
+    if row["zero_dispense_reviewed"]:
         raise Conflict("version_conflict")
     return row
 
