@@ -2,6 +2,7 @@
 import ast
 import inspect
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -9,8 +10,10 @@ from pathlib import Path
 import pytest
 
 import inference_dependency_loss as dependency_loss
+import patient_context_recheck as recheck
 import patient_context_refresh as context
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_state as state
 import patient_context_status as status
 from extract_testkit import _ledger, _message
 from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -175,7 +178,6 @@ def test_retained_loss_record_is_counted_but_not_a_problem(ledger):
 
 
 def test_plain_tuple_connection_reads_the_same_and_keeps_its_row_factory(ledger, tmp_path):
-    import sqlite3
     _patients(ledger, 1, 2)
     _scan(ledger, 1, 11, {"failure": "patient_context_invalid_items"}, binding=_source(ledger, 1, 11))
     with ledger.db:
@@ -252,6 +254,59 @@ def test_scan_failure_bound_to_another_occurrence_is_not_counted(ledger):
     _assert_partition(result)
 
 
+def test_status_and_recheck_read_one_occurrence_and_recheck_its_revision(ledger):
+    _patients(ledger, 1, 2)
+    binding = _source(ledger, 1, 11)
+    _scan(ledger, 1, 11, {"quality_state": "held", "quality_hold_key": "synthetic"}, binding=binding)
+    db = ledger.db
+    reads = []
+    db.set_trace_callback(lambda sql: reads.append(sql) if "from messages " in sql.lower() else None)
+    try:
+        assert status.state_counts(db)["scan_held"]["sources"] == 1
+        assert len(reads) == 1
+        targets, errors = recheck._targets(db, 1, lambda: pytest.fail("unexpected model read"))
+        assert len(targets) == 1 and errors == 0
+        assert len(reads) == 2
+    finally:
+        db.set_trace_callback(None)
+    assert not status._source_current(db, 2, 11, binding)
+    # The same text and metadata after another edit are a different occurrence.
+    db.execute("INSERT INTO message_revisions(message_id,seq,content_hash,body_state,observed_at) "
+               "VALUES(11,3,'synthetic','full',3)")
+    assert status.state_counts(db)["scan_held"]["sources"] == 0
+    assert recheck._targets(db, 1, lambda: pytest.fail("unexpected model read")) == ([], 0)
+    assert status._source_current(db, 1, 11, None)  # legacy scan without an occurrence fence
+
+
+@pytest.mark.parametrize("body, flag, usable", [
+    ("合成", None, True), ("合成", "full", True), ("合成", "partial", False),
+    ("合成", "deleted", False), ("\u2003\u3000\n", "full", False), (b"blob", "full", False),
+])
+def test_source_and_ingest_agree_even_with_low_variable_limit(ledger, body, flag, usable):
+    _patients(ledger, 1)
+    db = ledger.db
+    db.execute("INSERT INTO messages(project_id,message_id,body_text,body_state,first_seen) VALUES(1,11,?,?,10)",
+               (body, flag))
+    assert status.recorded_times(db, 1)["analysis_ingested"] == (10 if usable else None)
+    previous = db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 2)
+    try:
+        assert status._source_current(db, 1, 11, None) is usable
+    finally:
+        db.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, previous)
+    assert status._source_current(db, 1, 11, None) is usable
+
+
+@pytest.mark.parametrize("computed_at, expected", [
+    (2799, "stale"), (2800, "fresh"), (10300, "fresh"), (10301, "invalid"),
+])
+def test_work_counts_and_storage_time_require_the_same_valid_observation(ledger, computed_at, expected):
+    doc = {"patients": 0, "counts": dict.fromkeys(status.WORK_COUNTS, 0),
+           "archived": dict.fromkeys(("patients", *status.WORK_COUNTS), 0), "computed_at": computed_at}
+    ledger.artifact_add(state.WORK_COUNTS, json.dumps(doc), project_id=0, meta=META)
+    assert status.recorded_work_counts(ledger.db, 10000)["state"] == expected
+    assert (status.recorded_work_counts_stored_at(ledger.db, 10000) is None) == (expected == "invalid")
+
+
 def test_scan_failure_of_deleted_or_emptied_source_is_not_counted(ledger):
     _patients(ledger, 1, 2)
     for pid, mid in ((1, 11), (2, 21)):
@@ -312,7 +367,6 @@ def test_invalid_original_source_key_is_unreadable(ledger):
 
 
 def test_query_error_propagates_instead_of_reporting_zero(tmp_path):
-    import sqlite3
     db = sqlite3.connect(tmp_path / "empty.db")
     with pytest.raises(sqlite3.Error):
         status.state_counts(db)
