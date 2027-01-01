@@ -1084,8 +1084,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             import semantic_policy
             import semantic_runtime
             from semantic_store import jev_usage_today
-            key = semantic_jev.api_key()
-            scfg, errs = semantic_policy.semantic_config(cfg, key_present=bool(key))
+            scfg, errs, key = semantic_policy.patient_quality_config(cfg)
             local = semantic_policy.local_judge(scfg)
             if not local:
                 semantic_runtime._jev_window_check()
@@ -1792,7 +1791,7 @@ def _readiness_environment(cfg, pid, *, dictionary=False, db=None):
              patient_context_refresh_state._route(cfg, pid), patient_context_refresh_state._summary_contract(),
              patient_context_refresh_state.CURRENT_VERSION]
     if policy['mode'] != 'off' and not semantic_policy.local_judge(policy):
-        state.append(bool(semantic_jev.api_key()))
+        state.append(bool(semantic_jev.quality_api_key()))
     if dictionary:
         import drug_map
         active, status = drug_map.active_dictionary(db, cfg)

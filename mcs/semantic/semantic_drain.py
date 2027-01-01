@@ -414,9 +414,10 @@ def _drain_preamble(ledger, cfg, scfg, result, out, *, deadline, lane, cloud_onl
 class _DrainJudge:
     """Keep one judgment client bound to the configuration that created it."""
 
-    def __init__(self, scfg, generation, client, *, llm_fn, cloud_only):
+    def __init__(self, scfg, generation, client, *, llm_fn, cloud_only, qc_ledger=None):
         self._llm_fn = llm_fn
         self._cloud_only = cloud_only
+        self._qc_ledger = qc_ledger
         self._injected = client is not None
         self._generation = generation
         self.client = client if self._injected else self._create(scfg)
@@ -435,19 +436,29 @@ class _DrainJudge:
         if local:
             return local_judge_module.LocalJevClient(
                 llm_fn=self._llm_fn, model=scfg["_judge_model"], **limits)
-        key = jev.api_key()
-        return jev.JevClient(
-            api_key=key, key_current=lambda: bool(key) and jev.api_key() == key,
-            model=scfg["model"], **limits)
+        ledger = self._qc_ledger
+        if ledger is not None:
+            key = jev.quality_api_key()
+            current = partial(jev.quality_key_current, ledger, key)
+        else:
+            key = jev.api_key()
 
-    def for_job(self, scfg, generation):
+            def current():
+                return bool(key) and jev.api_key() == key
+        return jev.JevClient(api_key=key, key_current=current, model=scfg["model"], **limits)
+
+    def for_job(self, scfg, generation, *, qc_ledger=None):
         """Refresh a managed client. A mismatched injected client stays unavailable."""
         client = self.client
         local = client is not None and getattr(client, "uses_jev_window", True) is False
         mismatch = client is not None and local != local_judge(scfg)
         if self._injected:
             return client, mismatch
-        if mismatch or client is None or self._generation != generation:
+        # A semantic job and extraction QC can alternate within the same drain.
+        # Never borrow a semantic job's legacy send permission for QC.
+        if mismatch or client is None or self._generation != generation or (
+                not local_judge(scfg) and self._qc_ledger is not qc_ledger):
+            self._qc_ledger = qc_ledger
             self.client = self._create(scfg)
             self._generation = generation
         return self.client, False
@@ -745,11 +756,12 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
 
     llm_fn = unlocked_llm
 
-    judge = _DrainJudge(scfg, cfg_generation, jev_client, llm_fn=llm_fn, cloud_only=cloud_only)
+    qc_active = scfg["extract_qc"] == "annotate"
+    judge = _DrainJudge(scfg, cfg_generation, jev_client, llm_fn=llm_fn, cloud_only=cloud_only,
+                        qc_ledger=ledger if qc_active else None)
     jev_transport = partial(run_lock.call, "jev") if run_lock_fd is not None else None
     if not cloud_only:
         _prepare_due_work(ledger, scfg, policy, lane, judge.client, result, out)
-    qc_active = scfg["extract_qc"] == "annotate"
     # Semantic jobs whose results no feature reads are never run: they stay
     # pending, unchanged, and become due again once a reader is enabled.
     kinds = drain_kinds(scfg)
@@ -953,7 +965,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                     out["unread_semantic_pending"] = out.get(
                         "pending_by_kind", {}).get(JOB_KIND, 0)
                     continue
-            jev_client, client_mismatch = judge.for_job(scfg, cfg_generation)
+            jev_client, client_mismatch = judge.for_job(
+                scfg, cfg_generation, qc_ledger=ledger if job["kind"] == QC_JOB_KIND else None)
             if client_mismatch:
                 job_skip = "service_unavailable"
             # A semantic job's first call is exempt from the in-call reserve

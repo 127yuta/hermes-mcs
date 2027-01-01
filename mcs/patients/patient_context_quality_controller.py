@@ -1073,16 +1073,14 @@ class _QualityStep:
         import semantic_policy
         import semantic_runtime
         from mcs_queries import paused
-        from mcs_util import saved_provider_key_matches, stopped_provider_matches
+        from mcs_util import saved_provider_key_matches
         from semantic_store import jev_usage_today
 
         # Only the receipt of a previously reserved call can outlive a send
         # switch. Keep checking the very same keys, review, inputs and claim.
         settling = receiving and self.reservation is not None and not self.judge_local
-        live_key = semantic_jev.api_key()
-        if settling and not live_key and stopped_provider_matches("TYPESAFE_API_KEY", None, self.key):
-            live_key = self.key
-        live_semantic, problems = semantic_policy.semantic_config(live, key_present=bool(live_key))
+        live_semantic, problems, live_key = semantic_policy.patient_quality_config(
+            live, settling_key=self.key if settling else None)
         if self.no_send is not None:
             # re-verified before every write, the skip record included
             still_skipped = (semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(live)[0], self.pid)
@@ -1317,7 +1315,7 @@ class _QualityStep:
             return
 
         def record():
-            if (semantic_jev.api_key() == self.key and patient_context_quality_receipts._quality_owns(
+            if (semantic_jev.quality_api_key() == self.key and patient_context_quality_receipts._quality_owns(
                     self.ledger.db, self.pid, self.identity["input_key"], self.claim)):
                 cloud_circuit.record_jev_circuit_result_tx(self.ledger, error)
 
@@ -1354,7 +1352,6 @@ def _quality_scope(st):
     import cloud_policy
     import cloud_request_guard
     import cloud_client
-    import semantic_jev
     import semantic_policy
 
     ledger, pid, cfg, deadline, base_meta, source = st.ledger, st.pid, st.cfg, st.deadline, st.base_meta, st.source
@@ -1362,8 +1359,7 @@ def _quality_scope(st):
 
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
-    st.key = semantic_jev.api_key()
-    st.scfg, errors = semantic_policy.semantic_config(cfg, key_present=bool(st.key))
+    st.scfg, errors, st.key = semantic_policy.patient_quality_config(cfg)
     st.judge_local = semantic_policy.local_judge(st.scfg)
     if cloud_policy.stopped(ledger) and not st.judge_local:
         _note("cloud_stopped")
@@ -1565,7 +1561,7 @@ def _quality_bind_client(st):
             job_budget=scfg["job_budget_seconds"], max_attempts=1)
     else:
         client = st.external_client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-            key_current=lambda key=st.key: bool(key) and semantic_jev.api_key() == key,
+            key_current=lambda key=st.key: semantic_jev.quality_key_current(st.ledger, key),
             attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
             max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):

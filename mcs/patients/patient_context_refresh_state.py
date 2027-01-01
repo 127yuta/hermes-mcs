@@ -265,11 +265,8 @@ def quality_credential_tag(cfg):
     """Fingerprint only the credentials the configured quality path can use."""
     import cloud_policy
     import extract_llm
-    import semantic_jev
     import semantic_policy
-    raw_jev_key = semantic_jev.api_key()
-    policy = semantic_policy.semantic_config(cfg, key_present=bool(raw_jev_key))[0]
-    jev_key = None if semantic_policy.local_judge(policy) else raw_jev_key
+    _, _, jev_key = semantic_policy.patient_quality_config(cfg)
     return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
 
 

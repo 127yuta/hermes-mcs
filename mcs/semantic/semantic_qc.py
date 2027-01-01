@@ -484,7 +484,8 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
     def guard(stage):
         if skip_reason is not None and not local_judge(scfg):
             try:
-                semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path)
+                semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path,
+                                                    key_reader=jev.quality_api_key)
             except (jev.JevError, ValueError):
                 raise runtime.RuntimeOff(stage + ':jev_unverified') from None
         def current_source():

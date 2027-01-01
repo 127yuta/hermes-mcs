@@ -135,10 +135,23 @@ def model_in_use(scfg) -> str:
     return model if isinstance(model, str) and resolve_model(model) == model else default_model()
 
 
-def api_key(root=None):
+def api_key(root=None, require_explicit=False):
     """Read this MCS installation's TypeSafe key only from its private dotenv."""
     from mcs_util import private_env_value
+    if require_explicit:
+        return private_env_value("TYPESAFE_API_KEY", root, require_explicit=True)
     return private_env_value("TYPESAFE_API_KEY", root)
+
+
+def quality_api_key():
+    """New patient-context and extraction checks need TypeSafe's own explicit opt-in."""
+    return api_key(None, True)
+
+
+def quality_key_current(ledger, key):
+    """Recheck the standing stop and the same enabled key just before each POST."""
+    import cloud_policy
+    return bool(key) and not cloud_policy.stopped(ledger) and quality_api_key() == key
 
 
 def _live_semantic(home):

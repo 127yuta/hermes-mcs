@@ -113,7 +113,7 @@ def jev_preflight_skip(ledger, scfg, *, lane, has_client=None, key_present=None,
     return None
 
 
-def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None) -> None:
+def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None, key_reader=None) -> None:
     """Confirm a job's recorded Jev skip still holds before it is written.
 
     Raises ValueError("semantic_skip_reason_stale") when the reason no longer
@@ -127,7 +127,7 @@ def verify_jev_skip(ledger, skip_reason, scfg, *, lane=None, cfg_path=None) -> N
     cap = jev_lane_cap(scfg["daily_request_budget"], lane)
     if ((skip_reason in ("daily_budget", "backlog_reserved") and used < cap)
             or (skip_reason == "disabled" and scfg["daily_request_budget"] > 0)
-            or (skip_reason == "not_configured" and api_key())
+            or (skip_reason == "not_configured" and (key_reader or api_key)())
             or (skip_reason == REVIEW_HELD and not _live_jev_held(scfg, cfg_path))
             or (skip_reason == "circuit_open" and (not circuit_open(ledger)
                 or _circuit_state(ledger)["failure_class"] not in _CIRCUIT_FAILURE_CLASSES))):
