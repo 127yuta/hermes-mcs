@@ -390,8 +390,9 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
     # restart_yield: the drain stopped between items for a gateway restart.
     waiting_reasons = attachment_inference_deferral.WAITING_REASONS
     active_unacknowledged = value.get('unacknowledged_pending_failed', value.get('pending_failed', 0)) - value.get('policy_rejected_unacknowledged', 0)
-    acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0
-                              or value.get('policy_rejected_failed', 0) > 0)
+    # A policy binding must be rechecked even when no failure met the exclusion rule.
+    policy_excluded = value.get('policy_rejected_failed', 0) > 0
+    acknowledged_failures = ((value.get('acknowledged_exhausted', 0) > 0 or policy_excluded)
                              and active_unacknowledged == 0
                              and value.get('queue_status') == 'known'
                              and not value.get('failed', 0) and reason in waiting_reasons)
@@ -404,7 +405,7 @@ def _attachment_ocr_status(data: str, cfg: dict | None, now: float, until=None) 
         if (reason is None and not value.get('deferred', 0)
                 and not value.get('local_deferred', 0)
                 and value.get('paid_recovery_pending') is not True):
-            return {**detail, 'state': 'failed', 'reason': ('attachment_ocr_policy_excluded' if policy_detail
+            return {**detail, 'state': 'failed', 'reason': ('attachment_ocr_policy_excluded' if policy_excluded
                     else 'attachment_ocr_acknowledged_gap'),
                     'alert_required': False}
     if (value.get("failed", 0)
