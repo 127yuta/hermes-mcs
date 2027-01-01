@@ -9,6 +9,7 @@ import pytest
 
 import backup_evidence
 import homecare_backup_tables
+import homecare_catalog
 import homecare_modules
 import homecare_store
 import homecare_tables
@@ -676,6 +677,7 @@ def _core_before_documents(tmp_path):
     (30, (), 22),
 ])
 def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, tmp_path, version, omitted, size):
+    assert homecare_catalog.AVAILABLE["pharmacy"] is pharmacy_module.MODULE
     monkeypatch.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, version))
     monkeypatch.setattr(homecare_modules, "CORE", _core_before_documents(tmp_path))
     _live, paired = _paired_homecare(world, monkeypatch)
@@ -913,7 +915,6 @@ def test_fixed_external_snapshot_fails_closed_when_state_evidences_homecare(worl
 
 def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monkeypatch, tmp_path):
     from contextlib import closing
-    import homecare_catalog
     import homecare_records as records
     import homecare_visits as visits
 
@@ -995,6 +996,7 @@ def test_grouped_pharmacy_backup_restores_without_later_counts(world, monkeypatc
             return sorted(db.iterdump())
 
     # Only the writer uses the older schema and inventory. Restore and plan use today's verifier.
+    assert homecare_catalog.AVAILABLE["pharmacy"] is pharmacy_module.MODULE
     omitted = {name for name, introduced in PHARMACY_TABLES_AFTER_0077.items() if introduced > version}
     with monkeypatch.context() as legacy:
         legacy.setattr(pharmacy_module, "MODULE", _pharmacy_through(tmp_path, version))
