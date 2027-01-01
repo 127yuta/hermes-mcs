@@ -349,6 +349,34 @@ class BuildTiming(unittest.TestCase):
         self.assertIsNone(result["pbf_bytes"])
         self.assertFalse(self.output.exists())
 
+    def test_offline_head_and_stable_only_convert_a_verified_cached_archive(self):
+        self.source.editions = Mock(side_effect=AssertionError("must not call latest"))
+        for tag in ("HEAD", "v1.2.3"):
+            for state, data in (("hit", b"roads"), ("missing", None), ("partial", b"ro"), ("wrong", b"other")):
+                with self.subTest(tag=tag, state=state), patch("time.sleep"):
+                    folder = self.root / f"{tag}-{state}"
+                    cache, target, report = folder / "inputs", folder / "site", folder / "report.json"
+                    cache.mkdir(parents=True)
+                    if data is not None:
+                        (cache / (self.pin["sha256"] + ".osm.pbf")).write_bytes(data)
+                    unreachable = RuntimeError("network")
+                    unreachable.__cause__ = urllib.error.URLError(OSError(101, "Network is unreachable"))
+                    self.source.download = Mock(side_effect=unreachable)
+                    args = ["--tag", tag, "--output", str(target), "--timings", str(report), "--cache", str(cache)]
+                    if state == "hit":
+                        build.main(args)
+                        self.source.download.assert_not_called()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "network"):
+                            build.main(args)
+                        self.assertEqual([call.args[:2] for call in self.source.download.call_args_list],
+                                         [("kyushu", "2026-12-01")] * 2)
+                    result = json.loads(report.read_text())
+                    self.assertEqual(result["map_input_definition"], self.pin)
+                    self.assertEqual(result["map_network"], "not_needed" if state == "hit" else "unavailable")
+                    self.assertEqual(result["failed_phase"], None if state == "hit" else "source_download")
+                    self.assertEqual(target.exists(), state == "hit")
+
     def test_conversion_failure_after_a_verified_download_is_not_an_input_failure(self):
         def broken(path, center, radius, load, progress):
             for stream in load():
