@@ -9,6 +9,7 @@ from mcs_util import payload_hash
 import pharmacy_care_transitions as transitions
 from pharmacy_change_impact import archived_prescriptions
 import pharmacy_copy
+import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_expected as expected
 import pharmacy_fill_basis as fill_basis
 import pharmacy_instructions
@@ -182,12 +183,13 @@ class Evidence:
 
     def _residuals(self, db, ctx):
         rx = self.previous
+        # 確定期間の継続には、残薬の使用がないときも調剤資料の欠落・競合を照合する。
         data = residual.read(db, self.patient, rx["prescription_id"], actor=getattr(ctx, "staff_id", None),
-                             allowed=ctx.allowed, for_continuation=True)
+                             allowed=ctx.allowed, for_continuation=not rx["period_confirmed_at"])
         if data["patient_id"] != self.patient or _edition(data) != _edition(rx):
             raise Conflict("version_conflict")
         self._runout(data["supply"])
-        matched = self._adjustments(data)
+        matched = self._adjustments(db, data)
         # 全体の revision には別の訪問の申告も入る。薬に結び付いた現物と使用版だけを採る。
         for item in data["counts"]:
             candidates = item["candidate_lines"]
@@ -231,26 +233,65 @@ class Evidence:
                 reasons.append("supply_review")
             self.add(affected, "supply", ref, reasons, period=bool(reasons))
 
-    def _adjustments(self, data):
+    def _adjustments(self, db, data):
         """照合した使用と調剤記録の版だけを継続の判定に使う。交付や服用の実績にはしない。"""
         rx = self.previous
         review = data.get("reconciliation")
-        if not review or review.get("unavailable") or not rx["period_confirmed_at"]:
+        if not rx["period_confirmed_at"]:
+            return set()
+        if not review or review.get("unavailable"):
+            # 職員未指定や照合不能を「資料なし」と扱わない。資料の内容は返さない。
+            documents = dispensing_sources._reviewed_for_prescription(db, self.patient, rx["prescription_id"])
+            positions = {pair["prescription_position"] for doc in documents for pair in doc["pairs"]}
+            self.add([pos for old, pos in self.links.items() if rx["lines"][old - 1]["position"] in positions],
+                     "dispensing", {}, ["history_unchecked"])
             return set()
         basis = review["basis"]
         original = basis["original_prescription"]
         if basis["patient_id"] != self.patient or _edition(original) != _edition(rx):
             raise Conflict("version_conflict")
         self.reconciliation = review
-        matched = set()
+        matched, explained = set(), set()
         for number, use, record in residual.confirmed_breakdowns(rx, data):
             if number not in self.links:
                 continue
             matched.add((use["use_id"], use["version"]))
+            explained.add(number)
             ref = {"line_no": number, "guard": "consistent", "read_source_id": record["read_source_id"],
                    "version": record["version"], "status": record["state"]}
             self.add([self.links[number]], "adjustment", ref, [], period=False)
+        self._dispensing(review, explained)
         return matched
+
+    def _dispensing(self, review, explained):
+        """前回の保存行に結び付いた資料だけを比べる。手帳から服用日や残薬使用を作らない。"""
+        basis = review["basis"]
+        records = defaultdict(list)
+        for record in basis["dispensing_records"]:
+            if record["line_key"]:
+                records[record["line_key"]].append(record)
+        stale = defaultdict(list)
+        for record in basis["stale_unmatched"]:
+            stale[record["reviewed_position"]].append(record)
+        lines = {line["line_key"]: line for line in review["lines"]}
+        for target in basis["original_prescription"]["lines"]:
+            number, key = target["ordinal"], target["line_key"]
+            if number not in self.links:
+                continue
+            line, books, unmatched = lines[key], records[key], stale[target["position"]]
+            if not books and not unmatched:
+                continue
+            reasons = []
+            if line["delivery_conflict"]:
+                reasons.append("delivery_conflict")
+            if (unmatched or line["zero_delivery_check"] or line["not_dispensed"]
+                    or any(book["recheck_required"] or not book["source"] or not book["days"]
+                           or number not in explained and book["days"] != target["days"] for book in books)):
+                reasons.append("ambiguous_dispense_breakdown")
+            # 監査・判定には資料の版と内容の照合値だけを渡す。別の行の照合結果は含めない。
+            ref = {"line_no": number, "revision": payload_hash([books, unmatched, reasons])}
+            # 元の確定期間だけで求められる日付は、同じ日数の資料を重ねても変わらない。
+            self.add([self.links[number]], "dispensing", ref, reasons, period=bool(reasons) or number in explained)
 
     def _inquiries(self, db, ctx):
         key, current = self.previous["prescription_id"], self.current.get("prescription_id")
