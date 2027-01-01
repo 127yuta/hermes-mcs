@@ -512,6 +512,9 @@ def _quality_skip_evidence(db, pid, identity, selected, threshold, *, alternate_
     """Reject unresolved or adverse existing answers before accepting a skip."""
     import semantic_runtime
     purpose = identity.get("purpose", "summary")
+    # A later PASS on another route can settle the historical refusal for that
+    # input. It cannot turn an actual failure of this candidate and assessment
+    # (including a reorder with the same failure_key) into an unjudged result.
     if (_quality_skip_blocked(db, pid, identity, alternate_input_keys=alternate_input_keys)
             or _quality_failed(db, pid, identity)
             or semantic_runtime.patient_summary_request_problem(

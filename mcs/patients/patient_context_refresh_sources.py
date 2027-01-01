@@ -1091,6 +1091,11 @@ def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_pro
         cutoff=snapshot.get('publication_cutoff'))
     if quality_snapshot['source_sig'] != snapshot['source_sig']:
         raise ValueError('patient_context_source_changed')
+    return _hydrated_quality_input_facts(db, pid, cfg, quality_snapshot, workday_id, read_proof, proof_for)
+
+
+def _hydrated_quality_input_facts(db, pid, cfg, quality_snapshot, workday_id, read_proof, proof_for):
+    """Check the route's own scans and facts over sources hydrated in this read."""
     if read_proof is None and proof_for is not None:
         read_proof = proof_for(quality_snapshot, cfg)
     facts, total, state, quality_facts, quality_state = _all_facts(
@@ -1131,37 +1136,61 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
         return facts, total, state, tuple(dict.fromkeys([input_key, *keys]))
 
 
-def _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for):
-    """Recheck only the scope and route combinations not already read."""
+def _quality_providers(cfg, current):
+    """The overview's own provider, local, and each configured automatic choice.
+
+    This is only a comparison of signatures. A keyless lookup normally picks the
+    first provider even when another produced the failed overview. Put each one
+    first in a disabled copy so no credential or permission is needed to compare.
+    """
+    import cloud_inference
+    import cloud_policy
+
+    settings, errors = cloud_policy.cloud_config(cfg)
+    if errors:
+        raise ValueError("patient_context_source_changed")
+    providers = [current] if current is None else [current, None]
+    order = settings["provider_order"]
+    count = len(order) if settings["provider"] == "auto" else 1
+    for index in range(count):
+        block = dict(cfg.get("cloud_llm", {}), mode="off", provider_order=order[index:] + order[:index])
+        provider = cloud_inference.cloud_provider_contract_keyless(
+            {**cfg, "cloud_llm": block}, route="patient_context", purpose="patient_context")
+        if provider not in providers:
+            providers.append(provider)
+    return providers
+
+
+def _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for, *, hydrated=False):
+    """Hydrate each scope once per read, then verify every distinct provider independently."""
+    import cloud_inference
+
     keys = []
-    source_keys = [context_plan.source_key(source) for source in snapshot['sources']]
-    current_keys = set(source_keys)
-    scoped = snapshot.get('source_scope')
-    other_scope = source_keys if scoped is None else None
-    routes = [snapshot['route']]
-    opposite = dict(snapshot['route'])
-    if opposite.get('provider') is not None:
-        opposite['provider'] = None
-    else:
-        import cloud_inference
-        try:
-            opposite['provider'] = cloud_inference.cloud_provider_contract_keyless(
-                cfg if cfg is not None else {}, route='patient_context', purpose='patient_context')
-        except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError, OSError, RuntimeError):
-            keys.append(None)
-            opposite = None
-    if opposite is not None and opposite != snapshot['route']:
-        routes.append(opposite)
+    source_keys = [context_plan.source_key(source) for source in snapshot["sources"]]
+    scoped = snapshot.get("source_scope")
+    route = snapshot["route"]
+    cutoff = snapshot.get("publication_cutoff")
     try:
-        for route_index, route in enumerate(routes):
-            for scope in ((other_scope,) if route_index == 0 else (scoped, other_scope)):
-                representation = _snapshot(
-                    db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=scope)
-                if {context_plan.source_key(source) for source in representation['sources']} != current_keys:
+        providers = _quality_providers(cfg if cfg is not None else {}, route["provider"])
+    except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError, OSError, RuntimeError):
+        return [None]
+    try:
+        current = snapshot if hydrated else _snapshot(
+            db, pid, cfg, route=route, cutoff=cutoff, source_keys=scoped)
+        if current["source_sig"] != snapshot["source_sig"]:
+            return [None]
+        other = _snapshot(db, pid, cfg, route=route, cutoff=cutoff,
+                          source_keys=source_keys if scoped is None else None)
+        scopes = [current]
+        if {context_plan.source_key(source) for source in other["sources"]} == set(source_keys):
+            scopes.append(other)
+        for index, provider in enumerate(providers):
+            for scope in scopes:
+                if index == 0 and scope is current:
                     continue
-                _, _, _, alternate_key = _summary_quality_input_facts(
-                    db, pid, cfg, representation, workday_id,
-                    read_proof=read_proof if route_index == 0 else None, proof_for=proof_for)
+                representation = scope if index == 0 else _on_provider(scope, provider)
+                _, _, _, alternate_key = _hydrated_quality_input_facts(
+                    db, pid, cfg, representation, workday_id, read_proof if index == 0 else None, proof_for)
                 keys.append(alternate_key)
     except (ValueError, TypeError, KeyError):
         keys.append(None)
@@ -1234,7 +1263,8 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
         # The paid repair signs the entire identity. Keep the other representations
         # separate, with their own route proofs from this same read. None means no
         # comparison was made: a failure arriving after capture must block a skip.
-        alternate_keys = (tuple(_alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for))
+        alternate_keys = (tuple(_alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for,
+                                                       hydrated=True))
                           if compare_failures else None)
     return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state,
             "alternate_input_keys": alternate_keys}

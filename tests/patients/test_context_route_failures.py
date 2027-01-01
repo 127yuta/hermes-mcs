@@ -191,3 +191,83 @@ def test_failure_also_blocks_a_skip_when_jev_becomes_unavailable_during_the_requ
     assert outcome["status"] == "deferred" and outcome["quality_detail"] == "prior_failure_blocks_skip"
     assert not led.artifacts(state.QUALITY_SKIP, project_id=1)
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+
+def test_auto_second_provider_failure_survives_local_rebuild_without_credentials(runtime, cloud):
+    import cloud_inference
+    import cloud_policy
+
+    led, _, calls = runtime
+    # Only the second provider has a synthetic credential during generation.
+    settings = dict(provider="auto", provider_order=["openai", "anthropic"], project_ids=[1])
+    with patch.dict(CFG, cloud_llm=settings):
+        seed(led, body="完全合成の居住記録です。")
+        assert state._route(CFG, 1)["provider"]["backend"] == "anthropic"
+        failure = _failed_cloud_draft(runtime, cloud)
+        settings["mode"] = "off"
+        assert cloud_inference.cloud_provider_contract_keyless(
+            CFG, route="patient_context", purpose="patient_context")["backend"] == "openai"
+        with patch.object(semantic_jev, "api_key", return_value=None):
+            assert step(runtime)["status"] == "progressed"
+            _, local = state._latest(led.db, state.KIND, 1)
+            assert calls and not local.get("provider") and not local["published"]
+            snapshot = sources._snapshot(led.db, 1, CFG, source_keys=local["source_scope"])
+            with patch.object(cloud_policy, "provider_key", side_effect=AssertionError("credential read")):
+                keys = readiness._summary_quality_input_keys(led.db, 1, CFG, snapshot, local["workday_id"])
+            assert failure["input_key"] in keys and receipts._summary_prior_quality_failure(led.db, 1, keys)
+            assert step(runtime).get("quality_detail") == "prior_failure_blocks_skip"
+            assert not led.artifacts(state.QUALITY_SKIP, project_id=1)
+            assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
+
+
+def test_same_failed_assessment_cannot_be_skipped_after_another_route_passes(runtime, cloud):
+    led, _, _ = runtime
+    seed(led, body="完全合成の居住記録です。")
+    failure = _failed_cloud_draft(runtime, cloud)
+    doc, meta = state._latest(led.db, state.KIND, 1)
+    drain(runtime)
+    assert readiness.context_view_input(led.db, 1, cfg=CFG)
+    cloud[1][0] = "on"
+    original = _capture(led, doc, meta, meta["source_scope"])
+    assert original["failure_key"] == failure["failure_key"]
+    snapshot = sources._snapshot(led.db, 1, CFG, source_keys=meta["source_scope"])
+    keys = readiness._summary_quality_input_keys(led.db, 1, CFG, snapshot, meta["workday_id"])
+    assert not receipts._summary_prior_quality_failure(led.db, 1, keys)
+    assert receipts._quality_failed(led.db, 1, original)
+    selected = {row["fact_ids"][0] for row in doc["summary"]}
+    assert not receipts._quality_skip_evidence(
+        led.db, 1, original, selected, 0.8, alternate_input_keys=keys[1:])
+
+
+def test_capture_shares_only_matching_scopes_and_only_for_this_patients_failures(runtime, cloud):
+    led, _, _ = runtime
+    seed(led, body="完全合成の居住記録です。")
+    doc, meta = _cloud_draft(runtime)
+    scope = meta["source_scope"]
+
+    def capture():
+        led.db.execute("BEGIN")
+        try:
+            with patch.object(sources, "_snapshot", wraps=sources._snapshot) as reads, \
+                    patch.object(sources, "_current_scans_snapshot", wraps=sources._current_scans_snapshot) as scans:
+                captured = sources._quality_capture(
+                    led.db, 1, CFG, meta["workday_id"], doc["summary"], state._quality_assessment_for_config(CFG),
+                    doc["temporal_view"], source_keys=scope)
+            return captured["alternate_input_keys"], reads.call_count, scans.call_count
+        finally:
+            led.db.rollback()
+
+    failure = {VERSION_KEY: CURRENT_VERSION, "input_key": "1" * 64, "candidate_key": "2" * 64,
+               "audit_key": "3" * 64, "failure_key": "4" * 64}
+    led.ensure_patient(2)
+    led.artifact_add(state.QUALITY_FAIL, "{}", project_id=2, meta=failure)
+    assert capture() == (None, 1, 1)
+    led.artifact_add(state.QUALITY_FAIL, "{}", project_id=1, meta=failure)
+    aliases, reads, scans = capture()
+    assert (reads, scans) == (2, 3)
+    assert None not in aliases and len(set(aliases)) == 5
+    # After an arrival, the whole patient no longer represents the publication's cohort.
+    seed(led, mid=2, body="別の完全合成の追記です。")
+    narrower, reads, scans = capture()
+    assert (reads, scans) == (2, 3)
+    assert len(narrower) == 2 and set(narrower) < set(aliases)
