@@ -524,10 +524,15 @@ def _read_patient(sel, reader, pid):
             return 'skipped'
         for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
             _judge_scope(sel, reader, pid, published, scope)
-        if 'A' in sel.best and len(sel.best) == 2:
+        if 'A' in sel.best and len(sel.best) > 1:
             summary = sel.best['A'][0]
-            if summary is not snapshot and summary.get('_new_generation'):
-                summary['_edit_turn'] = _ready_edit(reader.db, sel.best, observed['scans'], overview)
+            # A partial scope can match a much older reservation. Publishing
+            # it on resume would also make the next full overview a catch-up.
+            if summary['_generation_plan']['needed']:
+                if overview[0] and overview[1].get('published') is not True:
+                    overview = patient_context_refresh_state._shown(reader.db, pid)
+                summary['_edit_turn'] = _ready_edit(
+                    reader.db, pid, sel, snapshot, progress, observed['scans'], overview)
     except (ValueError, TypeError, KeyError) as exc:
         # One patient's unreadable stored state skips only that patient;
         # SQLite, I/O and scan interruptions still abort the whole pass.
@@ -567,61 +572,84 @@ def _summary_keys(snapshot, observed):
     return keys
 
 
-def _ready_edit(db, best, scans, overview):
-    """Give a new partial generation one chance to include a corrected post.
+def _ready_edit(db, pid, sel, snapshot, progress, scans, overview):
+    """Budget one bounded run of short local scans and audits before A.
 
-    The other ready lane must be for that post alone. Reuse the selection's
-    evidence, including the last published quotes, without reading bodies.
+    Every outstanding unit must be ready, and at least one post from the
+    previous publication must have changed. New posts alone do not qualify.
     """
-    lane = 'B' if 'B' in best else 'C'
-    snapshot, progress, _ = best[lane]
-    summary = best['A'][0]
     old, meta = overview
     prior = meta.get('source_sig')
-    if (meta.get('published') is not True or not valid_hash(prior) or progress.get('edit_turn') == prior
+    if (meta.get('published') is not True or not valid_hash(prior)
             or not snapshot['acquisition']['complete'] or not snapshot['dependencies']['complete']
-            or not snapshot['attachment_coverage']['complete'] or snapshot.get('_cloud_scan')
+            or not snapshot['attachment_coverage']['complete'] or snapshot['source_coverage']['unreflected']
+            or snapshot.get('_cloud_scan') or snapshot.get('_cloud_waiting')
             or snapshot.get('_source_recheck') or progress.get('rebuild_summary')):
         return None
-    omitted = set(snapshot['source_scope']).difference(summary['source_scope'])
-    if len(omitted) != 1:
+    covered = set(patient_context_refresh_sources._source_scope(meta.get('source_scope')) or ())
+    if not covered or not covered.issubset(snapshot['source_scope']):
         return None
-    key, = omitted
-    if key not in (meta.get('source_scope') or ()):
+    continuing = progress.get('edit_turn') == prior
+    if continuing and progress.get('edit_input') != snapshot['source_sig']:
         return None
-    edited = None
+    # After the last correction was audited, a new post may still need its
+    # own audit. Continue only on the very same set of signed originals.
+    edited = continuing
+    remaining = 1  # A
     for source in snapshot['sources']:
         patient_context_refresh_sources._scan_check(db)
-        other = context_plan.source_key(source)
-        if other == key:
-            edited = source
-        elif context_plan.source_usable(source) and not patient_context_refresh_sources._scan_ready(scans.get(other, {})):
+        key = context_plan.source_key(source)
+        if not context_plan.source_usable(source):
+            continue
+        scan = scans.get(key, {})
+        if (scan.get('failure') or scan.get('held') or scan.get('_quality_held')
+                or scan.get('_quality_block') or patient_context_refresh_sources._scan_dropped(scan)):
             return None
-    if (not edited or edited.get('source') != 'chat' or edited.get('extraction_partial')
-            or not context_plan.source_usable(edited) or edited['body_length'] > context_plan.SCAN_CHUNK
-            or not valid_hash(edited.get('content_hash'))):
+        if patient_context_refresh_sources._scan_ready(scan):
+            continue
+        if (source.get('source') != 'chat' or source.get('project_id') != pid
+                or source.get('message_id') != key or source.get('extraction_partial')
+                or source['body_length'] > context_plan.SCAN_CHUNK or not valid_hash(source.get('content_hash'))):
+            return None
+        if not scan and 'B' in sel.best:
+            remaining += 2  # first scan, then audit
+        elif ('C' in sel.best and patient_context_refresh_sources._scan_usable(scan)
+              and patient_context_refresh_readiness._audit_due(snapshot, key, scan, sel.now, sel.cfg)):
+            remaining += 1
+        else:
+            return None  # incomplete checkpoint, retry, or a quality wait
+        if key in covered:
+            if not _post_changed(db, pid, old, key, source['content_hash']):
+                return None
+            edited = True
+    if not edited or remaining == 1:
         return None
-    # An existing B checkpoint is already under way. Only an ordinary first
-    # scan or the due audit of a completed scan may displace the overview.
-    scan = scans.get(key, {})
-    if (lane == 'B' and scan or lane == 'C' and not scan.get('complete')
-            or scan.get('failure') or scan.get('held') or scan.get('_quality_held')):
-        return None
-    return prior if _post_changed(db, old, key, edited['content_hash']) else None
+    if continuing:
+        # Never re-arm after a refused attempt, even across a worker restart.
+        previous = progress.get('edit_remaining')
+        if type(previous) is not int or remaining >= previous:
+            return None
+    return prior, remaining
 
 
-def _post_changed(db, old, key, current_hash):
+def _post_changed(db, pid, old, key, current_hash):
     """Check the original itself, independently of extraction and model changes."""
     for fact in old.get('facts', ()):
         if isinstance(fact, dict) and fact.get('source_key') == key:
-            return valid_hash(fact.get('content_hash')) and fact['content_hash'] != current_hash
-    # A covered post need not have supplied a fact. In that case only a
-    # recorded change after publication proves an edit, not a missing scan.
-    revision = db.execute("SELECT observed_at,content_hash,prev_content_hash FROM message_revisions "
-                          "WHERE message_id=? ORDER BY seq DESC LIMIT 1", (key,)).fetchone()
-    return (revision is not None and type(old.get('as_of')) in (int, float) and type(revision[0]) in (int, float)
-            and revision[0] > old['as_of'] and revision[1] == current_hash
-            and valid_hash(revision[2]) and revision[2] != revision[1])
+            return (fact.get('project_id') == pid and fact.get('message_id') == key
+                    and valid_hash(fact.get('content_hash')) and fact['content_hash'] != current_hash)
+    # A covered post need not have supplied a fact. Compare its recorded
+    # version at publication with the latest revision of this same post.
+    if type(old.get('as_of')) not in (int, float):
+        return False
+    revision = db.execute("SELECT content_hash,prev_content_hash,observed_at, "
+                          "(SELECT content_hash FROM message_revisions "
+                          "WHERE message_id=? AND observed_at<=? ORDER BY seq DESC LIMIT 1) "
+                          "FROM message_revisions WHERE message_id=? ORDER BY seq DESC LIMIT 1",
+                          (key, old['as_of'], key)).fetchone()
+    return (revision is not None and revision[0] == current_hash and valid_hash(revision[1])
+            and type(revision[2]) in (int, float) and revision[2] > old['as_of']
+            and valid_hash(revision[3]) and revision[3] != current_hash)
 
 
 def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
@@ -710,7 +738,6 @@ def _generation_quota(sel, reader, pid, candidate, lanes):
         if exc.args == (_GENERATION_UNVERIFIED,):
             quota['reason'] = _GENERATION_UNVERIFIED
     candidate['_generation_plan'] = generation
-    candidate['_new_generation'] = quota['allowed'] and not quota.get('resume') and generation['needed']
     return quota
 
 

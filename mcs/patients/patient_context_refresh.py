@@ -624,8 +624,10 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
             # ordinary continuation. Never extend a patient's turn for an edit.
             _, units, since = (continuation if continuation and continuation[0] == pid
                                else (pid, 0, selected_at))
-            remaining = 3 if 'B' in best else 2  # B/C/A or C/A
-            if units + remaining <= CONTINUE_UNITS and selected_at - since < CONTINUE_S:
+            prior, remaining = edit_turn
+            continuing = best['A'][1].get('edit_turn') == prior
+            if ((not continuing or prefer == pid) and units + remaining <= CONTINUE_UNITS
+                    and selected_at - since < CONTINUE_S):
                 lane, index, next_cursor = context_schedule.lane_rotation(
                     {name: entry for name, entry in best.items() if name != 'A'}, rotation)
             else:
@@ -685,9 +687,9 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     progress, _ = patient_context_refresh_state._latest(
                         ledger.db, patient_context_refresh_state.PROGRESS, pid)
                     if edit_turn:
-                        # Claim once per publication, even if admission fails or
-                        # this worker stops before saving the source checkpoint.
-                        progress = {**progress, "edit_turn": edit_turn}
+                        # A further deferral needs proof of progress on these same originals.
+                        progress = {**progress, "edit_turn": prior, "edit_input": snapshot["source_sig"],
+                                    "edit_remaining": remaining}
                 progress = {**progress, "last_attempt": now,
                             "last_attempt_unit": rotation.get("units", 0) + 1,
                             "workday_id": workday_id,

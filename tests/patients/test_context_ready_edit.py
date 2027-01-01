@@ -40,6 +40,7 @@ class ReadyEdit(unittest.TestCase):
                     "semantic": {"mode": "off", "judge": "local"}, "cloud_llm": {"mode": "off"}}
         self.now = MIDNIGHT
         self.calls = []
+        self.scanned = []
         self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("network forbidden")))
         self.enterContext(patch("subprocess.Popen", side_effect=AssertionError("child process forbidden")))
         self.enterContext(patch.dict(os.environ, MCS_LLM_ADMISSION=str(folder / "admission.db")))
@@ -74,18 +75,20 @@ class ReadyEdit(unittest.TestCase):
         if "reports" in payload:
             self.calls.append(("A", len(payload["reports"])))
             return wire.reply({"fact_ids": [item["id"] for item in payload["reports"]]})
-        self.calls.append(("B", wire.scan_text(payload) == EDIT))
+        self.scanned.append(wire.scan_text(payload))
+        self.calls.append(("B", self.scanned[-1] == EDIT))
         return wire.reply(wire.whole_chunk_answer(payload))
 
-    def post(self, mid, at, body=None, *, pid=1):
+    def post(self, mid, at, body=None, *, pid=1, deleted=False):
         self.now = MIDNIGHT + at
         self.ledger.ensure_patient(pid)
         self.ledger.save_messages([Message(mid, pid, None, 1, "合成", "user", "", "",
-            "2026-10-17T22:00:00+09:00", body or f"合成の生活記録{mid}。", "full", False, 0)])
+            "2026-10-17T22:00:00+09:00", "" if deleted else body or f"合成の生活記録{mid}。",
+            "deleted" if deleted else "full", False, 0)])
         with self.db:
             self.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=?", (pid,))
         result = extract_llm.run_pending(self.ledger, allow_cloud=False)
-        self.assertEqual(result["done"], 1)
+        self.assertEqual(result["done"], 0 if deleted else 1)
 
     def step(self):
         result = resident._background_context_refresh(self.ledger, self.initial, record_status_enabled=False)
@@ -119,6 +122,93 @@ class ReadyEdit(unittest.TestCase):
             self.published(mid)
             self.assertEqual(self.slots(), mid)
         self.calls.clear()
+        self.scanned.clear()
+
+    def check_corrections(self, *changed):
+        self.history()
+        bodies = {mid: f"合成の生活記録{mid}。" for mid in range(1, 4)}
+        for mid in changed:
+            bodies[mid] = f"合成の更新記録{mid}。"
+            self.post(mid, 32700, bodies[mid])
+        self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.cfg))
+        lanes = []
+        for _ in range(2 * len(changed) + 1):
+            lanes.append(self.step().get("lane"))
+            view = readiness.context_view_input(self.db, 1, cfg=self.cfg)
+            if view:
+                for fact in view["facts"]:
+                    self.assertEqual(fact["evidence"], bodies[fact["source_key"]])
+        self.assertEqual(lanes, ["B"] * len(changed) + ["C"] * len(changed) + ["A"])
+        self.assertEqual(self.step()["status"], "complete")
+        self.assertCountEqual(self.scanned, [bodies[mid] for mid in changed])
+        self.assertEqual([call for call in self.calls if call[0] == "A"], [("A", len(bodies))])
+        self.assertEqual(self.slots(), 4)
+        view = self.published(len(bodies))
+        self.assertEqual({fact["source_key"]: fact["evidence"] for fact in view["facts"]}, bodies)
+
+    def test_two_corrections_before_last_overview(self):
+        self.check_corrections(1, 2)
+
+    def test_correction_and_new_post_before_last_overview(self):
+        self.check_corrections(1, 4)
+
+    def test_last_post_correction_does_not_resume_an_older_subset(self):
+        self.check_corrections(3)
+
+    def test_last_post_correction_waits_for_interval_after_scans(self):
+        self.history()
+        self.post(3, 21900, EDIT)
+        results = [self.step() for _ in range(3)]
+        self.assertEqual([r.get("lane") for r in results], ["B", "C", None])
+        self.assertEqual(results[-1].get("generation_reason"), "patient_context_generation_interval")
+        self.assertEqual(self.calls, [("B", True)])
+        self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.cfg))
+        self.assertEqual(self.slots(), 3)
+        self.now = MIDNIGHT + 32700
+        self.open_ledger()
+        self.assertEqual(self.step().get("lane"), "A")
+        self.assertEqual(self.slots(), 4)
+        self.published(3)
+
+    def test_new_posts_alone_keep_ordinary_audit_order(self):
+        self.history()
+        self.post(4, 32700)
+        self.post(5, 32700)
+        self.assertEqual([self.step().get("lane") for _ in range(5)], ["B", "B", "C", "A", "C"])
+        self.published(5)
+        self.assertEqual(self.slots(), 4)
+
+    def test_deletion_after_scan_cannot_reuse_the_edited_post(self):
+        self.history()
+        self.post(1, 32700, EDIT)
+        self.assertEqual(self.step().get("lane"), "B")
+        self.post(1, 32701, deleted=True)
+        self.assertEqual(self.step().get("lane"), "A")
+        self.assertEqual(self.calls, [("B", True), ("A", 2)])
+        self.assertEqual(self.slots(), 4)
+        self.assertEqual({fact["source_key"] for fact in self.published(2)["facts"]}, {2, 3})
+
+    def test_held_post_and_another_correction_allow_safe_partial_publication(self):
+        self.history()
+        self.post(1, 32700, EDIT)
+        self.post(2, 32700, "合成の更新記録2。")
+        with self.db:
+            self.ledger.artifact_add("semantic_intake_hold_v1", "{}", project_id=1, model="2")
+        self.assertEqual(self.step().get("lane"), "A")
+        view, status = readiness.context_view_read(self.db, 1, cfg=self.cfg)
+        self.assertTrue(status["publication_eligible"] and not status["complete"])
+        self.assertEqual(view["coverage"]["unreflected"], 2)
+        self.assertEqual([fact["source_key"] for fact in view["facts"]], [3])
+
+    def test_two_corrections_must_fit_in_remaining_continuation(self):
+        self.history()
+        self.post(1, 32700, EDIT)
+        self.post(2, 32700, "合成の更新記録2。")
+        self.ledger.__dict__[refresh._PREFER] = (1, refresh.CONTINUE_UNITS - 4, time.monotonic())
+        self.assertEqual(self.step().get("lane"), "A")
+        self.assertEqual(self.calls, [("A", 1)])
+        view = readiness.context_view_input(self.db, 1, cfg=self.cfg)
+        self.assertEqual([fact["source_key"] for fact in view["facts"]], [3])
 
     def test_ready_edit_does_not_spend_last_slot_on_partial_summary(self):
         self.history()
@@ -284,7 +374,7 @@ class ReadyEdit(unittest.TestCase):
         self.assertEqual(self.step().get("lane"), "A")
         self.published(2)
 
-    def check_day_boundary(self, fourth):
+    def check_day_boundary(self, fourth, *, edited=1):
         self.history()
         self.post(4, fourth)
         for _ in range(3):
@@ -293,7 +383,7 @@ class ReadyEdit(unittest.TestCase):
         self.assertEqual(self.slots(), 4)
         last = self.db.execute("SELECT MAX(created_at) FROM artifacts WHERE kind=?", (quota.KIND,)).fetchone()[0]
         self.calls.clear()
-        self.post(1, fourth + 10, EDIT)
+        self.post(edited, fourth + 10, EDIT)
         self.assertEqual([self.step().get("lane") for _ in range(2)], ["B", "C"])
         self.now = MIDNIGHT + 86399
         self.assertEqual(self.step().get("generation_reason"), "patient_context_generation_daily_limit")
@@ -316,6 +406,9 @@ class ReadyEdit(unittest.TestCase):
 
     def test_late_overview_still_observes_the_interval_after_midnight(self):
         self.check_day_boundary(82000)
+
+    def test_fourth_post_edit_does_not_resume_three_posts_when_day_is_full(self):
+        self.check_day_boundary(32700, edited=4)
 
 
 if __name__ == "__main__":
