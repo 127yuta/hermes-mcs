@@ -773,6 +773,9 @@ async function checkProposalCourse() {
       const fields = area.querySelectorAll("input").filter(i => i.inputMode === "numeric" && i.autocomplete === "off");
       assert.equal(fields.length, 2);
       h.type(form, "21", fields[1]);
+      assert.match(form.leaveReview().summary, /照会後の日数案1項目/);
+      assert.equal(form.leaveReview().activate(), true);
+      assert.equal(document.activeElement === fields[1], true);
       await area.querySelectorAll("button").filter(b => b.textContent === "手持ちと期間を確認")[1].onclick();
       assert.deepEqual(h.posts.at(-1)[1].residual_course_preview, request);
       const options = area.querySelectorAll("button").filter(b => /錠で試算$/.test(b.textContent));
@@ -793,6 +796,8 @@ async function checkProposalCourse() {
     form.entryVisibility(true);
     await form.entryVisibility(false);
     assert.ok(area.contains(paused.input));
+    assert.equal(form.leaveReview().activate(), true);
+    assert.equal(document.activeElement === paused.input, true);
     assert.equal(paused.input.value, "21");
     assert.match(content(area), /入力した日数は未反映/);
     assert.doesNotMatch(content(area), /見本錠Bのみ21日分に短縮|手持ち7錠|服用期間を短縮|変更前 → 変更後/);

@@ -121,6 +121,43 @@ test("S09 #1966 事務は手持ちの使用を判断せず、薬剤師は同じ�
   assert.equal(h.reviews.length, 0);
 });
 
+test("S09 #1989 交付試算だけでも離脱を止め、元の薬の入力欄へ戻る", async t => {
+  const h = workspace(t), rx = paper(20);
+  const {form, row} = await open(h, rx, 0);
+  h.answers[route] = stock(rx, 0);
+  await read(row).onclick();
+  await flush(h);
+  const field = trial(row), editing = () => h.run("hasEditors")(form);
+  const before = JSON.stringify(form.grid.collect());
+  assert.equal(editing(), false);
+  assert.equal(form.leaveReview(), null);
+  const enter = async value => {
+    field.value = value;
+    field.dispatchEvent({type: "input", bubbles: true});
+    await flush(h);
+  };
+  h.review(() => false);
+  for (const value of ["21", "0", "21.5"]) {
+    await enter(value);
+    assert(editing());
+    assert.match(content(form.draftSavedNote), /一時保存の対象外.*交付試算1項目/);
+    assert.equal(JSON.stringify(form.grid.collect()), before);
+    button(form, "受付・処方元").click();
+    await h.run("leaveEditors")(form, () => assert.fail("試算を破棄"));
+    assert.match(content(h.reviews.at(-1).controls[1]), /交付試算.*合成薬A/s);
+    assert.equal(document.activeElement === field, true);
+    assert.equal(field.value, value);
+    await enter("");
+    assert.equal(form.leaveReview(), null);
+    assert.equal(editing(), false);
+  }
+  await enter("21");
+  row.parts.detail.click();
+  assert.equal(form.leaveReview(), null);
+  assert.equal(editing(), false);
+  assert.equal(h.reviews.length, 3);
+});
+
 test("S09 #1968 #1735 職員交代で試算を消し、失効前の応答を採用しない", async t => {
   const h = workspace(t), rx = paper(20);
   const {form, row} = await open(h, rx, 0);
