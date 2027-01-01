@@ -141,6 +141,44 @@ class RescanReask(unittest.TestCase):
         self.assertEqual(snapshot["_rescan_targets"][1]["lane"], "C")
         self.assertEqual(len(self.sent), 1)
 
+    def test_cloud_stop_preserves_the_due_reask_and_accepts_an_inflight_answer(self):
+        self.unanswered()
+        ledger = self.p.ledger
+        cloud_policy.stop(ledger)
+        for elapsed in (21600, 21660):
+            with self.subTest(elapsed=elapsed):
+                self.assert_waiting(elapsed)
+        self.assertEqual(len(self.sent), 1)
+        cloud_policy.resume(ledger)
+        snapshot = self.plan(21660)
+        hidden = snapshot["_rescan_targets"][1]["hidden"]
+        self.assertEqual(hidden["quality_reask_at"], self.start + 21600)
+        # A stop after sending must still let the answer settle against its reservation.
+        self.on_reask = lambda: cloud_policy.stop(ledger)
+        self.assertEqual(self.audit(snapshot).deferred_reason, "source_quality_pending")
+        self.assertTrue(cloud_policy.stopped(ledger))
+        rows = ledger.artifacts("semantic_usage", project_id=1)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(json.loads(rows[1]["meta"])["quality_result"]["answers"])
+        cloud_policy.resume(ledger)
+        recovered = self.audit(self.plan(21661))
+        self.assertEqual(recovered.result["_audited_chunk_ids"], self.ids)
+        self.assertEqual(len(self.sent), 2)
+
+    def test_cloud_stop_does_not_block_the_local_judge(self):
+        self.unanswered()
+        cloud_policy.stop(self.p.ledger)
+        self.cfg["semantic"]["judge"] = "local"
+        self.key.return_value = None
+        self.window.reset_mock()
+        self.circuit.reset_mock()
+        snapshot = self.plan(21600)
+        self.assertTrue(snapshot["_source_recheck"])
+        self.assertEqual(snapshot["_rescan_targets"][1]["lane"], "C")
+        self.window.assert_not_called()
+        self.circuit.assert_not_called()
+        self.assertEqual(len(self.sent), 1)
+
     def test_competing_claim_recovers_the_answer_without_sending_again(self):
         self.unanswered()
         observed = []

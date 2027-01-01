@@ -1050,6 +1050,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due or rescan_reasks):
         try:
             from types import SimpleNamespace
+            import cloud_policy
             import semantic_jev
             import semantic_policy
             import semantic_runtime
@@ -1064,7 +1065,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             available = bool(not errs and semantic_policy.judge_available(scfg, key)
                              and not semantic_policy.jev_scope_excludes(
                                  semantic_policy.jev_scope_policy(cfg)[0], pid)
-                             and (local or not semantic_runtime.circuit_open(view)))
+                             and (local or not (cloud_policy.stopped(view) or semantic_runtime.circuit_open(view))))
             used = jev_usage_today(view) if available and not local else None
             # Each external check is retried against its own share of the day; the local
             # judge has no external-request budget to compare.
