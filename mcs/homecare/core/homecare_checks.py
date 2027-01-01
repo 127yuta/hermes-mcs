@@ -10,6 +10,7 @@ import re
 import time
 
 import homecare_availability as availability
+import homecare_duty
 import homecare_check_results
 import homecare_contacts
 import homecare_counting
@@ -361,6 +362,7 @@ def run(db, registry, start, end, *, patient_ids=None):
                             staff_availabilities=staff_availabilities, planned_counts=planned_counts,
                             prefs_by_patient=prefs_by_patient)
     _without_plans(db, start, end, visits, findings, patient_ids)
+    findings.extend(homecare_duty.findings(db, registry, start, end))
     for module in registry.modules:
         module_checks = getattr(getattr(module, "api", None), "schedule_checks", None)
         if module_checks is not None:

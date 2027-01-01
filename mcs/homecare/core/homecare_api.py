@@ -62,6 +62,7 @@ from mcs_util import payload_hash, positive
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
 import datetime
 import homecare_availability
+import homecare_duty
 import homecare_check_results
 import homecare_checks
 import homecare_contacts
@@ -591,6 +592,24 @@ def _read_schedule_checks(db, params, ctx):
 
 def _read_availability(db, params, ctx):
     return {"items": homecare_availability.all_staff(db)}
+
+
+def _read_duties(db, params, ctx):
+    """The duty month grid: kinds, the month's rows, the office duty phone and the consecutive limit."""
+    today = params.get("month") or visits.site_today()
+    year, month_no = (int(part) for part in str(today)[:7].split("-"))
+    return {"kinds": homecare_duty.kinds(db), "items": homecare_duty.month(db, year, month_no),
+            "phone": homecare_duty.phone(db, ctx.registry),
+            "consecutive_limit": homecare_duty.consecutive_limit(db, ctx.registry),
+            "month": f"{year:04d}-{month_no:02d}"}
+
+
+def _read_duty_now(db, params, ctx):
+    """The current and next duty rows with the office duty phone, for 今日 and 事業所."""
+    at = params.get("at") or visits.site_now().strftime("%Y-%m-%dT%H:%M")
+    return {"now": homecare_duty.on_duty(db, at), "next": homecare_duty.next_duty(db, at),
+            "phone": homecare_duty.phone(db, ctx.registry), "at": at,
+            "pending_swaps": homecare_duty.pending_swaps(db)}
 
 
 def _read_series(db, params, ctx):
@@ -1480,6 +1499,8 @@ READS = {
     "visit-move-slots": homecare_registry.read(_read_visit_move_slots, subject="patient"),
     "schedule-checks": homecare_registry.read(_read_schedule_checks, subject="office"),
     "availability": homecare_registry.read(_read_availability, subject="reference"),
+    "duties": homecare_registry.read(_read_duties, subject="office"),
+    "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
     "history/patient": homecare_registry.read(_read_history_patient, subject="patient"),
@@ -1745,6 +1766,8 @@ _DIRECT_OR_NO_PATIENT_WRITES = frozenset({
     "allergy.none", "keyperson.create", "keyperson.reorder", "notice.ack", "visit.create", "output",
     "staff-event.create", "staff-event.update", "staff-event.delete", "staff.create", "patient.create",
     "staff.update", "identity.create", "identity.end", "duty.create", "duty.end", "session.signout",
+    "duty-assignment.create", "duty-assignment.update", "duty-assignment.end",
+    "duty-kind.create", "duty-kind.update", "duty-kind.end", "duty-swap.request", "duty-swap.decide",
     "session.revoke_staff", "session.revoke", "passkey.revoke", "team.assign", "notification.read",
     "notification.mark-unread", "notification.read-all", "notification.dismiss", "notification.undismiss",
     "notification.snooze", "notification.snooze-ack", "bookmark.toggle", "notification-prefs.update",
@@ -2149,6 +2172,47 @@ def _write_availability_update(db, body, op, ctx):
         homecare_availability.set_tx(db, _id(body.get("staff_id")), body.get("values"),
                                      expected_version=body.get("expected_version"), actor=actor)
     return {"record": {"staff_id": _id(body.get("staff_id"))}}
+
+
+def _write_duty_assignment_create(db, body, op, ctx):
+    actor = body.get("actor")
+    if body.get("repeat"):
+        return {"record": homecare_duty.create_repeat(db, body.get("values") or {}, actor=actor)}
+    return {"record": homecare_duty.create(db, body.get("values") or {}, actor=actor)}
+
+
+def _write_duty_assignment_update(db, body, op, ctx):
+    return {"record": homecare_duty.update(db, _id(body.get("id")), body.get("values") or {},
+                                           expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_duty_assignment_end(db, body, op, ctx):
+    return {"record": homecare_duty.end(db, _id(body.get("id")),
+                                        expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_duty_kind_create(db, body, op, ctx):
+    return {"record": homecare_duty.create_kind(db, body.get("values") or {}, actor=body.get("actor"))}
+
+
+def _write_duty_kind_update(db, body, op, ctx):
+    return {"record": homecare_duty.update_kind(db, body.get("code"), body.get("values") or {},
+                                                expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_duty_kind_end(db, body, op, ctx):
+    return {"record": homecare_duty.end_kind(db, body.get("code"),
+                                             expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_duty_swap_request(db, body, op, ctx):
+    return {"record": homecare_duty.request_swap(db, _id(body.get("duty_id")), _id(body.get("replacement_id")),
+                                                 note=body.get("note") or "", actor=body.get("actor"))}
+
+
+def _write_duty_swap_decide(db, body, op, ctx):
+    return {"record": homecare_duty.decide_swap(db, _id(body.get("id")), bool(body.get("approve")),
+                                                actor=body.get("actor"))}
 
 
 def _write_series_create(db, body, op, ctx):
@@ -2932,6 +2996,14 @@ WRITES = {
     "check.restore": homecare_registry.write(_write_check_decision, level="nonclinical_write"),
     "statistics.favorite": homecare_registry.write(_write_statistics_favorite, idempotent=True, level="nonclinical_write"),
     "availability.update": homecare_registry.write(_write_availability_update, level="nonclinical_write"),
+    "duty-assignment.create": homecare_registry.write(_write_duty_assignment_create, level="nonclinical_write"),
+    "duty-assignment.update": homecare_registry.write(_write_duty_assignment_update, level="nonclinical_write"),
+    "duty-assignment.end": homecare_registry.write(_write_duty_assignment_end, level="nonclinical_write"),
+    "duty-kind.create": homecare_registry.write(_write_duty_kind_create, level="nonclinical_write"),
+    "duty-kind.update": homecare_registry.write(_write_duty_kind_update, level="nonclinical_write"),
+    "duty-kind.end": homecare_registry.write(_write_duty_kind_end, level="nonclinical_write"),
+    "duty-swap.request": homecare_registry.write(_write_duty_swap_request, level="nonclinical_write"),
+    "duty-swap.decide": homecare_registry.write(_write_duty_swap_decide, level="nonclinical_write"),
     "series.create": homecare_registry.write(_write_series_create, level="nonclinical_write"),
     "series.update": homecare_registry.write(_write_series_update, level="nonclinical_write", row_refs=_SERIES),
     "series.stop": homecare_registry.write(_write_series_stop, level="nonclinical_write", row_refs=_SERIES),

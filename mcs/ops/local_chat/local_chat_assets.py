@@ -116,6 +116,7 @@ _CORE_SCRIPTS = (
     'schedule_slots.js',
     'schedule.js',
     'resident_session.js',
+    'duty.js',
     'homecare.js',
     'link_intake.js',
     'patient_tags.js',

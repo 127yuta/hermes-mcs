@@ -56,6 +56,10 @@ TABLES = {
                            allow=("mutable_root.version", "mutable_root.created_at", "mutable_root.updated_at"),
                            note="carries revision/changed_at instead of the standard version/created_at/updated_at"),
     "staff_events": Table(MUTABLE_ROOT, audit="audited as staff_event.*"),
+    # 夜間・休日の当番（#695）。種類・割当は版つきで監査され、交代の申し出は決済で一度だけ記録へ移る。
+    "duty_kinds": Table(MUTABLE_ROOT, audit="audited as duty_kind.*"),
+    "duty_assignments": Table(MUTABLE_ROOT, audit="audited as duty.*"),
+    "duty_swaps": Table(MUTABLE_ROOT, audit="audited as duty_swap.*"),
     "suggestions": Table(MUTABLE_ROOT, audit="audited as suggestion.*",
                          allow=("mutable_root.updated_at",),
                          note="content is immutable once written (trigger-guarded); status transitions carry "
@@ -267,7 +271,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "developer_links", "developer_sessions", "document_adaptation_evidence",
+    "developer_links", "developer_sessions", "duty_assignments", "duty_kinds", "duty_swaps", "document_adaptation_evidence",
     "document_adaptation_proposals", "document_adaptation_rules", "document_feedback", "document_sessions", "documents",
     "external_visits", "facility_contacts", "facility_locations", "facility_units", "followup_item_marks",
     "homecare_settings", "mcs_chart_reviews", "mcs_patient_channels", "monthly_review_marks", "notice_acks",
