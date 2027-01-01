@@ -138,7 +138,7 @@ class ResidualCourseHistory(TestCase):
 
     def test_next_course_uses_the_choice_for_a_only_even_after_the_dates_are_confirmed(self):
         for action, expected in [(None, None), ("shorten", ("2027-01-25", "2027-02-07")),
-                                 ("residual_first", ("2027-02-01", "2027-02-14"))]:
+                                 ("residual_first", None)]:  # 根拠の手持ちを取り消したAは保留する
             with self.subTest(action=action):
                 self.setUp()
                 self.register(stock=14, **DAILY)
@@ -156,6 +156,7 @@ class ResidualCourseHistory(TestCase):
                     "item_key": self.stock["item_key"], "expected_version": self.stock["version"], "reason": "合成取消"})
                 other = {n: ("2027-02-01", "2027-02-14") for n in (2, 3)}
                 wanted = {1: expected, **other} if expected else other
+                # 期間を選ばない場合と、残薬を先に使う根拠がなくなった場合はAの日付を出さない。
                 self.assertEqual(list(self.next_dates(confirmed)), [wanted, wanted])
 
     def test_confirming_periods_and_correcting_only_the_note_keep_the_chosen_dates(self):
