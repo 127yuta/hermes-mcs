@@ -18,7 +18,8 @@ STAGES = ("consultation", "preparation", "started", "declined")
 STAGE_LABELS = {"consultation": "相談", "preparation": "訪問前の調整", "started": "開始", "declined": "見送り"}
 DECLINE_REASONS = {"out_of_scope": "対象外", "other_office": "ほかの事業所へ", "capacity": "受け入れ不能",
                    "withdrawn": "依頼の取り下げ", "other": "その他"}
-FIELDS = ("name", "kana", "birth_date", "source_org", "source_contact", "referral_date", "note")
+FIELDS = ("name", "kana", "birth_date", "source_org", "source_contact", "referral_date", "note",
+         "preferred_timeframe", "preferred_frequency", "contact_condition", "discharge_on")
 # consultation may start directly or after preparation; both may be declined. started/declined are final.
 _FORWARD = {"consultation": frozenset({"preparation", "started", "declined"}),
             "preparation": frozenset({"started", "declined"}), "started": frozenset(), "declined": frozenset()}
@@ -36,10 +37,16 @@ def _clean(values, bad, partial=False):
         if field not in values:
             continue
         value = values[field]
-        if field in ("name", "kana", "source_org", "source_contact", "note"):
-            row[field] = value if type(value) is str else (bad.append(field) or "")
-        elif field in ("birth_date", "referral_date"):
-            if value is None and field == "birth_date":
+        if field in ("name", "kana", "source_org", "source_contact", "note",
+                     "preferred_timeframe", "preferred_frequency", "contact_condition"):
+            if value is None and field != "name":
+                row[field] = None
+            elif type(value) is str:
+                row[field] = value
+            else:
+                bad.append(field)
+        elif field in ("birth_date", "referral_date", "discharge_on"):
+            if value is None and field != "referral_date":
                 row[field] = None
             elif type(value) is str and _DATE.match(value):
                 row[field] = value
@@ -70,9 +77,12 @@ def create(db, values, *, actor):
         now = time.time()
         cursor = db.execute(
             "INSERT INTO referrals(name,kana,birth_date,source_org,source_contact,referral_date,note,"
-            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            "preferred_timeframe,preferred_frequency,contact_condition,discharge_on,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (row["name"].strip(), row.get("kana", ""), row.get("birth_date"), row.get("source_org", ""),
-             row.get("source_contact", ""), row["referral_date"], row.get("note", ""), now, now))
+             row.get("source_contact", ""), row["referral_date"], row.get("note", ""),
+             row.get("preferred_timeframe"), row.get("preferred_frequency"), row.get("contact_condition"),
+             row.get("discharge_on"), now, now))
         referral_id = cursor.lastrowid
         _append_stage(db, referral_id, "consultation", row["referral_date"], actor)
         audit(db, actor, "referral.create", referral_id, None, referral_row(db, referral_id))
@@ -168,6 +178,38 @@ def match_declined(db, name, birth_date=None):
         rows = [row for row in rows if row["birth_date"] in (None, birth_date)] + \
                [row for row in rows if row["birth_date"] not in (None, birth_date)]
     return rows
+
+
+def handoff(db, referral_id):
+    """The confirmed request conditions a started inquiry hands to the first-visit form (#1950).
+
+    Every item carries its provenance (the inquiry and its referral date); unconfirmed items are absent,
+    never invented. ``contradictions`` compares with the patient's registered values so the form can put
+    what disagrees first — the human picks, nothing is copied over the patient's record."""
+    row = referral_row(db, referral_id)
+    if row is None:
+        raise ValueError("not_found")
+    if row["stage"] != "started" or row["patient_id"] is None:
+        raise homecare_store.Conflict("referral_not_started")
+    items = {}
+    for field, label in (("source_org", "依頼元"), ("preferred_timeframe", "希望の時間帯"),
+                         ("preferred_frequency", "希望の頻度"), ("contact_condition", "連絡の条件"),
+                         ("discharge_on", "退院日")):
+        if row.get(field):
+            items[field] = {"value": row[field], "label": label, "source": "referral",
+                            "referral_id": referral_id, "referral_date": row["referral_date"]}
+    patient = db.execute("SELECT name,phone,contact_phone,contact_note,preferred_contact FROM patients WHERE patient_id=?",
+                         (row["patient_id"],)).fetchone()
+    contradictions = []
+    if patient is not None and row.get("contact_condition") and patient["contact_note"] \
+            and row["contact_condition"] != patient["contact_note"]:
+        contradictions.append({"field": "contact_condition", "referral_value": row["contact_condition"],
+                               "patient_value": patient["contact_note"]})
+    # The timeframe was heard together with the discharge day. The ledger does not infer that a corrected
+    # discharge voids it — the form re-confirms the timeframe whenever the discharge differs from what the
+    # inquiry first said, so nothing stale is silently kept (the correction path is referral.update).
+    return {"referral_id": referral_id, "patient_id": row["patient_id"], "items": items,
+            "contradictions": contradictions, "version": row["version"]}
 
 
 def _months_between(start, end):

@@ -46,6 +46,19 @@ async function showReferralsOffice() {
       decline.onclick = () => {if (chooser.value) move("declined", {decline_reason: chooser.value});};
       actions.append(chooser, decline);
     }
+    if (item.stage === "started" && item.patient_id) {
+      const handoff = el("div", null, "referral-handoff");
+      handoff.append(el("p", "確認済みの条件を読み込んでいます…", "hc-quiet"));
+      api("hc/referral-handoff", {referral: String(item.referral_id)}).then(data => {
+        if (!handoff.isConnected || !data?.items) return;
+        const rows = Object.values(data.items).map(one => el("p", `${one.label}: ${one.value}（依頼 ${one.referral_date}）`, "hc-quiet"));
+        for (const clash of data.contradictions || []) {
+          rows.unshift(el("p", `連絡の条件が患者の記録（${clash.patient_value}）と異なります。どちらにするか確かめてください。`, "state-note"));
+        }
+        handoff.replaceChildren(...(rows.length ? rows : [el("p", "引き継ぐ確認済みの条件はありません。", "hc-quiet")]));
+      }).catch(() => {});
+      lines.push(el("details", null, "referral-handoff-fold", el("summary", "初回予定に引き継ぐ確認済みの条件"), handoff));
+    }
     if (actions.children.length) lines.push(actions);
     return card("依頼", lines);
   }

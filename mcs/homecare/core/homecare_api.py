@@ -627,6 +627,11 @@ def _read_referrals(db, params, ctx):
             if params.get("match") else []}
 
 
+def _read_referral_handoff(db, params, ctx):
+    """The confirmed conditions a started inquiry hands to the first-visit form (#1950)."""
+    return homecare_referrals.handoff(db, _id(params.get("referral")))
+
+
 def _read_office_monthly(db, params, ctx):
     """The office's monthly numbers, counted from the ledger's current records (#669)."""
     start, end = params.get("start"), params.get("end")
@@ -1559,6 +1564,7 @@ READS = {
     "import-status": homecare_registry.read(_read_import_status, subject="office"),
     "referrals": homecare_registry.read(_read_referrals, subject="office"),
     "office-monthly": homecare_registry.read(_read_office_monthly, subject="office"),
+    "referral-handoff": homecare_registry.read(_read_referral_handoff, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
