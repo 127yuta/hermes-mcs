@@ -3,5 +3,6 @@
   "title": "今回記載のない薬の確認時に閲覧権限と残薬の活用先を再照合",
   "summary": "閲覧を拒否されたときは薬名を含む確認欄を閉じます。コードのない残薬を製品が特定できる処方に活用した場合も、活用や取消後はその薬を再確認します。処方提案は疑義照会として関連付けられません。",
   "upgrade": "追加操作は不要です。",
+  "details": ["確認欄を開くとき・確認直前・保存時の拒否と、残薬の活用先、照会の種別を再検査します。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_zero_dispense_review.py", "mcs/views/local_chat/pharmacy_history.js"]
 }

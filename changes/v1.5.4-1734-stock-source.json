@@ -3,5 +3,6 @@
   "title": "処方の照合で他の処方の予定と持ち帰りを区別",
   "summary": "残薬調整を確認すると、対象の薬に対応する他の処方の予定量と持ち帰り済みの量を見分けられます。記録元の明細と版を開けます。試算で明細を選ぶときは、他の処方の予定を差し引いた量を表示します。残薬の実測値や使用記録は変更しません。",
   "upgrade": "追加操作は不要です。",
+  "details": ["他の処方の予定量と持ち帰り済みの量は、記録元の明細と版を付けて表示します。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_residual_evidence.py", "mcs/homecare/pharmacy/pharmacy_residuals.py", "mcs/views/local_chat/pharmacy_residuals.js"]
 }

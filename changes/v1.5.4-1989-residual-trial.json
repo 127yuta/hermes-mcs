@@ -3,5 +3,6 @@
   "title": "処方の訂正を離れる前に未保存の交付試算を確認",
   "summary": "交付試算や照会後の日数案だけを入力した場合も、離れる前に対象の薬を表示し、元の入力欄へ戻れるようにしました。試算や日数案は下書きに保存せず、残薬の使用も登録しません。",
   "upgrade": "追加操作は不要です。",
+  "details": ["試算と照会後の日数案は保存せず、残薬の使用記録も作りません。"],
   "refs": ["mcs/views/local_chat/pharmacy_editor.js", "mcs/views/local_chat/pharmacy_residuals.js"]
 }
