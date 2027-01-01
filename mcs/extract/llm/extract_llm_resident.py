@@ -28,6 +28,7 @@ import local_llm
 from ledger import Ledger, LedgerReader
 from mcs_util import CONF_PATH, HOME, load_config
 from writer_lock import acquire_run_lock
+from site_time import observation_timestamp
 import llm_availability
 from llm_availability import circuit_open_s, disk_floor_mb, disk_free_mb
 
@@ -232,7 +233,7 @@ CHILD_ABSENT_GRACE_S = 900
 _CHILD_ABSENT = "_context_child_absent"
 # The lane's ledger marks a takeover that has been recorded, so it is recorded once.
 _TAKEOVER = "_context_takeover"
-# The lane's ledger keeps (until, reason) of the pause after a context pass that waits.
+# One pause per lane ledger: (until, reason), or a wakeable local edit wait.
 _CONTEXT_PAUSE = "_context_pause"
 # The pause after a takeover pass whose patients all wait for a context child: the wait of a
 # pass that found another worker in the selection (``patient_context_selection_busy``).
@@ -426,6 +427,68 @@ def _context_role(ledger, *, cloud_worker, cloud_on):
     return "local_takeover"
 
 
+def _context_input_stamp(db):
+    """Observe inputs before selection. These are index ends and one scheduler row, not a history scan."""
+    try:
+        row = db.execute("""
+            SELECT data_version, (SELECT COALESCE(MAX(artifact_id),0) FROM artifacts),
+                   (SELECT MAX(attachment_id) FROM attachments),
+                   (SELECT json_extract(payload,'$.source_epoch','$.analysis_epoch')
+                    FROM fetch_jobs WHERE kind='semantic_sched' AND project_id=0 AND message_id=0
+                    AND json_valid(payload))
+            FROM pragma_data_version
+        """).fetchone()
+        version, last, attachment, epochs = row
+        return (db, version, attachment, epochs), last
+    except sqlite3.Error:
+        # A missing observation cannot justify suppressing a later selection.
+        return None
+
+
+@dataclass(frozen=True)
+class _EditWait:
+    """Only a scheduling hint. Every wake re-enters the normal admission and patient selection."""
+    until: float
+    review_at: float
+    db: sqlite3.Connection
+    version: int
+    changes: int
+
+    def remaining(self):
+        return min(self.until - time.monotonic(), self.review_at - time.time())
+
+    def unchanged(self, db):
+        # total_changes sees this connection, data_version sees peers, including in-place updates.
+        try:
+            return (self.db is db and self.changes == db.total_changes
+                    and self.version == db.execute("PRAGMA data_version").fetchone()[0])
+        except sqlite3.Error:
+            return False
+
+
+def _edit_wait(ledger, before, until, review_at):
+    """Do not absorb an arrival between the last candidate read and arming the pause."""
+    db = ledger.db
+    if before is None or review_at <= time.time():
+        return None
+    inputs, last = before
+    current = _context_input_stamp(db)
+    if current is None or current[0] != inputs:
+        return None
+    _, latest = current
+    # Selection itself replaces global bookmarks. Check only the new rowid range,
+    # including replacement extractions, semantic results, OCR and chart summaries.
+    # The primary key works with or without idx_artifacts_extract_recent.
+    try:
+        if latest != last and db.execute(
+                "SELECT 1 FROM artifacts NOT INDEXED WHERE artifact_id>? AND artifact_id<=? "
+                "AND project_id IS NOT 0 LIMIT 1", (last, latest)).fetchone():
+            return None
+    except sqlite3.Error:
+        return None
+    return _EditWait(until, review_at, db, inputs[1], db.total_changes)
+
+
 def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worker=False,
                                 record_status_enabled=True):
     """Refresh one patient context in its cloud child or a local lane, with shared guards."""
@@ -457,10 +520,14 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
             return {"status": "deferred", "done": 0}
         deadline = min(deadline, started + remaining)
     if not cloud_worker:
-        until, reason = ledger.__dict__.get(_CONTEXT_PAUSE, (0.0, None))
-        if time.monotonic() < until:
-            # The pause after a waiting pass: no scan and no selection lock until it ends.
-            return {"status": "deferred", "done": 0, "reason": reason}
+        pause = ledger.__dict__.get(_CONTEXT_PAUSE)
+        if isinstance(pause, _EditWait):
+            if pause.remaining() > 0 and pause.unchanged(ledger.db):
+                return {"status": "deferred", "done": 0, "reason": "patient_context_waiting",
+                        "edit_review_at": pause.review_at}
+            ledger.__dict__.pop(_CONTEXT_PAUSE)
+        elif pause and time.monotonic() < pause[0]:
+            return {"status": "deferred", "done": 0, "reason": pause[1]}
 
     def admit():
         # Unknown capacity is not idle: memory, disk, breaker, updater
@@ -488,6 +555,7 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
             result = {"status": "deferred", "done": 0}
         else:
             role = _context_role(ledger, cloud_worker=cloud_worker, cloud_on=cloud_on)
+            before = None if cloud_worker else _context_input_stamp(ledger.db)
             with local_llm.pinned_slot(local_llm.LANES[3] if cloud_worker else slot):
                 result = patient_context_refresh.run_due(
                     ledger, cfg, deadline=deadline, admit=admit if cloud_enabled else local_admit,
@@ -505,7 +573,14 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
                 delay = (_CHILD_WAIT_PAUSE_S if result.get("reason") == patient_context_refresh.CHILD_WAIT_REASON
                          else cloud_backlog_codes._context_retry_delay(result))
                 if delay > _IDLE_FLOOR_S:
-                    ledger.__dict__[_CONTEXT_PAUSE] = (time.monotonic() + delay, result.get("reason"))
+                    until, reason = time.monotonic() + delay, result.get("reason")
+                    review = observation_timestamp(result.get("edit_review_at"))
+                    if reason == "patient_context_waiting" and review is not None and not result.get("scan_interrupts"):
+                        pause = _edit_wait(ledger, before, until, review)
+                        if pause is not None:
+                            ledger.__dict__[_CONTEXT_PAUSE] = pause
+                    else:
+                        ledger.__dict__[_CONTEXT_PAUSE] = (until, reason)
     except Exception as exc:
         # Context refresh failures must not interrupt collection or normal extraction.
         result = {"status": "error", "done": 0, "error": type(exc).__name__}
@@ -1095,7 +1170,14 @@ def _run_resident(led, args, stop, shard, cloud_pool, role):
         if result["left"] == 0 or (
                 result["done"] == 0 and result["failed"] == 0 and result.get("selected", 0) == 0):
             # Rows behind permanent gates may count as left forever.
-            idle(idle_delay)
+            delay = idle_delay
+            pending = led.__dict__.get(_CONTEXT_PAUSE)
+            if schedule.context.active and isinstance(pending, _EditWait) and _extraction_idle(result) and not (
+                    result.get("deferred") or result.get("circuit_open_s") or result.get("disk_low")):
+                remaining = pending.remaining()
+                if remaining > 0:
+                    delay = min(delay, remaining)
+            idle(delay)
             idle_delay = min(30, idle_delay * 2)
             return
         idle_delay = _IDLE_FLOOR_S
