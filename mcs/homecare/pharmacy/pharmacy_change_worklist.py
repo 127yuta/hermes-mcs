@@ -14,6 +14,7 @@ from homecare_visits import CARE_VISITS
 import pharmacy_change_documents
 import pharmacy_change_impact
 import pharmacy_outcomes
+import pharmacy_report_delivery as report_delivery
 from pharmacy_staff import require_pharmacist
 import pharmacy_visit_report
 
@@ -67,10 +68,16 @@ def _documents(db, patients, gaps):
         AND EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
            AND p.confirmed_version<d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
            (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))
-        AND NOT EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
-           AND p.confirmed_version=d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
-           (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))""", (pharmacy_visit_report.KIND, *args))
-    reasons = {row["document_id"]: (row, "訂正後の提供先を再確認") for row in previous}
+        """, (pharmacy_visit_report.KIND, *args)).fetchall()
+    current = report_delivery.current_provisions(db, {r["document_id"]: r["patient_id"] for r in previous})
+    reasons = {}
+    for row in previous:
+        key = row["document_id"]
+        if key not in current:
+            gaps.add("document")
+        if not any(event["provided_date_state"] == report_delivery.VALID
+                   for event in current.get(key, {}).get("events", ())):
+            reasons[key] = (row, "訂正後の提供先を再確認")
     for row in pharmacy_change_documents.stale_documents(db, patients, gaps=gaps):
         reasons[row["document_id"]] = (row, "提供先の再確認" if row["recorded_provided_on"] else "文書の処方を再確認")
     for key, (row, reason) in reasons.items():

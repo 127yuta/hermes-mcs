@@ -78,10 +78,17 @@ def document_target_date(db, edition):
         (document_id, number)).fetchone()
     if found is None:
         return None
+    visit = db.execute("SELECT patient_id FROM visits WHERE visit_id=?", (edition.get("visit_id"),)).fetchone()
+    if visit is None or visit["patient_id"] != edition.get("patient_id"):
+        return None
     try:
         session, evidence = documents.load_binding(found["binding_json"])
     except ContextError:
         return None
+    return _bound_day(edition, session, evidence, day)
+
+
+def _bound_day(edition, session, evidence, day):
     if "recipient_organization_id" in edition:
         recipient = (edition.get("recipient_organization_id"), edition.get("recipient_contact_id"),
                      edition.get("recipient_relation"))
@@ -108,10 +115,49 @@ def document_target_date(db, edition):
             or ref[1] != edition.get("visit_id") or session.visit_id != edition.get("visit_id")
             or session.patient_id != edition.get("patient_id")):
         return None
-    visit = db.execute("SELECT patient_id FROM visits WHERE visit_id=?", (edition.get("visit_id"),)).fetchone()
-    if visit is None or visit["patient_id"] != edition.get("patient_id"):
-        return None
     return day
+
+
+def current_provisions(db, targets):
+    """閲覧範囲内の文書番号と患者番号の組から、現行確定版の提供を1件ずつ読む。取消分は除く。"""
+    if not targets:
+        return {}
+    rows = db.execute("""
+        SELECT d.document_id,d.patient_id,d.kind,d.visit_id,d.period_start,d.period_end,d.recipient_organization_id,
+               d.recipient_contact_id,d.recipient_relation,d.version,d.confirmed_version,c.schema_version,
+               c.values_json,c.header_json,c.binding_json,c.digest,c.reason,
+               (SELECT json_group_array(json_array(p.provision_id,p.provided_on)) FROM document_provisions p
+                WHERE p.document_id=d.document_id AND p.confirmed_version=d.confirmed_version
+                  AND p.reverses IS NULL AND NOT EXISTS (
+                     SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id)) AS deliveries
+          FROM json_each(?) requested JOIN documents d ON d.document_id=CAST(requested.key AS INTEGER)
+            AND d.patient_id=requested.value
+          JOIN visits v ON v.visit_id=d.visit_id AND v.patient_id=d.patient_id
+          JOIN document_versions c USING(document_id,confirmed_version)
+         WHERE d.kind='pharmacy.visit_report' AND d.status='confirmed'""", (json.dumps(targets),))
+    result = {}
+    for row in rows:
+        doc = dict(row)
+        try:
+            values = documents.verified_values(doc)
+            session, evidence = documents.load_binding(doc["binding_json"])
+        except ContextError:
+            continue
+        day = values.get("visit_date")
+        if not calendar_date(day) or not _bound_day(doc, session, evidence, day):
+            continue
+        pins = [pin.row_id for pin in session.pins if pin.source == "pharmacy.visit_record"]
+        if len(pins) != 1:
+            continue
+        receipt = dict(document_id=doc["document_id"], confirmed_version=doc["confirmed_version"],
+                       report_id=None, report_version=doc["version"], provision_target_date=day,
+                       organization_id=doc["recipient_organization_id"], contact_id=doc["recipient_contact_id"],
+                       digest=doc["digest"])
+        result[doc["document_id"]] = {
+            "record_id": pins[0], "visit_id": doc["visit_id"],
+            "events": [dict(receipt, provision_id=key, provided_on=date, provided_date_state=state(day, date))
+                       for key, date in sorted(json.loads(doc["deliveries"]))]}
+    return result
 
 
 def state(target_date, provided_on):

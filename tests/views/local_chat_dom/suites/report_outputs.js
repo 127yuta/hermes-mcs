@@ -449,7 +449,60 @@ async function reportDocumentLinkVersionContext() {
   }
 }
 
+async function reportProvisionReferences() {
+  const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const day = "2026-12-10";
+    const shared = {report_version: 3, provided_on: day, provision_target_date: day, recipient: "合成医院"};
+    const modern = {...shared, report_id: null, document_id: 5, confirmed_version: 2, provision_id: 10,
+      digest: "合成確定版", organization_id: 6, contact_id: null};
+    const legacy = {...shared, report_id: 5, document_id: null, provision_id: 10};
+    const row = {record_id: 7, visit_id: 4, provisions: [modern, legacy, modern]};
+    const paper = {patient_id: 1, record_id: 7, report_id: 5, version: 3, status: "confirmed", source_version: 1,
+      visit: {visit_id: 4, version: 1, created_at: 1, visit_date: day, status: "done"},
+      provided_date_state: "valid", provision_target_date: day, title: "合成旧様式", fields: [["宛先", "合成医院"]]};
+    const record = {document_id: 5, patient_id: 1, version: 3, status: "confirmed", confirmed_version: 2,
+      kind: "pharmacy.visit_report", digest: modern.digest, visit_id: 4, values: {visit_date: day}, current: true,
+      form: [], evidence: {points: [["pharmacy.visit_record", 7]]}, header: {recipient: {organization: "合成医院"}},
+      recipient: {organization_id: 6, contact_id: null, relation: "physician"}};
+    const event = {...modern, reversed: false, superseded: false, reverses: null,
+      provided_date_state: "valid", recipient: record.header.recipient};
+    h.answers["hc/document-version"] = {record};
+    h.answers["hc/document-provisions"] = {provisions: [event]};
+    h.answers["hc/pharmacy/report-document"] = {document: paper};
+    const panels = h.run("residualReportReferences")(row, 1, {current: () => true});
+    assert.equal(panels.length, 2);
+    host.append(...panels);
+    const [now, old] = panels;
+    assert.equal(h.reads.length, 0);
+    now.open = true;
+    await now.ontoggle();
+    assert.ok(now.querySelector("table"), content(now));
+    event.reversed = true;
+    await now.ontoggle();
+    assert.match(content(now), /変わりました/);
+    assert.ok(!now.querySelector("table"));
+    event.reversed = false;
+    record.patient_id = 2;
+    await now.ontoggle();
+    assert.ok(!now.querySelector("table"));
+    old.open = true;
+    await old.ontoggle();
+    assert.match(content(old), /合成旧様式/);
+    paper.visit.visit_id++;
+    await old.ontoggle();
+    assert.doesNotMatch(content(old), /合成旧様式/);
+    assert.equal(h.posts.length, 0);
+  } finally {
+    host.remove();
+    h.restore();
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("2021 同番号の旧・新様式を区別し、取消・別患者・別訪問の報告を表示しない", reportProvisionReferences)),
   whenPharmacy(collected("visit report month, recipient bundles and stale reads", reportOutputs)),
   whenPharmacy(collected("1586 report_outputs change-impact delivered and unjudged regression", reportChangeImpactRegression)),
   whenPharmacy(collected("N09 reportDocumentLink carries documentVersion and confirmedVersion without reusing expectedVersion", reportDocumentLinkVersionContext)),
