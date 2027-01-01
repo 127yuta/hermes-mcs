@@ -641,6 +641,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
         cfg = read["cfg"] if read is not None else {}
     try:
         source_keys = patient_context_refresh_sources._source_scope(meta.get('source_scope'))
+        # Standalone reads can also need the originals again for a prior publication or progress scope.
+        if read is None and getattr(db, "read_witness", None) is None:
+            read = patient_context_refresh_sources._read_sources(db, pid, cfg)
         current = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=pinned,
                                                            source_keys=source_keys, read=read)
     except (ValueError, TypeError):
