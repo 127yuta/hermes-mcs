@@ -666,6 +666,19 @@ def correction(db, before, draft, ctx):
     return bool(proposed and not proposed["valid"]), [previous, proposed]
 
 
+def registered_period_changes(db, record, ctx, registered, positions):
+    """指図の閲覧用。作成監査と一致した行だけを照合し、再確認を承認する照合値は渡さない。"""
+    source = registered["carryover"]
+    carried = {**source, "targets": [t for t in source["targets"] if isinstance(t, dict)
+                                     and positive(t.get("target")) and t["target"] in positions]}
+    _check_automatic_origins([row if n in positions else None
+                              for n, row in enumerate(registered["period_origins"], 1)], carried)
+    result = _checked(db, record, ctx, _with_course_identity(registered, carried))
+    if result is None:
+        raise Conflict("version_conflict")
+    return result["positions"], result["dispensing_positions"]
+
+
 def period_review(db, record, ctx):
     """薬剤師が今回の期間を独立して確認するための、対象と版に結び付いた照合値。"""
     carried = _saved(db, record)

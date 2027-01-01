@@ -887,6 +887,17 @@ async function orderPacketDestinations() {
   const deliveryReview = timings => sandbox.rxOrderReview(order, {...rx, lines: [{...projected, timings}]},
     {...diff, targets: [{target_key, effective_instruction: projected, delivery}]}, work, () => true, [], true);
   assert.match(content(deliveryReview([])), /合成薬C.*使用記録を見る/s);
+  const course = {started_on: "2027-01-04", ended_on: "2027-01-31", days: 28};
+  const supply = {...course, started_on: "2027-01-11", days: 21};
+  const selection = {...course, effective_days: 21, course: {status: "selected", action: "residual_first", course, supply}};
+  assert.match(sandbox.rxOrderDeliveryLabel(selection), /服用開始 2027-01-04〜2027-01-31.*交付分の開始 2027-01-11/);
+  assert.doesNotMatch(sandbox.rxOrderDeliveryLabel({...selection, ended_on: "2027-01-24"}), /交付分の開始/);
+  const shortened = {...course, ended_on: "2027-01-24", days: 21};
+  assert.match(sandbox.rxOrderDeliveryLabel({...shortened, effective_days: 21,
+    course: {status: "selected", action: "shorten", course: shortened, supply: shortened}}), /服用開始 2027-01-04〜2027-01-24/);
+  assert.match(sandbox.rxOrderOrigins({evidence_recheck: {dates: "conflict"}}, []).join(" "), /登録時の記録が一致しません/);
+  assert.match(sandbox.rxOrderOrigins({date_origin: {origin: "auto"}}, ["previous_delivery_changed"]).join(" "),
+    /自動入力.*前回の交付記録が変わりました/);
   assert.doesNotMatch(content(deliveryReview(["morning"])), /使用記録を見る/);
   const panel = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
   document.body.append(panel);

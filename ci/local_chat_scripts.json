@@ -12909,6 +12909,7 @@
     ],
     "pharmacy_residuals.js": [
      "residualCorrectionFacts",
+     "residualCourseFits",
      "residualDescription"
     ],
     "pharmacy_history.js": [

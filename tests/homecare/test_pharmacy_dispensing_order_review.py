@@ -429,6 +429,18 @@ class RealEvidence(TestCase):
         self.assertEqual(after["evidence_recheck"], dict(packaging="unchanged", dates="changed"))
         self.assertEqual(after["recheck_points"], ["dates_source_changed"])
 
+    def test_legacy_and_unreadable_period_evidence_have_distinct_states(self):
+        _, rx = self.create_carryover(confirm=True)
+        saved, _ = review._registered(self.db, self.w.pid, rx["prescription_id"])
+        del saved["period_origins"]
+        with patch.object(review, "_registered", return_value=(saved, None)):
+            legacy = self.diff(rx)
+        with patch.object(review, "_registered", side_effect=sqlite3.OperationalError("synthetic")):
+            failure = self.diff(rx)
+        for result, expected in ((legacy, "not_recorded"), (failure, "unavailable")):
+            self.assertEqual([t["evidence_recheck"]["dates"] for t in result["targets"]], [expected] * 2)
+            self.assertTrue(all(t["date_origin"] == "unknown_draft" for t in result["targets"]))
+
     def test_duplicate_or_missing_confirmation_never_authorizes_an_origin(self):
         _, rx = self.create_carryover(confirm=True)
         event = self.db.execute("SELECT event_id FROM audit_events WHERE entity_id=? "
@@ -440,6 +452,7 @@ class RealEvidence(TestCase):
                     diff = self.diff(rx)
                     self.assertIn("period_origins", diff["unavailable_sources"])
                     self.assertTrue(all(t["date_origin"] == "unknown_draft" for t in diff["targets"]))
+                    self.assertTrue(all(t["evidence_recheck"]["dates"] == "conflict" for t in diff["targets"]))
                 finally:
                     self.db.execute("DROP VIEW temp.audit_events")
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 import sqlite3
 
 import homecare_links
+import homecare_registry
 from homecare_records import calendar_date, qualifications, record_id
 from mcs_util import loads_dict, positive
+import pharmacy_carryover_registration as carryover
 import pharmacy_change_impact as impact
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_diff_view as diff_view
@@ -54,8 +56,10 @@ def _registered(db, patient, prescription):
         "SELECT after_json FROM audit_events WHERE entity_id=? AND kind='pharmacy.prescription.create' "
         "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? "
         "AND json_extract(after_json,'$.prescription_id')=? END", (prescription, patient, prescription)).fetchall()
-    if len(rows) != 1:
+    if not rows:
         return None, None
+    if len(rows) != 1:
+        raise ValueError("ambiguous_registration")
     saved = loads_dict(rows[0]["after_json"])
     if not isinstance(saved, dict):
         return None, None
@@ -69,7 +73,7 @@ def _audited_versions(db, patient, prescription, version):
         return None
     try:
         editions = impact.audit_batch(db, patient, {prescription: version}, with_event_id=True).get(prescription, {})
-    except (sqlite3.OperationalError, KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError):
         return None
     if len(editions) != version or set(editions) != set(range(1, version + 1)):
         return None
@@ -124,6 +128,31 @@ def _verified_period(row, line, number):
     return row
 
 
+def _adopted_periods(registered, periods):
+    """自動入力の行は、採用元の版・行と採用した日付も作成監査内で一致させる。"""
+    source = registered.get("carryover")
+    source = source if isinstance(source, dict) else {}
+    rows = source.get("targets")
+    adopted = {}
+    for item in rows if isinstance(rows, list) else ():
+        if isinstance(item, dict) and positive(item.get("target")):
+            adopted.setdefault(item["target"], []).append(item)
+    for number, period in enumerate(periods, 1):
+        if not period or period["origin"] != "auto":
+            continue
+        basis = period["basis"]
+        items = adopted.get(number, ())
+        item = items[0] if len(items) == 1 else {}
+        origin = source.get("prescription_id"), source.get("version"), item.get("source")
+        expected = basis["previous_prescription_id"], basis["previous_version"], basis["previous_position"]
+        if (not all(map(positive, origin)) or origin != expected
+                or not isinstance(item.get("values"), dict) or not isinstance(item.get("proofs"), dict)
+                or not item["proofs"] or item["values"].get("started_on") != period["started_on"]
+                or (item.get("on"), item.get("through")) != (period["started_on"], period["ended_on"])):
+            periods[number - 1] = None
+    return periods
+
+
 def _creation_origins(db, rx, registered, periods):
     """包装と日付で同じ監査を読む。日付では版を進めた操作と変更前の写しも照合する。"""
     if (not registered or registered.get("version") != 1 or rx.get("voided_at") is not None
@@ -138,7 +167,8 @@ def _creation_origins(db, rx, registered, periods):
     lines = rx["lines"]
     if (periods is None or len(periods) != len(lines) or not _confirmation_chain(db, rx, editions, digest)):
         return packaging, None
-    return packaging, [_verified_period(*args) for args in zip(periods, lines, rp.rp_numbers(lines), strict=True)]
+    verified = [_verified_period(*args) for args in zip(periods, lines, rp.rp_numbers(lines), strict=True)]
+    return packaging, _adopted_periods(registered, verified)
 
 
 def _line_matches(rows):
@@ -213,11 +243,8 @@ def _packaging_origins(rx, evidence):
 
 def _line_positions(db, prescription, count):
     """表示順の行が持つ保存上の位置を1回で読む。欠番を表示順へ潰さない。"""
-    try:
-        positions = [row[0] for row in db.execute(
-            "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (prescription,))]
-    except sqlite3.OperationalError:
-        return None
+    positions = [row[0] for row in db.execute(
+        "SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? ORDER BY position", (prescription,))]
     if len(positions) != count or any(not positive(position) for position in positions) or positions != sorted(set(positions)):
         return None
     return positions
@@ -380,6 +407,42 @@ def _date_origin(period):
             "basis_recorded": bool(period.get("basis"))}
 
 
+def _period_changes(db, rx, ctx, registered, targets, periods, missing):
+    """登録時の由来と、閲覧時の交付・残薬などの変化を別々に示す。"""
+    automatic = {}
+    for n, target in enumerate(targets, 1):
+        period = periods[n - 1] if periods else None
+        if not period:
+            recorded = registered.get("period_origins") if registered else None
+            row = recorded[n - 1] if isinstance(recorded, list) and len(recorded) == len(targets) else None
+            unknown = isinstance(row, dict) and row.get("origin") == "unknown_draft"
+            target["evidence_recheck"]["dates"] = "not_recorded" if unknown and periods else missing
+        elif period["origin"] == "auto":
+            automatic[n] = target
+    if not automatic:
+        return True
+    scope = homecare_registry.context(allowed=ctx.allowed, staff_id=ctx.actor_context["staff_id"],
+                                      care_events=getattr(ctx, "care_events", None))
+    try:
+        changed, delivery = carryover.registered_period_changes(db, rx, scope, registered, automatic.keys())
+    except (sqlite3.Error, KeyError, ValueError, TypeError, IndexError, AttributeError):
+        for target in automatic.values():
+            if target["evidence_recheck"]["dates"] != "changed":
+                target["evidence_recheck"]["dates"] = "unavailable"
+        return False
+    for n in changed:
+        target = automatic.get(n)
+        if not target or target["evidence_recheck"]["dates"] == "unavailable":
+            continue
+        target["evidence_recheck"]["dates"] = "changed"
+        points = target["recheck_points"]
+        if "dates_source_changed" not in points:
+            points.append("dates_source_changed")
+        if n in delivery:
+            points.append("previous_delivery_changed")
+    return True
+
+
 def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
     """1件の指図詳細について、保存済みの根拠を #1818 の evidence へ変換する。
 
@@ -390,8 +453,15 @@ def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     if rx.get("patient_id") != patient or rx.get("prescription_id") != prescription:
         raise ValueError("not_found")
-    registered, periods = _registered(db, patient, prescription)
-    packaging, periods = _creation_origins(db, rx, registered, periods)
+    registered = None
+    try:
+        registered, periods = _registered(db, patient, prescription)
+        missing = "conflict" if registered and registered.get("period_origins") is not None else "not_recorded"
+        packaging, periods = _creation_origins(db, rx, registered, periods)
+    except sqlite3.Error:
+        packaging, periods, missing = None, None, "unavailable"
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+        packaging, periods, missing = None, None, "conflict"
     packet_scopes, packet_incomplete, packet_proofs = _packet_review(db, rx)
     targets = []
     lines = rx.get("lines") if isinstance(rx.get("lines"), list) else []
@@ -432,7 +502,9 @@ def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
         order_delivery.attach(db, order, evidence, ctx=ctx)
         _attach_followups(db, order, evidence, ctx)
         try:
-            if order_recheck.recheck_origins(db, rx, targets[:len(lines)], periods, actor=ctx.actor_context["staff_id"]):
+            current = targets[:len(lines)]
+            complete = order_recheck.recheck_origins(db, rx, current, periods, actor=ctx.actor_context["staff_id"])
+            if _period_changes(db, rx, ctx, registered, current, periods, missing) and complete:
                 evidence["unavailable_sources"].remove("evidence_recheck")
         except (sqlite3.Error, KeyError, ValueError, TypeError, IndexError, AttributeError):
             for target in targets[:len(lines)]:

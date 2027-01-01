@@ -182,7 +182,11 @@ function rxOrderDeliveryLabel(delivery) {
     .map(r => days("手帳", r.days)) : [];
   const stock = rxOrderPositive(delivery.use_id) ? "活用済み" :
     delivery.course?.status === "selected" && delivery.course.action === "residual_first" ? "手持ちを使用予定" : "";
-  return [days("有効", delivery.effective_days), book, ...entries, stock, delivery.conflict && "交付記録が一致しません"]
+  const plan = delivery.course;
+  const periods = plan?.status === "selected" && residualCourseFits(plan.action, plan, delivery.effective_days) &&
+    plan.course.started_on === delivery.started_on && plan.course.ended_on === delivery.ended_on ?
+    ["服用開始 " + plan.course.started_on + "〜" + plan.course.ended_on, "交付分の開始 " + plan.supply.started_on] : [];
+  return [days("有効", delivery.effective_days), book, ...entries, stock, ...periods, delivery.conflict && "交付記録が一致しません"]
     .filter(Boolean).join("　");
 }
 
@@ -264,7 +268,8 @@ function rxOrderOrigins(target, points) {
   const origin = target.date_origin?.origin ?? target.date_origin;
   const items = Object.hasOwn(date, origin) ? ["開始日　" + date[origin]] : [];
   const status = {unchanged: "変更なし", changed: "変更あり・要確認", unavailable: "照合できません",
-    manual: "手入力", not_recorded: "記録なし"};
+    manual: "手入力", not_recorded: "記録なし", conflict: "登録時の記録が一致しません"};
+  if (points.includes("previous_delivery_changed")) items.push("前回の交付記録が変わりました");
   for (const [key, label] of [["dates", "開始日の根拠"], ["packaging", "包装の根拠"]]) {
     const value = points.includes(key + "_source_changed") ? "changed" :
       points.includes(key + "_source_unavailable") ? "unavailable" : target.evidence_recheck?.[key];

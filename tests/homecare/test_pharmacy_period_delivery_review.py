@@ -8,6 +8,7 @@ from homecare_store import Conflict
 import homecare_testkit as kit
 from mcs_util import loads_dict
 import pharmacy_dispensing_api as dispensing
+import pharmacy_dispensing_order_review as order_review
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_continuation as continuation
 import pharmacy_sources as sources
@@ -173,6 +174,44 @@ class PeriodDeliveryReview(TestCase):
         next_do = w.write("prescription.preview", values=next_values, expected_source_version=current["version"],
                           expected_previous_key=w.source_key(current))
         self.assertFalse(next_do["prep_groups"])
+
+    def test_order_retains_creation_dates_and_marks_only_the_late_delivery(self):
+        w, old = self.w, self.previous()
+        pharmacist = w.actor
+        w.actor = kit.staff(w.db, pharmacist, name="合成事務")["staff_id"]
+        saved = w.send(w.request(old))
+        w.actor = pharmacist
+        order, = w.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                              (saved["prescription_id"],)).fetchone()
+
+        def targets():
+            before = w.db.total_changes
+            result = w.read("dispensing.order", id=order, part="pharmacist-diff")
+            self.assertEqual(before, w.db.total_changes)
+            return result["record"]["pharmacist_diff"]["targets"]
+
+        original = targets()
+        self.assertEqual([t["date_origin"]["origin"] for t in original], ["auto", "auto"])
+        registered, origins = order_review._registered(w.db, w.pid, saved["prescription_id"])
+        registered["carryover"]["targets"][0]["source"] = 2
+        with patch.object(order_review, "_registered", return_value=(registered, origins)):
+            mismatch, independent = targets()
+        self.assertEqual(mismatch["date_origin"], "unknown_draft")
+        self.assertEqual(mismatch["evidence_recheck"]["dates"], "conflict")
+        self.assertEqual(independent["evidence_recheck"], original[1]["evidence_recheck"])
+        w.confirm(saved)
+        confirmed = targets()
+        self.assertEqual([t["date_origin"] for t in confirmed], [t["date_origin"] for t in original])
+        self.assertEqual([t["evidence_recheck"]["dates"] for t in confirmed], ["unchanged", "unchanged"])
+        self.link(old, None)
+        self.link(old, 21)
+        a, b = targets()
+        self.assertEqual([a, b], targets())
+        self.assertEqual(a["date_origin"], original[0]["date_origin"])
+        self.assertEqual(a["evidence_recheck"]["dates"], "changed")
+        self.assertIn("previous_delivery_changed", a["recheck_points"])
+        self.assertEqual(b["evidence_recheck"], confirmed[1]["evidence_recheck"])
+        self.assertNotIn("previous_delivery_changed", b["recheck_points"])
 
     def test_relinking_the_same_breakdown_requires_review_only_for_the_adopted_use(self):
         w = self.w
