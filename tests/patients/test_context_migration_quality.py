@@ -37,11 +37,22 @@ def local_answer(prompt, **kwargs):
 
 
 class MigrationQuality(unittest.TestCase):
-    def prepare(self, *, judge="jev"):
+    @staticmethod
+    def require_source_audit(case):
+        # An unrelated past source refusal requires local source QA even with cloud mode off.
+        old = {k: state._digest(["older", k]) for k in ("audit_key", "input_key", "candidate_key", "failure_key")}
+        case.ledger.artifact_add(state._quality_kind(state.QUALITY_FAIL, {"purpose": "source"}), "{}",
+                                 project_id=1, meta={**old, state.VERSION_KEY: state.CURRENT_VERSION})
+
+    def pending(self):
         case = publication.PendingPublication()
         self.addCleanup(case.doCleanups)
         case.setUp()
         case.cfg = case.fixture.cfg
+        return case
+
+    def prepare(self, *, judge="jev", audit_sources=False):
+        case = self.pending()
         if judge == "jev":
             case.assert_published_once()
         else:
@@ -50,6 +61,8 @@ class MigrationQuality(unittest.TestCase):
                 case.cfg["semantic"]["judge"] = "local"
                 self.enterContext(patch.object(semantic_transport, "llm_chat", local_answer))
             case.cfg["cloud_llm"]["mode"] = "off"
+            if audit_sources:
+                self.require_source_audit(case)
             case.now += 4 * 3600
             for _ in range(12):
                 result = case.step()
@@ -67,15 +80,18 @@ class MigrationQuality(unittest.TestCase):
                 self.assertTrue(case.ledger.artifacts(state.QUALITY_SKIP))
         return case
 
-    def legacy(self, case, *, local_generation=False):
-        db = case.db
-        view, coverage = readiness.context_view_read(db, 1, cfg=case.cfg)
-        self.assertTrue(view and coverage["complete"])
+    def remove_binding(self, db):
         row, doc, meta = state._shown_row(db, 1)
         self.assertEqual(meta["publication_binding"]["method"], "pc154.r1")
         with db:
             db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.publication_binding') WHERE artifact_id=?", (row,))
         self.assertNotIn("publication_binding", state._shown(db, 1)[1])
+        return doc, meta
+
+    def legacy(self, case, *, local_generation=False):
+        view, coverage = readiness.context_view_read(case.db, 1, cfg=case.cfg)
+        self.assertTrue(view and coverage["complete"])
+        doc, meta = self.remove_binding(case.db)
         forbidden = [(case.fixture, "post"), (semantic_jev, "JevClient"),
                      (semantic_transport, "llm_chat"), (state.local_llm, "chat")]
         if not local_generation:
@@ -92,13 +108,38 @@ class MigrationQuality(unittest.TestCase):
             "OR kind GLOB 'patient_context_*quality*' OR kind IN (?,?,?) ORDER BY artifact_id",
             (quota.KIND if include_slots else None, state.SCAN, state.CHUNK))]
 
-    def reproject(self, case, *, enable_cloud=False):
+    def finish_source_audits(self, case, count):
+        previous = state._shown_row(case.db, 1)
+        slots = case.ledger.artifacts(quota.KIND)
+        summary = [row for row in self.evidence(case) if row[1].startswith("patient_context_summary_quality")]
+        completed = 0
+        with patch.object(semantic_transport, "llm_chat", side_effect=local_answer) as local:
+            for _ in range(10):
+                result = case.step()
+                self.assertEqual(result.get("lane"), "C", result)
+                if not result["done"]:
+                    self.assertEqual(result.get("reason"), "source_quality_pending", result)
+                completed += result["done"]
+                self.assertEqual(state._shown_row(case.db, 1), previous)
+                view = readiness.context_view_input(case.db, 1, cfg=case.cfg)
+                self.assertEqual(view["summary"], previous[1]["summary"])
+                self.assertEqual(case.ledger.artifacts(quota.KIND), slots)
+                if completed == count:
+                    break
+            self.assertEqual(completed, count)
+            self.assertEqual(local.call_count, 2 * count if case.cfg["semantic"]["judge"] == "local" else 0)
+        self.assertEqual([row for row in self.evidence(case) if row[1].startswith("patient_context_summary_quality")],
+                         summary)
+
+    def reproject(self, case, *, enable_cloud=False, source_audits=0):
         doc, meta = self.legacy(case)
         if enable_cloud:
             self.assertIsNone(state._route(case.cfg, 1)["provider"])
             case.cfg["cloud_llm"]["mode"] = "on"
             self.assertIsNotNone(state._route(case.cfg, 1)["provider"])
             self.assertIsNotNone(readiness.context_view_input(case.db, 1, cfg=case.cfg))
+            if source_audits:
+                self.finish_source_audits(case, source_audits)
         before = self.evidence(case)
         result = case.step()
         self.assertEqual((result.get("lane"), result.get("migration"), result["done"]),
@@ -128,22 +169,17 @@ class MigrationQuality(unittest.TestCase):
         case.cfg["cloud_llm"] = cloud.block
         cloud.block["mode"] = "off"
         cloud.cfg = case.cfg
-        # A prior, unrelated source refusal makes the initial local audit mandatory.
-        # Turning the cloud on then has no new source checks to schedule.
         case.cfg["semantic"] = {"mode": "assist", "judge": "local", "project_ids": [1]}
         self.enterContext(patch.object(semantic_jev, "api_key", return_value=None))
         self.enterContext(patch.object(semantic_transport, "llm_chat", local_answer))
-        source = {"purpose": "source"}
-        old = {k: state._digest(["older", k]) for k in ("audit_key", "input_key", "candidate_key", "failure_key")}
-        case.ledger.artifact_add(state._quality_kind(state.QUALITY_FAIL, source), "{}", project_id=1,
-                                 meta={**old, state.VERSION_KEY: state.CURRENT_VERSION})
+        self.require_source_audit(case)
         key, = case.attach(1, "合成の住居。")
         case.extract(key)
         for _ in range(12):
             if case.step()["status"] == "complete":
                 break
         self.assertFalse(cloud.posts)
-        self.assertTrue(case.ledger.artifacts(state._quality_kind(state.QUALITY_PASS, source)))
+        self.assertTrue(case.ledger.artifacts(state._quality_kind(state.QUALITY_PASS, {"purpose": "source"})))
         doc, meta = self.legacy(case, local_generation=True)
         self.assertFalse(meta.get("quality_audit_key"))
         self.assertIsNone(state._route(case.cfg, 1)["provider"])
@@ -186,10 +222,44 @@ class MigrationQuality(unittest.TestCase):
         self.reproject(self.prepare())
 
     def test_valid_skip_across_cloud_enable(self):
-        self.reproject(self.prepare(judge="skipped"), enable_cloud=True)
+        self.reproject(self.prepare(judge="skipped"), enable_cloud=True, source_audits=1)
 
     def test_required_local_judge_pass_across_cloud_enable(self):
-        self.reproject(self.prepare(judge="local"), enable_cloud=True)
+        self.reproject(self.prepare(judge="local"), enable_cloud=True, source_audits=2)
+
+    def test_previously_audited_sources_across_cloud_enable(self):
+        self.reproject(self.prepare(judge="local", audit_sources=True), enable_cloud=True)
+
+    def test_unanswered_private_candidate_blocks_migration_of_the_previous_overview(self):
+        case = self.pending()
+        started = case.now
+        case.refuse_next = True
+        result = case.step()
+        self.assertEqual((result.get("lane"), result["done"], result.get("reason")),
+                         ("A", 0, "summary_quality_unknown"), result)
+        # Observe inside the 60-second hold. The fixture normally advances by 61 seconds.
+        case.now = started + 1
+        self.assertEqual(case.coverage()["quality"]["summary"], "held")
+        self.remove_binding(case.db)
+        shown = state._shown_row(case.db, 1)
+        slots = case.ledger.artifacts(quota.KIND)
+        for elapsed in range(1, 6):
+            case.now = started + elapsed
+            result = case.step()
+            self.assertNotIn("migration", result)
+            if result.get("lane") is None:
+                self.assertEqual(result["done"], 0, result)
+                break
+            self.assertEqual(result["lane"], "C", result)
+        else:
+            self.fail("the pending overview did not wait after the source audit")
+        self.assertEqual(state._shown_row(case.db, 1), shown)
+        candidate, _ = state._overview_rows(case.db, 1)
+        self.assertEqual(candidate[0], case.private)
+        self.assertFalse(candidate[2]["published"])
+        self.assertNotIn("publication_binding", candidate[2])
+        self.assertEqual(case.ledger.artifacts(quota.KIND), slots)
+        self.assertEqual(len(case.fixture.posts), case.posts)
 
     def check_missing_evidence(self, case, kind):
         _, meta = self.legacy(case)
@@ -199,8 +269,17 @@ class MigrationQuality(unittest.TestCase):
             self.assertGreater(changed.rowcount, 0)
         before = self.evidence(case)
         self.assertIsNone(readiness.context_view_input(case.db, 1, cfg=case.cfg))
+        started = case.now
         result = case.step()
         self.assertEqual(result["done"], 0, result)
+        case.now = started + 1
+        self.assertFalse(case.coverage()["publication_eligible"])
+        if kind == state.QUALITY:
+            self.assertEqual(case.coverage()["quality"]["summary"], "held")
+        else:
+            retry = state._latest(case.db, state.PROGRESS, 1)[0]["publication_migration"]
+            self.assertEqual(retry["reason"], "readiness_unverified")
+            self.assertGreater(retry["next_try"], case.now)
         self.assertNotIn("publication_binding", state._shown(case.db, 1)[1])
         self.assertIsNone(readiness.context_view_input(case.db, 1, cfg=case.cfg))
         self.assertEqual(self.evidence(case), before)
@@ -216,18 +295,21 @@ class MigrationQuality(unittest.TestCase):
         _, meta = self.legacy(case)
         path = case.db.execute("PRAGMA database_list").fetchone()[2]
         save = refresh._save_unit
+        remaining = self.evidence(case)
 
         def revoke(unit, fd):
             with closing(sqlite3.connect(path, timeout=0)) as peer, peer:
-                changed = peer.execute("DELETE FROM artifacts WHERE kind=? AND project_id=1 "
-                    "AND json_extract(meta,'$.audit_key')=?", (state.QUALITY_PASS, meta["quality_audit_key"]))
-                self.assertEqual(changed.rowcount, 1)
+                removed, = peer.execute("DELETE FROM artifacts WHERE kind=? AND project_id=1 "
+                    "AND json_extract(meta,'$.audit_key')=? RETURNING *",
+                    (state.QUALITY_PASS, meta["quality_audit_key"])).fetchall()
+                remaining.remove(removed)
             return save(unit, fd)
 
         with patch.object(refresh, "_save_unit", side_effect=revoke) as saving:
             result = case.step()
         saving.assert_called_once()
-        self.assertEqual(result["done"], 0, result)
+        self.assertEqual((result["status"], result["done"]), ("source_changed", 0), result)
+        self.assertEqual(self.evidence(case), remaining)
         self.assertNotIn("publication_binding", state._shown(case.db, 1)[1])
         self.assertIsNone(readiness.context_view_input(case.db, 1, cfg=case.cfg))
 
