@@ -101,6 +101,67 @@ class BatchReading(TestCase):
 
 
 class SharedRecords(TestCase):
+    def handoff(self, case, order, rx):
+        before = case.db.total_changes
+        params = dict(id=order["order_id"], patient=case.patient, prescription=rx["prescription_id"],
+                      prescription_version=rx["version"], part="handoff", version=order["version"])
+        view = homecare_api.read(case.db, "pharmacy/dispensing.order", params, registry=kit.REGISTRY,
+                                 allowed={11}, actor_context=case.ctx)["handoff"]
+        self.assertEqual(case.db.total_changes, before)
+        return view
+
+    def test_period_confirmation_preserves_the_use_version_without_a_current_line_link(self):
+        import test_pharmacy_residual_reconciliation as cases
+
+        case = cases.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        rx = case.issue()
+        with transaction(case.db):
+            order = dispensing.from_registration_tx(case.db, rx, case.actor)
+        used = case.use(rx, case.count(), used_quantity=7)
+        current = prescriptions.confirm_periods(case.db, rx["prescription_id"], expected_version=1,
+                                                actor=case.actor, registry=kit.REGISTRY)
+        self.assertEqual(current["version"], 2)
+        view = self.handoff(case, order, current)
+        link, = [r for r in view["links"] if r["kind"] == "on_hand"]
+        self.assertEqual((link["destination"], link["line"], link["target_key"]), ("residual", None, None))
+        self.assertEqual(link["target"]["prescriptionVersion"], 1)
+        self.assertEqual(link["use_id"], used["uses"][0]["use_id"])
+        target, = view["diff"]["targets"]
+        self.assertEqual(target["delivery"]["use_id"], link["use_id"])
+        self.assertEqual(target["residual_links"], [])
+
+    def test_nonadjacent_members_of_a_reflected_rp_match_only_by_unique_line_key(self):
+        import test_pharmacy_residual_reconciliation as cases
+
+        case = cases.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        a, b, c = [cases.drug(drug_name=f"合成薬{name}", drug_code=f"69000000{i}") for i, name in enumerate("ABC", 1)]
+        rx = case.issue(a, b, c)
+        with transaction(case.db):
+            order = dispensing.from_registration_tx(case.db, rx, case.actor)
+        other = case.issue(dict(a, days=21, ended_on=None), dict(c, days=21, ended_on=None),
+                           dict(b, rp_no=2), institution="合成反映先")
+        answer = case.inquiry("answer", case.ask(rx), answered_at="2027-01-04T09:00", answer="合成回答", answer_source="合成先")
+        case.inquiry("resolve", answer, status="partial", reflected_prescription_id=other["prescription_id"],
+                     reflected_scope="pos:1,pos:3")
+        review = case.read(rx)
+        rows = review["basis"]["effective_after_inquiry"]["lines"]
+        self.assertEqual([r["position"] for r in rows], [1, 3, 2])
+        targets = self.handoff(case, order, rx)["diff"]["targets"]
+        self.assertEqual([(t["target_key"], t["delivery"]["effective_days"]) for t in targets],
+                         [("line:1", 21), ("line:2", 28), ("line:3", 21)])
+        self.assertEqual([r["applied_inquiry_id"] for r in rows],
+                         [answer["inquiry_id"], answer["inquiry_id"], None])
+        for broken in (rows[:-1], [rows[0], rows[1], rows[1]]):
+            effective = dict(review["basis"]["effective_after_inquiry"], lines=broken)
+            basis = dict(review["basis"], effective_after_inquiry=effective)
+            with patch("pharmacy_order_delivery.reconciliation.read", return_value=dict(review, basis=basis)):
+                targets = self.handoff(case, order, rx)["diff"]["targets"]
+                self.assertEqual([t["delivery"]["state"] for t in targets], ["unavailable"] * 3)
+
     def test_both_orders_open_one_use_until_cancellation(self):
         import test_pharmacy_residual_reconciliation as cases
 
@@ -115,18 +176,13 @@ class SharedRecords(TestCase):
             orders = [dispensing.from_registration_tx(case.db, rx, case.actor) for rx in (source, other)]
 
         def links():
-            before = case.db.total_changes
             seen = []
-            for order in orders:
-                params = dict(id=order["order_id"], patient=case.patient, prescription=order["prescription_id"],
-                              prescription_version=1, part="handoff", version=order["version"])
-                view = homecare_api.read(case.db, "pharmacy/dispensing.order", params, registry=kit.REGISTRY,
-                                         allowed={11}, actor_context=case.ctx)["handoff"]
+            for order, rx in zip(orders, (source, other), strict=True):
+                view = self.handoff(case, order, rx)
                 for row in view["links"]:
                     if row["kind"] == "on_hand":
                         self.assertEqual(view["diff"]["targets"][0]["delivery"]["use_id"], row["use_id"])
                         seen.append((row["use_id"], row["target"]["prescription"], row["line"]))
-            self.assertEqual(before, case.db.total_changes)
             return seen
 
         self.assertEqual(links(), [])

@@ -40,8 +40,22 @@ def _attach_use(evidence, target, use):
         found = dict(patient_id=target["patient_id"], prescription_id=target["prescription_id"],
                      use_id=use["use_id"], item_key=use["item_key"], removed=0, inquiry_id=use.get("inquiry_id"))
         evidence["residual_uses"].append(found)
-    found.update(line_no=target["line_no"], unavailable=False, prescription_version=target["prescription_version"],
-                 source_prescription_id=use["prescription_id"], source_prescription_version=use["prescription_version"])
+    # 期間だけを確定しても使用時の版は変わらない。旧版の使用は現行行へ直結しない。
+    same = use["prescription_id"] == target["prescription_id"]
+    version = use["prescription_version"] if same else target["prescription_version"]
+    found.update(line_no=target["line_no"] if version == target["prescription_version"] else None,
+                 unavailable=False, prescription_version=version, source_prescription_id=use["prescription_id"],
+                 source_prescription_version=use["prescription_version"])
+
+
+def _by_line(rows):
+    indexed = {}
+    for row in rows:
+        key = row["line_key"]
+        if not isinstance(key, str) or not key or key in indexed:
+            raise ValueError("unverified_line")
+        indexed[key] = row
+    return indexed
 
 
 def _project(order, targets, review):
@@ -55,11 +69,15 @@ def _project(order, targets, review):
         if book["line_key"] is not None:
             books[book["line_key"]].append(_record(book))
     active = {row["use_id"]: row for row in review["uses"] if row["state"] == "active"}
-    effective_lines = basis["effective_after_inquiry"]["lines"]
-    for target, raw, line, effective in zip(targets, original["lines"], review["lines"], effective_lines, strict=True):
-        key = raw["line_key"]
-        if (target["line_no"] != raw["ordinal"] or key != line["line_key"] or effective["line_key"] != key
-                or line["delivery_preview"]):
+    # 照会後の明細は有効な剤ごとに並び替わる。指図の表示順は原処方のまま保つ。
+    originals = _by_line(original["lines"])
+    reviewed = _by_line(review["lines"])
+    effective_lines = _by_line(basis["effective_after_inquiry"]["lines"])
+    if not originals.keys() == reviewed.keys() == effective_lines.keys():
+        raise ValueError("unverified_line")
+    for target, (key, raw) in zip(targets, originals.items(), strict=True):
+        line, effective = reviewed[key], effective_lines[key]
+        if target["line_no"] != raw["ordinal"] or line["delivery_preview"]:
             raise ValueError("unverified_line")
         use = active.get(line["use_id"])
         if line["use_id"] is not None and (not use or use["line_key"] != key or not positive(use["use_id"])):
