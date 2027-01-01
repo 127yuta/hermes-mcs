@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import sqlite3
 import sys
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -24,6 +26,7 @@ import semantic_drain
 import semantic_jev
 import semantic_policy
 import semantic_runtime
+import semantic_store
 import test_cloud_switch_settlement as settlement
 
 
@@ -156,8 +159,72 @@ class ContextJevSwitch(unittest.TestCase):
         self.ledger.artifact_add("extract_llm", '{"urgency":"routine"}', project_id=1, message_id=1,
             meta={VERSION_KEY: CURRENT_VERSION, "hash": digest, "extract_version": extract_llm.EXTRACT_VERSION})
 
-    def run_qc(self):
-        semantic_drain.run_due(self.ledger, self.cfg, {"errors": []}, time.monotonic() + 300, max_jobs=1)
+    def run_qc(self, cfg_path=None):
+        semantic_drain.run_due(self.ledger, self.cfg, {"errors": []}, time.monotonic() + 300,
+                               max_jobs=1, cfg_path=cfg_path)
+
+    def test_extract_qc_rechecks_consent_inside_reservation_writer(self):
+        self.seed_qc()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        reserve = semantic_runtime.reserve_artifact
+        path = self.ledger.db.execute("PRAGMA database_list").fetchone()[2]
+        locked, waiting, revoked = threading.Event(), threading.Event(), threading.Event()
+
+        def writer():
+            other = sqlite3.connect(path)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                locked.set()
+                if waiting.wait(5):
+                    self.switch()
+                    revoked.set()
+            finally:
+                other.close()
+
+        def contend(ledger, check, write):
+            thread = threading.Thread(target=writer)
+            thread.start()
+            try:
+                self.assertTrue(locked.wait(5))
+                ledger.db.set_trace_callback(lambda sql: waiting.set() if sql == "BEGIN IMMEDIATE" else None)
+                return reserve(ledger, check, write)
+            finally:
+                ledger.db.set_trace_callback(None)
+                thread.join()
+
+        with patch.object(semantic_runtime, "reserve_artifact", contend):
+            self.run_qc()
+        self.assertTrue(revoked.is_set())
+        self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (0, 0))
+        self.assertFalse(self.ledger.artifacts("semantic_usage"))
+
+    def stop_at_transport(self, path):
+        observe = semantic_jev.JevClient._observe_post
+
+        def stop(client, *args, **kwargs):
+            self.cfg["semantic"]["mode"] = "off"
+            path.write_text(json.dumps(self.cfg))
+            return observe(client, *args, **kwargs)
+        return patch.object(semantic_jev.JevClient, "_observe_post", stop)
+
+    def test_extract_qc_mode_off_at_transport_preserves_committed_reservation(self):
+        self.seed_qc()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        path = self.fixture.env.with_name("config.json")
+        path.write_text(json.dumps(self.cfg))
+        with self.stop_at_transport(path):
+            self.run_qc(str(path))
+        self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (0, 1))
+        self.assertFalse(self.ledger.artifacts("extract_qc"))
+
+    def test_patient_mode_off_at_transport_seals_only_unsent_request(self):
+        self.seed()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        with self.stop_at_transport(self.fixture.env.with_name("config.json")):
+            self.run_context(3)
+        self.assertEqual((self.posts, semantic_store.jev_usage_today(self.ledger)), (0, 1))
+        usage, = self.ledger.artifacts("semantic_usage")
+        self.assertIn("not_sent", json.loads(usage["meta"])["quality_result"])
 
     def test_extract_qc_requires_own_opt_in(self):
         self.seed_qc()
@@ -166,7 +233,9 @@ class ContextJevSwitch(unittest.TestCase):
         self.assertEqual((self.posts, len(self.ledger.artifacts("semantic_usage"))), (0, 0))
         self.assertTrue(self.ledger.artifacts("extract_qc_skipped"))
         self.switch("MCS_JEV_ENABLED=on\n")
-        self.run_qc()
+        path = self.fixture.env.with_name("config.json")
+        path.write_text(json.dumps(self.cfg))
+        self.run_qc(str(path))
         self.assertEqual((self.posts, len(self.ledger.artifacts("semantic_usage"))), (1, 1))
         self.assertTrue(self.ledger.artifacts("extract_qc"))
 

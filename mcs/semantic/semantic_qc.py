@@ -451,6 +451,19 @@ def qc_work_due(db, scfg, now, due_by, *, checkpoint=None):
     return False
 
 
+def send_authorized(ledger, key, read_config, generation):
+    """Confirm the same external QC policy after writer or transport lock waits."""
+    from semantic_policy import external_jev_send_allowed, semantic_config
+
+    live = read_config()
+    if live is None or runtime.config_generation(live) != generation:
+        return False
+    policy, errors = semantic_config(live, key_present=bool(key))
+    return (not errors and policy["extract_qc"] == "annotate" and external_jev_send_allowed(policy, key)
+            and (policy["until"] is None or time.time() < mcs_util.until_epoch(policy["until"]))
+            and jev.quality_key_current(ledger, key))
+
+
 def _process_qc_job(ledger, scfg: dict, job, jev_client,
                     deadline: float, reserve_fn=None,
                     cfg_path: str | None = None,

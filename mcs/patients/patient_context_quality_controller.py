@@ -1560,8 +1560,14 @@ def _quality_bind_client(st):
             model=scfg["_judge_model"], attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S,
             job_budget=scfg["job_budget_seconds"], max_attempts=1)
     else:
+        def current(key=st.key):
+            # Transport can start after the post-reservation guard. A changed
+            # mode, scope or source must stop the request before HTTP starts.
+            st.guard("jev_attempt")
+            return semantic_jev.quality_key_current(st.ledger, key)
+
         client = st.external_client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
-            key_current=lambda key=st.key: semantic_jev.quality_key_current(st.ledger, key),
+            key_current=current,
             attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
             max_attempts=1)
     if not getattr(client, "supports_attempt_hooks", False):

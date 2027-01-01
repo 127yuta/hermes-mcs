@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "外部の品質確認で、予約待ち中や送信直前の設定変更を反映",
+  "summary": "抽出結果の品質確認で、データベースへの書き込みを待つ間にJevへの送信をオフにすると、日次枠を消費しません。患者の概況・資料と抽出結果の品質確認では、送信直前に意味解析をオフにした場合も送信を止めます。",
+  "upgrade": "追加操作は不要です。すでに確定した予約は、送信を止めた場合もこれまでどおり日次枠に数えます。",
+  "details": ["抽出結果の品質確認では、予約を書き込める時点で設定と送信許可を照合します。患者の概況・資料では送信直前にも対象範囲と処理権限を確認します。"],
+  "refs": ["mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_qc.py", "mcs/semantic/semantic_drain.py", "mcs/patients/patient_context_quality_controller.py"],
+  "meaning_contract": "unchanged"
+}
