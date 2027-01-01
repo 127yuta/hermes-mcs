@@ -1109,6 +1109,7 @@ function rxReceiptReference(row, fields, canUse, edits) {
   const use = el("button", "医療機関・処方医を空欄に入れる", "button", {type: "button"});
   note.textContent = "原本と照合してください。保存するとこの受取に紐付けます。";
   panel.append(use, note);
+  panel.copying = () => {use.hidden = true;};
   const active = () => panel.isConnected && canUse() && scope() && actor === hc.actor &&
     hc.patient === patient && scopeAllowsPatient(patient) && canWriteNonclinical();
   bindReadButton(use, async () => {
@@ -3948,6 +3949,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     priorNotes.replaceChildren(el("summary", label),
       ...references.map(text => el("p", text, "hc-note")));
     for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
+    receipt?.copying();
     counter?.previous(options.fromList && sameDoSource(latest, options.doFrom));
     if (!replacement?.follow.size) startAll.value = "";
     showStarts(copied, !needsChoice);
