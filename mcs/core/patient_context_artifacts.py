@@ -3,6 +3,7 @@ from contextlib import closing
 import hashlib
 import json
 import math
+import sqlite3
 import time
 
 from clinical_chunking import PLAN_VERSION
@@ -354,6 +355,32 @@ def other_repair_spent(db, pid, source_key, repair_input_key, *, source_sig, sou
     return False
 
 
+def _original_columns(inline):
+    # Defer decoding until membership is known. Stale bodies can be oversized
+    # or invalid UTF-8. The byte bounds only control prefetch, never acceptance.
+    columns = 'artifact_id,project_id,message_id,meta'
+    if inline:
+        columns += (",CASE WHEN octet_length('x')=1 AND typeof(content)='text' AND octet_length(content)<=32768 "
+                    "AND (model IS NULL OR (typeof(model)='text' AND octet_length(model)<=32768)) "
+                    "AND typeof(created_at) IN ('null','real','integer') THEN CAST(content AS BLOB) END,"
+                    "CASE WHEN octet_length(model)<=32768 THEN CAST(model AS BLOB) END,"
+                    "CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END")
+    return columns
+
+
+def _inline_original(values):
+    artifact_id, project_id, message_id, raw, content, model, created_at = values
+    if content is None:
+        return None
+    try:
+        content = content.decode()
+        model = model.decode() if model is not None else None
+    except UnicodeDecodeError:
+        return None  # Report decoding errors through the ordinary SQLite fetch.
+    return dict(artifact_id=artifact_id, kind=ORIGINAL_KIND, project_id=project_id, message_id=message_id,
+                content=content, model=model, meta=raw, created_at=created_at)
+
+
 def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=None, body_size=None,
                   source_occurrence=None, current_only=False):
     """Read only original chunks belonging to one checkpoint occurrence, with complete new-format unit proofs."""
@@ -386,10 +413,16 @@ def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=
     if current_only:
         condition = "project_id=? AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key')=? END AND " + current_meta_pred("meta", target=CURRENT_VERSION)
         params = (pid, source_key)
-    ids = []
-    with closing(db.execute('SELECT artifact_id,project_id,message_id,meta FROM artifacts INDEXED BY idx_artifacts_lookup WHERE kind=? AND '
+    # Current sealed scans validate all parts before filtering IDs. Allow room
+    # for 32K metadata characters, two 32 KiB fields and SQLite record overhead.
+    inline = (current_only and marked and isinstance(db, sqlite3.Connection)
+              and db.text_factory is str and db.getlimit(sqlite3.SQLITE_LIMIT_LENGTH) >= 262144)
+    columns = _original_columns(inline)
+    ids, rows, checked = [], [], {}
+    with closing(db.execute('SELECT ' + columns + ' FROM artifacts INDEXED BY idx_artifacts_lookup WHERE kind=? AND '
                             + condition + ' ORDER BY artifact_id', (ORIGINAL_KIND, *params))) as cursor:
-        for artifact_id, project_id, message_id, raw in cursor:
+        for values in cursor:
+            artifact_id, project_id, message_id, raw = values[:4]
             meta = loads_dict(raw)
             if meta is None:
                 raise _invalid()
@@ -416,14 +449,17 @@ def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=
             elif marked:
                 continue
             ids.append(artifact_id)
+            if inline and (row := _inline_original(values)) is not None:
+                rows.append(row)
+                checked[raw] = {key: meta.get(key) for key in ('unit_key', 'chunk_key')}
     selected = None if artifact_ids is None else set(artifact_ids)
     if selected is not None and any(type(artifact_id) is not int or not 0 < artifact_id < 2**63 for artifact_id in selected):
         raise _invalid()
     if not marked and selected is not None:
         ids = [artifact_id for artifact_id in ids if artifact_id in selected]
-    import json
-    rows = _rows(db, 'SELECT * FROM artifacts WHERE artifact_id IN (SELECT value FROM json_each(?)) ORDER BY artifact_id',
-                 (json.dumps(ids),))
+    if len(rows) != len(ids):
+        rows = _rows(db, 'SELECT * FROM artifacts WHERE artifact_id IN (SELECT value FROM json_each(?)) ORDER BY artifact_id',
+                     (json.dumps(ids),))
     if marked:
         if body_size is None and type(source_key) is int:
             found = db.execute('SELECT length(body_text) FROM messages WHERE project_id=? AND message_id=?', (pid, source_key)).fetchone()
@@ -432,7 +468,8 @@ def original_rows(db, pid, source_key, scan_meta, scan_content, *, artifact_ids=
             raise _invalid()
         units, spans = {}, []
         for row in rows:
-            meta, doc = decode_document(row['meta'], metadata=True), decode_document(row['content'])
+            meta = checked.get(row['meta']) or decode_document(row['meta'], metadata=True)
+            doc = decode_document(row['content'])
             span, part, count, facts = (doc.get(key) for key in ('chunk_span', 'part', 'parts', 'facts'))
             if (not valid_hash(meta.get('unit_key')) or not valid_hash(meta.get('chunk_key'))
                     or not isinstance(span, list) or len(span) != 2 or any(type(n) is not int for n in span)
