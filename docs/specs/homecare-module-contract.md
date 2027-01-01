@@ -4,18 +4,20 @@
 
 ## 有効なモジュール
 
-- v1.5.3 で使える事業所は、1台につき1つの薬局です。初期設定後に事業所や職種を切り替える操作はありません。同じ薬局の職員は交代できます。
-- `mcs_config.INSTALLATION_MODULE` は `pharmacy` です。従来の `config.json` で `homecare.modules` を省略した場合も、`["pharmacy"]` を指定した場合も同じです。空の一覧や重複、ほかの職種、複数の職種を指定すると、起動や職員登録を止めます。
-- 常駐起動、台帳を使う手動起動、職員登録は `homecare_catalog.configured(cfg)` で確かめます。手動起動で `--homecare-module` を付ける場合は `pharmacy` を1回だけ指定できます。設定を上書きすることはできません。
-- `homecare_catalog.AVAILABLE` に新しい職種を追加しても、利用できる職種は増えません。共通基盤の試験では `Registry` に複数の合成職種を渡し、過去の記録を読み取れることと、職種をまたいで操作できないことを確かめます。
+- 職種モジュールの集合は3つに分ける。この版に同梱する集合（`homecare_catalog.shipped()`）、その導入で利用を許可する集合（`homecare_catalog.permitted_modules()`）、`config.json` の `homecare.modules` から起動時に有効と解決する集合（`homecare_catalog.configured(cfg)`）である。`configured` は保存済みの設定を書き換えず、同梱・許可・形式のどれにも合わない一覧を薬局へ置き換えずに拒む。
+- v1.6.0 の製品導入では、1台につき1つの薬局です。`mcs_config.INSTALLATION_MODULE` は `pharmacy`、導入機能のカタログを読む前の表示名は `INSTALLATION_LABEL` の `薬局` で、利用を許可するのも `pharmacy` だけです。初期設定後に事業所や職種を切り替える操作はありません。同じ薬局の職員は交代できます。
+- 従来の `config.json` で `homecare.modules` を省略した場合も、`["pharmacy"]` を指定した場合も同じです。空の一覧や重複、未知の職種、許可されていない職種、複数の職種を指定すると、構成チェック・起動・職員登録を止めます。
+- 常駐起動、台帳を使う手動起動、職員登録、設定表示、状態表示（meta）は同じ解決結果を使います。手動起動で `--homecare-module` を付ける場合は、設定と同じ職種を同じ順序で指定できます。設定を上書きすることはできません。職員登録の事業所の職種は1つで、有効にした複数の機能モジュールとは別に扱います。有効な一覧は機能の構成で、事業所の職種を示すものではないため、職員登録は一覧との一致を要求しません。
+- `homecare_catalog.AVAILABLE` に新しい職種を追加しても、利用できる職種は増えません。共通基盤の試験では、合成職種を `AVAILABLE` と許可集合へ Python の monkeypatch で注入し、`Registry` に複数の合成職種を渡します。設定・CLI・環境変数に試験用の解除手段はありません。試験では、過去の記録を読み取れることと、職種をまたいで操作できないことを確かめます。
 
 ## モジュールが宣言するもの
 
-`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。例外は `errors` と `check_rules`、core の共通資格を指す `shared_qualifications`、モジュール全体の名前を表す `audit_nouns` の `<module>` である。
+`homecare_modules.Module` は次の宣言を持つ。符号はすべて `<module>.` で始める。core が職種名や職種固有の意味を持たないようにするため、名前空間の外の符号は登録時に拒む。例外は `errors` と `check_rules`、core の共通資格を指す `shared_qualifications`、モジュール全体の名前を表す `audit_nouns` の `<module>`、案内項目の `setup_topics`（`<module>` または `<module>-...`）である。
 
 | 宣言 | 用途 |
 | --- | --- |
 | `migrations` | モジュールの forward-only 移行 |
+| `setup_topics` | 導入案内（`mcs setup guide`）の職種固有の項目。項目名は `<module>` または `<module>-...` とし、共通の案内はモジュールに入れない |
 | `qualifications` | 職員の資格。同じ表示名の資格が2つになる宣言は、登録時に拒む |
 | `shared_qualifications` | 複数の職種で使う共通の資格のうち、このモジュールが使うもの。符号と表示名は core の `SHARED_QUALIFICATIONS`（`core.nurse` 看護師・`core.assistant_nurse` 准看護師・`core.physician` 医師）だけが持ち、ほかの符号は拒む。選べる資格（`meta.qualifications`）には、有効なモジュールが宣言したものだけが1回ずつ入る。`roles` と `done_requires` で指定できるのは、自分の資格・宣言した共通資格・`core.clerk`・`core.other` である。無効にしたモジュールの資格も職員に残り、表示名は同梱の全モジュールの `meta.qualification_labels` から引く |
 | `roles` | 患者ごとの担当の役割 |

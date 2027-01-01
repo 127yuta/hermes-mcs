@@ -10,7 +10,15 @@ import sqlite3
 import mcs_tenant
 import tenant_database
 import tenant_record
-from tenant_record import INVALID, NAME, PENDING, TenantError, login_digest
+from tenant_record import CHANGED, INVALID, NAME, PENDING, TenantError, login_digest
+
+
+def _check_configured_modules(cfg):
+    import homecare_catalog
+    try:
+        homecare_catalog.configured(cfg)
+    except ValueError:
+        raise TenantError(CHANGED) from None
 
 
 def _bind_existing(root, record, sources, stack):
@@ -34,6 +42,7 @@ def enroll(root, cfg):
     root = Path(root)
     existing = tenant_record.read(root / NAME)
     pending = tenant_record.read(root / PENDING)
+    _check_configured_modules(cfg)
     if existing and pending is None:
         tenant_record.check_device(root, existing)
         mcs_tenant.validate_registration(existing, cfg)
@@ -43,7 +52,8 @@ def enroll(root, cfg):
     if not pending:
         tenant_record.check_device(root, None)
         ident = secrets.token_hex(16)
-        pending = {"schema_version": 1, "profession": "pharmacy", "tenant_id": ident,
+        import mcs_config
+        pending = {"schema_version": 1, "profession": mcs_config.INSTALLATION_MODULE, "tenant_id": ident,
                    "login_sha256": login_digest(cfg.get("mcs_login_id"), ident), "account_id": mcs_tenant.configured_account(cfg)}
     mcs_tenant.validate_registration(pending, cfg)
     try:

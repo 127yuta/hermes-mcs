@@ -5,7 +5,10 @@ import unicodedata
 
 import pytest
 
+import homecare_catalog
+import homecare_modules
 import mcs_cli
+import mcs_config
 import mcs_setup
 import mcs_util
 
@@ -47,6 +50,30 @@ def test_guide_works_before_runtime_selection_without_settings_or_prompts(monkey
     help_text = capsys.readouterr()
     assert not help_text.err
     assert "mcs setup guide start" in help_text.out
+
+
+def test_a_synthetic_installation_uses_its_own_guide_topic(monkeypatch, capsys):
+    clinic = homecare_modules.Module(
+        "clinic", "合成診療",
+        setup_topics={"clinic": ("合成診療の記録", "1. 合成の診療記録を確認します。")})
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", clinic)
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", "clinic")
+    parser = mcs_setup.build_parser()
+    args = parser.parse_args(["guide"])
+    assert args.fn(args) == 0
+    overview = capsys.readouterr().out
+    assert "mcs setup guide clinic" in overview
+    assert "mcs setup guide pharmacy" not in overview
+    args = parser.parse_args(["guide", "start"])
+    assert args.fn(args) == 0
+    start = capsys.readouterr().out
+    assert "現在のテナント種別は「合成診療」のみです" in start
+    args = parser.parse_args(["guide", "clinic"])
+    assert args.fn(args) == 0
+    text = capsys.readouterr().out
+    assert "合成の診療記録" in text and "調剤ボード" not in text
+    args = parser.parse_args(["guide", "pharmacy"])
+    assert args.fn(args) == 2
 
 
 def test_guide_numbers_and_names_show_the_same_steps_without_files(monkeypatch, capsys):

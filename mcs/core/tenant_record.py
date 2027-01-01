@@ -23,6 +23,27 @@ class TenantError(ValueError):
     """A fixed explanation suitable for display, without names, login or database values."""
 
 
+_profession_validator = None
+
+
+def register_profession_validator(validator):
+    """The feature catalog registers how it checks the installation occupation once its declarations are loaded."""
+    global _profession_validator
+    _profession_validator = validator
+
+
+def _profession_permitted(name):
+    if _profession_validator is not None:
+        return _profession_validator(name)
+    import mcs_config
+    return name == mcs_config.INSTALLATION_MODULE
+
+
+def profession_permitted(name):
+    """Whether ``name`` may be this installation's tenant occupation."""
+    return _profession_permitted(name)
+
+
 def login_digest(login, tenant_id):
     """Check login equality without retaining another copy of the login name."""
     if not isinstance(login, str) or not login.strip():
@@ -63,7 +84,8 @@ def read(path):
     if (not isinstance(data, dict)
             or set(data) != {"schema_version", "tenant_id", "profession", "login_sha256", "account_id"}
             or type(data["schema_version"]) is not int or data["schema_version"] != 1
-            or data["profession"] != "pharmacy"
+            or not isinstance(data["profession"], str) or not re.fullmatch("[a-z][a-z0-9]{1,30}", data["profession"])
+            or not _profession_permitted(data["profession"])
             or not isinstance(data["tenant_id"], str) or not re.fullmatch("[0-9a-f]{32}", data["tenant_id"])
             or not isinstance(data["login_sha256"], str) or not re.fullmatch("[0-9a-f]{64}", data["login_sha256"])
             or data["account_id"] is not None and not (type(data["account_id"]) is int and 0 < data["account_id"] < 2**63)):

@@ -32,6 +32,7 @@ SHARED_QUALIFICATIONS = {"core.nurse": "看護師", "core.assistant_nurse": "准
 _NAME = re.compile(r"^[a-z][a-z0-9]{1,30}$")
 _ERROR = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _LIMIT = re.compile(r"[a-z][a-z0-9_]{0,31}")
+_GUIDE_TOPIC = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
 
 
 def read_hook(hook, *args):
@@ -378,6 +379,9 @@ class Module:
     # Dated visit-limit / spacing guideline rules contributed to the shared rule-table engine (#1343).
     visit_limit_rules: tuple[visit_limits_engine.Rule, ...] = ()
     http: HttpRoutes = field(default_factory=HttpRoutes)
+    # Read-only setup-guide topics owned by this occupation: topic key -> (title, steps).
+    # New declaration slots are appended so the existing positional fields keep their meaning.
+    setup_topics: dict[str, tuple[str, str]] = field(default_factory=dict)
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -430,6 +434,11 @@ class Module:
         if any(not isinstance(spec, dict) or not {"label", "type", "default"} <= set(spec)
                for spec in self.settings.values()):
             raise ValueError(f"{self.name} declares a setting without label, type and default")
+        for key, topic in self.setup_topics.items():
+            if (not _GUIDE_TOPIC.fullmatch(key) or not (key == self.name or key.startswith(self.name + "-"))
+                    or not isinstance(topic, tuple) or len(topic) != 2
+                    or any(not isinstance(part, str) or not part for part in topic)):
+                raise ValueError(f"{self.name} declares a malformed setup guide topic: {key}")
         for kind, retention in self.record_retention.items():
             if (not isinstance(retention, RecordRetention) or not isinstance(retention.label, str) or not retention.label
                     or not isinstance(retention.setting, str) or not callable(retention.completed_on)):

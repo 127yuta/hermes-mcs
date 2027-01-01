@@ -75,9 +75,72 @@ def test_default_and_explicit_pharmacy_both_remain_available(cfg):
     assert homecare_catalog.configured(cfg) == ("pharmacy",)
 
 
+def test_a_non_object_configuration_is_invalid_not_replaced_by_pharmacy():
+    with pytest.raises(ValueError, match="homecare_modules_invalid"):
+        homecare_catalog.configured("bad")
+
+
 def test_a_synthetic_registry_keeps_the_order_of_its_modules(nursing):
     registry = homecare_catalog.registry(["nursing", "pharmacy"])
     assert [module.name for module in registry.modules] == ["core", "nursing", "pharmacy"]
+
+
+def test_module_resolution_separates_shipped_permitted_and_enabled(monkeypatch, nursing):
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
+    cfg = {"mcs_login_id": "u", "notify_target": "local", "homecare": {"modules": ["pharmacy", "nursing"]}}
+    assert set(homecare_catalog.shipped()) == {"pharmacy", "nursing", "clinic"}
+    assert homecare_catalog.permitted_modules() == {"pharmacy"}
+    assert homecare_catalog.resolve(cfg)[1][0] == "homecare_modules_invalid"
+
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset({"pharmacy", "nursing"}))
+    assert homecare_catalog.resolve(cfg) == (("pharmacy", "nursing"), None)
+    assert homecare_catalog.configured(cfg) == ("pharmacy", "nursing")
+    errors, _ = mcs_config.validate_config(cfg)
+    assert not [error for error in errors if error.startswith("homecare")]
+
+    denied = {"homecare": {"modules": ["pharmacy", "clinic"]}}
+    assert homecare_catalog.resolve(denied)[1][0] == "homecare_modules_invalid"
+    assert "利用を許可されていない" in homecare_catalog.resolve(denied)[1][1]
+    without_installation = {"mcs_login_id": "u", "notify_target": "local", "homecare": {"modules": ["nursing"]}}
+    assert homecare_catalog.resolve(without_installation) == (("nursing",), None)
+    errors, _ = mcs_config.validate_config(without_installation)
+    assert not [error for error in errors if error.startswith("homecare")]
+    assert homecare_catalog.resolve({"homecare": {"modules": ["unknown"]}})[1][0] == "unknown_module"
+
+
+def test_an_omitted_list_resolves_to_the_product_installation_not_a_pharmacy_literal(monkeypatch):
+    monkeypatch.setitem(homecare_catalog.AVAILABLE, "clinic", homecare_modules.Module("clinic", "合成診療"))
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", "clinic")
+    assert homecare_catalog.configured({}) == ("clinic",)
+    assert homecare_catalog.configured({"homecare": {}}) == ("clinic",)
+
+
+def test_module_resolution_does_not_rewrite_the_saved_configuration(nursing):
+    cfg = {"homecare": {"modules": ["pharmacy"]}}
+    before = {"homecare": {"modules": ["pharmacy"]}}
+    assert homecare_catalog.resolve(cfg, permitted={"pharmacy", "nursing"}) == (("pharmacy",), None)
+    mcs_config.validate_config(cfg)
+    assert cfg == before
+
+
+@pytest.mark.parametrize("installation,names", [
+    ("nursing", ["nursing"]),
+    ("clinic", ["clinic"]),
+    ("caremanager", ["caremanager"]),
+    ("pharmacy", ["pharmacy", "nursing"]),
+    ("pharmacy", ["nursing", "pharmacy"]),
+])
+def test_injected_module_sets_resolve_without_occupation_branches(monkeypatch, installation, names):
+    import mcs_config
+    for name in ("nursing", "clinic", "caremanager"):
+        monkeypatch.setitem(homecare_catalog.AVAILABLE, name, homecare_modules.Module(name, f"合成{name}"))
+    monkeypatch.setattr(mcs_config, "INSTALLATION_MODULE", installation)
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset(names))
+    cfg = {"mcs_login_id": "u", "notify_target": "local", "homecare": {"modules": names}}
+    assert homecare_catalog.configured(cfg) == tuple(names)
+    assert [module.name for module in homecare_catalog.registry(names).modules] == ["core", *names]
+    errors, _ = mcs_config.validate_config(cfg)
+    assert not [error for error in errors if error.startswith("homecare")]
 
 
 @pytest.mark.parametrize("modules", [["nursing"], ["nursing", "pharmacy"], ["pharmacy", "pharmacy"]])
@@ -95,6 +158,16 @@ def test_direct_server_refuses_a_module_change_before_opening_the_ledger(nursing
     with pytest.raises(ValueError, match="homecare_modules_invalid"):
         chat.ChatServer(tmp_path / "snapshot.db", None, homecare=ledger, modules=modules)
     assert not ledger.exists()
+
+
+def test_the_server_uses_the_permitted_modules_it_was_given(monkeypatch, nursing, tmp_path):
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset({"pharmacy", "nursing"}))
+    server = chat.ChatServer(tmp_path / "snapshot.db", None, homecare=tmp_path / "homecare.db",
+                             modules=["nursing", "pharmacy"])
+    try:
+        assert [module.name for module in server.homecare_registry.modules] == ["core", "nursing", "pharmacy"]
+    finally:
+        server.server_close()
 
 
 def test_the_resident_start_names_a_bad_module_instead_of_blaming_remote_access(monkeypatch):
@@ -136,9 +209,46 @@ def test_a_manual_start_accepts_the_fixed_module_only_once(monkeypatch, nursing,
     assert started[2:] == [None]
 
 
+def test_a_synthetic_permitted_list_reaches_the_manual_start_unchanged(monkeypatch, nursing, tmp_path):
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset({"pharmacy", "nursing"}))
+    cfg = {"homecare": {"modules": ["pharmacy", "nursing"]}}
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: cfg)
+    monkeypatch.setattr(chat, "View", lambda path: SimpleNamespace(close=lambda: None))
+    started = []
+
+    class Server:
+        def __init__(self, *args, **kwargs):
+            started.append(kwargs["modules"])
+            raise ValueError("synthetic stop")
+
+    monkeypatch.setattr(chat, "ChatServer", Server)
+    argv = ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients", "--homecare-db", str(tmp_path / "homecare.db")]
+    with pytest.raises(SystemExit):
+        chat.main(argv + ["--homecare-module", "pharmacy", "--homecare-module", "nursing"])
+    assert started == [("pharmacy", "nursing")]
+    for extra in (["--homecare-module", "pharmacy"], ["--homecare-module", "nursing", "--homecare-module", "pharmacy"]):
+        with pytest.raises(SystemExit) as stopped:
+            chat.main(argv + extra)
+        assert stopped.value.code == 2
+    assert started == [("pharmacy", "nursing")]
+
+    resident_cfg = {**cfg, "remote_access": {"tailnet_host": HOST}}
+    resident = chat.resident_argv(resident_cfg, tmp_path)
+    flags = [resident[index + 1] for index, value in enumerate(resident) if value == "--homecare-module"]
+    assert flags == ["pharmacy", "nursing"]
+
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: resident_cfg)
+    monkeypatch.setattr(chat, "_refuse_unfinished_return", lambda *a, **k: None)
+    started.clear()
+    with pytest.raises(SystemExit):
+        chat.main(["--resident"])
+    assert started == [("pharmacy", "nursing")]
+
+
 @pytest.mark.parametrize("cfg, message", [({"homecare": False}, "homecare"),
                                           ({"homecare": {"modules": ["合成不明"]}}, "合成不明"),
                                           ({"homecare": {"modules": ["nursing"]}}, "homecare.modules"),
+                                          ("bad", "homecare"),
                                           (None, "config.json を読めない")])
 def test_a_manual_module_flag_cannot_override_an_invalid_configuration(monkeypatch, nursing, tmp_path, cfg, message):
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: cfg)

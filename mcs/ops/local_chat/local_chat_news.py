@@ -277,17 +277,25 @@ def _read_bundled_notices(path: str, signature) -> tuple[dict, ...]:
     return tuple(parsed_items)
 
 
-def _enabled_modules(server=None, cfg=None) -> frozenset[str]:
-    """Enabled non-core home-care module names for this installation (e.g. 'pharmacy', 'nursing')."""
+def _resolved_enabled_modules(server=None, cfg=None, cfg_state="read") -> frozenset[str] | None:
+    """The valid enabled non-core module names, or None when the configuration cannot be resolved."""
     registry = getattr(server, "homecare_registry", None)
     if registry is not None:
         return frozenset(m.name for m in registry.modules if getattr(m, "name", None) and m.name != "core")
     if cfg is None:
-        cfg = mcs_util.config_read_state()[0]
-    raw = (cfg or {}).get("homecare") if isinstance(cfg, dict) else None
-    if isinstance(raw, dict) and isinstance(raw.get("modules"), list):
-        return frozenset(m for m in raw["modules"] if isinstance(m, str) and m and m != "core")
-    return frozenset({"pharmacy"})
+        cfg, cfg_state = mcs_util.config_read_state()
+    if cfg_state != "read":
+        return None
+    import homecare_catalog
+    try:
+        return frozenset(homecare_catalog.configured(cfg))
+    except ValueError:
+        return None
+
+
+def _enabled_modules(server=None, cfg=None, cfg_state="read") -> frozenset[str]:
+    """Enabled non-core home-care module names for display; an invalid configuration enables none."""
+    return _resolved_enabled_modules(server, cfg, cfg_state) or frozenset()
 
 
 def _bundled_items(checkout: str, *, now: float, enabled_modules: frozenset[str],
@@ -541,8 +549,10 @@ def sync(db, server, *, now=None) -> int:
     if data_dir is None or server.allowed is not None:
         return 0
     now = time.time() if now is None else now
-    cfg = mcs_util.config_read_state()[0]
-    modules = _enabled_modules(server, cfg)
+    cfg, cfg_state = mcs_util.config_read_state()
+    modules = _resolved_enabled_modules(server, cfg, cfg_state)
+    if modules is None:
+        return 0
     fresh = [item for item in items(data_dir, now=now, modules=modules)["items"]
              if item.get("latest", True) and now - item["at"] <= NOTIFY_WITHIN_S]
     if not fresh:
@@ -566,8 +576,8 @@ def read(handler, query):
         handler._json(200, {"offer": "none", "checked_at": None, "readable": False, "items": []})
         return
     try:
-        cfg = mcs_util.config_read_state()[0]
-        modules = _enabled_modules(server, cfg)
+        cfg, cfg_state = mcs_util.config_read_state()
+        modules = _enabled_modules(server, cfg, cfg_state)
         developer = user is not None and user["staff_id"] in developer_staff(cfg, server.homecare)
         manager = user is None or bool(user.get("admin")) or developer
         answer = items(data_dir, everyone=not manager, modules=modules)

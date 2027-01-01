@@ -22,6 +22,8 @@ def test_modules_declare_only_their_own_namespace_and_unknown_modules_are_refuse
         homecare_modules.Module("nursing", "訪問看護", qualifications={"pharmacy.pharmacist": "薬剤師"})
     with pytest.raises(ValueError, match="unknown_module"):
         homecare_catalog.registry(["pharmacy", "unknown"])
+    with pytest.raises(ValueError, match="setup guide topic"):
+        homecare_modules.Module("nursing", "訪問看護", setup_topics={"pharmacy": ("処方", "合成")})
     assert [module.name for module in REGISTRY.modules] == ["core", "pharmacy"]
     assert REGISTRY.describe()["roles"]["pharmacy.primary_pharmacist"]["requires"] == ["pharmacy.pharmacist"]
 
@@ -111,6 +113,28 @@ def test_modules_import_only_the_core():
             continue
         allowed = core if owner == "core" else core | {p.stem for p in path.parent.glob("*.py")}
         assert imported <= allowed, (path.name, imported - allowed)
+
+
+def test_disabling_a_module_is_not_uninstalling_it_and_reenabling_reuses_its_rows(tmp_path):
+    migrations = tmp_path / "nursing-migrations"
+    migrations.mkdir()
+    (migrations / "0001_notes.sql").write_text(
+        "CREATE TABLE nursing_notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);\n")
+    nursing = homecare_modules.Module("nursing", "合成看護", migrations)
+    enabled = [homecare_modules.CORE, nursing]
+    path = tmp_path / "homecare.db"
+    db = homecare_store.connect(path, enabled)
+    db.execute("INSERT INTO nursing_notes(body) VALUES('合成の既存行')")
+    db.commit()
+    db.close()
+
+    disabled = homecare_store.connect(path, [homecare_modules.CORE])
+    assert disabled.execute("SELECT body FROM nursing_notes").fetchone()["body"] == "合成の既存行"
+    disabled.close()
+    reopened = homecare_store.connect(path, enabled)
+    assert reopened.execute("SELECT body FROM nursing_notes").fetchone()["body"] == "合成の既存行"
+    assert reopened.execute("SELECT COUNT(*) AS n FROM schema_migrations WHERE module='nursing'").fetchone()["n"] == 1
+    reopened.close()
 
 
 def test_database_is_private_migrated_per_module_and_reopenable(tmp_path):
