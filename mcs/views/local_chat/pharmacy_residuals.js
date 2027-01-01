@@ -1415,9 +1415,10 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
       }
       display(offer, request, live);
       for (const item of counts) {
-        if (!item.candidate_lines.includes(position) || !item.reuse || item.removed || item.taken_at ||
-            item.recounted_on || item.visit_status === "cancelled" || !(item.remaining > 0)) continue;
-        const select = el("button", residualCountText(item) + "　" + item.remaining + item.unit + "で試算",
+        const available = residualAvailable(item);
+        if (!item.candidate_lines.includes(position) || item.visit_status === "cancelled" ||
+            !(item.remaining > 0) || !(available > 0)) continue;
+        const select = el("button", residualCountText(item) + "　" + available + item.unit + "で試算",
           "text-button", {type: "button", onclick: () => {if (live() && report.contains(select)) return read(item);}});
         report.append(select);
       }
@@ -1795,7 +1796,12 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
     !hasUse && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
     plan.days === line.days && (clear || beforeInquiry || beforeReport);
-  if (canEstimate && clear && !check.follow_up)
+  const movements = (data.counts || []).filter(item => (item.taken_at || item.reserved_quantity > 0) &&
+    item.candidate_lines?.length === 1 && item.candidate_lines[0] === line.ordinal &&
+    item.drug_code && item.drug_code === line.drug_code && item.code_system === line.code_system &&
+    item.unit && item.unit === line.unit && !item.recounted_on && item.visit_status !== "cancelled" &&
+    !item.reasons?.some(reason => ["removed", "recounted", "visit_cancelled"].includes(reason)));
+  if (canEstimate && clear && !check.follow_up && !movements.length)
     return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")], canEstimate};
   const record = linked[0];
   const items = record ? data.counts.filter(c => c.item_key === record.item_key) : [];
@@ -1870,6 +1876,15 @@ function residualCorrectionFacts(data, line, previous, reference) {
       facts.push(el("details", null, "rx-estimate-source", el("summary", label + (book.recheck_required ? "（要再確認）" : "")),
         el("p", [book.dispensed_on, book.source_position && book.source_position + "行目", detail].filter(Boolean).join("　"))));
     }
+  }
+  for (const entry of movements) {
+    const state = entry.taken_at ? "持ち帰り済み " + amount(entry.taken_quantity, entry.unit) :
+      "他の処方で予定 " + amount(entry.reserved_quantity, entry.unit);
+    const available = entry.remaining == null ? null : residualAvailable(entry);
+    const balance = available == null ? "" : " ・ 今回使える量 " + amount(available, entry.unit);
+    facts.push(el("p", state + balance, "hc-caution"), el("details", null, "rx-estimate-source",
+      el("summary", "残薬の記録元"), el("p", [entry.visit_date, "明細 " + entry.item_key, "第" + entry.version + "版",
+        entry.storage].filter(Boolean).join(" ・ "))));
   }
   const usageStart = facts.length;
   if (byName) add("使用量", amount(record.used_quantity, record.unit), "服用日数未確認", "使用記録" + record.use_id);

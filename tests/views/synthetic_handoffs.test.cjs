@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const {paper, stock, report, visit} = require("./synthetic_handoffs.cjs");
+const {paper, stock, unavailableStock, report, visit} = require("./synthetic_handoffs.cjs");
 const {button, content, document, sandbox, settle, storageUses} = require("./local_chat_dom/runtime");
 const {rxWorkspaceHarness, rxChecked} = require("./local_chat_dom/rx_support");
 const route = "hc/pharmacy/residuals";
@@ -217,6 +217,15 @@ test("S09 #1734 60薬30剤の末尾、非交付と交付の矛盾を10往復し�
     row.parts.detail.click();
     row.openMore();
     assert.equal(requests(), turn);
+    assert.equal(JSON.stringify(form.grid.collect()), source);
+  }
+  for (const [state, text] of [["reserved", /他の処方で予定 14錠.*今回使える量 0錠/s], ["taken", /持ち帰り済み 14錠/]]) {
+    h.answers[route] = unavailableStock(rx, 59, state);
+    await read(row).onclick();
+    assert.match(content(row.moreBox), text);
+    assert.match(content(row.moreBox), /残薬の記録元.*2027-01-09.*明細 41.*第2版/s);
+    assert.doesNotMatch(content(row.moreBox), /交付と非交付|使用記録あり/);
+    assert.equal(trial(row), undefined);
     assert.equal(JSON.stringify(form.grid.collect()), source);
   }
   assert.equal(h.reviews.length, 0);

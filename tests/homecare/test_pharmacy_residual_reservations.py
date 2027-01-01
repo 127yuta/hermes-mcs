@@ -135,6 +135,12 @@ class ResidualReservations(TestCase):
                 self.refused("薬剤師", "prescription.update", stale)
                 self.refused("薬剤師", "prescription.update", body)
                 self.assertEqual(self.remaining(second), (1, "residual_reserved"))
+                for rx, reserved in ((first[0], 0), (second[0], 14)):
+                    path = (f"residuals?patient={self.pid}&actor={self.pharmacist}&part=evidence"
+                            f"&prescription={rx['prescription_id']}")
+                    count, = self.reading("薬剤師", path)["counts"]
+                    self.assertEqual((count["remaining"], count["reserved_quantity"], count["available_after_reservations"]),
+                                     (15, reserved, 15 - reserved))
                 self.assertEqual(self.stored()["lines"][0]["days"], 28)
                 self.assertEqual(self.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
                 self.assertEqual(self.db.execute("SELECT quantity,version FROM pharmacy_residual_items").fetchone()[:], (15, 1))
