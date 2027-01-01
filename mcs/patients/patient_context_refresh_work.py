@@ -111,13 +111,8 @@ def _work_overview(u):
             ledger.db, pid, cfg, old_meta)
         if route_consistent:
             reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
-    same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
-    if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
-            and old_meta.get("scan_sig") == u.frozen_scan_sig
-            and reuse_route is not None
-            and patient_context_refresh_sources._summary_valid(
-                ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
-        same = True
+    same = (reuse_route is not None and patient_context_refresh_sources._reusable_summary(
+        ledger.db, pid, old, old_meta, snapshot, changed, scan_sig=u.frozen_scan_sig))
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
     reused_input_key = None
     if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):

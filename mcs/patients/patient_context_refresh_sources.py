@@ -23,12 +23,16 @@ from patient_context_refresh_state import _source_sig
 from patient_read_scope import read_snapshot
 
 
-def _source_scope(value):
+def _valid_source_key(key):
     import original_source_keys
+    return type(key) is int and key > 0 or isinstance(key, str) and original_source_keys.valid(key)
+
+
+def _source_scope(value):
     if value is None:
         return None
     if (not isinstance(value, (list, tuple)) or not value
-            or any(not (type(key) is int and key > 0 or original_source_keys.valid(key)) for key in value)
+            or any(not _valid_source_key(key) for key in value)
             or len(set(value)) != len(value)):
         raise ValueError('patient_context_source_scope_invalid')
     return tuple(value)
@@ -980,19 +984,20 @@ def _hydrate_source_body(db, pid, source):
     return row[0] if row else ""
 
 
-def _summary_valid(db, pid, doc, sources, *, allow_historical=False):
+def _summary_structure_valid(doc, sources, *, allow_historical=False):
+    """Check the stored overview against shallow sources without reading any original body."""
     facts, summary = doc.get("facts"), doc.get("summary")
     if (not isinstance(facts, list) or len(facts) > context_selection.MAX_FACTS
             or not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY):
         return False
     by_id = {}
     for fact in facts:
-        source = sources.get(fact.get("source_key")) if isinstance(fact, dict) else None
-        if not source or source.get("historical") and not allow_historical:
+        if (not isinstance(fact, dict) or not _valid_source_key(fact.get("source_key"))
+                or not isinstance(fact.get("id"), str) or fact["id"] in by_id
+                or not isinstance(fact.get("text"), str)):
             return False
-        if "body_text" not in source:
-            source["body_text"] = _hydrate_source_body(db, pid, source)
-        if not context_plan.validated_source_facts(source, [fact]) or fact["id"] in by_id:
+        source = sources.get(fact["source_key"])
+        if not source or source.get("historical") and not allow_historical:
             return False
         by_id[fact["id"]] = fact
     for sentence in summary:
@@ -1004,6 +1009,33 @@ def _summary_valid(db, pid, doc, sources, *, allow_historical=False):
             return False
     return (doc.get("facts_sig") == patient_context_refresh_state._facts_sig(facts)
             and (bool(summary) if facts else summary == []))
+
+
+def _summary_valid(db, pid, doc, sources, *, allow_historical=False):
+    """Recheck the citations before displaying or reusing an overview."""
+    if not _summary_structure_valid(doc, sources, allow_historical=allow_historical):
+        return False
+    for fact in doc["facts"]:
+        source = sources[fact["source_key"]]
+        if "body_text" not in source:
+            source["body_text"] = _hydrate_source_body(db, pid, source)
+        if not context_plan.validated_source_facts(source, [fact]):
+            return False
+    return True
+
+
+def _reusable_summary(db, pid, doc, meta, snapshot, facts_sig, *, scan_sig=None):
+    """Plan and execute reuse on the same evidence, including a QA-repaired fact selection."""
+    audited = bool(meta.get("quality_audit_key"))
+    if doc.get("facts_sig") != facts_sig:
+        if not audited:
+            return False
+        if scan_sig is None:
+            scan_sig = patient_context_refresh_state._scan_sig(db, pid, source_keys=snapshot.get("source_scope"))
+        if meta.get("scan_sig") != scan_sig:
+            return False
+    return _summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in snapshot["sources"]},
+                          allow_historical=audited)
 
 
 def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=False, cfg=None, read_proof=None):

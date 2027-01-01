@@ -659,26 +659,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     if patient_context_refresh_state._out_of_scope(current) or current["scope"].get("is_archived"):
         return None
     sources = {context_plan.source_key(s): s for s in current["sources"]}
-    facts = doc.get("facts")
-    if not isinstance(facts, list) or len(facts) > context_selection.MAX_FACTS:
-        return None
-    for fact in facts:
-        source = sources.get(fact.get("source_key")) if isinstance(fact, dict) else None
-        if source and "body_text" not in source:
-            source["body_text"] = patient_context_refresh_sources._hydrate_source_body(db, pid, source)
-        if not source or not context_plan.validated_source_facts(source, [fact]):
-            return None
-    by_id = {f["id"]: f for f in facts}
-    summary = doc.get("summary")
-    if not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY:
-        return None
-    for sentence in summary:
-        if not isinstance(sentence, dict):
-            return None
-        ids = sentence.get("fact_ids", [])
-        if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or ids[0] not in by_id or sentence.get("text") != context_selection.summary_text(by_id[ids[0]])):
-            return None
+    # Publication eligibility already proved this shown row's structure and
+    # quotations on the same read snapshot, including historical source rules.
+    by_id = {fact["id"]: fact for fact in doc["facts"]}
     # Selection limits do not limit stored source structure. Every completed
     # current chunk remains available, while older original karte records are
     # returned explicitly as history, never substituted for the latest one.
@@ -1009,7 +992,10 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
     reusable_input = bool(old and overview_bound and meta.get("summary_checked") is True
                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
-                          and scans_unchanged and not progress.get("summary_pending", False))
+                          and scans_unchanged and not progress.get("summary_pending", False)
+                          and patient_context_refresh_sources._summary_structure_valid(
+                              old, {context_plan.source_key(s): s for s in snapshot["sources"]},
+                              allow_historical=bool(meta.get("quality_audit_key"))))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
     reuse_route = _snapshot_reuse_route(cfg, meta, snapshot, keyless=estimate) if route_consistent else None
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)

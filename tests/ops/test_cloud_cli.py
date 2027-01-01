@@ -708,7 +708,8 @@ def _complete_context(db, config):
         db.artifact_add_tx(context.QUALITY_PASS, json.dumps(summary_content), project_id=1,
             meta={inference.VERSION_KEY: inference.CURRENT_VERSION, **{key: summary_identity[key] for key in
                 ("input_key", "candidate_key", "audit_key")}})
-        context._replace(db, context.KIND, 1, {"facts": [], "summary": [], "temporal_view": projection},
+        context._replace(db, context.KIND, 1, {"facts": [], "facts_sig": context._facts_sig([]),
+                                              "summary": [], "temporal_view": projection},
             {"source_sig": snapshot["source_sig"], "contract": route["contract"],
              "provider": route["provider"], "model": cloud_policy.MODEL, "provenance": provenance,
              "published": context.options(config)["publication"], "summary_checked": True,
