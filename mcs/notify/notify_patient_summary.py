@@ -1,10 +1,9 @@
 """通知カード・患者コンテキスト表示が共有する取得範囲・連携サマリー・記録抜粋の補助。"""
 from __future__ import annotations
 
-import json
 import sqlite3
 from local_chat_vocabulary import ACQUISITION_STATES
-from karte_summary_queries import bound_karte_meta, karte_summary_block
+from karte_summary_queries import bound_karte_meta, karte_summary_block, karte_summary_content
 from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context, pharmacy_state_items
 from mcs_queries import incomplete_reply_roots
 from notify_card_footer import today_jst
@@ -264,12 +263,9 @@ def _karte_summary_reading(db, project_id) -> tuple[str, dict | None]:
         (project_id,)).fetchone()
     if not row:
         return "not_fetched", None
-    try:
-        c = json.loads(row["content"])
-    except (ValueError, TypeError, RecursionError):
-        return "unknown", None
-    block = karte_summary_block(c)
-    if block is None or bound_karte_meta(row["meta"], row["karte_id"]) is None:
+    meta = bound_karte_meta(row["meta"], row["karte_id"])
+    block = karte_summary_block(karte_summary_content(row["content"], meta))
+    if block is None:
         return "unknown", None
     return "stored", block
 

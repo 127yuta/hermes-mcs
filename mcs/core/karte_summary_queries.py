@@ -1,8 +1,7 @@
 """保存済みの連携サマリー(カルテ要約)の行・原本記録・紐付け判定を読む。"""
-import json
 from datetime import datetime
 
-from mcs_values import loads_dict, payload_hash, positive, strict_json
+from mcs_values import canonical, payload_hash, positive, strict_json, text_sha256
 
 
 def karte_summary_row(db, project_id: int):
@@ -11,6 +10,27 @@ def karte_summary_row(db, project_id: int):
         "SELECT artifact_id,content,meta FROM artifacts "
         "WHERE kind='karte_summary' AND project_id=? "
         "ORDER BY +artifact_id DESC LIMIT 1", (project_id,)).fetchone()
+
+
+def _karte_json(raw):
+    """Reject ambiguous numbers, keys and escaped lone surrogates before projection."""
+    try:
+        value = strict_json(raw)
+        canonical(value)  # Every retained value must also be encodable by payload_hash.
+        return value
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+
+def karte_summary_content(raw, meta) -> dict | None:
+    """Verify the original stored bytes when a digest exists. Legacy rows lack it."""
+    content = _karte_json(raw)
+    if meta is None or not _valid_karte_body(content):
+        return None
+    if isinstance(meta, dict) and "sha256" in meta:
+        if not isinstance(raw, str) or meta["sha256"] != text_sha256(raw):
+            return None
+    return content
 
 
 def _valid_karte_body(content) -> bool:
@@ -31,8 +51,8 @@ def _updater_text(content, key):
 
 def karte_source_record(row, project_id, *, historical=False):
     """Shape one immutable Karte original and anchor only timezone-aware source timestamps."""
-    content = loads_dict(row['content']) or {}
-    valid = _valid_karte_body(content)
+    content = karte_summary_content(row['content'], _karte_json(row['meta']))
+    valid = content is not None
     body = content.get('comment') if valid else None
     posted = content.get('updated_at') if valid else None
     timestamp = None
@@ -47,7 +67,7 @@ def karte_source_record(row, project_id, *, historical=False):
             'source_artifact_id': row['artifact_id'], 'historical': historical,
             'project_id': project_id, 'body_text': body if isinstance(body, str) else '',
             'body_state': 'full' if valid else 'partial',
-            'empty': valid and content.get('empty') is True, 'content_hash': payload_hash(content),
+            'empty': valid and content.get('empty') is True, 'content_hash': payload_hash(content or {}),
             'source': 'karte_summary', 'body_length': len(body) if isinstance(body, str) else 0,
             'posted_at': posted, 'posted_at_ts': timestamp, 'first_seen': 0,
             'sender_name': _updater_text(content, 'name') if valid else None}
@@ -65,10 +85,7 @@ def bound_karte_meta(raw, karte_id) -> dict | None:
     """Require an unambiguous stored link before using an original for a patient."""
     if not positive(karte_id):
         return None
-    try:
-        meta = strict_json(raw)
-    except (TypeError, ValueError, RecursionError):
-        return None
+    meta = _karte_json(raw)
     return meta if karte_summary_bound(meta, karte_id) else None
 
 
@@ -81,13 +98,10 @@ def karte_summary_current(db, project_id: int, *, karte_id=...) -> dict | None:
     row = karte_summary_row(db, project_id)
     if not row:
         return None
-    try:
-        content = json.loads(row["content"])
-        meta = (json.loads(row["meta"] or "{}") if karte_id is ...
-                else bound_karte_meta(row["meta"], karte_id))
-    except (ValueError, TypeError, RecursionError):
-        return None
-    if not _valid_karte_body(content) or (karte_id is not ... and meta is None):
+    meta = (_karte_json(row["meta"] or "{}") if karte_id is ...
+            else bound_karte_meta(row["meta"], karte_id))
+    content = karte_summary_content(row["content"], meta)
+    if content is None:
         return None
     content["fetched_at"] = (meta.get("fetched_at")
                              if isinstance(meta, dict) else None)

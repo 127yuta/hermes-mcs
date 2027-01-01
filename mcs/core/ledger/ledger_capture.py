@@ -14,7 +14,7 @@ import inference_baseline
 import initial_import_state
 from message_observations import only_field_errors
 from mcs_util import RETRY_LATER_4XX, html_to_text, loads_dict, valid_hash
-from mcs_queries import posted_epoch
+from mcs_queries import bound_karte_meta, karte_summary_row, posted_epoch
 from notify_outbox_contract import new_messages_key
 
 
@@ -316,6 +316,13 @@ class LedgerCaptureMixin:
                                    (previous["fetch_reason"] == "forbidden") != (reason == "forbidden"))
         if p.project_type == "group":
             self._update_group_metadata_tx(p)
+        if karte_changed and previous["karte_id"] is not None:
+            # A -> B -> A without a B fetch would revive A's old original.
+            # A non-object boundary is neither a successful GET nor a digest update.
+            head = karte_summary_row(self.db, p.project_id)
+            if head and bound_karte_meta(head["meta"], karte_id) is not None:
+                self.artifact_add_tx("karte_summary", "null", project_id=p.project_id,
+                                     meta={"reason": "karte_relinked"})
         if old_karte is not None:
             dependency_loss.record_tx(self.db, old_karte)
         if (previous is None or karte_changed or restriction_changed

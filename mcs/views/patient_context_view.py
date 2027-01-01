@@ -123,10 +123,26 @@ def _mentions(db, project_id, senders):
     return entries
 
 
+def _historical_karte_source(db, project_id, artifact_id):
+    """Check both the requested original and its successor without loading other bodies."""
+    row = db.execute(
+        "SELECT a.artifact_id,a.content,a.meta,p.karte_id FROM artifacts a "
+        "JOIN patients p ON p.project_id=a.project_id WHERE a.artifact_id=? "
+        "AND a.kind='karte_summary' AND a.project_id=? AND p.is_archived=0 "
+        "AND (p.fetch_reason IS NULL OR p.fetch_reason NOT IN "
+        "('forbidden','permission_denied','access_revoked'))", (artifact_id, project_id)).fetchone()
+    if not row or mcs_queries.bound_karte_meta(row["meta"], row["karte_id"]) is None:
+        return None
+    later = db.execute(
+        "SELECT meta FROM artifacts WHERE kind='karte_summary' AND project_id=? AND artifact_id>?",
+        (project_id, artifact_id))
+    if not any(mcs_queries.bound_karte_meta(r[0], row["karte_id"]) is not None for r in later):
+        return None
+    return mcs_queries.karte_source_record(row, project_id, historical=True)
+
+
 def _historical_karte_items(db, project_id, context):
     """Recheck retained originals for timeline-only history, without current-state promotion."""
-    from karte_summary_queries import karte_source_record
-
     records, sources = [], {}
     for fact in (context or {}).get("historical_facts") or []:
         if (not isinstance(fact, dict) or type(fact.get("project_id")) is not int
@@ -142,21 +158,7 @@ def _historical_karte_items(db, project_id, context):
         if artifact_id > 2 ** 63 - 1:
             continue
         if key not in sources:
-            row = db.execute(
-                "SELECT a.artifact_id,a.content,a.meta FROM artifacts a "
-                "JOIN patients p ON p.project_id=a.project_id WHERE a.artifact_id=? "
-                "AND a.kind='karte_summary' AND a.project_id=? AND p.is_archived=0 "
-                "AND (p.fetch_reason IS NULL OR p.fetch_reason NOT IN "
-                "('forbidden','permission_denied','access_revoked')) "
-                "AND CASE WHEN json_valid(a.meta) THEN json_extract(a.meta,'$.karte_id')=p.karte_id END "
-                "AND EXISTS(SELECT 1 FROM artifacts n WHERE n.kind='karte_summary' "
-                "AND n.project_id=p.project_id AND n.artifact_id>a.artifact_id "
-                "AND CASE WHEN json_valid(n.meta) THEN json_extract(n.meta,'$.karte_id')=p.karte_id END)",
-                (artifact_id, project_id)).fetchone()
-            try:
-                sources[key] = karte_source_record(row, project_id, historical=True) if row else None
-            except (TypeError, ValueError, AttributeError):
-                sources[key] = None
+            sources[key] = _historical_karte_source(db, project_id, artifact_id)
         source = sources[key]
         if (not source or source["body_state"] != "full" or source["content_hash"] != fact["content_hash"]
                 or fact.get("posted_at") != source["posted_at"]

@@ -35,7 +35,7 @@ from datetime import datetime
 from inference_version import CURRENT_VERSION
 from mcs_queries import JST, EXTRACTION_KINDS
 from extraction_predicates import ELIGIBLE_MESSAGE
-from karte_summary_queries import bound_karte_meta
+from karte_summary_queries import bound_karte_meta, karte_summary_content
 from mcs_queries import (_LEGACY_UNSCOPED_KINDS, _context_inputs, extraction_kind_map,
                          source_patient_context)
 from snapshot_access import snapshot_meta, table_exists
@@ -330,22 +330,15 @@ def _project_metadata(db, scope, project_id, limit, *, excluded_project_ids=()):
         record = {"project_id": row["project_id"], "state": "not_fetched", "patient_context": []}
         if row["artifact_id"] is not None:
             record["state"] = "unknown"
-            try:
-                content = json.loads(row["content"])
-            except (ValueError, TypeError, RecursionError):
-                content = None
             meta = bound_karte_meta(row["meta"], row["karte_id"])
+            content = karte_summary_content(row["content"], meta)
             fetched_at = meta.get("fetched_at") if meta is not None else None
             try:
                 valid_time = type(fetched_at) in (int, float) and math.isfinite(fetched_at) and fetched_at >= 0
             except OverflowError:
                 valid_time = False
-            if (isinstance(content, dict) and meta is not None
-                    and isinstance(content.get("empty"), bool)
-                    and valid_time
-                    and (content.get("updated_at") is None or isinstance(content["updated_at"], str))
-                    and (content["empty"] and content.get("comment") is None
-                         or not content["empty"] and isinstance(content.get("comment"), str))):
+            if (content is not None and isinstance(content.get("empty"), bool) and valid_time
+                    and (content.get("updated_at") is None or isinstance(content["updated_at"], str))):
                 record["state"] = "fetched_empty" if content["empty"] else "reported"
                 comment = content.get("comment") or ""
                 items = context_items({"patient_context": extract_context(comment)}, comment)
