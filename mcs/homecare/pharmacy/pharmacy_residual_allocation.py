@@ -267,6 +267,7 @@ def validate_use(db, rx, row, number, amount, *, courses):
     value = Decimal(str(amount))
     limit = _limit(course, row)
     linked = []
+    unconfirmed_origin = False
     if course.effective.get("residual_links"):
         items = related_items(db, rx["patient_id"], rx["prescription_id"])
         same = {row["item_key"], *row.get("related_item_keys", ())}
@@ -278,6 +279,12 @@ def validate_use(db, rx, row, number, amount, *, courses):
                 raise Conflict("residual_duplicate")
             if limit is not None and use["state"] == "active":
                 limit -= Decimal(str(use["used_quantity"]))
+            if (use["state"] == "recheck" and use["line_key"] == course.effective["line_key"]
+                    and "item_version_unknown" in use["reasons"]):
+                # 同じ照会行に元の残数監査が不明な使用がある。別の現物でも既使用量を確かめられない。
+                unconfirmed_origin = True
+    if unconfirmed_origin:
+        raise InvalidFields(["used_quantity", f"lines.{number}.residual_allocation_unconfirmed"])
     if limit is not None and value > limit:
         raise InvalidFields(["used_quantity", f"lines.{number}.residual_overallocated"])
     # 実測残量と差引後の小数精度は、呼出元の _plan が全入力経路で確認する。

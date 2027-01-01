@@ -174,6 +174,120 @@ class ResidualAllocation(TestCase):
         self.assertIn("residual_allocation_unconfirmed", row["reasons"])
         self.assertIsNone(row["active_days"])
 
+    def distinct_pair(self, *, with_other=False):
+        other = [drug(drug_name="合成薬Z", drug_code="690000002", rp_no=2)] if with_other else []
+        a = self.issue(drug(), *other)
+        b = self.issue(drug(days=21, ended_on="2027-01-24"), *other, institution="合成反映先")
+        c = self.issue(institution="合成別紙", issued_on="2027-01-05")
+        first = self.count(30, stock_ref="合成別包A")
+        second = self.count(30, stock_ref="合成別包B")
+        self.resolve(a, b, scope="合成薬A" if with_other else "", residual_item_key=first["item_key"])
+        return a, b, c, first, second
+
+    def test_distinct_stock_shares_only_the_verified_linked_course_limit(self):
+        a, b, c, first, second = self.distinct_pair()
+        used = self.use(a, first, used_quantity=20)
+        linked, = self.read(b)["uses"]
+        self.assertEqual((linked["state"], linked["used_quantity"]), ("active", 20))
+        self.assertEqual(used["remaining"], 10)
+        before = self.db.total_changes
+        for action in (
+            lambda: self.read(b, draft_uses=[draft(second, used_quantity=20)]),
+            lambda: self.use(b, second, preview=True, used_quantity=20),
+            lambda: self.use(b, second, used_quantity=20),
+        ):
+            with self.assertRaises(InvalidFields) as refused:
+                action()
+            self.assertEqual(refused.exception.fields, ["lines.1.residual_overallocated", "used_quantity"])
+        with self.assertRaisesRegex(Conflict, "residual_duplicate"):
+            self.use(b, used, preview=True, used_quantity=1)
+        self.assertEqual(self.use(b, second, preview=True, used_quantity=8)["used_quantity"], 8)
+        self.assertEqual(self.read(b, draft_uses=[draft(second, used_quantity=8)])["draft_uses"][0]["state"],
+                         "draft")
+        self.assertEqual(self.db.total_changes, before)
+        self.assertEqual(self.use(c, second, used_quantity=20)["remaining"], 10)
+
+    def test_linked_use_without_origin_balance_holds_only_that_line_until_cancelled(self):
+        for reverse in (False, True):
+            with self.subTest(reverse=reverse):
+                self.setUp()
+                a, b, c, first, second = self.distinct_pair(with_other=True)
+                source, target = (b, a) if reverse else (a, b)
+                # 旧履歴で使用元の残数監査がない場合。現行の試算で得た明細と処方版を保ち、
+                # 合成の旧使用だけを直接作る。既存の監査記録は削除しない。
+                plan = self.use(source, first, preview=True, used_quantity=20)
+                fields = dict(item_key=first["item_key"], patient_id=self.patient, created_by=self.actor,
+                              created_at=1, updated_at=1, **plan)
+                legacy_id = self.db.execute(
+                    "INSERT INTO pharmacy_residual_uses(" + ",".join(fields) + ") VALUES (" +
+                    ",".join("?" for _ in fields) + ")", tuple(fields.values())).lastrowid
+                self.db.execute("UPDATE pharmacy_residual_items SET version=version+1 WHERE item_key=?",
+                                (first["item_key"],))
+                legacy = dict(first, version=first["version"] + 1)
+                before = self.evidence(target)
+                reconciliation = before["reconciliation"]
+                old, = reconciliation["uses"]
+                self.assertEqual((old["use_id"], old["state"], old["reasons"], old["used_quantity"]),
+                                 (legacy_id, "recheck", ["item_version_unknown"], 20))
+                self.assertIsNone(old["item_version"])
+                self.assertIsNone(old["unit"])
+                self.assertIsNone(old["balance_event_id"])
+                self.assertIsNone(old["cancelled_at"])
+                self.assertEqual(old["line_key"], reconciliation["lines"][0]["line_key"])
+                self.assertIsNotNone(old["inquiry_id"])
+                self.assertEqual({row["item_key"]: row["remaining"] for row in before["counts"]},
+                                 {first["item_key"]: 10, second["item_key"]: 30})
+                before_changes = self.db.total_changes
+                before_audits = self.db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+                before_history = [tuple(row) for row in self.db.execute(
+                    "SELECT * FROM pharmacy_residual_uses ORDER BY use_id")]
+                before_stock = [tuple(row) for row in self.db.execute(
+                    "SELECT * FROM pharmacy_residual_items ORDER BY item_key")]
+                for request in (dict(used_quantity=8), dict(used_quantity=20), dict(days=8)):
+                    for operation in (
+                        lambda: self.read(target, draft_uses=[draft(second, **request)]),
+                        lambda: self.use(target, second, preview=True, **request),
+                        lambda: self.use(target, second, **request),
+                    ):
+                        with self.assertRaises(InvalidFields) as refused:
+                            operation()
+                        self.assertEqual(refused.exception.fields,
+                                         ["lines.1.residual_allocation_unconfirmed", "used_quantity"])
+                with self.assertRaisesRegex(Conflict, "residual_duplicate"):
+                    self.use(target, legacy, preview=True, used_quantity=1)
+                with self.assertRaises(Conflict):
+                    self.use(target, legacy, reason="合成の別処方から取消")
+                self.assertEqual(self.db.total_changes, before_changes)
+                self.assertEqual(self.db.execute("SELECT count(*) FROM audit_events").fetchone()[0], before_audits)
+                self.assertEqual([tuple(row) for row in self.db.execute(
+                    "SELECT * FROM pharmacy_residual_uses ORDER BY use_id")], before_history)
+                self.assertEqual([tuple(row) for row in self.db.execute(
+                    "SELECT * FROM pharmacy_residual_items ORDER BY item_key")], before_stock)
+                self.assertEqual(self.evidence(target), before)
+                # 同じ処方の別の薬も保留しない。実測と使用の記録を別に保つ。
+                z = self.count(10, drug_name="合成薬Z", drug_code="690000002", stock_ref="合成別薬包")
+                z_used = self.use(target, z, used_quantity=5)
+                self.assertEqual((z_used["remaining"], z_used["uses"][0]["line_no"]), (5, 2))
+                # 同じ薬・別の処方、別の現物であるため未確認の照会行には該当しない。
+                self.assertEqual(self.use(c, second, preview=True, used_quantity=20)["used_quantity"], 20)
+                unrelated = self.use(c, second, used_quantity=20)
+                self.assertEqual(unrelated["remaining"], 10)
+                self.assertEqual(self.use(c, unrelated, reason="合成の対照取消")["remaining"], 30)
+                # 元の使用を選んで取り消した後は、全履歴を保持し新たな活用を許す。
+                cancelled = self.use(source, legacy, reason="合成の旧使用を確認し取消")
+                self.assertEqual(cancelled["remaining"], 30)
+                recorded, = (use for use in self.read(target)["uses"] if use["drug_key"] == "690000001")
+                self.assertEqual((recorded["use_id"], recorded["state"], recorded["used_quantity"]),
+                                 (legacy_id, "cancelled", 20))
+                with self.assertRaises(Conflict):
+                    self.use(source, cancelled, reason="合成の再取消")
+                self.assertEqual(self.use(target, cancelled, preview=True, used_quantity=20)["used_quantity"], 20)
+                saved = self.use(target, cancelled, used_quantity=20)
+                self.assertEqual(saved["remaining"], 10)
+                observed = {row["use_id"]: row["state"] for row in self.read(target)["uses"]}
+                self.assertEqual(observed, {legacy_id: "cancelled", saved["uses"][0]["use_id"]: "active",
+                                            z_used["uses"][0]["use_id"]: "active"})
+
 
 
 for _method in ("setUp", "issue", "movement_time", "count", "use", "read", "evidence", "inquiry", "ask", "resolve"):
