@@ -59,7 +59,7 @@ def _completed(runtime, cloud, monkeypatch, lane):
     monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
     monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
     monkeypatch.setattr(cloud_inference, "load_config", lambda: cfg)
-    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _cfg: settings)
+    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda _cfg, *, route=None, root=None: settings)
     monkeypatch.setattr(cloud_inference, "CloudInferenceUnit", _SOURCE_REPAIR_PROVIDER)
     monkeypatch.setattr(worker.writer_lock, "updater_state", lambda: (False, 1))
     monkeypatch.setattr(cloud_policy, "api_key", lambda *_args: "synthetic-key")

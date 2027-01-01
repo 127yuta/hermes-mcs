@@ -71,7 +71,7 @@ def real_cloud(runtime, cloud, monkeypatch):
         monkeypatch.setattr(module, '_writer_current', _REAL_WRITER_CURRENT)
     monkeypatch.setattr(worker.writer_lock, 'updater_state', lambda: worker._WRITER_STATE)
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit', _REAL_PROVIDER)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg, *, route=None, root=None: settings)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *_args: nullcontext(True))

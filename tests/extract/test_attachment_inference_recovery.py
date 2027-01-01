@@ -77,7 +77,7 @@ def test_missing_key_replaces_settled_paid_page_with_local_result(page_store, mo
     monkeypatch.setattr(worker, 'load_config', lambda: cfg)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *args: None)
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: 'key_missing')
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: 'key_missing')
     import mcs_ocr
     second = mcs_ocr._reconcile_terminal_cloud_loss(ledger, cfg, time.monotonic() + 300)
     if second is not None and not second['done'] and not second['deferred']:

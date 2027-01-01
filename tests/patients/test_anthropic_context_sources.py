@@ -932,8 +932,10 @@ def test_paired_read_retains_distinct_pinned_and_current_contracts(runtime, clou
     assert published and pinned['provider']
     if route == 'key_removed':
         monkeypatch.setattr(worker.cloud_policy, 'api_key', lambda *a, **k: None)
-        monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda cfg: worker.cloud_policy.cloud_config(
-            cfg, key_present=bool(worker.cloud_policy.api_key()))[0])
+        def resolve(cfg, *, route=None, root=None):
+            key = worker.cloud_policy.api_key(root, route)
+            return worker.cloud_policy.cloud_config(cfg, key_present=bool(key))[0]
+        monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve)
     else:
         cloud[1][0] = route
     # New work follows the live route. An unchanged overview keeps its own verified receipts.

@@ -29,6 +29,7 @@ import scan_wire_testkit
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from llm_retry import CLOUD_MAX_ATTEMPTS
 from test_cloud_entry_recovery import unrelated_reservation
+from anthropic_context_testkit import resolve_worker_settings
 from test_context_cloud_update_identity import cloud, finish, real_cloud, runtime
 from test_patient_context_refresh import seed, step
 from common_testkit import follow_cloud_mode
@@ -490,7 +491,7 @@ def test_cap_reached_at_reservation_defers_without_local_work(runtime, real_clou
 
 def _key_problem(monkeypatch, code):
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: code)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: code)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
 
 
@@ -533,7 +534,7 @@ def test_key_file_problem_does_not_stop_a_patient_the_cloud_was_never_asked_for(
     seed(ledger, body=BODY)
     # No cloud_llm block: the mode is computed from the key, and without a usable key it is off.
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: code)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: code)
     assert extract_llm_provider.cloud_off_reason(None, local_cfg, 'patient_context', 1) == code
     assert not state._route(local_cfg, 1)['provider']
     # A local-only installation has nothing to wait for: it keeps working as before.
@@ -1124,9 +1125,10 @@ def test_a_pre_pin_unsaved_answer_survives_default_profile_upgrade(
     settings['provider'] = provider
     settings['provider_order'] = [provider]
     settings['provider_profiles'] = {provider: {'patient_context': old_profile}}
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None: 'synthetic-' + name)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda c: cloud_policy.resolve_settings(c, cloud_inference.HOME)[0])
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda name, root=None, route=None: 'synthetic-' + name)
+    def resolve(cfg, *, route=None, root=None):
+        return cloud_policy.resolve_settings(cfg, cloud_inference.HOME if root is None else root, route=route)[0]
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve)
     with monkeypatch.context() as pre_pr:
         if binding_mode == 'unpinned':
             pre_pr.setattr(patient_context_refresh_unit._Unit, '_scan_pin',
@@ -1412,7 +1414,7 @@ def test_a_key_read_that_fails_once_waits_instead_of_holding(runtime, real_cloud
     reads = []
     real_key = cloud_policy.selected_key
 
-    def selected_key(root=None, cfg=None):
+    def selected_key(root=None, cfg=None, route=None):
         # The unit's first reading of its cloud mode fails to read the key; every other read
         # (the selection's, the route's, later ones) succeeds.
         stack = [frame.function for frame in inspect.stack()]
@@ -1420,10 +1422,10 @@ def test_a_key_read_that_fails_once_waits_instead_of_holding(runtime, real_cloud
                    if name not in ('_cloud_mode', 'cloud_route_mode', 'cloud_off_reason', 'route_mode')]
         unit = callers[:1] == ['_open_unit']
         reads.append('unit' if unit else 'other')
-        return None if unit and reads.count('unit') == 1 else real_key(root, cfg)
+        return None if unit and reads.count('unit') == 1 else real_key(root, cfg, route=route)
 
     monkeypatch.setattr(cloud_policy, 'selected_key', selected_key)
-    monkeypatch.setattr(cloud_policy, 'selected_key_problem', lambda root, cfg: reads.append('problem'))
+    monkeypatch.setattr(cloud_policy, 'selected_key_problem', lambda root, cfg, route=None: reads.append('problem'))
     outcome = step(runtime, cfg=cfg)
     assert (outcome['status'], outcome.get('reason'), outcome.get('cloud_refusal')) == (
         'deferred', 'patient_context_cloud_deferred:env_file_unreadable', 'env_file_unreadable'), (outcome, reads)
@@ -1567,8 +1569,7 @@ def _facility_review(monkeypatch, review):
     """The facility review record changes: settings and the mode check read it for real."""
     import external_transfer
     monkeypatch.setattr(external_transfer, 'status', lambda root=None: dict(review))
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
 
 
@@ -1706,8 +1707,7 @@ def test_removed_cloud_settings_with_an_unreadable_key_file_never_wait_for_the_c
     # The installation stops using the cloud: no cloud_llm block is left, and the mode is
     # computed from a key file that cannot be read.
     del cfg['cloud_llm']
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     _key_problem(monkeypatch, 'env_file_unreadable')
     assert extract_llm_provider.cloud_off_reason(None, cfg, 'patient_context', 1) == 'env_file_unreadable'
     assert not state._route(cfg, 1)['provider']
@@ -2188,8 +2188,7 @@ def test_completed_cloud_scan_keeps_paid_history_protection_when_cloud_settings_
     cfg, posts = real_cloud
     paid, scans, count = _cloud_context(runtime, real_cloud)
     del cfg['cloud_llm']
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     _key_problem(monkeypatch, 'env_file_unreadable')
     clock.wall += quota.INTERVAL
     clock.mono += quota.INTERVAL

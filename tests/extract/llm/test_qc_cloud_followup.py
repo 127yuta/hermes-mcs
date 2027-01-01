@@ -340,7 +340,7 @@ def _echo_providers(qc_window, monkeypatch):
     import openai_client
     from test_anthropic_runtime import AnthropicClient
     _ledger, _cfg, _local_calls, cloud_calls, answers = qc_window
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: "synthetic-key")
 
     def anthropic(self, method, body, timeout, **kwargs):
         cloud_calls.append(body)
@@ -893,6 +893,11 @@ def test_a_busy_write_lock_defers_ending_a_withdrawn_attempt_without_delaying_th
     assert len(cloud_calls) == 1 and _reservations(ledger) == 1
 
 
+def _key_problem(monkeypatch, problem):
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: None)
+    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args, require_explicit=False: problem)
+
+
 @pytest.mark.parametrize("hold", ["unreadable", "pending", "stopped", "mode_off", "key_unreadable", "no_cost_limit"])
 def test_a_temporary_stop_keeps_the_attempt_open_and_unsent(qc_window, monkeypatch, hold):
     ledger, cfg, _local_calls, cloud_calls, _answers = qc_window
@@ -912,8 +917,7 @@ def test_a_temporary_stop_keeps_the_attempt_open_and_unsent(qc_window, monkeypat
         _settings, errors, _held = cloud_policy.resolve_selection(cfg, None, pinned="anthropic")
         assert errors == [cloud_policy.COST_LIMIT_REQUIRED]
     else:   # the key file cannot be read: not proof that the key was removed
-        monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-        monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "env_file_unreadable")
+        _key_problem(monkeypatch, "env_file_unreadable")
     _local_pass(ledger)
     _cloud_pass(ledger)
     assert _attempts(ledger) == [('qc', 'open')], "a stop that may be temporary keeps the attempt"
@@ -938,8 +942,7 @@ def test_a_missing_key_without_a_cloud_unit_uses_the_shared_local_attempt(qc_win
     _locally_fixed(ledger)
     _flag_current(ledger)
     _open_window(cfg)
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    _key_problem(monkeypatch, "key_missing")
     rows = worker._select_pending(ledger, 5, None, None, False, terminal_cloud_loss=True)[0]
     assert len(rows) == 1 and rows[0]["qc_cloud"] == rows[0]["qc_src"]
     assert extract_llm_resident._extraction_pending(ledger, recent_only=False) is True
@@ -952,8 +955,7 @@ def test_a_missing_key_replaces_a_pinned_qc_attempt_and_finishes_locally(qc_wind
     ledger, _cfg, local_calls, cloud_calls, _answers = qc_window
     openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
     lift()
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    _key_problem(monkeypatch, "key_missing")
     report = _cloud_pass(ledger)
     assert report['done'] == 0 and len(cloud_calls) == 1 and not openai_calls
     assert _attempts(ledger) == [('qc', 'open'), ('qc', 'closed')], "the ended cloud attempt hands over"
@@ -975,8 +977,7 @@ def test_a_missing_key_makes_the_qc_handoff_visible_to_the_resident_probe(qc_win
     ledger, _cfg, _local_calls, cloud_calls, _answers = qc_window
     _openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
     lift()
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    _key_problem(monkeypatch, "key_missing")
     assert extract_llm_resident._extraction_pending(ledger, recent_only=False) is True
     assert len(cloud_calls) == 1
 
@@ -985,8 +986,7 @@ def test_a_missing_key_lets_the_local_lane_replace_a_pinned_qc_attempt(qc_window
     ledger, _cfg, local_calls, cloud_calls, _answers = qc_window
     openai_calls, lift = _capped_after_the_first_chunk(qc_window, monkeypatch)
     lift()
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: "key_missing")
+    _key_problem(monkeypatch, "key_missing")
     local_before = len(local_calls)
     with ledger.db:
         ledger.db.execute("DELETE FROM fetch_jobs WHERE kind='extract_claim'")   # the cloud worker's lease expired
@@ -1144,7 +1144,7 @@ def test_a_send_from_an_earlier_interval_of_the_same_body_still_spends_it(tmp_pa
 
 def _valid_pin(qc_window, monkeypatch):
     ledger, cfg, *_rest = qc_window
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: "synthetic-key")
     _open_window(cfg)
     selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog")
     assert selection is not None and not errors
@@ -1191,8 +1191,7 @@ def test_an_unreadable_configuration_keeps_a_contract_waiting(qc_window, monkeyp
 ])
 def test_an_absent_private_key_is_terminal_for_a_pinned_contract(qc_window, monkeypatch, problem, expected):
     cfg, pin = _valid_pin(qc_window, monkeypatch)
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: None)
-    monkeypatch.setattr(cloud_policy, "private_env_problem", lambda *args: problem)
+    _key_problem(monkeypatch, problem)
     state = cloud_profile_contract.resolve_contract(cfg, pin, route="reextract", purpose="backlog")
     assert (state.state, state.reason) == expected
 
@@ -1425,7 +1424,7 @@ def _open_notes(ledger, r):
 def test_an_explicit_model_of_one_provider_leaves_the_others_on_their_own_default(qc_window, monkeypatch):
     import openai_client
     ledger, cfg, *_rest = qc_window
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: "synthetic-key")
     review = {"value": _review("acknowledged", ["openai"])}
     monkeypatch.setattr(external_transfer, "status", lambda root=None: review["value"])
     _open_window(cfg)

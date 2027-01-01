@@ -81,6 +81,11 @@ def step(runtime, **kwargs):
     return base_step(runtime, cfg=CFG, **kwargs)
 
 
+def resolve_worker_settings(cfg, *, route=None, root=None):
+    """Resolve the supplied route against the synthetic worker's installation."""
+    return worker.cloud_policy.resolve_settings(cfg, worker.HOME if root is None else root, route=route)[0]
+
+
 @pytest.fixture
 def cloud(runtime, monkeypatch):
     # Pure transport fixture; real_cloud restores the financial dependency boundary.
@@ -130,10 +135,12 @@ def cloud(runtime, monkeypatch):
     failure = [False]
     discarded = []
     led.synthetic_cloud_dispositions = discarded
-    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda root=None: "synthetic-key")
-    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: worker.cloud_policy.resolve_settings(
-        {"cloud_llm": {"mode": mode[0], "project_ids": [1], "provider": "anthropic",
-                        "routes": ["patient_context"]}}, worker.HOME)[0])
+    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda root=None, route=None: "synthetic-key")
+    def resolve(cfg, *, route=None, root=None):
+        return resolve_worker_settings(
+            {"cloud_llm": {"mode": mode[0], "project_ids": [1], "provider": "anthropic",
+                           "routes": ["patient_context"]}}, route=route, root=root)
+    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", resolve)
     monkeypatch.setattr(worker, "_cloud_mode", lambda *args: mode[0])
     follow_cloud_mode(monkeypatch, worker)
     monkeypatch.setattr(extract_llm_prepare, '_cloud_mode', worker._cloud_mode)

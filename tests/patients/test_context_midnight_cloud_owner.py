@@ -68,7 +68,7 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     monkeypatch.setattr(extract_llm_selection, 'load_config', worker.load_config)
     monkeypatch.setattr(extract_llm_store, 'load_config', worker.load_config)
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg, *, route=None, root=None: settings)
     seed(led, body='見出しのない完全合成の居住記録。')
     # Prepare the exact cloud source proof via the real scan and Jev audit
     # using only synthetic provider responses; no cloud accounting is spent.
@@ -94,7 +94,7 @@ def test_real_owner_reservation_and_response_across_midnight(runtime, cloud, mon
     for module in (worker, cloud_inference, cloud_client, cloud_policy, cloud_request_guard,
                    cloud_usage_accounting, cloud_usage_tally, anthropic_client, ledger_module, semantic_runtime):
         monkeypatch.setattr(module, 'time', fake_time)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg, *, route=None, root=None: settings)
     monkeypatch.setattr(worker, '_cloud_mode', lambda *_args: 'on')
     follow_cloud_mode(monkeypatch, worker)
     monkeypatch.setattr(extract_llm_prepare, '_cloud_mode', worker._cloud_mode)

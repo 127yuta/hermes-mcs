@@ -41,7 +41,7 @@ def test_cloud_unit_pins_profile_through_body_and_reservation(routed, monkeypatc
     from contextlib import nullcontext
     led, cfg, _calls, reserved, _results = routed
     cfg["cloud_llm"]["provider"] = "openai"
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda provider, root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda provider, root=None, route=None: "synthetic-key")
     monkeypatch.setattr(worker.cloud_backlog, "request_slot", lambda *_args: nullcontext(True))
     monkeypatch.setattr(worker.cloud_backlog, "owner_alive", lambda: True)
     received = []
@@ -277,7 +277,8 @@ def test_injected_call_keeps_existing_json_validation(routed):
 def test_openai_uses_selected_key_model_and_contract(routed, monkeypatch):
     led, cfg, *_ = routed
     cfg["cloud_llm"]["provider"] = "openai"
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic-openai" if name == "openai" else None)
+    monkeypatch.setattr(cloud_policy, "provider_key",
+                        lambda name, root=None, route=None: "synthetic-openai" if name == "openai" else None)
     seen = []
 
     original_client = worker.openai_client.OpenAIClient

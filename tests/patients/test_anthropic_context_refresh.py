@@ -32,7 +32,7 @@ from common_testkit import follow_cloud_mode
 from anthropic_context_testkit import (
     _SOURCE_REPAIR_PROVIDER as _SOURCE_REPAIR_PROVIDER,
     _SOURCE_REPAIR_JEV as _SOURCE_REPAIR_JEV,
-    CFG, cloud, drain, runtime, source_repair, step
+    CFG, cloud, drain, resolve_worker_settings, runtime, source_repair, step
 )
 
 # These tests follow one source through scan, audit and overview in that order.
@@ -91,7 +91,7 @@ def test_patient_request_precheck_uses_selected_repair_limit_and_never_sends_whe
     monkeypatch.setattr(worker.cloud_policy, "budget_block_reason", blocked)
     clock.mono = time.monotonic()
     monkeypatch.setattr(cloud_inference, 'load_config', lambda: cfg)
-    monkeypatch.setattr(worker.cloud_policy, 'selected_key', lambda *a: 'synthetic-key')
+    monkeypatch.setattr(worker.cloud_policy, 'selected_key', lambda *a, route=None: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_policy, 'provider_key', lambda *a: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *a, **kw: True)
     monkeypatch.setattr(cloud_inference.writer_lock, 'updater_state', lambda: (False, 1))
@@ -697,10 +697,10 @@ def test_cloud_contract_change_keeps_display_without_regeneration(runtime, cloud
 def test_cloud_contract_default_restore_keeps_display_without_regeneration(runtime, cloud, monkeypatch):
     led, clock, local_calls = runtime
     provider = ['openai']
-    def resolve(_cfg):
-        return worker.cloud_policy.resolve_settings(
+    def resolve(_cfg, *, route=None, root=None):
+        return resolve_worker_settings(
             {'cloud_llm': {'mode': cloud[1][0], 'project_ids': [1], 'provider': provider[0],
-                           'routes': ['patient_context']}}, worker.HOME)[0]
+                           'routes': ['patient_context']}}, route=route, root=root)
     monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve)
     had_cloud_cfg = 'cloud_llm' in CFG
     old_cloud_cfg = CFG.get('cloud_llm')
@@ -905,7 +905,7 @@ def test_dryrun_context_records_selected_provider_model_and_price(runtime, cloud
     settings, errors = worker.cloud_policy.cloud_config({"cloud_llm": {
         "mode": "dry_run", "project_ids": [1], "provider": provider}})
     assert not errors and settings["model"] == model
-    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: settings)
+    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg, *, route=None, root=None: settings)
 
     assert step(runtime)["status"] == "progressed"
     estimates = led.artifacts("cloud_usage_dryrun")
@@ -938,8 +938,8 @@ def test_cloud_budget_wait_uses_verified_local_context(runtime, cloud, monkeypat
 def test_saved_cloud_context_survives_budget_changes_but_not_code_change(runtime, cloud, monkeypatch):
     led, _, _ = runtime
     settings = {"mode": "on", "project_ids": [1], "routes": ["patient_context"]}
-    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: worker.cloud_policy.cloud_config(
-        {"cloud_llm": settings})[0])
+    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg, *, route=None, root=None:
+                        worker.cloud_policy.cloud_config({"cloud_llm": settings})[0])
     seed(led, body="見出しのない完全合成の居住記録。")
     drain(runtime)
     before = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)

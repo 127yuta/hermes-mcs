@@ -29,7 +29,8 @@ from test_patient_context_refresh import document, seed
 import semantic_jev as _source_repair_jev
 from common_testkit import follow_cloud_mode
 from anthropic_context_testkit import (
-    CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, _SOURCE_REPAIR_JEV, _SOURCE_REPAIR_PROVIDER, cloud, drain, runtime, source_repair, step
+    CFG, _REPAIR_BED, _REPAIR_HOME, _SOURCE_REPAIR_CLIENT, _SOURCE_REPAIR_JEV, _SOURCE_REPAIR_PROVIDER,
+    cloud, drain, resolve_worker_settings, runtime, source_repair, step
 )
 
 # These tests follow one source through scan, audit and overview in that order.
@@ -236,7 +237,7 @@ def test_openai_source_repair_replays_high_response_before_publication(runtime, 
     led, _, _ = runtime
     monkeypatch.setitem(CFG, 'cloud_llm', {'mode':'on', 'provider':'openai', 'project_ids':[1],
                                            'routes':['patient_context']})
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda cfg: worker.cloud_policy.resolve_settings(cfg, worker.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     monkeypatch.setattr(worker.cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(worker.cloud_backlog, 'request_slot', lambda *_args: nullcontext(True))
@@ -980,7 +981,7 @@ def publish_summary_repair(runtime, monkeypatch, tmp_path, *, save_interrupted=F
     monkeypatch.setattr(extract_llm_selection, 'HOME', worker.HOME)
     monkeypatch.setattr(extract_llm_source_contract, 'HOME', worker.HOME)
     monkeypatch.setattr(extract_llm_store, 'HOME', worker.HOME)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda cfg: worker.cloud_policy.resolve_settings(cfg, worker.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     monkeypatch.setattr(worker.cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     monkeypatch.setattr(worker.cloud_policy, 'pricing_valid', lambda *args, **kwargs: True)
     monkeypatch.setattr(worker.writer_lock, 'updater_state', lambda: (False, 1))
