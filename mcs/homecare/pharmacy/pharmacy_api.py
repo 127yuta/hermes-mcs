@@ -167,6 +167,11 @@ def visit_progress(db, visit_ids):
     return episodes.visit_progress(db, visit_ids)
 
 
+def visit_unsaved(db, visit_ids):
+    """The pharmacy's unsaved-record evidence for the round's return list (#1954)."""
+    return episodes.visit_unsaved(db, visit_ids)
+
+
 def schedule_progress(db, items, *, ctx=None):
     """Reuse the day board's progress read to attach preparation to its visible appointments."""
     return visit_tasks.attach_preparation(db, items, ctx=ctx)

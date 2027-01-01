@@ -527,3 +527,69 @@ def set_status(db, registry, round_id, status, *, expected_version, actor, expec
         after = round_row(db, round_id)
         homecare_store.audit(db, actor, f"visit_round.{status}", round_id, before, after)
     return after
+
+
+RETURN_REASONS = ("unvisited", "absent", "unrecorded", "save_unknown")
+
+
+def _unsaved_evidence(db, registry, visit_ids):
+    """Each enabled module's unsaved-record evidence for the visits, keyed by visit.
+
+    A module declares ``visit_unsaved(db, visit_ids)`` returning ``{visit_id: {"state": ...}}`` with state
+    ``unrecorded`` (the visit is done but its record is not saved), ``save_unknown`` (a save was attempted and
+    its outcome is not known), ``followup`` (the record is saved but asks for a follow-up) or ``None`` (nothing
+    pending). A module without the hook reports nothing; the core never guesses from another module's data."""
+    found = {}
+    for module in registry.modules:
+        read = getattr(module.api, "visit_unsaved", None)
+        if read is not None and visit_ids:
+            for vid, evidence in (read(db, visit_ids) or {}).items():
+                if evidence and vid not in found:
+                    found[vid] = evidence
+    return found
+
+
+def pending_returns(db, registry, round_id, *, allowed=None):
+    """The residents to look over once more before leaving the facility, in the round's room order (#1954).
+
+    ``items`` classifies each live child visit once, by the first matching reason in RETURN_REASONS order:
+    ``unvisited`` (still planned), ``absent`` (the resident is absent that day and the visit is still planned,
+    so a revisit decision is pending), ``unrecorded`` / ``save_unknown`` (a module's unsaved-record evidence).
+    Already-recorded visits whose evidence asks for a follow-up go in ``followups`` — they are never return
+    targets and a follow-up is never a revisit decision. Cancelled visits and phone-only contacts (which are
+    never round members) do not appear. One patient in two visits of the round keeps both rows; one visit with
+    several reasons appears once with the reason to confirm first (save-unknown before unrecorded before
+    unvisited). ``incomplete`` is true when any module exposes no unsaved-evidence hook, so the reader never
+    shows "everyone done" from a partial picture.
+    """
+    row = round_row(db, round_id)
+    if row is None:
+        raise ValueError("round_not_found")
+    children = _members(db, [round_id])
+    live = [child for child in children if child["status"] != "cancelled"]
+    patients = links.in_scope_patient_ids(db, allowed)
+    if patients is not None:
+        live = [child for child in live if child["patient_id"] in patients]
+    absences = homecare_absences.active_on(db, row["round_date"], [child["patient_id"] for child in live])
+    evidence = _unsaved_evidence(db, registry, [child["visit_id"] for child in live])
+    hooked = any(getattr(module.api, "visit_unsaved", None) is not None for module in registry.modules)
+    items, followups = [], []
+    for child in live:
+        state = (evidence.get(child["visit_id"]) or {}).get("state")
+        entry = {"visit_id": child["visit_id"], "version": child["version"],
+                 "patient_id": child["patient_id"], "patient_name": child["patient_name"],
+                 "room_label": child["room_label"], "round_order": child["round_order"],
+                 "round_id": round_id, "round_version": row["version"], "status": child["status"]}
+        if state == "save_unknown":
+            items.append({**entry, "reason": "save_unknown"})
+        elif state == "unrecorded":
+            items.append({**entry, "reason": "unrecorded"})
+        elif state == "followup":
+            followups.append({**entry, "reason": "followup"})
+        elif child["status"] == "planned" and child["patient_id"] in absences:
+            items.append({**entry, "reason": "absent", "absence_kind": absences[child["patient_id"]].get("kind")})
+        elif child["status"] == "planned":
+            items.append({**entry, "reason": "unvisited"})
+    return {"round_id": round_id, "round_version": row["version"], "round_date": row["round_date"],
+            "items": items, "followups": followups, "incomplete": not hooked,
+            "total": len(items), "missing": sum(1 for item in items if item["reason"] != "unvisited")}

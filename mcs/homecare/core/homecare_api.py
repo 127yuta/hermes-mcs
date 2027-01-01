@@ -999,6 +999,12 @@ def _read_rounds(db, params, ctx):
     scope, actor = homecare_scope.ledger_scope(params)
     items = homecare_rounds.for_day(db, day, facility_id=None if facility in (None, "") else _id(facility),
                                     patients=links.in_scope_patient_ids(db, ctx.allowed))
+    for row in items:
+        # The return list rides the same read so the round card never renders it from a second,
+        # possibly stale, request (#1954). Its rows re-use the visits and versions already shown.
+        pending = homecare_rounds.pending_returns(db, ctx.registry, row["round_id"], allowed=ctx.allowed)
+        row["returns"] = {"items": pending["items"], "followups": len(pending["followups"]),
+                          "incomplete": pending["incomplete"]}
     return {"items": homecare_scope.rounds_in_scope(items, scope,
                                                     homecare_scope.visit_filter(db, scope, actor=actor, day=day))}
 
