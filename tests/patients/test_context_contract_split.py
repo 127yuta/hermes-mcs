@@ -109,7 +109,8 @@ REVIEWED = {
     # A verified withdrawal of a quoted post applies only to that post and
     # its bound content. Medication stops keep their cross-post scope.
     # Withdrawn reports cannot witness conflicts. Conditional denials in
-    # displaced originals do not close a review. Neither rule changes AI inputs.
+    # displaced originals do not close a review. These checks can exclude
+    # stale facts without changing the saved schema or the model protocol.
     'summary': {1: 'a7588e4a2ab96992a089a54ac8e4d0da4e9621e2a8da66a636e35523ded0d2e8'},
 }
 
