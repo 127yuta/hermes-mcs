@@ -293,6 +293,8 @@ def _upgrade_publication(u):
     verified = migration.projected_facts(old["facts"], facts)
     u.facts = verified
     u.meta = dict(meta)
+    if u.generation_plan.get("verified_schedule"):
+        u.meta["quality_schedule_key"] = u.generation_plan["verified_schedule"]
     generated = old["generated_at"]
     if u.migration == "regenerate":
         if audited or meta.get("provider") or not u.local_admit():

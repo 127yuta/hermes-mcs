@@ -608,7 +608,13 @@ def _migration_visible(db, pid, cfg, doc, meta):
     if patient_context_refresh_state._shown(db, pid) != (doc, meta):
         return False
     view = context_view_input(db, pid, cfg=cfg)
-    return view is not None and not view["coverage"]["partial"]
+    if view is None or view["coverage"]["partial"]:
+        return False
+    # A claimed receipt must be valid in its own right even on a route
+    # which would not require a new assessment for a fresh local result.
+    if meta.get("quality_audit_key"):
+        return _quality_publication_allowed(db, pid, cfg, doc, meta)
+    return not (meta.get("quality_audit_status") or meta.get("provider") and doc.get("facts"))
 
 
 def context_view_read(db, pid, *, cfg=None):
@@ -1011,6 +1017,19 @@ def _audit_due(snapshot, key, scan, now, cfg):
     return recheck or key not in snapshot["_source_reasks"]
 
 
+def _mode_only_schedule(cfg, policies, recorded):
+    """Recognize only an on/off transition, under an otherwise identical quality contract."""
+    cloud = cfg.get("cloud_llm")
+    if not isinstance(cloud, dict) or cloud.get("mode") not in ("off", "on"):
+        return None
+    prior = {**cfg, "cloud_llm": {**cloud, "mode": "off" if cloud["mode"] == "on" else "on"}}
+    for policy in policies:
+        assessment = patient_context_refresh_state._quality_assessment(policy)
+        if recorded == patient_context_refresh_state._quality_schedule_key(prior, assessment):
+            return patient_context_refresh_state._quality_schedule_key(cfg, assessment)
+    return None
+
+
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
              observed_out=None, read=None, progress=None, overview=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
@@ -1153,6 +1172,14 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                 for policy in policies
             }
         quality_changed = meta.get("quality_schedule_key") not in valid_schedule_keys
+        if (quality_changed and reuse_candidate and not policy_errors and meta.get("published") is True
+                and not estimate):
+            # A change of sending mode alone must not reopen a settled, independently
+            # verified assessment. Missing answers and a newly available judge still matter.
+            schedule = _mode_only_schedule(cfg, policies, meta.get("quality_schedule_key"))
+            if schedule and _quality_publication_allowed(db, pid, cfg, old, meta):
+                snapshot["_verified_schedule"] = schedule
+                quality_changed = False
         # Probe the PASS and its answer count only for a settled overview.
         # The claimed step re-proves every answer before restoring anything.
         if (reuse_candidate and not quality_changed and not summary_skipped

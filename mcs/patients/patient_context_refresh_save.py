@@ -1153,7 +1153,7 @@ def _save_accounting(u):
             ledger, reservation, failure_reason=failure_reason)
     if u.generation_claim is not None:
         outcome = ('complete' if not failure and u.deferred_reason is None else
-            'failed' if (failure in _VALIDATION_FAILURES
+            'failed' if (failure in _VALIDATION_FAILURES or failure == 'patient_context_migration_evidence_lost'
             or u.deferred_reason == 'summary_quality_failed') and not u.generation_uncertain else 'unknown')
         if not context_quota.finish_tx(ledger.db, pid, u.generation_claim,
                 now=patient_context_refresh_state.time.time(), outcome=outcome):

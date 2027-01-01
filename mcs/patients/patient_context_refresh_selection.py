@@ -794,7 +794,8 @@ def _offer_migration(sel, reader, pid, published, snapshot, progress, head):
     snapshot["_generation_plan"] = {
         "migration": "regenerate" if generate else "reproject", "previous_id": previous,
         "previous_sig": meta["source_sig"], "input_key": key, "catchup": False, "rebuilt": False,
-        "needed": generate, "quality_required": bool(meta.get("quality_audit_key"))}
+        "needed": generate, "quality_required": bool(meta.get("quality_audit_key")),
+        "verified_schedule": snapshot.get("_verified_schedule")}
     sel.best["A"] = snapshot, progress, published
 
 
