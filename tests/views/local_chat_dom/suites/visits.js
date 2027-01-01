@@ -5218,7 +5218,8 @@ const checkDayVisitHistory = () => withVisitHistory(async h => {
 async function checkVisitCauseRecordPicker() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc");
   const before = {meta: home.meta, scope: home.scope, actor: home.actor, scopeResolved: home.scopeResolved,
-    api: sandbox.api, modules: home.modules};
+    api: sandbox.api, modules: home.modules, reviewAction: sandbox.reviewAction, csrfPost: sandbox.csrfPost,
+    newRequestKey: sandbox.newRequestKey};
   const reads = [];
   try {
     home.scope = "mine";
@@ -5280,6 +5281,37 @@ async function checkVisitCauseRecordPicker() {
     cause.dispatchEvent(new StubEvent("change", {bubbles: true}));
     assert.equal(ref.value, "", "an incompatible record is not silently kept");
     assert.match(content(form), /投稿は未選択/);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    try {
+      home.meta = {...home.meta, visit_kinds: {"core.other": "その他"}};
+      sandbox.reviewAction = async () => true;
+      sandbox.newRequestKey = () => "synthetic-only";
+      const read = sandbox.api;
+      sandbox.api = async (route, params) => {
+        if (route === "hc/visit-move-preview") return {preview: {visit_id: null, patient_id: 4, version: null,
+          visit_date: params.visit_date, start_time: params.start_time === "none" ? null : params.start_time,
+          staff_id: params.staff_id === "none" ? null : Number(params.staff_id)}, warnings: [], day_token: "synthetic-day"};
+        return read(route, params);
+      };
+      sandbox.csrfPost = async () => ({ok: false, data: {error: "invalid_fields", fields: ["cause_ref"]}});
+      const refused = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, null, async () => {}, "2026-12-20",
+        {defaults: {cause: "core.cause.rx_change", cause_ref: "record:pharmacy/prescription/31/4"}});
+      host.append(refused);
+      const choose = button(refused, "記録を選ぶ");
+      await refused.onsubmit({preventDefault() {}});
+      const issue = refused.querySelector(".form-problems")?.querySelector("button");
+      assert.ok(issue, "the refused reference is listed in the input-error summary");
+      assert.equal(choose.closest(".hc-field").classList.contains("invalid"), true,
+        "the explanation is beside the record choice, not inside the hidden input's box");
+      issue.onclick();
+      assert.equal(document.activeElement, choose, "the error summary moves to the record choice button");
+      actualField(refused, "cause_ref").dispatchEvent(new StubEvent("input", {bubbles: true}));
+      assert.equal(choose.closest(".hc-field").classList.contains("invalid"), false, "choosing again clears the picker error");
+      assert.equal(choose.getAttribute("aria-describedby"), null);
+      refused.remove();
+    } finally {host.remove();}
     form.remove();
 
     const turn = sandbox.careScopeGuard();
@@ -5315,6 +5347,9 @@ async function checkVisitCauseRecordPicker() {
     home.actor = before.actor;
     home.scopeResolved = before.scopeResolved;
     sandbox.api = before.api;
+    sandbox.reviewAction = before.reviewAction;
+    sandbox.csrfPost = before.csrfPost;
+    sandbox.newRequestKey = before.newRequestKey;
     home.modules = before.modules;
   }
 }
