@@ -31,9 +31,9 @@ NOTICE = Schema("caremanager.notice", 1, "manual",
 
 
 def pin_visits(db, reading, days):
-    """days の間の訪問を固定し、訪問日を返す。"""
-    found = db.execute("SELECT visit_id,visit_date FROM visits WHERE patient_id=? AND visit_date BETWEEN ? AND ? "
-                       "ORDER BY visit_date", (reading.patient_id, *days)).fetchall()
+    """days の間の看護の訪問を固定し、訪問日を返す。他職種の訪問は根拠にしない（#1110）。"""
+    found = db.execute("SELECT visit_id,visit_date FROM visits WHERE patient_id=? AND kind='nursing.visit' "
+                       "AND visit_date BETWEEN ? AND ? ORDER BY visit_date", (reading.patient_id, *days)).fetchall()
     for row in found:
         reading.pin(CORE_VISIT, row["visit_id"], items=("visit_days",))
     return [row["visit_date"] for row in found]
@@ -53,6 +53,7 @@ def caremanager(**changed):
     drafter = pipeline.Drafter(sources=(), collect=lambda db, reading: None,
                                compose=lambda materials, items: {"subject": "合成の件名"})
     declared = {"qualifications": {"caremanager.manager": "合成ケアマネジャー"}, "documents": (NOTICE,),
+                "visit_kinds": {"caremanager.visit": "合成のケアマネ訪問"},
                 "drafters": {NOTICE.kind: "合成の連絡票"}, "api": SimpleNamespace(DRAFTERS={NOTICE.kind: drafter})}
     return Module("caremanager", "合成ケアマネ", **{**declared, **changed})
 
@@ -208,6 +209,44 @@ def test_a_removed_module_keeps_its_confirmed_report_readable_and_returns_it_unc
     assert write(w, w.nurse, "document.correct", **seen(report), reason="合成の理由")["record"]["status"] == "correcting"
 
 
+# ---- 職種固有の根拠を混ぜない ----
+
+def test_a_nursing_report_never_pins_the_other_professions_visits(world):
+    w = world
+    visits.create(w.db, REGISTRY, {"patient_id": w.pid, "staff_id": w.manager, "kind": "caremanager.visit",
+                                   "visit_date": "2026-06-10", "start_time": "10:00"}, actor=w.manager)
+    # ケアマネの訪問は看護の月間報告の根拠に入らない。混ざるなら visit_days が3件になる
+    draft = ready(w, w.nurse, open_draft(w, w.nurse, MONTHLY, period=JUNE), "summary")
+    assert draft["values"]["visit_days"] == ["2026-06-03", "2026-06-24"]
+
+
+# ---- 提供履歴は取外しと訂正を越えて残る ----
+
+def test_provisions_of_a_confirmed_version_survive_module_removal_and_correction(world):
+    w = world
+    report = confirmed_report(w)
+    write(w, w.nurse, "document.output", **seen(report, digest=True), confirmed_version=1)
+    write(w, w.nurse, "document.provided", **seen(report), confirmed_version=1, values=HANDED)
+    before = read(w, "document-provisions", id=report["document_id"])["provisions"]
+    assert len(before) == 1 and before[0]["confirmed_version"] == 1
+    # モジュールを外しても提供履歴は読める
+    held = read(w, "document-provisions", registry=WITHOUT_NURSING, id=report["document_id"])["provisions"]
+    assert held == before
+    # 訂正して版2を確定しても版1の提供履歴は残り、版2の提供は別に記録する
+    correcting = write(w, w.nurse, "document.correct", **seen(report), reason="合成の理由")["record"]
+    correcting = write(w, w.nurse, "document.save", **seen(correcting), values={"summary": "合成の追記"})["record"]
+    final = confirm(w, w.nurse, correcting)
+    write(w, w.nurse, "document.output", **seen(final, digest=True), confirmed_version=2)
+    write(w, w.nurse, "document.provided", **seen(final), confirmed_version=2,
+          values={**HANDED, "provided_on": "2026-07-05"})
+    after = read(w, "document-provisions", id=report["document_id"])["provisions"]
+    assert [row["confirmed_version"] for row in after] == [1, 2]
+    # 版1の提供の事実は変わらず読める。superseded は保存値でなく読み出し時の表示で、新しい確定版のあることを示す
+    keys = ("method", "provided_on", "note", "reversed")
+    assert {key: after[0][key] for key in keys} == {key: before[0][key] for key in keys}
+    assert (after[0]["superseded"], after[1]["superseded"]) == (True, False)
+
+
 # ---- 職種の独立 ----
 
 def test_only_staff_who_hold_the_kinds_own_qualification_now_can_confirm_it(world):
@@ -221,6 +260,30 @@ def test_only_staff_who_hold_the_kinds_own_qualification_now_can_confirm_it(worl
                    registry=REGISTRY)
     refused("not_qualified", lambda: confirm(w, w.nurse, report))
     assert confirm(w, w.manager, notice)["status"] == "confirmed"
+
+
+def test_fields_declaring_a_qualification_refuse_another_professions_save(world):
+    """書換えの拒否は項目ごとの資格宣言で効く: 看護の資格を要する項目をケアマネは保存できない（#1110）。"""
+    w = world
+    guarded = Schema("nursing.guarded_report", 1, "manual",
+                     (Field("note", "multiline", qualification="nursing.nurse"),),
+                     confirmation=Confirmation("nursing.nurse"), subjects=("patient", "period"),
+                     audiences={"physician": ("note",)})
+    drafter = pipeline.Drafter(sources=(), collect=lambda db, reading: None,
+                               compose=lambda materials, items: {})
+    module = Module("nursing", "合成看護", qualifications={"nursing.nurse": "合成看護職"},
+                    visit_kinds={"nursing.visit": "合成の訪問"}, documents=(guarded,),
+                    drafters={guarded.kind: "合成の報告"},
+                    api=SimpleNamespace(DRAFTERS={guarded.kind: drafter}, DOCUMENT_CHECKS={}))
+    registry = Registry([module, CAREMANAGER])
+    request = ContextRequest(w.pid, guarded.kind, 1, recipient=Recipient(w.org, relation="physician"), period=JUNE)
+    with homecare_store.transaction(w.db):
+        draft = documents.open_draft_tx(w.db, registry, request, actor=w.nurse)
+    made = write(w, w.nurse, "document.generate", registry=registry, id=draft["document_id"])["document"]
+    refused("not_qualified",
+            lambda: write(w, w.manager, "document.save", registry=registry, **seen(made), values={"note": "合成"}))
+    saved = write(w, w.nurse, "document.save", registry=registry, **seen(made), values={"note": "合成"})["record"]
+    assert saved["values"]["note"] == "合成"
 
 
 def test_a_care_manager_module_cannot_take_the_nursing_kinds_drafters_or_checks():
