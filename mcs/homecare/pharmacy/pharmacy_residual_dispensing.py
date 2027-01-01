@@ -116,7 +116,7 @@ def _records(db, patient, pid, targets):
     for doc in documents:
         originals = {row["position"]: comparison._original(row) for row in doc["lines"]}
         _, prescribed, dispensed = comparison.comparison_lines(rx, targets, list(originals.values()))
-        header = {k: doc[k] for k in ("read_source_id", "dispensed_on", "version", "state",
+        header = {k: doc[k] for k in ("read_source_id", "read_at", "dispensed_on", "version", "state",
                                       "linked_version", "prescription_version")}
         stale = doc["state"] == "stale"
         for pair in doc["pairs"]:

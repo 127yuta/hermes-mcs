@@ -85,6 +85,32 @@ class HandoffHttp(TestCase):
         self.assertFalse(any(r["kind"] == "not_dispensed" for r in view["links"]))
         self.assertNotIn("links", self.read("dispensing.order", self.detail, staff=self.clerk)["handoff"])
 
+    def test_explicit_non_delivery_is_bound_to_the_product_and_cancelled_on_reread(self):
+        from test_pharmacy_zero_dispense_adjustments import _world
+
+        def detail():
+            return self.read("dispensing.order", self.detail)["handoff"]["diff"]["targets"]
+
+        with _world(self.db) as w:
+            source = w.create("2026-10-01", [_drug("C"), _drug("A", 2)])
+            current = dict(prescription_id=self.detail["prescription"], version=self.detail["prescription_version"])
+            before, _ = detail()
+            saved = w.save_zero(current, source, position=2, outcome="not_dispensed", reason="合成非表示理由")["record"]
+            first, second = detail()
+            self.assertTrue(first["non_dispensed"])
+            self.assertIn("zero_delivery", first["recheck_points"])
+            self.assertNotIn("non_delivery_records", second["delivery"])
+            self.assertNotIn("合成非表示理由", str(first))
+            self.assertNotEqual(first["delivery"]["revision"], before["delivery"]["revision"])
+            link, = first["delivery"]["non_delivery_records"]
+            self.assertEqual((link["adjustment_id"], link["source_position"]), (saved["adjustment_id"], 2))
+            self.assertNotIn("diff", self.read("dispensing.order", self.detail, staff=self.clerk)["handoff"])
+            w.write("zero-dispense.cancel", dict(id=saved["adjustment_id"], expected_version=1,
+                                                 reason="合成取消", request_key=w.key()))
+            after, _ = detail()
+            self.assertFalse(after["non_dispensed"])
+            self.assertEqual(before["delivery"], after["delivery"])
+
     def test_followup_is_separate_from_the_current_line_even_at_the_same_position(self):
         from test_pharmacy_zero_dispense_adjustments import _world
 

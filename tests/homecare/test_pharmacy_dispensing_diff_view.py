@@ -157,3 +157,16 @@ def test_authorization_boundary_and_general_non_leakage():
         pass
     else:
         raise AssertionError("expected InvalidFields")
+
+
+def test_restricted_origin_does_not_disclose_packet_stock_or_non_delivery_evidence():
+    target = dict(target_key="line:1", patient_id=10, prescription_id=100, prescription_version=1,
+                  non_dispensed=True, recheck_points=["zero_delivery", "packaging_source_unavailable"],
+                  old_pack_scope={"slots": [{"evidence": {"state": "confirmed", "linked_stock": [{"item_key": 123}]}}]})
+    evidence = {"targets": [target]}
+    limited, = diff_view.build_pharmacist_diff_view(
+        _order(), _rx(), viewer=_viewer(allowed_origins={501}), evidence=evidence)["targets"]
+    assert limited["old_pack_scope"]["slots"][0]["evidence"] == {"state": "confirmed"}
+    assert limited["recheck_points"] == ["packaging_source_unavailable"] and not limited["non_dispensed"]
+    full, = diff_view.build_pharmacist_diff_view(_order(), _rx(), viewer=_viewer(), evidence=evidence)["targets"]
+    assert full["old_pack_scope"] == target["old_pack_scope"] and full["non_dispensed"]

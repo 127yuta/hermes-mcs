@@ -77,6 +77,9 @@ def _line_scopes(projection, rx, positions):
     if names is None:
         return {}, True
     candidates, missing = _index(projection, names)
+    stock = defaultdict(list)
+    for row in projection.get("linked_stock", ()):
+        stock[_key(row["target"]), row["day"], row["timing"]].append(row)
     scopes = {}
     incomplete = projection["incomplete_history"]
     current = rx["prescription_id"], rx["version"]
@@ -121,11 +124,19 @@ def _line_scopes(projection, rx, positions):
                     scope["indefinite_unconfirmed"].extend(missing[key, None, when])
             found, absent = candidates[key, day, timing], missing[key, day, timing]
             state = "unconfirmed" if absent else "confirmed" if found else "unknown"
+            evidence = dict(state=state, candidates=found, unconfirmed=absent)
+            refs = {(r["observation_id"], r["version"]) for r in found}
+            refs.update((r["observation_id"], r["version"]) for u in absent if u["reason"] == "stale_observation"
+                        for r in u.get("observations", ()))
+            linked = [r for r in stock.get((key, day, timing), ())
+                      if (r["observation_id"], r["observation_version"]) in refs]
+            if linked:
+                evidence["linked_stock"] = linked
             scope["slots"].append(dict(
                 day=day, timing=timing, change=dict(number=change["number"], relation=change["relation"]),
                 target=item["target"], drug_name=item["drug_name"],
                 planned_companions=[names.get(_key(line), line) for line in item["planned_companions"]],
-                evidence=dict(state=state, candidates=found, unconfirmed=absent)))
+                evidence=evidence))
     if unattached_pending:
         incomplete = True
     for scope in scopes.values():

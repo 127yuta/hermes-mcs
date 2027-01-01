@@ -212,6 +212,10 @@ def offer(db, rx, request, *, actor):
               "inquiry_id": inquiry and inquiry["inquiry_id"], "inquiry_version": inquiry and inquiry["version"],
               "days": days, "status": found["status"], "reason": found["reason"],
               **{key: found[key] for key in _NUMBERS}, "periods": periods}
+    if (availability and (availability[1] or item.get("used_quantity")) and found["unit"] == item["unit"]
+            and position in residuals.matching_lines(item, rx) and item["drug_code"] and availability[0] is not None):
+        result.update(reserved_elsewhere=float(availability[1]),
+                      available_quantity=float(availability[0]), used_quantity=item["used_quantity"])
     result["revision"] = payload_hash(["residual_course", actor, result, line, _evidence(item), inquiry,
                                        availability and availability[2]])
     return result

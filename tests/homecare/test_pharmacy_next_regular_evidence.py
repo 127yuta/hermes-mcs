@@ -140,6 +140,26 @@ class DraftEvidence(TestCase):
             self.assertEqual(affected["basis"]["adjustment_revision"], "v2")
             self.assertEqual(draft["lines"][0]["days"], 28)
 
+    def test_a_delivery_conflict_only_withholds_the_affected_pack(self):
+        group = dict(group_no=1, positions=[1, 2], timings=["morning"], kind="one_pack")
+        for groups in ([], [group]):
+            draft = paper(35, 25, dict(A, timings=["morning"]), dict(B, timings=["morning"]), prep_groups=groups)
+            before = outlook.evaluate(draft)["items"]
+            changes = {1: dict(period_reasons=["delivery_conflict"], revision="conflict")}
+            a, b = outlook.evaluate(draft, line_adjustments=changes)["items"]
+            self.assertEqual(a["axes"]["packaging"]["action"], "unset")
+            self.assertIn("delivery_conflict", a["reasons"])
+            if groups:
+                self.assertEqual(b["axes"]["packaging"]["action"], "unset")
+                self.assertIn("copack_delivery_conflict", b["reasons"])
+                self.assertEqual(b["axes"]["period_basis"], before[1]["axes"]["period_basis"])
+            else:
+                self.assertEqual(b, before[1])
+            changes[1]["period_reasons"] = ["delivery_missing"]
+            a, b = outlook.evaluate(draft, line_adjustments=changes)["items"]
+            self.assertEqual(a["axes"]["packaging"]["action"], "carry")
+            self.assertEqual(b, before[1])
+
     def test_a_single_slot_never_ends_the_drug(self):
         lines = [dict(A, timings=["morning", "evening"]), B]
         change = _item("stop", previous={"position": 1}, timings=["morning"], start="2026-12-25")

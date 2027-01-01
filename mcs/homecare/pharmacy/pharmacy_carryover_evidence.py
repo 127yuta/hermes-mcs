@@ -272,11 +272,11 @@ class Evidence:
             changed = [pos for old, pos in self.links.items() if not keys[old - 1] or keys[old - 1] not in before]
             self.add(changed, "correction", _edition(prior), ["corrected_course"], packing=True)
 
-    def _residuals(self, db, ctx):
+    def _residuals(self, db, ctx, *, adopted=False):
         rx = self.previous
         if rx["patient_id"] != self.patient:
             raise Conflict("version_conflict")
-        data, confirmed, documents = period_evidence(db, rx, ctx)
+        data, confirmed, documents = period_evidence(db, rx, ctx, adopted=adopted)
         review = data.get("reconciliation")
         if review and not review.get("unavailable"):
             self.reconciliation = review

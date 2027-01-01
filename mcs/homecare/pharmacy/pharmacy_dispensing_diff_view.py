@@ -244,6 +244,7 @@ def build_pharmacist_diff_view(
     flags = set(state["status_flags"]) | {k for k in ("late_evidence", "evidence_corrected") if ev.get(k)}
     unavail = set(state["unavailable_reasons"]) | ({"evidence"} if evidence is None else set()) | {t for s in _ev_seq(ev, "unavailable_sources") if (t := _text(s))}
     v_origins, residuals, active_res = viewer.get("allowed_origins"), [], {}
+    unrestricted = v_origins is None and allowed_origins is None
     for row in _ev_seq(ev, "residual_uses"):
         if not _in_scope(row, order):
             continue
@@ -299,16 +300,23 @@ def build_pharmacist_diff_view(
         else:
             refs = [c for r in (refs_raw or ()) if _in_scope(r, order) and _origin_allowed(r, v_origins) and _origin_allowed(r, allowed_origins) and (c := _strip_forbidden(r)) is not None]
         tkey, lno = row.get("target_key"), row.get("line_no")
+        pack = _strip_forbidden(row.get("old_pack_scope"))
+        points = _strip_forbidden(row.get("recheck_points") or []) or []
+        if not unrestricted or not row_ver:
+            if isinstance(pack, dict) and isinstance(pack.get("slots"), list):
+                for slot in pack["slots"]:
+                    if isinstance(slot, dict) and isinstance(slot.get("evidence"), dict):
+                        slot["evidence"].pop("linked_stock", None)
+            points = [p for p in points if p != "zero_delivery"]
         targets.append({
             "target_key": tkey, "effective_instruction": _strip_forbidden(row.get("effective_instruction")) if allow_eff and row_ver is not None else None,
-            "delivery": _delivery_view(row) if row_ver and v_origins is None and allowed_origins is None else None,
+            "delivery": _delivery_view(row) if row_ver and unrestricted else None,
             "evidence_recheck": _strip_forbidden(row.get("evidence_recheck")),
-            "original_diff": _strip_forbidden(row.get("original_diff")), "packaging_origin": pkg, "date_origin": dt, "non_dispensed": bool(row.get("non_dispensed")),
+            "original_diff": _strip_forbidden(row.get("original_diff")), "packaging_origin": pkg, "date_origin": dt, "non_dispensed": bool(unrestricted and row_ver and row.get("non_dispensed")),
             "residual_links": [u for u in residuals if (_pos_int(lno) and _same_id(u["line_no"], lno)) or (tkey is not None and type(u["item_key"]) is type(tkey) and u["item_key"] == tkey)],
             "unresolved_inquiries": [i for i in inquiries if i["unresolved"] and tkey is not None and type(i["target_key"]) is type(tkey) and i["target_key"] == tkey],
-            "old_pack_scope": _strip_forbidden(row.get("old_pack_scope")), "recheck_points": _strip_forbidden(row.get("recheck_points") or []) or [],
+            "old_pack_scope": pack, "recheck_points": points,
             "allowed_references": refs, "basis_state": "partial_unavailable" if row_unavail else (BASIS_UNRECORDED if unrec else "confirmed")})
-    unrestricted = v_origins is None and allowed_origins is None
     followups = [clean for group in ("followups", "confirmed_followups") for row in _ev_seq(ev, group)
                  if unrestricted and _in_scope(row, order) and _same_id(row.get("prescription_id"), order["prescription_id"])
                  and _same_id(row.get("prescription_version"), cur_ver) and (clean := _strip_forbidden(row))]

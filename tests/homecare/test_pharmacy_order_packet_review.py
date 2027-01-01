@@ -102,6 +102,37 @@ class OldPacketReview(TestCase):
         _, current = self.replaced()
         self.assert_not_settled(current)
 
+    def test_take_back_updates_only_the_residual_selected_with_the_observed_packet(self):
+        old, current = self.replaced()
+        visit = self.visit()
+        drug = _drug("A")
+        values = dict(patient_id=self.w.pid, visit_id=visit["visit_id"], drug_name=drug["drug_name"],
+                      drug_code=drug["drug_code"], code_system=drug["code_system"], action="take_back",
+                      quantity=7, unit="錠")
+        item = pharmacy_api.write(self.db, "residual.save", {"values": values}, actor=self.w.actor,
+                                  registry=kit.REGISTRY)["record"]
+        observed = self.observation(old, visit)
+        self.save(visit, observed)
+        self.assertNotIn("linked_stock", self.old_pack(current)[1]["slots"][0]["evidence"])
+        catalog = pharmacy_api.read(self.db, "home-observations", {"patient": str(self.w.pid)}, registry=kit.REGISTRY)
+        target, = [t for t in catalog["targets"] if t["item_key"] == item["item_key"]]
+        observed["targets"].append({k: target[k] for k in (*home._IDS, "digest")})
+        self.save(visit, observed, previous=catalog["items"][0])
+        self.assert_complete(current)
+        planned, = self.old_pack(current)[1]["slots"][0]["evidence"]["linked_stock"]
+        self.assertTrue(planned["planned"])
+        self.assertNotIn("taken_quantity", planned)
+        self.assertEqual(planned["used_quantity"], 0)
+        pharmacy_api.write(self.db, "residual.take-back", {
+            "item_key": item["item_key"], "expected_version": item["version"],
+            "values": dict(taken_at=DAY + "T12:00", taken_by=self.w.actor, taken_quantity=4,
+                           disposition="kept_at_office", disposition_to="合成薬局")},
+            actor=self.w.actor, registry=kit.REGISTRY)
+        actual, = self.assert_not_settled(current)["linked_stock"]
+        self.assertFalse(actual["planned"])
+        self.assertEqual((actual["taken_quantity"], actual["used_quantity"]), (4, 0))
+        self.assertEqual(actual["observation_id"], planned["observation_id"])
+
     def test_later_records_take_back_an_earlier_packet_confirmation(self):
         cases = {
             "cancelled": (dict(cancelled=True), {}),

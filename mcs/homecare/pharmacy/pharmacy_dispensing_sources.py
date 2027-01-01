@@ -339,6 +339,7 @@ def _reviewed_for_prescription(db, patient_id, prescription_id):
     """Read explicit pairs in the caller's scoped snapshot, including the seal just before a forced recheck."""
     rows = db.execute("""
         SELECT d.patient_id,d.read_source_id,d.dispensed_on,d.state,d.version,v.version AS linked_version,
+               r.created_at AS read_at,
                v.prescription_version,e.prescription_position,e.prescription_line_digest,e.source_position,
                e.unmatched_reason
         FROM pharmacy_dispensing_sources d
@@ -357,7 +358,7 @@ def _reviewed_for_prescription(db, patient_id, prescription_id):
         key = row["read_source_id"]
         if key not in documents:
             documents[key] = {name: row[name] for name in (
-                "patient_id", "read_source_id", "dispensed_on", "state", "version", "linked_version", "prescription_version")}
+                "patient_id", "read_source_id", "read_at", "dispensed_on", "state", "version", "linked_version", "prescription_version")}
             documents[key]["pairs"] = []
         documents[key]["pairs"].append({name: row[name] for name in (
             "prescription_position", "prescription_line_digest", "source_position", "unmatched_reason")})

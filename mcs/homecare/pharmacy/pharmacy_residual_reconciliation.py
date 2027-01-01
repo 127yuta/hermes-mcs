@@ -13,6 +13,7 @@ import pharmacy_residual_allocation as allocation
 import pharmacy_residual_dispensing as dispensing
 import pharmacy_residual_followup as followup
 import pharmacy_residual_regimen as regimen
+import pharmacy_zero_dispense_adjustments as zero_adjustments
 from pharmacy_staff import require_pharmacist
 
 
@@ -62,7 +63,8 @@ def _reduced(original, effective, delivered):
 
 
 def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
-              registered_guard=False, historical_match=False, effective_unit=None, choice=None, period=None):
+              registered_guard=False, historical_match=False, effective_unit=None, choice=None, period=None,
+              saved_zero=()):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
     use = draft or active
@@ -92,10 +94,15 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
-    explicit_zero = disp_days == 0 or disp_amount == 0
+    explicit_zero = disp_days == 0 or disp_amount == 0 or bool(saved_zero)
     balance = dispensing.delivery_balance(eff, use, delivery, books, required=required, unit=effective_unit,
                                           full=full, explicit_zero=explicit_zero, comparable=comparable,
                                           period=period if comparable else None)
+    if saved_zero:
+        balance["non_delivery_records"] = saved_zero
+        if delivery and disp_days != 0 and disp_amount != 0:
+            balance["delivery_reasons"] = sorted({*balance["delivery_reasons"], "zero_and_delivery"})
+            balance["delivery_conflict"] = True
     reasons.extend(balance["delivery_reasons"])
     conflict = balance["delivery_conflict"]
     zero = (explicit_zero or full) and not conflict
@@ -197,10 +204,11 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     if deliveries.keys() & none.keys():
         raise InvalidFields(["explicit_deliveries"])
     deliveries.update(none)
+    saved_zero = zero_adjustments.saved_non_deliveries(db, rx, original["lines"])
     records = defaultdict(list)
     for book in basis["dispensing_records"]:
         records[book["line_key"]].append(book)
-    refs = followup.references(db, rx, basis, by_item, active.values())
+    refs = followup.references(db, rx, basis, by_item, registered)
     supplies, candidates = _historical_reductions(rx, original, courses, guards, active, refs)
     historical = allocation.historical_targets(db, rx, original, origins, candidates)
     lines = []
@@ -235,7 +243,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
             if not choice or choice["status"] == "selected":
                 period = choice["supply"] if choice else eff
         comparison = _delivery(line, eff, use, draft, delivery, records[key], period=period,
-                               effective_unit=unit, choice=assessment.course_decision,
+                               effective_unit=unit, choice=assessment.course_decision, saved_zero=saved_zero.get(key),
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
                                pending_answer=pending_answer, registered_guard=bool(guarded), historical_match=matched)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,

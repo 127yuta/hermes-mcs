@@ -418,6 +418,9 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
         zd_res = entry_preview.evaluate_zero_dispense(draft, zero_dispense_inputs, void_ids=events["void_ids"]) if zd_res is None else entry_preview.zero_dispense_failed()
     zd_status = zd_res["status"] if zd_res is not None else "not_requested"
     zd_refs = entry_preview.reference_index(draft, zd_res)
+    conflict = {p for p, a in adjs.items() if isinstance(a, dict) and "delivery_conflict" in (a.get("period_reasons") or ())}
+    groups = [*(draft.get("prep_groups") or ()), *(pkg_plan.get("prep_groups") or ())]
+    together = {p for g in groups if g.get("kind") == "one_pack" and set(g.get("positions") or ()) & conflict for p in g.get("positions") or ()}
     broken = {p for g in draft.get("prep_groups") or () if g.get("kind") == "one_pack" and set(g.get("positions") or ()) & excluded for p in g.get("positions") or ()}
     items = []
     for pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, transfer_on, move_unverified in pre:
@@ -447,6 +450,8 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             pkg = _pkg("unset", reasons=["packaging_blocked"])
         elif line.get("later_change_recheck") and pkg_plan["action"] != "unset":
             pkg = _pkg("unset", reasons=["medication_change_recheck"])
+        elif pos in conflict or pos in together:
+            pkg = _pkg("unset", reasons=["delivery_conflict" if pos in conflict else "copack_delivery_conflict"])
         elif pos in broken:
             # 同包薬の離脱と、印がある薬を通常の包装に戻せない理由は両方残す。
             blocked = pkg_plan["reasons"] if pkg_plan["action"] == "unset" and pos in pkg_plan["marked"] else []
@@ -482,8 +487,9 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
                 sname, sprod = (src.get("drug_name") or "").strip(), _product(src)
                 ev_k = {ev["kind"] for ev in events["targeted"] if entry_preview.matches_event(ev, ref, sprod, sname)}
                 blk = {k for e in entry.get("evidence") or () for k in (("inquiry_result",) if e.get("inquiry_id") else ()) + ("reduction",)}
+                outcomes = sorted({e["outcome"] for e in entry.get("evidence") or () if e.get("outcome") in ("not_dispensed", "removed")})
                 items.append(_item("zero_dispense_followup", None, ref, sname, sprod, ENDS_THIS_TIME if "stop" in ev_k else dcls,
-                                   [f"latest_{k}" for k in sorted(ev_k & {"stop", "strength_change"})] + [entry.get("reason", "zero_dispense_previous_not_dispensed")], {"evidence_count": len(entry.get("evidence") or ()), "timings": list(src.get("timings") or ())},
+                                   [f"latest_{k}" for k in sorted(ev_k & {"stop", "strength_change"})] + [entry.get("reason", "zero_dispense_previous_not_dispensed")], {"outcomes": outcomes, "evidence_count": len(entry.get("evidence") or ()), "timings": list(src.get("timings") or ())},
                                    False, True, zd_pkg, zd_per, "zero_dispense_followup", ["auto_addition", "days", "quantity", "reduction"], ["previous_zero_dispense"], blk, ["actuals", "approval", "inquiry_result", "reduction"]))
     pg = ({"can_register": reviewed.can_register, "can_confirm": reviewed.can_confirm, "initial_checked": reviewed.initial_checked, "confirm_checked": bool(decision and decision.confirm_periods),
            "verb": decision.verb if decision else None, "previous_rps": reviewed.previous_rps, "individual_rps": reviewed.individual_rps} if pmode == "guard" else None)

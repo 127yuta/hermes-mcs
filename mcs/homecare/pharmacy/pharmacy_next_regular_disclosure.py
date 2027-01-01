@@ -103,7 +103,22 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _project(draft, summary, result, changes):
+def _prior_instruction(item):
+    reasons = set(item["reasons"])
+    for key, text in (("latest_stop", "中止"), ("stop", "中止"), ("transfer", "振替"),
+                      ("replace", "置換"), ("switch", "切替"), ("ended", "期間終了")):
+        if key in reasons:
+            return text
+    if item["classification"] == outlook.NEEDS_RECHECK:
+        outcomes = item["basis"].get("outcomes")
+        if outcomes == ["not_dispensed"]:
+            return "前回非交付"
+        if outcomes == ["removed"]:
+            return "前回は残薬調整で処方から除外"
+    return "前回の調整を確認"
+
+
+def _project(draft, summary, result, changes, adjustments):
     refs = {r["position"]: r for k, rows in summary["references"].items() if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
     ready = summary["status"] == "ready"
@@ -127,9 +142,7 @@ def _project(draft, summary, result, changes):
             reasons.append("stopped")
         if "onetime_restore_blocked" in reasons and stopped:
             reasons.append("composition_changed_by_stop")
-        if pos is None:
-            reasons.append("previous_zero_dispense")
-        elif bucket in (None, "dispensing_uncomparable"):
+        if pos is not None and bucket in (None, "dispensing_uncomparable"):
             reasons.append("comparison_unknown")
             if cls == outlook.CANDIDATE:
                 cls = outlook.INSUFFICIENT_BASIS
@@ -138,7 +151,7 @@ def _project(draft, summary, result, changes):
         for timing in dict.fromkeys(timings):
             target = dict(position=stored, drug_name=item["drug_name"], timing=timing, source_ref=item["source_ref"])
             if pos is None:
-                instruction = "前回非交付"
+                instruction = _prior_instruction(item)
                 condition = "次回の追加なし" if cls == outlook.ENDS_THIS_TIME else "次回は自動追加せず確認"
             else:
                 instruction = _instruction(draft, pos, timing, reasons, changes)
@@ -151,12 +164,15 @@ def _project(draft, summary, result, changes):
                 elif cls == outlook.ENDS_THIS_TIME:
                     condition = "次回の追加なし"
             slot = TIMING_WORDS.get(timing, timing or "時点不明")
-            text = f"今回の{slot}は{instruction}" if pos is not None else f"{slot}は前回非交付"
+            text = f"今回の{slot}は{instruction}" if pos is not None else (f"{slot}は" if timing else "") + instruction
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
                 extra = {key: item[key] for key in ("transfer_on", "transfer_evidence") if key in item}
                 extra.update({k: item["basis"][k] for k in ("adjustment_revision", "zero_dispense_ref")
                               if item["basis"].get(k)})
+                adj = adjustments.get(pos)
+                if isinstance(adj, dict) and adj.get("stock"):
+                    extra["stock"] = deepcopy(adj["stock"])
                 basis.append((target, cls, bucket, reasons, period, item["confirmation_only"], extra))
     zero = result["summary"]["zero_dispense_status"]
     if not ready:
@@ -222,7 +238,7 @@ class Disclosure:
                 summary = entry.summarize_entry(draft, comparison=comparison)
                 if not result["items"] and summary["status"] == "ready":
                     return unavailable("unknown")
-                self._cache = _project(draft, summary, result, changes)
+                self._cache = _project(draft, summary, result, changes, evidence.get("line_adjustments") or {})
                 self._key = key
             elif expanded is not None and self._cache[1] is not None:
                 self._expanded = expanded

@@ -66,7 +66,7 @@ def _records(db, rx, visits):
     return records
 
 
-def references(db, rx, basis, items, active):
+def references(db, rx, basis, items, uses):
     """Visit links are explicit. A patient match, date or drug name alone is insufficient."""
     patient, pid = rx["patient_id"], rx["prescription_id"]
     rows = {r["inquiry_id"]: r for r in adjustments._inquiry_rows(db, patient, pid)
@@ -102,9 +102,28 @@ def references(db, rx, basis, items, active):
             WHERE o.patient_id=? AND o.prescription_id=? AND o.status<>'cancelled'
                 AND o.content_digest=? AND e.phase<>'cancelled'""",
         (patient, pid, patient, pid, basis["original_prescription"]["content_digest"]))}
-    related = visits | {visit for use in active if (visit := items[use["item_key"]]["visit_id"])}
+    related, past = set(visits), {}
+    for use in uses:
+        key = use["line_key"]
+        item = items[use["item_key"]]
+        if not key:
+            continue
+        visit = item["visit_id"]
+        if visit:
+            related.add(visit)
+        # 保存版と行がなお照合できる実使用だけを、現行の説明や提供の判定と分けて残す。
+        if use["state"] == "cancelled" and not use["reasons"]:
+            reason = "use_cancelled"
+        elif item["recounted_on"]:
+            reason = "recounted"
+        elif use["state"] == "recheck":
+            reason = "use_unconfirmed"
+        else:
+            continue
+        for linked in visits | ({visit} if visit else set()):
+            past.setdefault(key, {}).setdefault(linked, set()).add(reason)
     related.update(i["visit_id"] for i in inquiries.values() if i["kind"] == "inquiry" and i["visit_id"])
-    return {**refs, "visits": visits, "records": _records(db, rx, related)}
+    return {**refs, "visits": visits, "records": _records(db, rx, related), "past": past}
 
 
 def _followup(records, item, delivery, checked, books, reason):
@@ -153,14 +172,28 @@ def review(refs, instruction, eff, *, inquiry, item, delivery, checked, books, c
     else:
         route = "review"
     result = {"route": route, "reasons": reasons, "prior_inquiry_id": inquiry and inquiry["inquiry_id"]}
+    visits = set()
     if instruction == "reduce_inform" and route != "prior_inquiry":
         # A prescription can have many lines. Do not credit work to an untouched
         # line or to a draft solely because another line shares its receipt.
-        visits = set(refs["visits"]) if registered or delivery or books or inquiry else set()
+        if registered or delivery or any(b["source"] for b in books) or inquiry:
+            visits.update(refs["visits"])
         if inquiry:
             visits.add(inquiry["visit_id"])
         if registered:
             visits.add(item["visit_id"])
         records = [row for key, row in refs["records"].items() if key in visits]
         result["follow_up"] = _followup(records, item, delivery, checked, books, eff["reason"] if inquiry else None)
+    prior = refs.get("past", {}).get(eff["line_key"], {})
+    changed = set()
+    for visit, changes in sorted(prior.items()):
+        record = refs["records"].get(visit)
+        if not record or not record["provisions"]:
+            continue
+        # A replacement use can point to the same visit. Render the report only once.
+        changed.update(changes)
+        if visit not in visits:
+            result.setdefault("prior_reports", []).append(record)
+    if changed:
+        result["provision_changes"] = sorted(changed)
     return result

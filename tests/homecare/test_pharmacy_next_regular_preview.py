@@ -49,6 +49,19 @@ class NextRegularPreview(TestCase):
                 self.assertEqual(row[key], detail[key])
         return [row["text"] for row in result["current"] if row["timing"] == "evening"]
 
+    def test_stock_disclosure_separates_plans_use_and_shortages(self):
+        allocation = dict(status="reserved", used_quantity=0)
+        line = dict(allocation=allocation, course_decision=dict(status="selected", action="residual_first",
+                                                               course=dict(days=28), supply=dict(days=21)))
+        self.assertEqual(projection._stock(line, True), dict(scope="current", status="reserved", days=7))
+        allocation.update(used_quantity=2)
+        self.assertEqual(projection._stock(line, True), dict(scope="current", status="partial"))
+        allocation.update(status="used", used_quantity=7)
+        self.assertEqual(projection._stock(line, False), dict(scope="previous", status="used", days=7))
+        allocation.update(reason="residual_reserved", status="review")
+        self.assertIsNone(projection._stock(line, True))
+        self.assertIsNone(projection._stock(dict(active_days=7), False))
+
     def test_opt_in_does_not_change_save_or_digest(self):
         body = self.copy(self.first, SECOND, EVENING_APART)
         before = self.db.total_changes
@@ -70,6 +83,36 @@ class NextRegularPreview(TestCase):
         actual = store.carry_proposal(self.db, prescriptions.draft(self.db, **self.copy(second, THIRD, ONE_PACK)))
         self.assertEqual(actual["onetime_carry"]["action"], "restore")
         self.assertEqual(actual["onetime_carry"]["one_pack"], [True, True])
+
+    def test_late_non_delivery_changes_only_its_period_evidence_and_never_copies_the_reduction(self):
+        from test_pharmacy_zero_dispense_adjustments import _world as zero_world
+
+        second = self.copy(self.first, SECOND, EVENING_APART)
+        second["onetime"] = {"group_nos": [2, 3]}
+        saved = self.w.write("prescription.create", self.w.request(**second))["record"]
+        body = self.copy(saved, THIRD, ONE_PACK)
+        draft = prescriptions.draft(self.db, **body)
+        self.ctx.staff_id = self.w.actor
+
+        def details():
+            result = self.project(body, draft)
+            self.opened(result)
+            return {row["position"]: row for row in result["details"] if row["timing"] == "evening"}
+
+        before = details()
+        self.assertNotIn("explicit_non_delivery", before[1]["reasons"])
+        with zero_world(self.db) as zero:
+            record = zero.save_zero(saved, self.first, outcome="not_dispensed")["record"]
+            changed = details()
+            self.assertIn("explicit_non_delivery", changed[1]["reasons"])
+            self.assertEqual(changed[1]["period_status"], "insufficient")
+            self.assertEqual(changed[2], before[2])
+            actual = store.carry_proposal(self.db, draft)["onetime_carry"]
+            self.assertEqual((actual["action"], actual["one_pack"]), ("restore", [True, True]))
+            self.assertEqual([row["days"] for row in draft["lines"]], [28, 28])
+            zero.write("zero-dispense.cancel", dict(id=record["adjustment_id"], expected_version=record["version"],
+                                                     reason="合成取消", request_key=zero.key()))
+            self.assertEqual(details(), before)
 
     def test_saved_confirmation_echo_and_clear(self):
         body = self.copy(self.first, SECOND, EVENING_APART)
