@@ -21,6 +21,7 @@ _VALIDATION_FAILURES = frozenset({
     'patient_context_length_stop',
     'patient_context_invalid_response',
     'patient_context_unsupported_summary',
+    'patient_context_migration_evidence_lost',
     # a scan answer refused whole, with no finer split of its chunk left to ask
     'patient_context_invalid_items',
     'patient_context_unsupported_items',

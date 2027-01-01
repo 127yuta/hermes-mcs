@@ -12,6 +12,10 @@ _DISCOVERY = ("found_at", "found_workday_id", "found_night_id", "discovery")
 _DERIVED = ("temporal", "view_bucket", "relations")
 
 
+class EvidenceLost(Exception):
+    """The transfer cannot account for evidence in the previous publication."""
+
+
 def binding(pid, snapshot, previous_id, now):
     """Attach the source versions to this publication, leaving inference dates and receipts intact."""
     return {"method": METHOD, "project_id": pid, "karte_id": snapshot["scope"].get("karte_id"),
@@ -70,7 +74,7 @@ def projected_facts(previous, current):
     for saved in previous:
         fact = by_id.get(saved["id"])
         if fact is None or _evidence(fact) != _evidence(saved):
-            raise ValueError("patient_context_migration_evidence_lost")
+            raise EvidenceLost
         projected.append({**{k: v for k, v in fact.items() if k not in _DISCOVERY},
                           **{k: saved[k] for k in _DISCOVERY if k in saved}})
     return projected

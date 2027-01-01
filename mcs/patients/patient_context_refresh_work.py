@@ -56,6 +56,8 @@ def _work_unit(u):
                 and (u.provider is None or not u.provider.possibly_sent)):
             u.return_generation('unsent', proven_unsent=True)
         u.discard_if_changed()
+    except migration.EvidenceLost:
+        u.failure = "patient_context_migration_evidence_lost"
     except (ValueError, TypeError, KeyError, TimeoutError) as exc:
         u.failure = safe_error_code(exc)
         if (u.failure == "patient_context_incomplete_response" and u.lane == "B"
@@ -287,7 +289,7 @@ def _upgrade_publication(u):
     # In a repaired summary the approved selection may have its own order. Never
     # substitute an equally sized set or a quote from a different original.
     if total != old.get("facts_total") or (not audited and len(facts) != len(old["facts"])):
-        raise ValueError("patient_context_migration_evidence_lost")
+        raise migration.EvidenceLost
     verified = migration.projected_facts(old["facts"], facts)
     u.facts = verified
     u.meta = dict(meta)
@@ -301,7 +303,7 @@ def _upgrade_publication(u):
             source_sig=original["source_sig"],
             local_guard=lambda prompt: u.guard_local_input("summary", None, prompt, allow=False))
         if not migration.retains_citations(old["summary"], summary):
-            raise ValueError("patient_context_migration_evidence_lost")
+            raise migration.EvidenceLost
         generated = u.now
     else:
         by_id = {fact["id"]: fact for fact in verified}
