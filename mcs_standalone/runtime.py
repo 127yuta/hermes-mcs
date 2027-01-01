@@ -78,6 +78,16 @@ MARKER_PROBE_S = 60
 SCHEDULE_FILE = "standalone-schedule.json"
 # Missed calendar slots are looked up this far back (daily jobs included).
 CATCHUP_WINDOW_MIN = 24 * 60
+# The collection and the durable drain each need run.lock for a whole run. Started
+# together, one of them only spends its bounded lock wait and ends not started, so
+# a slot of either stays pending while the other runs.
+COLLECTION, DRAIN = "mcs_check", "mcs_deep"
+# A slot is held at most this long after the other job started: that job's lock wait
+# (run_check.LOCK_WAIT_S) plus its run cap (RUN_DEADLINE_S), restated here and pinned
+# by a test. The drain allows one more lock wait for a collection that closes past its
+# cap. Later the other job is taken as wedged: this one starts, and its own bounded
+# lock wait and failure count apply as for any other writer.
+HOLD_S = {COLLECTION: 150 + 480, DRAIN: 150 + 480 + 150}
 _CODE = re.compile(r"[a-z][a-z0-9_:.-]{0,63}")
 
 
@@ -309,6 +319,7 @@ class Runtime(RestartCoordination):
         self.fired, self.inflight = self._load_fired()
         self.due = {}
         self.skipped = {}
+        self.deferred = {}
         self.connector = {"state": "off", "failures": 0, "failing_since": None,
                           "last_error": None, "retry_at": None, "started_at": None}
         self.status_body = None
@@ -758,6 +769,43 @@ class Runtime(RestartCoordination):
 
     # ------------------------------------------------------------- schedule
 
+    def _held_by(self, job, now):
+        """The running job that keeps this slot of `job` pending, or None."""
+        other = {COLLECTION: DRAIN, DRAIN: COLLECTION}.get(job)
+        if other not in self.children and other not in self.orphan_candidates:
+            return None
+        # A job left by the previous host started before this host did.
+        started = self.children.get(other, {}).get("started_at", self.started_at)
+        return other if 0 <= now - started < HOLD_S[job] else None
+
+    def _drain_overtaken(self):
+        """Whether a collection of a later slot started while a drain slot was pending.
+
+        Read from the saved marks and the calendar, so it holds across a restart:
+        the newest drain slot before the last collection's has not been fired."""
+        entries = [row for row in self.schedules if row[0] == DRAIN]
+        try:
+            before = latest_calendar_slots(entries, int((self.fired[COLLECTION] - 1) // 60),
+                                           CATCHUP_WINDOW_MIN, time.localtime).get(DRAIN)
+        except (OverflowError, OSError, ValueError):
+            # A finite saved stamp can still be outside the platform clock's range.
+            # Without evidence of an overtake the normal collection goes first.
+            return False
+        return before is not None and before > self.fired[DRAIN]
+
+    def _due_order(self):
+        """The due jobs in calendar order, with only the two lock rivals swapped if needed.
+
+        With both pending the collection goes first, or the drain once it was overtaken."""
+        jobs = list(self.due)
+        if all(job in self.due and self.fired.get(job) is not None
+               and self.due[job] > self.fired[job] for job in (COLLECTION, DRAIN)):
+            order = (DRAIN, COLLECTION) if self._drain_overtaken() else (COLLECTION, DRAIN)
+            places = sorted(jobs.index(job) for job in order)
+            for place, job in zip(places, order):
+                jobs[place] = job
+        return jobs
+
     def _schedule(self, now):
         if self._restart_reservation is not None or self._restart_reservation_uncertain:
             return
@@ -767,7 +815,17 @@ class Runtime(RestartCoordination):
             self.due = latest_calendar_slots(
                 self.schedules, minute, CATCHUP_WINDOW_MIN, time.localtime)
         changed = False
-        for job, slot in self.due.items():
+        fresh = {job: minute * 60 - 1 for job in (COLLECTION, DRAIN)
+                 if self.fired.get(job) is None and self.due.get(job) == minute * 60
+                 and job not in self.children and job not in self.orphan_candidates}
+        if fresh:
+            # Pending on first sight. Saved before any start: one that is held, or not
+            # reached after another job's failed start, would read as first sight again.
+            # A surviving run of the job itself may be this very slot: not repeated.
+            self.fired.update(fresh)
+            self._save_fired()
+        for job in self._due_order():
+            slot = self.due[job]
             fired = self.fired.get(job)
             current = slot == minute * 60
             if fired is None and not current:
@@ -781,6 +839,14 @@ class Runtime(RestartCoordination):
                 if self.skipped.get(job) != slot:
                     self.skipped[job] = slot
                     log("slot_skipped_running", job=job, slot=int(slot))
+                continue
+            holder = self._held_by(job, now)
+            if holder is not None:
+                # Leave the slot pending: it starts once `holder` has ended, or is
+                # caught up after a restart.
+                if self.deferred.get(job) != slot:
+                    self.deferred[job] = slot
+                    log("slot_deferred", job=job, slot=int(slot), reason=holder)
                 continue
             if not current:
                 log("slot_catchup", job=job, slot=int(slot))
