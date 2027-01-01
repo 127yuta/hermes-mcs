@@ -5,7 +5,6 @@ import os
 import re
 import sqlite3
 import time
-import mcs_queries as context_queries
 from mcs_util import safe_error_code, valid_hash
 import patient_context_plan as context_plan
 import patient_context_schedule as context_schedule
@@ -551,24 +550,22 @@ def _read_patient(sel, reader, pid):
     return None
 
 
-def _summary_keys(db, pid, cfg, snapshot, scans):
+def _summary_keys(snapshot, observed):
     """Keep only publishable scans and parents whose attachments can be signed as complete."""
-    sources = [source for source in snapshot['sources']
-        if not context_plan.source_usable(source)
-        or patient_context_refresh_sources._scan_publishable(scans.get(context_plan.source_key(source), {}))]
-    if snapshot['attachment_coverage']['complete'] or not sources:
-        return [context_plan.source_key(source) for source in sources]
-    # A scoped snapshot checks all attachments of each included parent, even for
-    # an empty chat or a single OCR page. Inspect only parents with attachments.
-    parents = {context_plan.source_key(s): s.get('parent_message_id') or s['message_id'] for s in sources}
-    mids = sorted({mid for mid in parents.values() if mid})
-    blocked = set()
-    for (mid,) in db.execute("SELECT DISTINCT message_id FROM attachments WHERE state IS NOT 'withdrawn' "
-                             "AND message_id IN (SELECT value FROM json_each(?))", (json.dumps(mids),)):
-        patient_context_refresh_sources._scan_check(db)
-        if not context_queries.attachment_ocr_coverage(db, pid, cfg, mid=mid)['complete']:
-            blocked.add(mid)
-    return [key for key, mid in parents.items() if mid not in blocked]
+    if not snapshot['sources']:
+        return []
+    pending_parents = observed["pending_parents"]
+    scans = observed["scans"]
+    if not snapshot['attachment_coverage']['complete'] and not pending_parents:
+        return []  # Invalid OCR settings cannot establish a complete parent.
+    keys = []
+    for source in snapshot['sources']:
+        if (source.get('parent_message_id') or source['message_id']) in pending_parents:
+            continue
+        key = context_plan.source_key(source)
+        if not context_plan.source_usable(source) or patient_context_refresh_sources._scan_publishable(scans.get(key, {})):
+            keys.append(key)
+    return keys
 
 
 def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
@@ -580,7 +577,7 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
     # Same candidate, connection, read transaction, scope,
     # contract, cfg and estimate: reuse the stored read
     # _pending just made instead of reading it again.
-    summary_keys = _summary_keys(reader.db, pid, sel.cfg, snapshot, observed["scans"])
+    summary_keys = _summary_keys(snapshot, observed)
     if summary_keys or not snapshot['sources']:
         summary_keys = summary_keys or None
         if summary_keys == source_keys:

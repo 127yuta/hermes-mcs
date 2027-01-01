@@ -22,6 +22,7 @@ import mcs_queries
 import original_source_keys
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_selection as selection
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 import scan_wire_testkit as wire
@@ -84,6 +85,31 @@ class PartialOcrCounts(unittest.TestCase):
                      "0": {"state": "hint_gaps_resolved", "remaining_hint_candidates": 0}}}
         self.assertTrue(attachment_extraction.save(self.ledger, source, self.cfg, "local",
             {"symptoms": [], "summary": "合成の記録。"}, proof, write=lambda save: save()))
+
+    def test_parent_selection_uses_the_coverage_read_and_rechecks_next_time(self):
+        with self.db:
+            self.db.executemany("INSERT INTO messages(message_id,project_id,body_state,body_text,posted_at_ts) "
+                                "VALUES(?,1,'full','',12345)", [(mid,) for mid in range(2, 34)])
+            self.db.executemany("INSERT INTO attachments(attachment_id,message_id,state) VALUES(?,?,'pending')",
+                                [(mid, mid) for mid in range(2, 34)])
+
+        def select():
+            observed = {}
+            with self.db:
+                self.db.execute("BEGIN")
+                with patch.object(mcs_queries, "_attachment_page_status",
+                                  wraps=mcs_queries._attachment_page_status) as check:
+                    snapshot, _, _ = readiness._pending(self.db, 1, self.cfg, now=self.now,
+                        source_keys=list(range(1, 34)), observed_out=observed)
+                    keys = selection._summary_keys(snapshot, observed)
+                    self.assertNotIn("pending_parents", snapshot["attachment_coverage"])
+                    self.assertNotIn("pending_parents", snapshot)
+                    return set(keys), check.call_count
+
+        self.assertEqual(select(), ({1}, 32))
+        with self.db:
+            self.db.execute("UPDATE attachments SET state='withdrawn' WHERE message_id=2")
+        self.assertEqual(select(), ({1, 2}, 31))
 
     def step(self):
         result = refresh.run_due(self.ledger, self.cfg, deadline=time.monotonic() + 600,

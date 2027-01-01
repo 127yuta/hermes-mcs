@@ -1187,8 +1187,8 @@ def _attachment_page_status(db, pid, attachment_id, cfg):
         return status, ready, identity
 
 
-def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
-    """Distinguish excluded attachment formats from unknown or unfinished OCR work."""
+def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None, pending_parents=None):
+    """Check OCR work, optionally recording unfinished parents for this selection only."""
     import attachment_ocr
     from snapshot_access import table_exists
     if mid is not None and (type(mid) is not int or mid <= 0):
@@ -1209,7 +1209,8 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     identities = []
     unrecovered = 0
     if result["mode"] == "on" and table_exists(db, "attachments"):
-        for row in db.execute("SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at "
+        extra = ",a.message_id" if pending_parents is not None else ""
+        for row in db.execute(f"SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at{extra} "
                 "FROM attachments a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE m.project_id=? AND a.state IS NOT 'withdrawn' "
                 + ('AND m.message_id=? ' if mid is not None else '')
@@ -1231,6 +1232,8 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     identity.extend([status["artifact_id"], status["proof"], policy])
             else:
                 result["eligible"] += 1
+                if pending_parents is not None and not ready:
+                    pending_parents.add(row["message_id"])
                 if ready is None:
                     result["pending"] += 1
                 else:

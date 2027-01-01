@@ -104,7 +104,8 @@ class _ScopedSources(list):
                 self.omitted_pending += int(row.get("extraction_ready") is False)
 
 
-def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None):
+def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None,
+              pending_parents=None):
     """Read the patient's sources and sign the selected ones with their dependencies.
 
     ``read`` (``_read_sources``) replaces the scope and source queries when it is still current;
@@ -136,12 +137,12 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
         dependencies = dependency_loss.read(db, pid, **({'source_keys': source_keys} if source_keys is not None else {}))
         acquisition = initial_import_state.acquisition_status(db, pid)
-        if source_keys is None:
-            attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg)
-        else:
-            mids = sorted({source.get('parent_message_id') or source['message_id'] for source in sources
-                           if source.get('parent_message_id') or source.get('message_id')})
-            attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, message_ids=mids)
+        coverage_args = {} if pending_parents is None else {"pending_parents": pending_parents}
+        if source_keys is not None:
+            coverage_args["message_ids"] = sorted({
+                source.get('parent_message_id') or source['message_id'] for source in sources
+                if source.get('parent_message_id') or source.get('message_id')})
+        attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, **coverage_args)
         result = {"scope": scope, "sources": sources, "_signed": signed,
                   "room_link_revision": patient_context_room_links.revision(pid),
                   "contract": contract, "summary_contract": summary_contract,
