@@ -8,7 +8,7 @@ import sqlite3
 import local_llm
 import patient_context_artifacts as context_artifacts
 from clinical_chunking import PLAN_VERSION
-from mcs_util import loads_dict, safe_error_code
+from mcs_util import ProviderSettingsUnreadable, loads_dict, safe_error_code
 from mcs_values import strict_json_object
 from inference_version import VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
@@ -799,8 +799,12 @@ def _local_source_repair_step(ledger, pid, cfg, workday_id, captured, claim, cur
     def commit(next_header, **written):
         return _local_repair_commit(ledger, pid, identity, claim, current, deadline, admit, header, origin,
                                     next_header, message_id=source['message_id'] or None, **written)
+    def repair_admitted():
+        # Both the source and the quality claim can change during a local turn wait.
+        return (local_admit() and current()
+                and patient_context_quality_receipts._quality_owns(ledger.db, pid, identity['input_key'], claim))
     try:
-        result = _scan(cfg, source, saved, workday_id, deadline, local_admit,
+        result = _scan(cfg, source, saved, workday_id, deadline, repair_admitted,
                        source_repair={'codes':codes, 'protected':protected,
                            'historical_by_id':{fact['id']:{'historical':fact['historical']} if 'historical' in fact else {}
                                                for fact in captured['facts']}})
@@ -1137,7 +1141,7 @@ class _QualityStep:
                 return self.refused("jev_scope_excluded")
             # Source QA can lose access even when only fetch_state changed.
             # Use the same patient scope as the overview before a new send.
-            if self.source is not None and not self.judge_local and not receiving:
+            if self.source is not None and not receiving:
                 scope = patient_context_scope(reader.db, self.pid)
                 if patient_context_refresh_state._out_of_scope({"scope": scope}):
                     return self.refused("scope_excluded")
@@ -1215,7 +1219,7 @@ class _QualityStep:
                     _note("config_changed")
                 allowed = same and self.authorized(self.ledger, live, receiving)
             self.denied = not (allowed and self.fence(own_writes))
-        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, ProviderSettingsUnreadable) as exc:
             _note(safe_error_code(exc))
             self.denied = True
         return not self.denied
@@ -1890,7 +1894,7 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                 if before_send is not None:
                     before_send()
                 return admit()
-            except (patient_context_refresh_state.Deferred, sqlite3.Error, OSError):
+            except (patient_context_refresh_state.Deferred, sqlite3.Error, OSError, ProviderSettingsUnreadable):
                 return False
 
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):

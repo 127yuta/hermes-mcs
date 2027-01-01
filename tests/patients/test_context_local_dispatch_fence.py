@@ -2,14 +2,19 @@
 from contextlib import closing, contextmanager, nullcontext
 import json
 import sqlite3
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 import extract_llm_resident as resident
 import llm_switch
 import local_llm
+from mcs_util import ProviderSettingsUnreadable
+import patient_context_quality_controller as controller
+import patient_context_quality_receipts as receipts
 import patient_context_quota as quota
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_sources as sources
 import test_context_chat_revision_review as revisions
 import test_context_publication_migration as publication
 
@@ -71,7 +76,7 @@ class LocalDispatchFence(unittest.TestCase):
         self.assertEqual(self.f.slots(), 1)
         self.assertNotEqual(self.slot()["state"], "released")
 
-    def wire_attempt(self, *, invalidate=None):
+    def wire_attempt(self, *, invalidate=None, repair=None):
         transport = Mock(return_value=(503, {}, b""))
         broker = Mock(routes={"mcs.patient_context": "backlog"})
         broker.acquire.return_value = {"admitted": True, "permit_id": 9}
@@ -90,14 +95,51 @@ class LocalDispatchFence(unittest.TestCase):
               patch.object(local_llm, "_broker", return_value=broker),
               patch.object(local_llm, "bounded_request", transport),
               patch.object(llm_switch, "wire", lambda endpoint, body: nullcontext(body))):
-            result = self.f.step()
+            result = self.f.step() if repair is None else repair()
         broker.sent.assert_called_once_with(9)
         self.assertEqual(transport.call_count, int(invalidate is None))
         if invalidate:
             broker.terminal.assert_called_once_with(9, "not_sent", proof="not_sent")
             broker.mark_unknown.assert_not_called()
             self.assertIsNone(readiness.context_view_input(self.f.db, 1, cfg=self.f.cfg))
-        self.assertEqual(result["done"], 0)
+        if repair is None:
+            self.assertEqual(result["done"], 0)
+        else:
+            self.assertEqual(result, ("deferred", None))
+
+    def repair_attempt(self, invalidate):
+        f = self.f
+        f.post(1, 0)
+        source, = sources._source_rows(f.db, 1, f.cfg, hydrate=True)
+        identity = {"input_key": "a" * 64, "source_input_key": "b" * 64}
+        captured = {"identity": identity, "sources": [source], "facts": []}
+        deadline = time.monotonic() + 600
+
+        def current(*_):
+            return f.db.execute("SELECT fetch_state FROM patients WHERE project_id=1").fetchone()[0] != "forbidden"
+
+        claim = receipts._quality_claim(f.ledger, 1, identity["input_key"], deadline, current)
+        self.assertIsNotNone(claim)
+
+        def repair():
+            return controller._local_source_repair_step(
+                f.ledger, 1, f.cfg, "2026-10-18", captured, claim, current, deadline, lambda: True, lambda: True,
+                origin={"repair_backend": "local"}, binding={}, header=None, protected=[], codes=[])
+
+        self.wire_attempt(invalidate=invalidate, repair=repair)
+        self.assertEqual(f.slots(), 0)
+
+    def test_source_repair_rechecks_access_after_obtaining_the_turn(self):
+        self.repair_attempt(self.revoke)
+
+    def test_source_repair_rechecks_the_quality_claim_after_obtaining_the_turn(self):
+        def expire():
+            self.f.now += 3600
+
+        self.repair_attempt(expire)
+
+    def test_current_source_repair_reaches_the_transport_once(self):
+        self.repair_attempt(None)
 
     def test_local_overview_rechecks_access_after_obtaining_the_turn(self):
         self.overview()
@@ -109,6 +151,12 @@ class LocalDispatchFence(unittest.TestCase):
         self.wire_attempt(invalidate=self.revoke)
 
     def test_unreadable_before_dispatch_does_not_strand_a_permit(self):
+        self.fail_read_before_dispatch(OSError)
+
+    def test_provider_settings_failure_does_not_strand_a_permit(self):
+        self.fail_read_before_dispatch(ProviderSettingsUnreadable)
+
+    def fail_read_before_dispatch(self, error):
         self.overview()
 
         def stop():
@@ -117,7 +165,7 @@ class LocalDispatchFence(unittest.TestCase):
             def unreadable_once():
                 mock.side_effect = None
                 mock.return_value = self.f.cfg
-                raise OSError("unavailable")
+                raise error("unavailable")
 
             mock.side_effect = unreadable_once
 
