@@ -363,6 +363,22 @@ def _pmset_value(output: str, key: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _filevault_state(output: str) -> str | None:
+    """Accept one status and only the matching optional fdesetup progress line."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    status = re.fullmatch(r"FileVault is (On|Off)\.?", lines[0]) if lines else None
+    if not status:
+        return None
+    if len(lines) == 1:
+        return status[1]
+    direction = "Encryption" if status[1] == "On" else "Decryption"
+    if len(lines) == 2 and re.fullmatch(
+            rf"{direction} in progress(?:[.:]?\s*Percent completed\s*=\s*(?:[0-9]{{1,2}}(?:\.[0-9]+)?|100(?:\.0+)?)%?)?\.?",
+            lines[1]):
+        return direction
+    return None
+
+
 def bcp_power_warnings(run, *, platform: str) -> list[str]:
     """Read-only macOS BCP checks for disk encryption, sleep prevention and restart.
 
@@ -381,7 +397,7 @@ def bcp_power_warnings(run, *, platform: str) -> list[str]:
             "FileVault（ディスクの暗号化）の状態を確認できません。要確認です。"
             "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
             "システム設定で確認してください")
-    elif not re.fullmatch(r"FileVault is (?:On|Off)\.?", vault_text.strip()):
+    elif _filevault_state(vault_text) is None:
         warnings.append(
             "FileVault（ディスクの暗号化）の状態が不明です。要確認です。"
             "FileVaultと自動ログインは両立しないため、端末の暗号化と無人再起動の方針を"
