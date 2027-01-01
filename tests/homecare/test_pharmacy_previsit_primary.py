@@ -11,8 +11,10 @@ import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api
 import pharmacy_expected
+import pharmacy_prescriptions as prescriptions
 import pharmacy_previsit as previsit
 import pharmacy_records_reports as records
+from rx_testkit import line
 
 
 def _record(db, actor, patient, start, actual, *, day="2026-01-10", status="confirmed", kind="pharmacy.home_visit"):
@@ -114,11 +116,14 @@ def test_same_day_missing_actual_time_and_correction_keep_the_visit_and_record_v
 
 
 def test_selected_visit_limits_only_the_prior_record_not_the_complete_patient_sheet(db):
+    """持ち越しは開始前、処方比較は訪問日まで。訪問指定のない患者全体の表示は現在を保つ。"""
     actor, patient = kit.staff_and_patient(db)
     old = _record(db, actor, patient, "14:00", "08:15")
     _record(db, actor, patient, "08:00", "10:00")
     selected = _record(db, actor, patient, "15:00", "10:00")
     late = _record(db, actor, patient, "09:00", "14:30")
+    later_rx = prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-01-11", "institution": "合成医院",
+                                         "prescription_kind": "regular", "lines": [line(days=14)]}, actor=actor)
     key = db.execute("SELECT visit_id FROM pharmacy_visit_records WHERE record_id=?", (selected,)).fetchone()[0]
     query = {"patient": patient, "part": "primary", "visit": str(key), "visit_version": "1"}
 
@@ -129,8 +134,16 @@ def test_selected_visit_limits_only_the_prior_record_not_the_complete_patient_sh
     assert sheet["comparison_visit"] == {"visit_id": key, "version": 1, "visit_date": "2026-01-10",
                                           "start_time": "15:00", "actual_start_time": "10:00"}
     assert sheet["carryover"]["evidence"][0]["record_id"] == old
+    assert sheet["prescription_diff"]["state"] == "none_before_visit"
+    assert sheet["prescription_diff"]["evidence"] == []
+    assert sheet["current_comparison_basis"] == {name: later_rx[name] for name in ("prescription_id", "version")}
+    assert load(part="prescription_diff") == {
+        name: sheet[name] for name in ("patient_id", "comparison_visit", "prescription_diff", "current_comparison_basis")
+    }
     assert _primary(db, patient)["carryover"]["evidence"][0]["record_id"] == late
-    assert previsit.sheet(db, patient)["carryover"]["evidence"][0]["record_id"] == late
+    complete = previsit.sheet(db, patient)
+    assert complete["carryover"]["evidence"][0]["record_id"] == late
+    assert complete["prescription_diff"]["evidence"][0]["prescription_id"] == later_rx["prescription_id"]
     other = kit.patient(db, actor)["patient_id"]
     with pytest.raises(ValueError, match="not_found"):
         load(patient=other)
@@ -138,16 +151,26 @@ def test_selected_visit_limits_only_the_prior_record_not_the_complete_patient_sh
     homecare_links.link(db, other, 12, actor=actor)
     outside = kit.old_row(db, "visits", patient_id=other, staff_id=actor, kind="pharmacy.home_visit",
                           visit_date="2026-01-10", status="done")
-    for ref in (outside, outside + 1):
-        with pytest.raises(ValueError, match="project_not_allowed"):
-            homecare_api.read(db, "pharmacy/previsit-sheet", query | {"visit": ref}, registry=kit.REGISTRY, allowed={11})
-    for values in ({"visit_version": None}, {"visit": None}, {"part": "prescription_diff"}):
-        with pytest.raises(ValueError, match="bad_request"):
-            load(**values)
+    for part in ("primary", "prescription_diff"):
+        for ref in (outside, outside + 1):
+            with pytest.raises(ValueError, match="project_not_allowed"):
+                homecare_api.read(db, "pharmacy/previsit-sheet", query | {"part": part, "visit": ref},
+                                  registry=kit.REGISTRY, allowed={11})
+        for missing in ("visit_version", "visit"):
+            with pytest.raises(ValueError, match="bad_request"):
+                load(part=part, **{missing: None})
+    with pytest.raises(ValueError, match="bad_request"):
+        load(part=None)
     db.execute("UPDATE visits SET version=version+1,actual_start_time=NULL,start_time=NULL WHERE visit_id=?", (key,))
     with pytest.raises(homecare_store.Conflict):
         load()
     assert load(visit_version=2)["carryover"]["state"] == "none"
+    db.execute("UPDATE visits SET visit_date='2026-01-11',version=version+1 WHERE visit_id=?", (key,))
+    with pytest.raises(homecare_store.Conflict):
+        load(part="prescription_diff", visit_version=2)
+    corrected = load(part="prescription_diff", visit_version=3)
+    assert corrected["comparison_visit"]["visit_date"] == "2026-01-11"
+    assert corrected["prescription_diff"] == complete["prescription_diff"]
     db.execute("UPDATE visits SET status='cancelled',version=version+1 WHERE visit_id=?", (key,))
     with pytest.raises(ValueError, match="not_found"):
-        load(visit_version=3)
+        load(visit_version=4)
