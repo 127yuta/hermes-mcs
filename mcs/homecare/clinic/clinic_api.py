@@ -7,6 +7,7 @@ import homecare_scope
 import homecare_write_requests
 from homecare_store import transaction
 
+import clinic_orders
 import clinic_requests
 import clinic_monthly
 import clinic_oncall
@@ -38,6 +39,68 @@ def _read_oncall(db, params, ctx):
     homecare_links.require_patient_scope(db, patient_id, ctx.allowed)
     at = params.get("at") or clinic_oncall.now_stamp()
     return clinic_oncall.resolve(db, patient_id, at, ctx.registry)
+
+
+def _read_orders(db, params, ctx):
+    patient = params.get("patient")
+    patient_id = None
+    if patient:
+        try:
+            patient_id = int(patient)
+        except (TypeError, ValueError):
+            raise records.InvalidFields(["patient"]) from None
+        homecare_links.require_patient_scope(db, patient_id, ctx.allowed)
+    items = clinic_orders.list_orders(db, patient_id=patient_id)
+    scoped = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    if scoped is not None:
+        items = [item for item in items if item["patient_id"] in scoped]
+    return {"items": items}
+
+
+def _read_order(db, params, ctx):
+    try:
+        series_id = int(params.get("series", ""))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["series"]) from None
+    item = clinic_orders.detail(db, series_id)
+    homecare_links.require_patient_scope(db, item["patient_id"], ctx.allowed)
+    return {"item": item}
+
+
+def _write_order_register(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return homecare_write_requests.once(
+            db, "clinic/" + op, {**body, "actor": actor},
+            lambda clean: {"record": clinic_orders.register_tx(db, ctx.registry, clean.get("values"), actor=actor)},
+            staff_id=actor, allowed=ctx.allowed, registry=ctx.registry)
+
+
+def _write_order_confirm(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_orders.confirm_tx(db, ctx.registry, _series_of(body), _version_of(body), actor=actor)}
+
+
+def _write_order_cancel(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_orders.cancel_tx(db, ctx.registry, _series_of(body), _version_of(body),
+                                                  body.get("cancel_reason"), actor=actor)}
+
+
+def _series_of(body):
+    try:
+        return int(body.get("series"))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["series"]) from None
+
+
+def _version_of(body):
+    try:
+        return int(body.get("version_no"))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["version_no"]) from None
 
 
 def _read_requests(db, params, ctx):
@@ -122,6 +185,9 @@ READS = {
     "requests": homecare_registry.read(_read_requests, subject="office"),
     "request": homecare_registry.read(_read_request, subject="office",
         row_refs=(("id", "clinic_requests", "request_id", False),)),
+    "orders": homecare_registry.read(_read_orders, subject="office"),
+    "order": homecare_registry.read(_read_order, subject="office",
+        row_refs=(("series", "clinic_instructions", "series_id", False),)),
 }
 _REQUEST_ROW = (("id", "clinic_requests", "request_id", False),)
 WRITES = {
@@ -135,6 +201,10 @@ WRITES = {
                                               row_refs=_REQUEST_ROW),
     "request.dispatch": homecare_registry.write(_write_request_dispatch, level="clinical_confirm",
                                                 dated_request_key=True, row_refs=_REQUEST_ROW),
+    "order.register": homecare_registry.write(_write_order_register, level="clinical_draft",
+                                              dated_request_key=True),
+    "order.confirm": homecare_registry.write(_write_order_confirm, level="clinical_confirm"),
+    "order.cancel": homecare_registry.write(_write_order_cancel, level="clinical_confirm"),
 }
 ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)
 
@@ -153,6 +223,12 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, ac
 
 
 def schedule_checks(db, registry, start, end):
-    """合意した計画（有効な定期の系列）からのずれだけを出す。固定の回数や算定の可否は判定しない。"""
+    """合意した計画からのずれと指示書の期限。固定の回数や算定の可否は判定しない。"""
     import clinic_module
-    return clinic_monthly.deviations(db, clinic_module.MODULE.week_first_day, start, end)
+    return [*clinic_monthly.deviations(db, clinic_module.MODULE.week_first_day, start, end),
+            *clinic_orders.deviations(db, start, end)]
+
+
+def outlook(db, patient_ids, today):
+    """患者ごとの指示書の期限。確認済みの現行版だけを返し、確認待ちや取消しは出さない。"""
+    return clinic_orders.outlook(db, patient_ids, today)
