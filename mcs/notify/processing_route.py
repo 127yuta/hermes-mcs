@@ -476,13 +476,17 @@ def compact_header_parts(header, quiet=False, display_version=PROCESSING_DISPLAY
     return " · ".join(part for part in (base.removesuffix(" · "), quiet) if part), []
 
 
+def compact_provider_entries(states, ordered, display_version=PROCESSING_DISPLAY_VERSION):
+    """Keep only providers with a mark in this sealed display version."""
+    marks = compact_marks(display_version)
+    return tuple(provider_display_entry(states, key, mark=marks[states[key]])
+                 for key in ordered if states[key] in marks)
+
+
 def compact_header_view(header, quiet=False, display_version=PROCESSING_DISPLAY_VERSION):
     """The compact form of a validated processing header, without claiming live execution."""
-    states = header["provider_states"]
     prefix, ordered = compact_header_parts(header, quiet, display_version)
-    marks = compact_marks(display_version)
-    providers = tuple(provider_display_entry(states, key, mark=marks[states[key]])
-                      for key in ordered if states[key] in marks)
+    providers = compact_provider_entries(header["provider_states"], ordered, display_version)
     suffix = "  ".join(f"{provider.name} {provider.mark}" for provider in providers)
     return CompactHeaderDisplay(prefix, tuple(ordered), providers,
                                 prefix + (" · " + suffix if suffix else ""))

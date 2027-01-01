@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "投稿の根拠と通知カードで表示に使う情報を共通化",
+  "summary": "投稿の要約と意味解析で同じ項目名を使い、通知カードでは保存時の表示版に合わせて処理順と記号を読み取ります。既存のカードの表示や通知の動作は変わりません。",
+  "upgrade": "追加操作は不要です。判定先、既定値、外部への送信範囲、既読化、承認条件は変わりません。",
+  "details": ["SlackとDiscordでも、LINE WORKSと同じく保存時の表示版に対応する記号と項目を共通の処理から受け取ります。"],
+  "refs": ["mcs/views/post_summary.py", "mcs/notify/processing_route.py", "adapters/slack/presentation.py", "adapters/discord/cards.py"]
+}
