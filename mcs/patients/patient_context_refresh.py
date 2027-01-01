@@ -216,6 +216,10 @@ NOTHING_DUE_REASON = "patient_context_nothing_due"
 # A patient paced after a proven paid-history conflict is passed over for this long.
 _HISTORY_WAIT = '_patient_context_history_wait'
 HISTORY_WAIT_S = 60
+# One ledger belongs to one worker. Resident passes are at least a second
+# apart, with at most eight child waits and one terminal history refusal.
+_CHILD_WAIT_LIMIT = CHILD_WAIT_S * CHILD_WAIT_UNITS
+_HISTORY_WAIT_LIMIT = HISTORY_WAIT_S
 
 
 def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, role="any",
@@ -511,31 +515,46 @@ def _preferred_patient(ledger, cfg):
     return pid
 
 
-def _child_waits(ledger, role):
-    """The patients this worker passes over while their unit waits for a context child.
+def _active_waits(ledger, name):
+    """Drop expired selection hints, including the dictionary after the last wait."""
+    waits = ledger.__dict__.get(name)
+    if waits:
+        now = patient_context_refresh_state.time.monotonic()
+        for pid in [pid for pid, until in waits.items() if until <= now]:
+            del waits[pid]
+    if not waits:
+        ledger.__dict__.pop(name, None)
+    return waits or {}
 
-    Only a takeover waits for a child; any other role forgets the waits."""
-    waits = ledger.__dict__.get(_CHILD_WAIT)
+
+def _remember_wait(ledger, name, pid, seconds, limit):
+    waits = _active_waits(ledger, name)
+    # Even a faster direct caller cannot evict a live wait. A cache miss
+    # still goes through the usual request history, reservation and retry gates.
+    if pid in waits or len(waits) < limit:
+        waits[pid] = patient_context_refresh_state.time.monotonic() + seconds
+        ledger.__dict__[name] = waits
+
+
+def _forget_wait(ledger, name, pid):
+    waits = ledger.__dict__.get(name)
+    if waits is not None:
+        waits.pop(pid, None)
+        if not waits:
+            ledger.__dict__.pop(name, None)
+
+
+def _child_waits(ledger, role):
+    """Only a takeover waits for a child; any other role forgets the waits."""
     if role != "local_takeover":
         ledger.__dict__.pop(_CHILD_WAIT, None)
         return frozenset()
-    if not waits:
-        return frozenset()
-    now = patient_context_refresh_state.time.monotonic()
-    for pid in [pid for pid, until in waits.items() if until <= now]:
-        del waits[pid]
-    return frozenset(waits)
+    return frozenset(_active_waits(ledger, _CHILD_WAIT))
 
 
 def _history_waits(ledger):
     """Patients this worker paces individually after a proven paid-history conflict."""
-    waits = ledger.__dict__.get(_HISTORY_WAIT)
-    if not waits:
-        return frozenset()
-    now = patient_context_refresh_state.time.monotonic()
-    for pid in [pid for pid, until in waits.items() if until <= now]:
-        del waits[pid]
-    return frozenset(waits)
+    return frozenset(_active_waits(ledger, _HISTORY_WAIT))
 
 
 def _next_unit_ready(result):
@@ -559,14 +578,14 @@ def _remember_patient(ledger, pid, result):
     if pid is None or not isinstance(result, dict):
         return
     if result.get("reason") == CHILD_WAIT_REASON:
-        ledger.__dict__.setdefault(_CHILD_WAIT, {})[pid] = (
-            patient_context_refresh_state.time.monotonic() + CHILD_WAIT_S)
-    history = ledger.__dict__.setdefault(_HISTORY_WAIT, {})
+        _remember_wait(ledger, _CHILD_WAIT, pid, CHILD_WAIT_S, _CHILD_WAIT_LIMIT)
+    elif result.get("done"):
+        _forget_wait(ledger, _CHILD_WAIT, pid)
     if (result.get("reason") == "patient_context_cloud_not_sent"
             and result.get("cloud_refusal") in cloud_send_admission.HISTORY_CODES):
-        history[pid] = patient_context_refresh_state.time.monotonic() + HISTORY_WAIT_S
+        _remember_wait(ledger, _HISTORY_WAIT, pid, HISTORY_WAIT_S, _HISTORY_WAIT_LIMIT)
     else:
-        history.pop(pid, None)
+        _forget_wait(ledger, _HISTORY_WAIT, pid)
     previous = ledger.__dict__.get(_PREFER)
     if _next_unit_ready(result) and not result.get("rescan"):
         units, since = ((previous[1] + 1, previous[2]) if previous is not None and previous[0] == pid

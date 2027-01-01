@@ -656,6 +656,8 @@ class Ledger(LedgerCaptureMixin, LedgerSemanticSourcesMixin, LedgerJobsMixin,
             if completed is not None:
                 completed.close()
         finally:
+            self.__dict__.pop("_patient_context_child_wait", None)
+            self.__dict__.pop("_patient_context_history_wait", None)
             self.__dict__.pop("_cloud_usage_tally", None)
             self.__dict__.pop("_cloud_window_tally", None)
             self.db.close()
