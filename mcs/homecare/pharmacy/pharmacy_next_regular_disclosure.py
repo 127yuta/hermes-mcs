@@ -1,6 +1,7 @@
 """今回限りの編集と登録確認で共有する、次回定期の読取状態（#1886）。"""
 from copy import deepcopy
 
+import pharmacy_entry_preview as preview
 import pharmacy_entry_summary as entry
 import pharmacy_next_regular_outlook as outlook
 import pharmacy_rp as rp
@@ -33,15 +34,10 @@ def _packing(groups, pos, timing, default):
     return _PACK[next(iter(kinds))] if kinds else default
 
 
-def _targets(item, draft, refs, evidence):
+def _targets(item, draft, refs):
     pos = item["position"]
     if pos is None:
-        source = item["source_ref"] or {}
-        for rx in evidence.get("zero_dispense_inputs", {}).get("prescriptions", evidence.get("history", ())):
-            if (rx["prescription_id"], rx["version"]) == (source.get("source_prescription_id"), source.get("source_prescription_version")):
-                line = rx["lines"][source["source_position"] - 1]
-                return None, line.get("timings") or [None], "previous_zero_dispense"
-        return None, [None], "previous_zero_dispense"
+        return None, item["basis"]["timings"] or [None], "previous_zero_dispense"
     line = draft["lines"][pos - 1]
     stored = line.get("position", pos)
     ref = refs.get(stored, {})
@@ -55,6 +51,8 @@ def _change_view(draft):
         return {}, draft
     current, previous, *_ = mapped
     raw = draft.get("medication_changes") or ()
+    if not raw:
+        return {}, draft
     labels, hold = {}, set()
     for pos, rows in current.items():
         targets = [change for change in (*rows, *previous[pos])
@@ -105,7 +103,7 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _project(draft, summary, result, evidence, changes):
+def _project(draft, summary, result, changes):
     refs = {r["position"]: r for k, rows in summary["references"].items() if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
     ready = summary["status"] == "ready"
@@ -115,9 +113,13 @@ def _project(draft, summary, result, evidence, changes):
         if "zero_dispense_failed" in item["reasons"]:
             continue
         pos, axes = item["position"], item["axes"]
-        if not item["drug_name"] or (not ready and pos is None):
+        if not item["drug_name"]:
+            if pos is None:
+                status = "unknown"
             continue
-        stored, timings, bucket = _targets(item, draft, refs, evidence)
+        if not ready and pos is None:
+            continue
+        stored, timings, bucket = _targets(item, draft, refs)
         pkg, period = axes["packaging"], axes["period_basis"]
         reasons = list(dict.fromkeys(item["reasons"] + pkg["reasons"] + period["reasons"]))
         cls = item["classification"]
@@ -136,7 +138,8 @@ def _project(draft, summary, result, evidence, changes):
         for timing in dict.fromkeys(timings):
             target = dict(position=stored, drug_name=item["drug_name"], timing=timing, source_ref=item["source_ref"])
             if pos is None:
-                instruction, condition = "前回非交付", "次回は自動追加せず確認"
+                instruction = "前回非交付"
+                condition = "次回の追加なし" if cls == outlook.ENDS_THIS_TIME else "次回は自動追加せず確認"
             else:
                 instruction = _instruction(draft, pos, timing, reasons, changes)
                 condition = "次回は要確認"
@@ -152,6 +155,8 @@ def _project(draft, summary, result, evidence, changes):
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
                 extra = {key: item[key] for key in ("transfer_on", "transfer_evidence") if key in item}
+                extra.update({k: item["basis"][k] for k in ("adjustment_revision", "zero_dispense_ref")
+                              if item["basis"].get(k)})
                 basis.append((target, cls, bucket, reasons, period, item["confirmation_only"], extra))
     zero = result["summary"]["zero_dispense_status"]
     if not ready:
@@ -203,6 +208,12 @@ class Disclosure:
             if key != self._key:
                 self.clear()
                 changes, review = _change_view(draft)
+                if review is not draft and evidence.get("zero_dispense_review") is not None:
+                    # 表示用の保留への読み替えより先に、元の入力案と結果の対応を検証する。
+                    zero = preview.checked_zero_dispense(draft, evidence["zero_dispense_review"])
+                    if zero["status"] == "ok":
+                        zero = dict(zero, draft_revision=preview._draft_revision(review, zero))
+                    evidence["zero_dispense_review"] = zero
                 result = outlook.evaluate(review, **evidence)
                 if result["reason"] == "draft_voided" or outlook._is_voided(draft):
                     return unavailable("expired")
@@ -211,7 +222,7 @@ class Disclosure:
                 summary = entry.summarize_entry(draft, comparison=comparison)
                 if not result["items"] and summary["status"] == "ready":
                     return unavailable("unknown")
-                self._cache = _project(draft, summary, result, evidence, changes)
+                self._cache = _project(draft, summary, result, changes)
                 self._key = key
             elif expanded is not None and self._cache[1] is not None:
                 self._expanded = expanded

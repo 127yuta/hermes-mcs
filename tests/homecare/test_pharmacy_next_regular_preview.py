@@ -42,7 +42,7 @@ class NextRegularPreview(TestCase):
 
     def opened(self, result):
         self.assertTrue(result["expanded"], result)
-        self.assertEqual(result["zero_dispense_status"], "not_requested")
+        self.assertEqual(result["zero_dispense_status"], "ok")
         self.assertEqual(len(result["current"]), len(result["details"]))
         for row, detail in zip(result["current"], result["details"], strict=True):
             for key in ("position", "drug_name", "timing", "source_ref"):

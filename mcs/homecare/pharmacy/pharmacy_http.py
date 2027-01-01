@@ -17,6 +17,8 @@ ROUTES = HttpRoutes(
         },
     },
     read_fields={
+        "zero-dispense-adjustments": frozenset({"patient", "prescription", "id", "offset"}),
+        "zero-dispense-followups": frozenset({"patient", "prescription", "version"}),
         "discharge": frozenset({"patient", "sources", "observations", "history", "post", "version", "actor", "scope",
                                 "part", "prescription", "position", "through", "current", "current_version", "revision"}),
         "problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),

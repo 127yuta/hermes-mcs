@@ -8,13 +8,13 @@ import time
 import unicodedata
 
 from patient_name_search import matches_patient, patient_name_key
-from homecare_fields import InvalidFields, calendar_date, text_field
+from homecare_fields import (InvalidFields, calendar_date, clock_time as clock_time, text_field,
+                             unknown_fields as unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import canonical, positive
 from site_time import JST
 
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])", re.ASCII)
-_CLOCK = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]", re.ASCII)
 _WEEKDAYS = re.compile(r"[0-6](,[0-6])*", re.ASCII)
 _PHONE = re.compile(r"^[0-9+\-() ]*$")
 _POSTAL = re.compile(r"^([0-9]{3}-?[0-9]{4})?$")
@@ -55,11 +55,6 @@ def week_start(day, first_day=0):
     return date.fromordinal(max(1, day.toordinal() - (day.weekday() - first_day) % 7)).isoformat()
 
 
-def clock_time(value):
-    """True for an ``HH:MM`` wall-clock time from 00:00 to 23:59."""
-    return isinstance(value, str) and bool(_CLOCK.fullmatch(value))
-
-
 def clock_minutes(text):
     """Minutes since midnight for a validated site clock."""
     hour, minute = text.split(":")
@@ -90,11 +85,6 @@ def reachable_phone(value):
 def weekday_list(value):
     """True for comma-separated weekday numbers ``0`` (Monday) to ``6``, such as ``"0,2,4"``."""
     return isinstance(value, str) and bool(_WEEKDAYS.fullmatch(value))
-
-
-def unknown_fields(values, fields):
-    """``["values"]`` when ``values`` has a key outside ``fields``: an unknown key is never echoed back."""
-    return ["values"] if any(key not in fields for key in values) else []
 
 
 def optional_positive_id(values, bad, field):

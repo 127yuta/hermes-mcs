@@ -110,7 +110,8 @@ class ReferenceTest(Fixture):
         old = dict(prescription_id=rx + 1, prescription_version=3, position=2, instruction_version=4)
         item = dict(relation="replace", position=1, confirmation="confirmed",
                     previous=dict(prescription_id=rx + 1, version=3, position=2))
-        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old])
+        candidate = dict(day="2026-12-08", timing="morning", packets=1, matched_targets=[old],
+                         observation_id=10, version=1, place="合成の居間", place_kind="calendar")
         observed = dict(state="confirmed", candidates=[candidate], unconfirmed=[])
         slot = dict(day=candidate["day"], timing="morning", change=dict(number=1, relation="replace"),
                     target=old, drug_name="合成薬", planned_companions=[], evidence=observed)
@@ -129,6 +130,10 @@ class ReferenceTest(Fixture):
 
         ref, = links()
         self.assertEqual((ref["kind"], ref["target_key"], ref["instruction_version"]), ("same_pack", "line:1", 1))
+        self.assertEqual((ref["packet"]["observation_id"], ref["dated_on"]), (10, slot["day"]))
+        missing_proof = (*proof[:-2], missing["day"], "morning")
+        unseen, = links(proofs={missing_proof})
+        self.assertEqual((unseen["packet"]["state"], unseen["dated_on"]), ("unconfirmed", missing["day"]))
         later = dict(target=old, day="2026-12-11", timing="morning",
                      change=dict(prescription_id=rx, version=2, number=1))
         self.assertEqual(links(dict(scope, pending=[later])), [ref])
@@ -136,7 +141,7 @@ class ReferenceTest(Fixture):
         proof_fields = ("key", "number", "relation", "previous", "old", "day", "timing")
         base_proof = dict(zip(proof_fields, proof))
         wrong_values = {"key": "line:2", "number": 2, "relation": "switch", "previous": ("local", 2),
-                        "old": (rx, 3, 2, 4), "day": "2026-12-09", "timing": "noon"}
+                        "old": (rx, 3, 2, 4), "day": "2026-12-10", "timing": "noon"}
         for key, value in wrong_values.items():
             wrong = dict(base_proof, **{key: value})
             with self.subTest(proof_key=key):

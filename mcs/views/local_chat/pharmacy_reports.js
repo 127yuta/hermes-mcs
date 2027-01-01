@@ -249,6 +249,63 @@ function provisionForm(report, data, doc, reload, denied) {
   };
   return form;
 }
+// Keep the editor mounted. Both paper formats are read-only here, even when the
+// operator could record a delivery from the report workspace.
+function residualReportReferences(row, patient, reference) {
+  const positive = n => Number.isSafeInteger(n) && n > 0;
+  const current = () => reference.current() && scopeAllowsPatient(patient);
+  const items = [], seen = new Set();
+  if (row.provision_date_review) items.push(el("p", "処方日・訪問日と提供日を確認してください。", "hc-caution"));
+  if (row.provision_unavailable) items.push(el("p", "提供記録と確定版を照合できません。", "hc-caution"));
+  for (const p of row.provisions) {
+    const modern = p.report_id == null && positive(p.document_id) && positive(p.confirmed_version);
+    const legacy = p.document_id == null && positive(p.report_id) && positive(p.report_version);
+    const source = modern ? `文書${p.document_id}・確定第${p.confirmed_version}版` :
+      legacy ? `報告${p.report_id}・第${p.report_version}版` : null;
+    if (!source || !rxDoseValidDay(p.provided_on)) throw new Error();
+    const id = [source, p.provision_id].join("/");
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const title = `医師への提供記録　${source}　${p.provided_on}`;
+    if (!positive(p.provision_id) || !positive(p.report_version) || !rxDoseValidDay(p.provision_target_date) ||
+        p.provided_on < p.provision_target_date || !p.recipient || modern && (!positive(p.organization_id) || !p.digest)) {
+      items.push(el("p", title + "　確定版を照合できません。", "hc-caution"));
+      continue;
+    }
+    const panel = pharmacyReadPanel(patient, `${title}　${p.recipient}　提供記録${p.provision_id}`, async () => {
+      const stale = () => el("p", "提供記録か確定版が変わりました。残薬調整をもう一度確認してください。", "hc-caution");
+      if (legacy) {
+        const paper = await readReportDocument({patient_id: patient, report_id: p.report_id, version: p.report_version,
+          record_id: row.record_id, visit_id: row.visit_id, status: "confirmed"});
+        if (paper.visit.status === "cancelled" || paper.provided_date_state !== "valid" ||
+            paper.provision_target_date !== p.provision_target_date ||
+            paper.fields.find(([name]) => name === "宛先")?.[1] !== p.recipient) return stale();
+        return pharmacyPaper(paper);
+      }
+      const [{record}, {provisions}] = await Promise.all([
+        api("hc/document-version", {id: p.document_id, confirmed_version: p.confirmed_version}),
+        api("hc/document-provisions", {id: p.document_id})]);
+      const matches = provisions.filter(item => item.provision_id === p.provision_id), [event] = matches;
+      if (!documentVersionOf({patient_id: patient, document_id: p.document_id}, record) || !record.current ||
+          record.kind !== "pharmacy.visit_report" || record.status !== "confirmed" || record.visit_id !== row.visit_id ||
+          record.version !== p.report_version || record.confirmed_version !== p.confirmed_version || record.digest !== p.digest ||
+          record.values.visit_date !== p.provision_target_date || record.recipient?.relation !== "physician" ||
+          record.recipient.organization_id !== p.organization_id || record.recipient.contact_id !== p.contact_id ||
+          !Object.values(record.evidence || {}).flat().some(ref => ref[0] === "pharmacy.visit_record" && ref[1] === row.record_id) ||
+          matches.length !== 1 || event.document_id !== p.document_id || event.confirmed_version !== p.confirmed_version ||
+          event.reverses !== null || event.reversed !== false || event.superseded !== false ||
+          event.provided_on !== p.provided_on || event.provided_date_state !== "valid" ||
+          event.provision_target_date !== p.provision_target_date || !rxEqual(event.recipient, record.header?.recipient) ||
+          [event.recipient?.organization, event.recipient?.contact].filter(Boolean).join(" ").trim() !== p.recipient) return stale();
+      return documentPaper(record);
+    }, {current, loading: "提供記録と確定版を照合しています…", failure: "提供記録と確定版を読み込めませんでした。"});
+    bindDisclosureEscape(panel);
+    items.push(panel);
+  }
+  if (!items.length) items.push(el("p", "この訪問に結び付く医師への提供記録は見つかりません。", "hc-quiet"));
+  return items;
+}
+
 async function readReportDocument(report) {
   const {document: doc} = await api("hc/pharmacy/report-document",
     {id: report.report_id, patient_id: report.patient_id, version: report.version});

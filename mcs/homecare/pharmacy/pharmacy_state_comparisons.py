@@ -3,8 +3,8 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 import re
 
-import homecare_records as records
-from mcs_util import payload_hash
+from homecare_fields import InvalidFields
+from mcs_values import payload_hash
 
 REASONS = {"conflict": "同じ場面で異なる報告", "other_scope": "観察範囲が違います",
            "other_time": "別の時点の記録", "quoted": "過去の報告の引用", "unknown": "比較条件が不足しています",
@@ -290,5 +290,5 @@ def comparisons(items, events=(), *, visible=None, successors=None, adjacent=Non
 
 def resolve(pair, decision, values):
     if values or decision not in ("different_time", "different_scope", "corrected", "unresolved"):
-        raise records.InvalidFields(["decision"])
+        raise InvalidFields(["decision"])
     return pair["item"], pair["sources"], {k: pair[k] for k in ("rows", "versions", "relation")}

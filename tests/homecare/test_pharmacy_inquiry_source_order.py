@@ -161,7 +161,7 @@ class InquirySourceOrder(TestCase):
                 "delivery_conflict")}, {
                 "route": "prior_inquiry", "use_id": None, "active_days": None, "disp_days": None,
                 "zero_delivery_check": False, "not_dispensed": False, "delivery_conflict": False})
-        self.assertEqual(review["lines"][1]["reasons"], [])
+        self.assertEqual(review["lines"][1]["reasons"], ["delivery_incomplete"] if basis["dispensing_records"] else [])
         self.assertEqual(review["lines"][1]["planned_days"], 28)
         roles = {e["role"] for row in compared["rows"] for e in row["evidence"]}
         self.assertFalse(roles & {"actual", "residual_applied"}, roles)
@@ -257,7 +257,9 @@ class InquirySourceOrder(TestCase):
         # 手帳の対応付けは、回答の反映と調剤予定を変えない。
         for key in ("effective_after_inquiry", "dispensing_plan", "inquiries"):
             self.assertEqual(basis[key], before["reconciliation"]["basis"][key], key)
-        self.assertEqual(review["lines"], before["reconciliation"]["lines"])
+        for after, prior in zip(review["lines"], before["reconciliation"]["lines"], strict=True):
+            self.assertEqual({k: v for k, v in after.items() if k not in ("delivery_state", "delivery_reasons", "reasons")},
+                             {k: v for k, v in prior.items() if k not in ("delivery_state", "delivery_reasons", "reasons")})
 
         applied, = basis["inquiries"]["items"]
         self.assertEqual((applied["resolution"], applied["reason"]), ("applied", None))
@@ -266,7 +268,7 @@ class InquirySourceOrder(TestCase):
                           for line in basis["effective_after_inquiry"]["lines"]],
                          [(sent_days, 21, resolved["inquiry_id"]), (28, 28, None)])
         self.assertEqual([line["days"] for line in basis["dispensing_plan"]], [21, 28])
-        self.assertEqual([line["reasons"] for line in review["lines"]], [[], []])
+        self.assertEqual([line["reasons"] for line in review["lines"]], [["delivery_incomparable"], ["delivery_incomplete"]])
         self.assertEqual(review["lines"][1]["planned_days"], 28)
         if sent_days == 28:
             self.assert_period_pending(review["lines"][0])

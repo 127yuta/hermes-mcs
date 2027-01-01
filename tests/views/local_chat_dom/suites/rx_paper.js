@@ -1325,3 +1325,172 @@ module.exports.push(whenPharmacy(collected("1626 paper correction and linked his
 
 module.exports.push(whenPharmacy(collected("1874 continuation paper", () => require("../rx_carryover").checkCarryover("paper"))));
 module.exports.push(whenPharmacy(collected("1874 continuation unavailable", () => require("../rx_carryover").checkCarryover("unavailable"))));
+
+async function checkSavedMissingReview() {
+  const {rxWorkspaceHarness} = require("../rx_support");
+  const {document} = require("../runtime");
+  const source = {source_prescription_id: 5, source_prescription_version: 3, source_position: 2, revision: "a".repeat(64)};
+  const candidate = {...source, source_info: {drug_name: "合成錠F", strength: "10mg", issued_on: "2026-09-10"},
+    state: "pending", evidence: [{adjustment_id: 4, version: 3, prescription_id: 6, prescription_version: 2,
+      reason: "合成の調整理由", outcome: "not_dispensed", issued_on: "2026-10-02"}]};
+  const rx = {patient_id: 1, prescription_id: 9, version: 2, issued_on: "2026-11-01"};
+  const path = "hc/pharmacy/zero-dispense-followups";
+  for (const pharmacist of [false, true]) {
+    const h = rxWorkspaceHarness({pharmacist});
+    const crypto = sandbox.crypto;
+    sandbox.crypto = {randomUUID: () => "12345678-1234-4123-8123-123456789012"};
+    const review = h.run("rxZeroDispenseReview")(rx, () => true);
+    document.body.append(review);
+    try {
+      const list = {status: "ok", current_id: 9, display_context: {patient_id: 1, issued_on: rx.issued_on},
+        issue_versions: [[9, 2]], candidates: [candidate],
+        confirmed: [], unresolved: [], excluded: []};
+      h.answers[path] = list;
+      assert.equal(h.reads.length, 0);
+      review.open = true;
+      await review.ontoggle();
+      assert.match(content(review), /未確認 1薬.*合成錠F.*合成の調整理由/s);
+      const confirm = button(review, "確認結果を記録");
+      assert.equal(!!confirm, pharmacist);
+      assert.equal(h.posts.length, 0);
+      if (!pharmacist) continue;
+      let result;
+      h.review(options => {
+        const select = options.controls[0].querySelector("select");
+        const problems = {show: issues => issues.length > 0};
+        assert.equal(options.collect(problems), null);
+        select.value = "原本を照合";
+        return options.collect(problems);
+      });
+      h.writes["pharmacy/zero-dispense.review"] = sent => {
+        result = sent.values;
+        const record = {...result, review_id: 17};
+        list.candidates = [];
+        list.confirmed = [{...candidate, state: "confirmed", review: record}];
+        return {ok: true, data: {record}};
+      };
+      await Promise.all([confirm.onclick(), confirm.onclick()]);
+      assert.equal(h.posts.length, 1);
+      assert.deepEqual(result, {...source, patient_id: 1, prescription_id: 9, prescription_version: 2,
+        reason: "原本を照合", action: "confirm"});
+      assert.match(content(review), /確認済み 1薬.*原本を照合/s);
+      assert.equal(button(review, "確認結果を記録"), null);
+      const undo = button(review, "確認を取り消す");
+      undo.closest("details").open = true;
+      list.confirmed = [];
+      list.candidates = [candidate];
+      await undo.onclick();
+      assert.equal(h.posts.length, 1, "another operator's withdrawal retired this decision");
+      assert.match(content(review), /根拠が変わりました/);
+      list.issue_versions = [[9, 3]];
+      await review.ontoggle();
+      assert.doesNotMatch(content(review), /合成錠F|未確認 1薬/);
+      list.issue_versions = [[9, 2]];
+      let resolve;
+      h.answers[path] = () => new Promise(done => {resolve = done;});
+      const pending = review.ontoggle();
+      review.refreshActorRead();
+      resolve(list);
+      await pending;
+      assert.doesNotMatch(content(review), /合成錠F/);
+    } finally {review.remove(); sandbox.crypto = crypto; h.restore();}
+  }
+}
+
+module.exports.push(whenPharmacy(collected("2024 保存済み処方の確認を薬剤師だけに限定し、先行判断と旧応答を退ける", checkSavedMissingReview)));
+
+async function checkMissingInquiry() {
+  const {rxWorkspaceHarness} = require("../rx_support");
+  const {document} = require("../runtime");
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const crypto = sandbox.crypto;
+  sandbox.crypto = {randomUUID: () => "12345678-1234-4123-8123-123456789012"};
+  const rx = {patient_id: 1, prescription_id: 9, version: 2, issued_on: "2026-11-01"};
+  const source = {source_prescription_id: 5, source_prescription_version: 3, source_position: 2, revision: "a".repeat(64)};
+  const item = {...source, source_info: {drug_name: "合成錠F", strength: "10mg", issued_on: "2026-09-10"},
+    state: "pending", evidence: [{adjustment_id: 4, version: 3, prescription_id: 6, prescription_version: 2,
+      reason: "合成の調整理由", outcome: "not_dispensed", issued_on: "2026-10-02"}]};
+  const another = {...item, source_position: 4, source_info: {...item.source_info, strength: "20mg"}};
+  const list = {status: "ok", current_id: 9, display_context: {patient_id: 1, issued_on: rx.issued_on},
+    issue_versions: [[9, 2]], candidates: [item, another], confirmed: [], unresolved: [], excluded: []};
+  h.answers["hc/pharmacy/zero-dispense-followups"] = list;
+  const inquiry = {patient_id: 1, prescription_id: 5, sent_prescription_version: 3, target_current_version: 3,
+    inquiry_id: 12, version: 7, kind: "inquiry", status: "sent", category: "residual", target_drug: "合成錠Ｆ",
+    sent_at: "2026-10-25T10:00", content: "合成の照会内容", zero_dispense_reviewed: false};
+  h.answers["hc/pharmacy/inquiries.of-prescription"] = ({prescription}) => ({items: prescription === 5 ? [
+    inquiry, {...inquiry, inquiry_id: 13, target_drug: "合成錠G"}, {...inquiry, inquiry_id: 14, sent_prescription_version: 2},
+    {...inquiry, inquiry_id: 15, category: "other"}, {...inquiry, inquiry_id: 16, patient_id: 5}] : []});
+  const saved = [];
+  const panel = h.run("rxZeroDispenseReview")(rx, () => true, {focusKey: source, onSaved: row => saved.push(row)});
+  document.body.append(panel);
+  try {
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /複数あるため/);
+    assert.doesNotMatch(content(panel), /20mg|既存の照会を選ぶ/);
+    list.candidates[1] = {...another, source_info: {...another.source_info, drug_name: "合成錠G"}};
+    await panel.ontoggle();
+    const pick = panel.querySelector(".review-evidence");
+    pick.open = true;
+    await pick.ontoggle();
+    assert.match(content(panel), /照会12に結ぶ/);
+    assert.doesNotMatch(content(panel), /照会1[3456]に結ぶ/);
+    h.writes["pharmacy/zero-dispense.review"] = ({values}) => {
+      assert.deepEqual(values, {...source, patient_id: 1, prescription_id: 9, prescription_version: 2,
+        action: "inquire", reason: "", inquiry_id: 12, inquiry_version: 7});
+      list.candidates[0] = {...item, revision: "b".repeat(64), state: "inquiring",
+        inquiry: {inquiry_id: 12, version: 7, issue: "answer_changed"}};
+      return {ok: true, data: {record: {...values, review_id: 8}}};
+    };
+    await button(panel, "照会12に結ぶ").onclick();
+    assert.equal(saved[0]?.review_id, 8);
+    assert.match(content(panel), /根拠が変わりました/);
+    assert.doesNotMatch(content(panel), /合成錠G|確認結果を記録/);
+    const all = h.run("rxZeroDispenseReview")(rx, () => true);
+    panel.append(all);
+    all.open = true;
+    await all.ontoggle();
+    assert.match(content(all), /未確認 2薬.*照会先の処方か回答が変わりました/s);
+    const card = all.querySelector(".rx-evidence");
+    assert.doesNotMatch(content(card), /確認結果を記録|既存の照会を選ぶ/);
+    h.answers["hc/pharmacy/inquiries"] = {items: [inquiry]};
+    const linked = card.querySelector(".review-evidence");
+    linked.open = true;
+    await linked.ontoggle();
+    assert.match(content(linked), /合成の照会内容/);
+    assert.equal(h.posts.length, 1);
+    h.review(() => "照会の対象を再確認");
+    h.writes["pharmacy/zero-dispense.review"] = ({values}) => {
+      assert.equal(values.action, "withdraw");
+      assert.equal(values.reason, "照会の対象を再確認");
+      assert.ok(!Object.hasOwn(values, "inquiry_id") && !Object.hasOwn(values, "inquiry_version"));
+      return {unknown: true};
+    };
+    const withdraw = button(card, "照会との紐付けを取り消す");
+    await withdraw.onclick();
+    await withdraw.onclick();
+    assert.equal(h.posts.length, 2);
+    assert.ok(button(card, "画面を更新する"));
+    // The read-back after a lost reply shows the withdrawal committed. The old inquiry stays spent.
+    list.candidates[0] = {...item, revision: "c".repeat(64), review: {review_id: 9, action: "withdraw"}};
+    const spent = {...inquiry, zero_dispense_reviewed: true};
+    const rows = [spent];
+    h.answers["hc/pharmacy/inquiries.of-prescription"] = ({prescription}) => ({items: prescription === 5 ? rows : []});
+    await button(card, "画面を更新する").onclick();
+    await settle();
+    const again = all.querySelector(".review-evidence");
+    again.open = true;
+    await again.ontoggle();
+    assert.match(content(again), /取り消した後も再選択できません/);
+    rows.push({...inquiry, inquiry_id: 17}, {...inquiry, inquiry_id: 18, zero_dispense_reviewed: null});
+    await again.ontoggle();
+    assert.match(content(again), /照会17に結ぶ.*関連付け履歴を確認できません/s);
+    assert.doesNotMatch(content(again), /照会1[28]に結ぶ/);
+    assert.equal(h.posts.length, 2);
+    h.model.staff = [];
+    await button(all, "確認結果を記録").onclick();
+    assert.equal(h.posts.length, 2);
+  } finally {panel.remove(); sandbox.crypto = crypto; h.restore();}
+}
+
+module.exports.push(whenPharmacy(collected("2024 同名の照会を選ばせず、指図の1件から既存照会へ戻る", checkMissingInquiry)));

@@ -12,6 +12,7 @@ import pharmacy_residual_dispensing as dispensing
 import pharmacy_home_observations as home
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
+import pharmacy_residual_counts as counts_reader
 import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_residuals as residuals
 import pharmacy_sources as sources
@@ -43,7 +44,7 @@ def _use(row, rx, source, origins):
         scope = "same_source" if origins[ident] == source else "other_source"
     fields = _fields(row, "use_id", "version", "prescription_id", "prescription_version", "line_no", "rp_no",
                      "drug_system", "drug_key", "current_version", "content_changed", "voided_at", "used_quantity",
-                     "created_at", "created_by", "cancelled_at", "cancelled_by")
+                     "created_at", "created_by", "cancelled_at", "cancelled_by", "used_at")
     return dict(fields, scope=scope)
 
 
@@ -61,8 +62,7 @@ def _count(row, rx, source, origins):
         reasons.append("check_unit")
     if row["visit_status"] == "cancelled":
         reasons.append("visit_cancelled")
-    if row["recounted_on"]:
-        reasons.append("recounted")
+    reasons.extend(row["count_reasons"])
     if row["removed"]:
         reasons.append("removed")
     if not row["reuse"]:
@@ -80,29 +80,19 @@ def _count(row, rx, source, origins):
     balance = row["remaining"]
     if row["quantity"] is None:
         reasons.append("cleared" if row["cleared"] else "not_measured")
-    elif balance is None:
+    elif balance is None and "check_balance" not in reasons:
         reasons.append("check_balance")
     # Arithmetic after a take-back or use is useful for reconciliation, never an authorization for another use.
     if any(key in reasons for key in ("removed", "recounted", "visit_cancelled")):
         balance = None
     item = _fields(row, "item_key", "version", "visit_id", "visit_version", "visit_date", "visit_status",
                    "created_at", "updated_at", "recorded_at", "recorded_by", "drug_name", "code_system", "drug_code", "storage",
-                   "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on")
+                   "quantity", "unit", "reuse", "taken_at", "taken_by", "taken_quantity", "recounted_on", "disposition",
+                   "counted_at", "stock_ref", "count_revision", "count_reasons", "related_item_keys", "related_visit_ids",
+                   "counted_from", "counted_until", "related_used_quantity", "related_taken_quantity",
+                   "available_quantity", "used_quantity")
     return dict(item, remaining=balance, candidate_lines=list(matches), reasons=reasons,
                 uses=uses, removals=row.get("removals", []))
-
-
-def _visits(db, patient):
-    """Patient-level declarations are neither quantities nor directions for individual medicines."""
-    return [dict(row) for row in db.execute("""
-        SELECT v.visit_id, v.visit_date, v.status, v.version AS visit_version, 'unknown' AS scope,
-               c.state, c.version AS check_version, c.actor_staff_id, c.updated_at AS checked_at,
-               r.record_id, r.version AS record_version, r.confirmed_by, r.confirmed_at,
-               r.leftover_none, r.leftover<>'' AS has_report, r.updated_at AS recorded_at
-        FROM visits v LEFT JOIN pharmacy_residual_checks c USING(patient_id,visit_id)
-        LEFT JOIN pharmacy_visit_records r USING(patient_id,visit_id)
-        WHERE v.patient_id=? AND (c.state IS NOT NULL OR r.leftover_none OR r.leftover<>'')
-        ORDER BY v.visit_id""", (patient,))]
 
 
 def _places(db, patient, prescription, keys):
@@ -221,7 +211,7 @@ def _read(db, patient, prescription, actor, allowed, for_continuation):
         SELECT order_id,version,content_version,kind,status,step,created_by,created_at,updated_at FROM pharmacy_dispensing_orders
         WHERE patient_id=? AND prescription_id=? ORDER BY order_id""", (patient, prescription))]
     data = {"patient_id": patient, "prescription_id": prescription, "version": rx["version"],
-            "counts": counts, "visits": _visits(db, patient), "orders": orders,
+            "counts": counts, "visits": counts_reader.visits(db, patient), "orders": orders,
             "places": list(_places(db, patient, prescription, {c["item_key"] for c in counts})),
             "supply": _supply(db, patient, rx, source)}
     if actor is not None and (not for_continuation or any(

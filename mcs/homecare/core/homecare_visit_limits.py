@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import homecare_records as records
+from homecare_fields import calendar_date
 
 # ルールの種別（間隔・週・月・職員・日）と数え方の単位（回数・日数、#1187 対応）。
 RULE_UNITS = ("gap", "week", "month", "staff", "day")
@@ -31,7 +31,7 @@ class Rule:
                 or not isinstance(self.coverage, str)
                 or type(self.exception) is not bool
                 or not isinstance(self.group, str)
-                or self.since is not None and not records.calendar_date(self.since)
+                or self.since is not None and not calendar_date(self.since)
                 or not isinstance(self.source, str)
                 or self.count_unit not in COUNT_UNITS):
             raise ValueError("malformed visit limit rule")

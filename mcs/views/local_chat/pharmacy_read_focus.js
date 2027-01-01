@@ -560,7 +560,8 @@ function rxChangeNavigation(form, context, navigation) {
   const live = ref => grid.table.contains(ref.row) && grid.rpOf(ref.row) === ref.rp &&
     ref.row.dataset.key === ref.key && form.contains(ref.input) && !ref.input.disabled;
   const buttons = (panel, entries, {edition, current, heading, restoreFilter, summary}) => {
-    const reasons = groups(entries), allowed = navigation.scope(), same = grid.sameEdition();
+    const reasons = summary?.unlisted ? new Map([["unlisted", summary.unlisted]]) : groups(entries);
+    const allowed = navigation.scope(), same = grid.sameEdition();
     if (!reasons.size) return [];
     const links = el("div", null, "rx-read-heading rx-change-reasons");
     links.dataset.panel = panel;
@@ -585,7 +586,7 @@ function rxChangeNavigation(form, context, navigation) {
         const ports = new Set([grid.table.parentNode, summary?.comparison]);
         for (let node = button.parentNode; node; node = node.parentNode) ports.add(node);
         const scroll = [...ports].filter(Boolean).map(node => [node, node.scrollTop, node.scrollLeft]);
-        const valid = () => !stale && same() && current() && refs.every(live);
+        const valid = () => !stale && same() && current() && (summary?.unlisted || refs.every(live));
         const fallback = (reason = "比較する薬か入力欄が変わりました。差分・確認で最新の内容を確認してください。", target) => {
           cursors.delete(panel);
           restoreComparison("review");
@@ -637,13 +638,20 @@ function rxChangeNavigation(form, context, navigation) {
             return;
           }
           const at = (index + delta + refs.length) % refs.length, ref = refs[at];
-          if (!navigation.move(ref, origin)) return;
+          // Missing medicines have no input. Mount their own heading before moving the
+          // shared cursor, never a draft field at the same ordinal.
+          const target = summary?.unlisted ? summary.mount(ref) : ref;
+          if (!navigation.move(target, origin)) {
+            target.dispose?.();
+            return;
+          }
           if (summary?.reason?.menu) summary.reason.menu.open = false;
           index = at;
           if (!summary) cursors.set(panel, {field, ref, same, edition});
           active?.dispose?.();
           controls.remove();
-          active = {go, dispose: summary?.visit(ref)};
+          active = {go, dispose: target.dispose || summary?.visit(ref)};
+          if (target.panel) target.input.after(controls);
           if (summary) controls.append(navigation.back);
           else lines.prepend(controls);
           prev.hidden = next.hidden = refs.length === 1;
@@ -655,7 +663,7 @@ function rxChangeNavigation(form, context, navigation) {
             summary?.reason?.notice].filter(Boolean).join("　");
           status.textContent = text;
           for (const [action, name] of [[prev, "前へ"], [next, "次へ"]]) action.setAttribute("aria-label", text + "　" + name);
-          ref.input.scrollIntoView?.({block: "center", inline: "nearest"});
+          target.input.scrollIntoView?.({block: "center", inline: "nearest"});
         };
         go(0);
       };
@@ -664,7 +672,7 @@ function rxChangeNavigation(form, context, navigation) {
   };
   // Counts and current ordinals belong to this preview only. Never infer changes
   // from the visible page, a saved line number, or the number of instructions.
-  const entry = (host, data, {rows, matches}, comparison, basis) => {
+  const entry = (host, data, {rows, matches}, comparison, basis, unlisted, resumed) => {
     const result = data.entry_summary, turn = summaryTurn;
     if (!result || result.disabled) return;
     const {dispensing: prep, administration: admin, references} = result;
@@ -672,11 +680,41 @@ function rxChangeNavigation(form, context, navigation) {
       if (items.length) host.append(el("strong", name), el("div", null, "", items));
     };
     const state = {not_fetched: acquisitionLabel("not_fetched"), loading: "照合中", failed: acquisitionLabel("fetch_failed")};
+    const missing = [];
+    if (resumed) missing.push(el("span", resumed, "hc-caution", {role: "status"}));
+    if (unlisted?.items.length) {
+      const title = "前回は残薬で交付なし　今回の記載を確認";
+      const links = buttons("unlisted", [], {
+        current: () => turn === summaryTurn && matches(), heading: () => host,
+        summary: {comparison, unlisted: unlisted.items, title: title + " " + unlisted.items.length + "薬",
+          reason: {title, timings: []}, mount: item => {
+            const [input, ...notes] = rxUnlistedEvidence(item);
+            const panel = el("section", null, "rx-evidence", {"aria-label": title}, input, ...notes);
+            const place = () => {
+              const rail = typeof getComputedStyle === "function" && getComputedStyle(comparison).display !== "none";
+              const destination = rail ? comparison : host;
+              if (panel.parentNode === destination) return;
+              const focus = panel.contains(document.activeElement) && document.activeElement;
+              if (rail) comparison.prepend(panel);
+              else host.append(panel);
+              if (focus) focus.focus({preventScroll: true});
+            };
+            place();
+            const observer = typeof ResizeObserver === "function" && new ResizeObserver(place);
+            if (observer) observer.observe(host);
+            return {input, dispose: () => {observer?.disconnect?.(); panel.remove();}, panel};
+          }},
+      });
+      missing.push(...links);
+    }
+    if (unlisted?.held.length) missing.push(el("details", null, "rx-entry-reasons",
+      el("summary", "照合保留 " + unlisted.held.length + "件", "text-button rx-review-jump"), rxUnlistedHeld(unlisted.held)));
+    if (unlisted && unlisted.status !== "ok") missing.push(el("span", rxUnlistedStatus(unlisted), "hc-quiet"));
     if (Object.hasOwn(state, result.status)) {
-      line("調剤・服用", [el("span", state[result.status], "hc-quiet")]);
+      line("調剤・服用", [el("span", state[result.status], "hc-quiet"), ...missing]);
       return;
     }
-    if (!prep?.show_comparison || result.status !== "ready") return;
+    if (!prep?.show_comparison || result.status !== "ready") return line("調剤", missing);
     const methods = [], dates = [], ordinals = rxEntryPositions(data.lines);
     // The wide comparison, narrow disclosure and spoken description share the same dates.
     const date = ({day, text}) => el("time", text, "", {datetime: day});
@@ -791,7 +829,9 @@ function rxChangeNavigation(form, context, navigation) {
     // A prior-only position must never open a current drug with the same ordinal.
     const prior = result.previous_only;
     if (prior?.total_count > 0 && prior.items?.length === prior.total_count) {
-      const items = prior.items.map(({source, drug_name, label, state}) => {
+      const items = prior.items.filter(({source}) => !unlisted?.keys.has(
+        rxUnlistedKey({source_prescription_id: source?.prescription_id, source_prescription_version: source?.version,
+          source_position: source?.position}))).map(({source, drug_name, label, state}) => {
         const where = source && ["前回" + source.position + "行目", source.version && "第" + source.version + "版"].filter(Boolean);
         // A missing mark already contains the complete server wording. Keep
         // the explicit unresolved label if the sources disagree.
@@ -799,10 +839,10 @@ function rxChangeNavigation(form, context, navigation) {
           mark.state === "missing" && mark.position === source?.position && mark.text === drug_name);
         return el("li", [where?.join(" "), drug_name, !complete && label].filter(Boolean).join("　"));
       });
-      methods.push(el("details", null, "", el("summary", "前回分の確認 " + prior.total_count + "件", "text-button rx-review-jump"),
+      if (items.length) methods.push(el("details", null, "", el("summary", "前回分の確認 " + items.length + "件", "text-button rx-review-jump"),
         el("ul", null, "rx-differences", items)));
     }
-    line("調剤", methods);
+    line("調剤", [...methods, ...missing]);
     if (!admin) return;
     if (Object.hasOwn(state, admin.status)) dates.push(el("span", state[admin.status], "hc-quiet"));
     else if (admin.status === "ready") {

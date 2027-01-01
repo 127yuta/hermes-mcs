@@ -1,4 +1,5 @@
 """残薬の充当、交付、予定、情報提供を一時台帳の合成データで分けて照合する。"""
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -68,7 +69,13 @@ class ResidualReconciliation(TestCase):
         return prescriptions.create(self.db, values, actor=self.actor,
                                     expected_digest=prescriptions.draft(self.db, values)["digest"])
 
+    def movement_time(self):
+        self.minute = getattr(self, "minute", 0) + 1
+        return (datetime(2027, 1, 4, 8) + timedelta(minutes=self.minute)).isoformat(timespec="minutes")
+
     def count(self, amount=7, **extra):
+        if not extra.get("visit_id"):
+            extra.setdefault("counted_at", self.movement_time())
         values = {"patient_id": self.patient, "drug_name": "合成薬A", "code_system": "mhlw_medicine",
                   "drug_code": "690000001", "quantity": amount, "unit": "錠", "reuse": True,
                   "storage": "合成の保管", "appearance": "合成の外観", "reason": "surplus", **extra}
@@ -79,6 +86,8 @@ class ResidualReconciliation(TestCase):
                 "prescription": rx["prescription_id"], **values}
         if "reason" not in body:
             body["prescription_version"] = rx["version"]
+            if not item.get("visit_id"):
+                body.setdefault("used_at", self.movement_time())
         op = "cancel-use" if "reason" in body else "preview" if preview else "use"
         result = api.write(self.db, "residual." + op, body, actor=actor or self.actor, registry=kit.REGISTRY)
         return result["plan" if preview else "record"]
@@ -498,11 +507,11 @@ class ResidualReconciliation(TestCase):
                 after = prescriptions.update(self.db, before["prescription_id"],
                                              {"lines": revised, "prep_groups": [], "mixes": []},
                                              expected_version=before["version"], actor=self.actor)
-                item = self.count(max(days, 21))
-                use = draft(item, 2, used_quantity=max(days, 21))
+                item = self.count(days)
+                use = draft(item, 2, used_quantity=days)
                 options = dict(paper_source=INFORM["paper_source"], checks=[dict(CHECKS[0], position=2)])
                 preview = self.read(after, **options, draft_uses=[use])
-                self.use(after, item, line_no=2, used_quantity=max(days, 21))
+                self.use(after, item, line_no=2, used_quantity=days)
                 for result in (preview, self.read(after, **options), self.evidence(after)["reconciliation"]):
                     other, line_a = result["lines"]
                     self.assertNotIn("residual_item_unconfirmed", other["reasons"])
@@ -542,8 +551,8 @@ class ResidualReconciliation(TestCase):
                                              {"lines": [drug(days=7, ended_on=None)], "prep_groups": [], "mixes": []},
                                              expected_version=1, actor=self.actor)
                 item = self.count(21)
-                preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])
-                self.use(after, item, line_no=1, used_quantity=21)
+                preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=7)])
+                self.use(after, item, line_no=1, used_quantity=7)
                 for result in (preview, self.evidence(after)["reconciliation"]):
                     row, = result["lines"]
                     self.assertEqual("residual_item_unconfirmed" in row["reasons"], held)
@@ -595,7 +604,7 @@ class ResidualReconciliation(TestCase):
         after = prescriptions.update(self.db, rx["prescription_id"], {"lines": revised, "prep_groups": [], "mixes": []},
                                      expected_version=1, actor=self.actor)
         item = self.count(21, **b)
-        self.use(after, item, line_no=1, used_quantity=21)
+        self.use(after, item, line_no=1, used_quantity=7)
         row_b, row_a = self.evidence(after)["reconciliation"]["lines"]
         for row in (row_b, row_a):
             self.assertNotIn("residual_item_unconfirmed", row["reasons"])
@@ -613,8 +622,8 @@ class ResidualReconciliation(TestCase):
                                                  {"lines": [drug(drug_name=name, days=7, ended_on=None)],
                                                   "prep_groups": [], "mixes": []}, expected_version=1, actor=self.actor)
                     self.inquiry("answer", question, answered_at=DAY + "T09:00", answer="合成回答", answer_source="合成先")
-                    preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])
-                    self.use(after, item, line_no=1, used_quantity=21)
+                    preview = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=7)])
+                    self.use(after, item, line_no=1, used_quantity=7)
                     for result in (preview, self.read(after, **INFORM), self.evidence(after)["reconciliation"]):
                         row, = result["lines"]
                         self.assertIn("residual_item_unconfirmed", row["reasons"])
@@ -653,7 +662,7 @@ class ResidualReconciliation(TestCase):
                     if case in ("no_item", "stale_proposal"):
                         self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?",
                                         (asked["inquiry_id"],))
-                    quantity = 6 if case == "partial_use" else 21
+                    quantity = 6 if case == "partial_use" else 7
                     if case in ("recount", "partial_use"):
                         item = self.count(quantity)
                     b = self.count(28, drug_name="合成薬B", drug_code="690000002")
@@ -673,7 +682,10 @@ class ResidualReconciliation(TestCase):
                         self.assertNotIn("residual_item_unconfirmed", second["reasons"])
                         self.assertIsNone(first["prior_inquiry_id"])
                         unlinked_answer = case == "sent" and not same
-                        self.assertEqual(first["zero_delivery_check"], unlinked_answer)
+                        delivered = bool(result["basis"]["explicit_deliveries"])
+                        self.assertEqual(first["zero_delivery_check"], unlinked_answer and not delivered)
+                        if unlinked_answer and delivered:
+                            self.assertIn("full_stock_and_delivery", first["delivery_reasons"])
                         must_review = case != "proposal" and not unlinked_answer
                         self.assertEqual("residual_item_unconfirmed" in first["reasons"], must_review)
                         if must_review:
@@ -722,11 +734,11 @@ class ResidualReconciliation(TestCase):
                     b = self.count(21, drug_name="合成薬B", drug_code="690000002")
                     for saved in (False, True):
                         if saved:
-                            self.use(after, b, line_no=2, used_quantity=21)
+                            self.use(after, b, line_no=2, used_quantity=7)
                         for delivery in ([], [{"position": 2, "days": 7}]):
                             result = self.read(after, paper_source=INFORM["paper_source"], explicit_deliveries=delivery,
                                                checks=[{"position": 2, "regimen_unchanged": True}],
-                                               draft_uses=[] if saved else [draft(b, 2, used_quantity=21)])
+                                               draft_uses=[] if saved else [draft(b, 2, used_quantity=7)])
                             row = result["lines"][1]
                             self.assertEqual((row["zero_delivery_check"], row["route"], row["reasons"]),
                                              (False, "review", ["residual_item_unconfirmed"]))
@@ -760,7 +772,7 @@ class ResidualReconciliation(TestCase):
         question = self.resolve(rx, after, residual_item_key=item["item_key"])
         self.db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?",
                         (question["inquiry_id"],))
-        row, = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=21)])["lines"]
+        row, = self.read(after, **INFORM, draft_uses=[draft(item, used_quantity=7)])["lines"]
         self.assertEqual((row["zero_delivery_check"], row["route"], row["reasons"]),
                          (False, "review", ["residual_item_unconfirmed"]))
         self.assertTrue(row["double_reduction_guard"])
@@ -787,7 +799,7 @@ class ResidualReconciliation(TestCase):
                 rx = prescriptions.confirm_periods(self.db, rx["prescription_id"], expected_version=1,
                                                    actor=self.actor, registry=kit.REGISTRY)
                 after = self.issue(drug(days=supplied, ended_on=None), institution=f"合成先{supplied}")
-                item = self.count(28 - supplied)
+                item = self.count(28 - supplied, stock_ref=f"元の手持ち{supplied}")
                 inquiry = self.resolve(rx, after, residual_item_key=item["item_key"])
                 delivery = [{"position": 1, "days": supplied}]
                 request = [draft(item, days=28 - supplied)]
@@ -803,8 +815,10 @@ class ResidualReconciliation(TestCase):
                     self.assertEqual((row["double_reduction_guard"], row["prior_inquiry_id"]), (True, inquiry["inquiry_id"]))
                 self.assertFalse(self.evidence(rx)["reconciliation"]["lines"][0]["zero_delivery_check"])
                 zero, = self.read(rx, **INFORM, explicit_deliveries=[{"position": 1, "days": 0}])["lines"]
-                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (True, "prior_inquiry"))
-                other = self.count(supplied)
+                self.assertEqual((zero["zero_delivery_check"], zero["route"]), (False, "review"))
+                self.assertTrue(zero["delivery_conflict"])
+                self.assertIn("delivery_shortage", zero["delivery_reasons"])
+                other = self.count(supplied, stock_ref=f"別の手持ち{supplied}")
                 separate, = self.read(after, **INFORM, draft_uses=[draft(other, used_quantity=supplied)])["lines"]
                 self.assertEqual((separate["prior_inquiry_id"], separate["zero_delivery_check"]), (None, False))
                 self.assertEqual(separate["reasons"], ["residual_item_unconfirmed"])
@@ -974,6 +988,7 @@ class ResidualReconciliation(TestCase):
                 for use in (plan, item["uses"][0]):
                     self.assertEqual((use["used_quantity"], use["suggested_days"], use["suggested_end"]), (7, None, None))
                 self.assertIsNone(self.read(paper)["lines"][number - 1]["active_days"])
+                item = self.use(paper, item, reason="逆順の検証のため取消")
 
     def test_candidate_page_and_detail_follow_applied_changes_on_the_matching_row_only(self):
         other = drug(drug_name="合成薬B", drug_code="690000002")
@@ -1017,6 +1032,7 @@ class ResidualReconciliation(TestCase):
                         row, = self.read(paper)["lines"]
                         self.assertEqual((row["route"], row["reasons"]), ("review", ["inquiry_conflict"]))
                         self.assertEqual((row["planned_days"], row["active_days"]), (None, None))
+                        self.use(paper, used, reason="逆順の検証のため取消")
 
     def register_quantity_only(self, rx, item, number, *, days=7, quantity=6):
         before = self.db.total_changes
@@ -1039,12 +1055,13 @@ class ResidualReconciliation(TestCase):
         return used, row
 
     def assert_quantity_only(self, rx, item, number):
-        _, row = self.register_quantity_only(rx, item, number)
+        used, row = self.register_quantity_only(rx, item, number)
         self.assertEqual((row["route"], row["prior_inquiry_id"]), ("review", None))
         self.assertEqual(row["reasons"], ["regimen_unconfirmed"])
         review = dict(INFORM, checks=[dict(CHECKS[0], position=number)])
         saved = self.read(rx, **review)["lines"][number - 1]
         self.assertEqual((saved["route"], saved["reasons"]), ("review", ["regimen_unconfirmed"]))
+        self.use(rx, used, reason="逆順の検証のため取消")
 
     def test_reordered_same_product_uses_the_unique_timing_even_when_its_dose_changed(self):
         self.issue(issued_on="2026-12-07")
@@ -1058,7 +1075,8 @@ class ResidualReconciliation(TestCase):
                 self.assertEqual((reasons[number - 1], reasons[2 - number]), ("unconfirmed", ""))
                 item = self.count(14)
                 self.assertEqual(self.use(paper, item, preview=True, line_no=3 - number, days=7)["used_quantity"], 7)
-                _, row = self.register_quantity_only(paper, item, number)
+                used, row = self.register_quantity_only(paper, item, number)
+                self.use(paper, used, reason="逆順の検証のため取消")
                 self.assertEqual((row["route"], row["reasons"]), ("prior_inquiry", ["regimen_changed"]))
 
     def test_indistinguishable_repeated_rows_cannot_fall_back_to_position_or_old_dose(self):
@@ -1087,7 +1105,7 @@ class ResidualReconciliation(TestCase):
         after = self.issue(drug(**other, days=21, ended_on=None), drug(rp_no=2), institution="合成反映先")
         second = self.issue(drug(amount="2"), institution="合成別紙")
         self.resolve(rx, after, scope="合成薬A、合成薬B")
-        self.use(after, self.count(7, **other), days=7)
+        used = self.use(after, self.count(7, **other), days=7)
         self.hold(rx, 2, "2027-01-26", "2027-01-27")
         self.assertIn("medication_change", self.read(after)["lines"][0]["reasons"])
         self.resolve(rx, second)
@@ -1102,6 +1120,7 @@ class ResidualReconciliation(TestCase):
             self.assertIn("medication_change", row["reasons"])
             self.assertEqual((row["planned_days"], row["active_days"], row["route"]), (None, None, "review"))
             self.assertEqual(self.candidates(id=paper["prescription_id"])[paper["prescription_id"]], ["unconfirmed"] * 2)
+        self.use(after, used, reason="逆順の検証のため取消")
         self.register_quantity_only(rx, self.count(7, **other), 2)
 
     def test_hold_before_conversion_blocks_the_sent_course_on_both_papers_and_in_place(self):
@@ -1124,7 +1143,8 @@ class ResidualReconciliation(TestCase):
                 pid = paper["prescription_id"]
                 with self.subTest(same=same, pid=pid):
                     self.assertEqual(self.candidates(id=pid), {pid: ["unconfirmed"]})
-                    _, row = self.register_quantity_only(paper, self.count(21), 1, days=21, quantity=21)
+                    used, row = self.register_quantity_only(paper, self.count(21), 1, days=21, quantity=21)
+                    self.use(paper, used, reason="逆順の検証のため取消")
                     self.assertEqual((row["reasons"], row["planned_days"], row["zero_delivery_check"]),
                                      (["medication_change"], None, False))
 
@@ -1137,7 +1157,8 @@ class ResidualReconciliation(TestCase):
         rx = self.issue(drug(), other, paper_origin=paper)
         expected = ["paper_schedule_untranscribed", ""]
         self.assertEqual(self.candidates(id=rx["prescription_id"])[rx["prescription_id"]], expected)
-        self.register_quantity_only(rx, self.count(), 1)
+        used, _ = self.register_quantity_only(rx, self.count(), 1)
+        self.use(rx, used, reason="反映後の検証のため取消")
         after = self.issue(drug(days=7, ended_on=None), other, institution="合成先")
         item = self.count(21)
         self.resolve(rx, after, residual_item_key=item["item_key"])
@@ -1166,7 +1187,8 @@ class ResidualReconciliation(TestCase):
                         self.assertEqual(self.candidates(id=pid), {pid: ["unconfirmed"]})
                     else:
                         self.assertEqual(self.use(paper, item, preview=True, days=7)["suggested_end"], "2027-01-10")
-                    item, row = self.register_quantity_only(paper, item, 1, days=21, quantity=21)
+                    item, row = self.register_quantity_only(paper, item, 1, days=21, quantity=6.5)
+                    item = self.use(paper, item, reason="逆順の検証のため取消")
                     if confirmed:
                         self.assertEqual((row["route"], row["planned_days"]), ("prior_inquiry", 28))
                         self.assertIn("regimen_changed", row["reasons"])
@@ -1197,6 +1219,7 @@ class ResidualReconciliation(TestCase):
                                              (False, "reduce_inform", []))
                         else:
                             self.assertIn("regimen_changed", row["reasons"])
+                    item = self.use(paper, item, reason="逆順の検証のため取消")
 
     def test_conflict_on_one_row_keeps_other_dose_changes_blocked(self):
         self.issue(issued_on="2026-12-07")
@@ -2009,22 +2032,23 @@ class ResidualReconciliation(TestCase):
     def test_mixed_and_unreadable_books_never_authorize_non_delivery(self):
         rx = self.issue()
         key = self.read(rx)["lines"][0]["line_key"]
-        missing = {"line_key": key, "not_dispensed": True, "source": None, "recheck_required": False}
-        recorded = dict(missing, source={"days": 21}, not_dispensed=False)
+        missing = {"line_key": key, "not_dispensed": True, "source": None, "recheck_required": False,
+                   "unmatched_reason": "missing"}
+        recorded = dict(missing, source={"days": 21}, not_dispensed=False, unmatched_reason=None)
         with patch("pharmacy_residual_dispensing._records", return_value=([missing, recorded], [])):
             row, = self.read(rx)["lines"]
-            self.assertTrue(row["delivery_conflict"])
-            self.assertFalse(row["not_dispensed"])
+            self.assertFalse(row["delivery_conflict"] or row["not_dispensed"])
             conflict, = self.evidence(rx)["reconciliation"]["lines"]
-            self.assertEqual((conflict["reasons"], conflict["planned_days"]), (["delivery_conflict"], 28))
+            self.assertEqual((conflict["delivery_reasons"], conflict["planned_days"]),
+                             (["delivery_incomparable", "delivery_missing"], 28))
             self.assertFalse(conflict["zero_delivery_check"])
         with patch("pharmacy_residual_dispensing._records", return_value=([missing], [])):
             row, = self.read(rx)["lines"]
-            self.assertTrue(row["not_dispensed"])
-            self.assertEqual((row["route"], row["disp_days"]), ("prior_inquiry", None))
+            self.assertEqual((row["delivery_state"], row["not_dispensed"]), ("missing", False))
+            self.assertEqual((row["route"], row["disp_days"]), ("review", None))
             absent, = self.evidence(rx)["reconciliation"]["lines"]
             self.assertEqual((absent["not_dispensed"], absent["zero_delivery_check"], absent["delivery_conflict"]),
-                             (True, True, False))
+                             (False, False, False))
         with patch("pharmacy_residual_dispensing._records", side_effect=InvalidFields(["unreadable"])):
             page = self.evidence(rx)
             self.assertTrue(page["reconciliation"]["unavailable"])

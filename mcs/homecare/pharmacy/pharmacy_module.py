@@ -228,6 +228,7 @@ MODULE = Module(
         "pharmacy.residual.balance": "残薬の残数更新",
         "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",
         "pharmacy.residual.take-back": "残薬の持ち帰り・返納", "pharmacy.residual.remove": "残薬記録の取消し",
+        "pharmacy.zero-dispense.review": "前回非交付で今回記載のない薬の確認・照会・撤回",
         "pharmacy.zero-dispense.save": "残薬による非交付の明示記録",
         "pharmacy.zero-dispense.cancel": "残薬による非交付の明示記録の取消し",
         "pharmacy.receipt.instruction": "残薬確認時の指示の訂正",

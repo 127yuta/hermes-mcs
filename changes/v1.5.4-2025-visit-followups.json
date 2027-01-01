@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "今回の処方に記載のない薬を訪問前と報告書の編集中に確認",
+  "summary": "薬剤師は調剤指図、訪問前の処方比較、報告書の編集欄から、前回の残薬調整と現在の照会状況を確認できます。対象の処方ごとに根拠を読み取り、報告書から除外した処方は確認欄からも外します。確認内容を報告書や提供記録に自動で書き込むことはありません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["訪問前と報告書では選んだ処方の確認記録を参照し、報告の本文には転記しません。"],
+  "refs": ["mcs/views/local_chat/pharmacy_previsit.js", "mcs/views/local_chat/pharmacy_documents.js", "mcs/views/local_chat/pharmacy_dispensing.js", "mcs/homecare/pharmacy/pharmacy_visit_report_set.py"]
+}

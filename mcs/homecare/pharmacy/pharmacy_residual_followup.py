@@ -2,6 +2,7 @@
 import json
 
 from homecare_records import calendar_date
+import pharmacy_report_delivery as report_delivery
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_residuals as residuals
 import pharmacy_visit_report as visit_report
@@ -24,23 +25,44 @@ def _records(db, rx, visits):
         return {}
     rows = db.execute(f"""
         SELECT r.visit_id,r.record_id,r.version,r.guidance,r.points,r.leftover,r.contact_physician,
-               a.report_id,a.document_id,a.confirmed_version,a.version AS report_version,a.provided_on
+               a.report_id,a.document_id,a.confirmed_version,a.version AS report_version,a.provided_on,
+               a.provision_target_date,a.provided_date_state,a.recipient,
+               (SELECT MIN(event_id) FROM audit_events e WHERE e.kind='report.provided' AND e.entity_id=a.report_id
+                    AND json_valid(e.after_json) AND json_extract(e.after_json,'$.on')=a.provided_on
+                    HAVING COUNT(*)=1) AS provision_id
         FROM pharmacy_visit_records r JOIN visits v USING(patient_id,visit_id)
         LEFT JOIN {visit_report.report_rows(db)} a ON a.record_id=r.record_id AND a.patient_id=r.patient_id
             AND a.recipient_kind='physician' AND a.status='confirmed'
-        WHERE r.patient_id=? AND r.status='confirmed' AND v.status<>'cancelled' AND v.visit_date>=?
+        WHERE r.patient_id=? AND r.status='confirmed' AND v.status<>'cancelled' AND (v.visit_date>=? OR a.provision_target_date>=?)
           AND r.visit_id IN (SELECT value FROM json_each(?))
         ORDER BY r.record_id,a.report_id,a.document_id""",
-        (rx["patient_id"], rx["issued_on"], json.dumps(sorted(visits))))
+        (rx["patient_id"], rx["issued_on"], rx["issued_on"], json.dumps(sorted(visits)))).fetchall()
+    current = report_delivery.current_provisions(db, {r["document_id"]: rx["patient_id"] for r in rows if r["document_id"]})
     records = {}
     for row in rows:
         record = records.setdefault(row["visit_id"], {
             "visit_id": row["visit_id"], "record_id": row["record_id"], "version": row["version"],
             "fields": [k for k in ("guidance", "points", "leftover", "contact_physician") if row[k].strip()],
             "provisions": []})
-        if calendar_date(row["provided_on"]) and row["provided_on"] >= rx["issued_on"]:
-            record["provisions"].append({k: row[k] for k in (
-                "report_id", "document_id", "confirmed_version", "report_version", "provided_on")})
+        if row["document_id"]:
+            edition = current.get(row["document_id"])
+            if not edition or edition["record_id"] != row["record_id"] or edition["visit_id"] != row["visit_id"]:
+                record["provision_unavailable"] = True
+                continue
+            events = edition["events"]
+        elif row["report_id"] and row["provided_date_state"] != report_delivery.UNRECORDED:
+            events = [{k: row[k] for k in ("report_id", "document_id", "confirmed_version", "report_version",
+                       "provided_on", "provision_id", "provision_target_date", "provided_date_state")}]
+        else:
+            continue
+        for event in events:
+            if (event["provided_date_state"] != report_delivery.VALID or not calendar_date(event["provided_on"])
+                    or event["provided_on"] < rx["issued_on"] or event["provision_target_date"] < rx["issued_on"]):
+                record["provision_date_review"] = True
+            elif not event["provision_id"] or not (row["recipient"] or "").strip():
+                record["provision_unavailable"] = True
+            else:
+                record["provisions"].append(dict(event, recipient=row["recipient"]))
     return records
 
 

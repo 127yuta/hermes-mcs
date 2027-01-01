@@ -354,6 +354,87 @@ function previsitComparisonState({state, unchosen}, fallback = "") {
   const text = states[state] || fallback;
   return text && el("p", text, "hc-quiet");
 }
+// This single disclosure belongs to the source row, including all its adjustments.
+// Only the prescription review can record a decision, after reading the same revision again.
+function rxFollowupReference(rx, item, current, onSaved) {
+  const prior = item.evidence.every(e => e.outcome === "not_dispensed") ? "前回は残薬のため交付なし" :
+    item.evidence.every(e => e.outcome === "removed") ? "前回は残薬のため処方から除外" : "前回の残薬調整";
+  const state = {inquiring: "照会中", answered: "回答あり・未確認", pending: "未確認"}[item.state];
+  if (!state || !item.source_info?.drug_name || typeof rxZeroDispenseReview !== "function")
+    return el("p", "今回記載のない薬の確認先を照合できません。", "hc-caution");
+  const panel = rxZeroDispenseReview(rx, current, {focusKey: item, onSaved: () => {
+    if (!current() || !panel.isConnected) return;
+    if (onSaved) return onSaved();
+    panel.open = false;
+    panel.querySelector("summary").textContent = item.source_info.drug_name + "　確認の記録が変わりました。指図を開き直してください。";
+    panel.querySelector("summary").focus();
+  }});
+  const title = [item.source_info.drug_name, item.source_info.strength, "今回記載なし（処方日 " + rx.issued_on + "）",
+    prior, "現在 " + state].filter(Boolean).join("　");
+  panel.classList.add("review-evidence");
+  const summary = panel.querySelector("summary");
+  summary.style.minHeight = "var(--control)";
+  summary.textContent = title;
+  return panel;
+}
+
+// Staff-only context. Never add it to a paper field or use today's newest prescription as a fallback.
+function rxVisitFollowups(patient, visit, sources, allowed, excluded = new Set()) {
+  const box = el("div", null, "actor-restricted");
+  const scope = careOperatorReadGuard(), actor = hc.actor;
+  const current = () => box.isConnected && allowed() && scope() && actor === hc.actor &&
+    hc.resident && rxProfession() && scopeAllowsPatient(patient);
+  const reads = sectionRuntime({turn: 0}, "turn");
+  const clear = () => {reads.cancel(); box.replaceChildren(); box.hidden = true;};
+  box.refreshActor = box.refreshActorRead = () => {if (!current()) clear();};
+  async function load(focus = false) {
+    clear();
+    if (!current() || !sources.length || !rxDoseValidDay(visit?.visit_date) || visit.status === "cancelled" ||
+        !Number.isSafeInteger(visit.visit_id) || visit.visit_id < 1) return;
+    const read = reads.begin(current);
+    const groups = await Promise.all(sources.map(async source => {
+      const {prescription_id: prescription, version, issued_on: day} = source;
+      if (![prescription, version].every(n => Number.isSafeInteger(n) && n > 0) ||
+          !rxDoseValidDay(day) || day > visit.visit_date) return null;
+      try {
+        const data = await api("hc/pharmacy/zero-dispense-followups", {patient, prescription, version}, {signal: read.signal});
+        if (data?.status !== "ok" || data.current_id !== prescription || data.display_context?.patient_id !== patient ||
+            data.display_context.issued_on !== day || !data.issue_versions.some(([id, v]) => id === prescription && v === version))
+          return null;
+        const review = rxUnlistedReview(data);
+        if (review.status !== "ok") return null;
+        return {rx: {...source, patient_id: patient}, review};
+      } catch (error) {
+        if (pharmacyReferenceDenied(error) && read.current()) clear();
+        return null;
+      }
+    }));
+    if (!read.current()) return;
+    const seen = new Set();
+    for (const group of groups) {
+      if (!group) continue;
+      const {rx, review} = group;
+      for (const item of review.items) {
+        if (seen.has(item.revision) || excluded.has(String(item.source_prescription_id)) ||
+            item.evidence.some(e => excluded.has(String(e.prescription_id)))) continue;
+        seen.add(item.revision);
+        box.append(rxFollowupReference(rx, item, read.current, () => load(true)));
+      }
+      if (review.held.length) box.append(el("p", "今回記載のない薬のうち、元の処方との照合が必要な記録があります。", "hc-caution"));
+    }
+    if (groups.includes(null)) box.append(readProblem("今回記載のない薬を照合できませんでした。", null, () => load(true)));
+    if (focus && !box.children.length) box.append(el("p", "確認の記録を更新しました。", "hc-quiet", {role: "status"}));
+    box.hidden = !box.children.length;
+    if (focus && document.activeElement === document.body) {
+      box.tabIndex = -1;
+      box.focus({preventScroll: true});
+    }
+  }
+  box.hidden = true;
+  Promise.resolve().then(() => load());
+  return box;
+}
+
 function previsitChange(patientId, diff, reload, target = null) {
   const heading = target ? `訪問日（${dayLabel(target.visit_date)}）時点の処方の違い` : "前回の処方との違い";
   const change = el("div", null, "previsit-change", el("h4", heading));
@@ -382,6 +463,8 @@ function previsitChange(patientId, diff, reload, target = null) {
       .filter(Boolean).join(" ・ ");
     change.append(pharmacyEvidence(label, evidenceRead(source), reload));
     if (!index && source.version) {
+      if (target && source === diff.evidence[0] && !["unreadable_targets", "unreadable_direction"].includes(diff.state))
+        change.append(rxVisitFollowups(patientId, target, [source], () => change.isConnected));
       change.append(rxChangeImpact(patientId, source.prescription_id, source.version));
       change.append(pharmacyHomeObservations(patientId, () => change.isConnected,
         {target: {prescription_id: source.prescription_id, version: source.version}}));
@@ -489,25 +572,34 @@ function previsitReview(patientId, current, readPart = api, visit = null) {
 const PREVISIT_RESIDUALS = 5;
 function previsitResiduals(patientId, current, readPart) {
   const request = params => readPart("hc/pharmacy/residuals", {patient: patientId, ...params});
+  const totals = page => Number.isSafeInteger(page.total) && page.total >= 0 &&
+    Number.isSafeInteger(page.available_total) && page.available_total >= 0 && page.available_total <= page.total;
   // Match the server's descending key order. Never splice an overlapping or a stale page into a newer list.
   const valid = (page, before) => page?.patient_id === patientId && Array.isArray(page.items) &&
     typeof page.more === "boolean" && (!page.more || page.items.length) &&
     (page.items.length === 0 || Number.isSafeInteger(page.revision) && page.revision > 0) &&
-    page.items.every((row, i, rows) => row.patient_id === patientId && !row.taken_at && !row.visit_cancelled &&
+    page.items.every((row, i, rows) => row.patient_id === patientId && !row.visit_cancelled &&
       !row.recounted_on && !row.removed && Number.isSafeInteger(row.item_key) && row.item_key > 0 &&
       row.item_key < (i ? rows[i - 1].item_key : before));
   const entry = row => {
     const node = residualDescription(row);
+    const related = residualRelated(row, current);
+    if (related) node.append(related);
+    if (row.version && row.count_revision) node.append(rxPaperList("この明細の計数・持ち帰り履歴", "residual.history",
+      patientId, current, residualChange, null, {item_key: row.item_key}));
     if (row.visit_id) node.append(el("button", "残薬を確認した訪問を見る", "text-button", {type: "button",
       onclick: () => current() && node.isConnected && setScreen("patients", {patient: patientId, tab: "visits",
         section: {visit: row.visit_id, date: row.visit_date}})}));
     return node;
   };
   return pharmacyPart("残薬の記録", current, () => request({part: "previsit"}), (first, reload) => {
-    if (!valid(first, Infinity) || first.items.length > PREVISIT_RESIDUALS ||
+    const counted = "available_total" in first || "total" in first;
+    if (!valid(first, Infinity) || counted && (!totals(first) || first.items.length !== Math.min(first.total, PREVISIT_RESIDUALS) ||
+        first.more !== (first.total > PREVISIT_RESIDUALS)) || first.items.length > PREVISIT_RESIDUALS ||
         first.more && first.items.length !== PREVISIT_RESIDUALS) throw new Error();
     let shown = first.items.length, before = first.items.at(-1)?.item_key;
-    const count = el("p", shown ? shownCount(shown, shown) : "手元に残る薬の記録は見つかりません。", "hc-quiet");
+    const progress = total => counted ? `活用可能 ${first.available_total}件 ・ 履歴 ${shownCount(total, shown)}` : shownCount(total, shown);
+    const count = el("p", shown ? progress(shown) : "手元に残る薬の記録は見つかりません。", "hc-quiet");
     const list = el("div", null, "previsit-residuals", el("h4", "残薬の記録"), count, ...first.items.map(entry));
     if (!first.more) return list;
     const tail = el("div"), live = () => list.isConnected && current();
@@ -536,7 +628,7 @@ function previsitResiduals(patientId, current, readPart) {
       if (waiting) list.querySelector("button").focus();
     };
     const showCount = total => {
-      count.textContent = shownCount(total, shown);
+      count.textContent = progress(total);
       tail.replaceChildren();
       if (shown === total) return;
       const rest = total - shown;
@@ -549,6 +641,7 @@ function previsitResiduals(patientId, current, readPart) {
           const page = await request({part: "previsit", before});
           if (!live()) return;
           if (!valid(page, before) || page.revision !== first.revision ||
+              page.total !== first.total || page.available_total !== first.available_total ||
               page.items.length !== Math.min(rest, 50) || page.more !== (rest > 50)) return changed();
           const rows = page.items.map(entry), waiting = document.activeElement === more;
           before = page.items.at(-1).item_key;
@@ -575,7 +668,8 @@ function previsitResiduals(patientId, current, readPart) {
       }
     };
     list.append(tail);
-    readCount();
+    if (counted) showCount(first.total);
+    else readCount();
     return list;
   });
 }

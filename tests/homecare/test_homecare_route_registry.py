@@ -57,7 +57,7 @@ def test_non_atomic_and_idempotent_and_bootstrap_ops_are_marked_correctly():
     # 発行時刻つきの受付番号を使う操作を明示的に固定する
     dated = {"life-rule.save", "life-event.save", "life-exception.save", "onsite.save",
              "home-observation.save", "prescription.create", "prescription.reconcile",
-             "zero-dispense.save", "zero-dispense.cancel"}
+             "prescription.update", "inquiry.resolve", "zero-dispense.save", "zero-dispense.cancel", "zero-dispense.review"}
     assert {op for op, entry in pharmacy_api.WRITES.items() if entry["dated_request_key"]} == dated
     assert not any(entry["dated_request_key"] for entry in writes.values())
     assert REGISTRY.dated_ops == {f"pharmacy/{op}" for op in dated}

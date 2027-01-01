@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import homecare_testkit as kit
+import pharmacy_entry_preview as entry_preview
 import pharmacy_next_regular_disclosure as disclosure
 import pharmacy_onetime_packaging as pack
 import rx_timeline_cases as catalog
@@ -178,7 +179,7 @@ class DisclosureTest(unittest.TestCase):
         src, prev = course(10, [f, b], []), course(11, [b], [])
         src["issued_on"], prev["issued_on"] = "2026-02-01", "2026-03-01"
         zd = dict(prescriptions=[src, prev], adjustments=[dict(patient_id=7, authorized=True, source_prescription_id=10, source_prescription_version=1,
-                  source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)])
+                  source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)], decisions=[], confirmations=[], inquiries=[])
         view = self.opened(previous=prev, zero_dispense_inputs=zd)
         c, d, follow = view["details"][::2]
         self.assertEqual((c["label"], d["label"], follow["label"]), ("今回で終了", "次回要確認", "次回要確認"))
@@ -188,6 +189,28 @@ class DisclosureTest(unittest.TestCase):
         self.assertTrue(follow["confirmation_only"])
         self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
         self.assertIn("前回非交付", view["current"][-1]["text"])
+
+        zd["decisions"] = [dict(patient_id=7, authorized=True, source_prescription_id=10,
+                                source_prescription_version=1, source_position=1, prescription_id=4,
+                                prescription_version=1, scope="linked", confirmation="confirmed", relation="transfer")]
+        self.draft["current_version"] = 1
+        ended = self.opened(previous=prev, zero_dispense_inputs=zd)
+        self.assertEqual(ended["details"][-1]["label"], "今回で終了")
+        self.assertIn("transfer", ended["details"][-1]["reasons"])
+        self.assertIn("次回の追加なし", ended["current"][-1]["text"])
+        del zd["inquiries"]
+        cached = entry_preview.evaluate_zero_dispense(self.draft, zd)
+        self.assertEqual(self.opened(previous=prev, zero_dispense_review=cached), ended)
+
+    def test_scoped_stop_reuses_only_the_original_draft(self):
+        self.draft["medication_changes"] = [med_change("stop", timings=["morning"])]
+        inputs = dict(prescriptions=[], adjustments=[], decisions=[], confirmations=[])
+        cached = entry_preview.evaluate_zero_dispense(self.draft, inputs)
+        view = self.opened(zero_dispense_review=cached)
+        self.assertEqual(view["zero_dispense_status"], "ok")
+        self.assert_change_recheck(view)
+        self.draft["medication_changes"][0]["timings"] = ["evening"]
+        self.assertEqual(self.opened(zero_dispense_review=cached)["zero_dispense_status"], "failed")
 
     def test_late_response(self):
         old = self.slot.begin()
@@ -298,7 +321,7 @@ class DisclosureTest(unittest.TestCase):
     def test_zero_dispense_status_and_cache_without_comparison(self):
         with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             other = disclosure.Disclosure()
-            for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
+            for inputs, expected in ((None, "not_requested"), ({}, "failed"), (dict(prescriptions=[], adjustments=[], inquiries=[], decisions=[], confirmations=[]), "ok")):
                 args = dict(comparison=None, zero_dispense_inputs=inputs)
                 first = self.read(**args)
                 self.assertEqual(self.read("registration", expanded=True, **args), first)

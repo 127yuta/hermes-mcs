@@ -592,6 +592,99 @@ function rxReadMappings(current) {
     el("button", "一覧を開く", "button", {type: "button", onclick: load}), box]);
 }
 
+// A missing medicine belongs to an earlier edition. Its ordinal is never a draft row.
+function rxUnlistedKey(source) {
+  const parts = [source?.source_prescription_id, source?.source_prescription_version, source?.source_position];
+  return parts.every(n => Number.isSafeInteger(n) && n > 0) ? parts.join("/") : null;
+}
+
+function rxUnlistedReview(data) {
+  const unavailable = status => ({status, items: [], confirmed: [], keys: new Set(), held: []});
+  if (data?.status !== "ok") return unavailable(data?.status || "not_requested");
+  const {candidates, confirmed = [], unresolved, excluded = []} = data;
+  if (![candidates, confirmed, unresolved, excluded].every(Array.isArray)) return unavailable("failed");
+  const keys = new Set(), items = [], done = [];
+  for (const [records, target] of [[candidates, items], [confirmed, done]]) {
+    for (const entry of records) {
+      const key = rxUnlistedKey(entry);
+      if (!key || typeof entry.revision !== "string" || !entry.revision || !entry.source_info?.drug_name ||
+          !Array.isArray(entry.evidence) || !entry.evidence.length ||
+          entry.evidence.some(e => !["not_dispensed", "removed"].includes(e?.outcome))) return unavailable("failed");
+      if (keys.has(key)) {
+        if (target.some(other => rxUnlistedKey(other) === key && other.revision === entry.revision)) continue;
+        return unavailable("stale");
+      }
+      keys.add(key);
+      target.push(entry);
+    }
+  }
+  const held = [];
+  for (const entry of unresolved) {
+    const key = rxUnlistedKey(entry);
+    if (key && keys.has(key)) return unavailable("stale");
+    // A hold alone has no replacement name or heading for the prior-only row.
+    held.push(entry);
+  }
+  for (const entry of excluded) {
+    const key = rxUnlistedKey(entry);
+    if (key && entry.reason === "confirmed" && !keys.has(key)) {
+      keys.add(key);
+      done.push(entry);
+    }
+  }
+  return {status: "ok", items, confirmed: done, keys, held};
+}
+
+function rxUnlistedStatus({status, items, held, confirmed}, showEmpty = false) {
+  if (status !== "ok") {
+    const reason = {failed: "取得失敗", stale: "未取得（版が変わりました）", expired: "版が失効しました",
+      not_requested: "未照合", denied: "閲覧できません"}[status] || "未取得";
+    return "今回記載のない薬　" + reason;
+  }
+  const parts = [items.length && "未確認 " + items.length + "薬", held.length && "照合保留 " + held.length + "件",
+    confirmed.length && "確認済み " + confirmed.length + "薬"].filter(Boolean);
+  return parts.length || showEmpty ? "今回記載のない薬　" + (parts.join("・") || "照合済み、確認候補なし") : "";
+}
+
+function rxUnlistedHeld(held) {
+  const reasons = {scope_unknown: "調整の対象範囲が不明です", origin_unknown: "調整の元の薬を特定できません",
+    unreadable: "原本を読み取れません", source_changed: "元の処方や処方元を確認してください",
+    previous_changed: "調整した処方の版を確認してください", answer_changed: "照会の回答を確認してください",
+    continuation_unknown: "継続予定を確認してください", period_unknown: "処方日の順序を確認してください",
+    product_unknown: "薬名・規格を照合できません", decision_unknown: "薬の変更を確認してください"};
+  return [...new Set(held.map(item => reasons[item?.reason] || "元の処方と調整の記録を確認してください"))]
+    .map(text => el("p", text, "hc-caution"));
+}
+
+// Saved source comparisons and the review endpoint describe the same original line.
+function rxUnlistedEvidence(entry) {
+  const src = entry.source || entry.source_info;
+  const ref = entry.source || entry;
+  const origin = "元の処方" + ref.source_prescription_id + "・第" + ref.source_prescription_version +
+    "版・" + ref.source_position + "行目";
+  const title = [src.drug_name || "薬名不明", src.strength || "規格不明"].join("　");
+  const heading = el("h4", title, "", {tabIndex: -1});
+  const notes = [heading, el("p", ["元の処方日　" + (src.issued_on || "不明"), src.institution, src.department, src.usage]
+    .filter(Boolean).join("　"), "hc-quiet")];
+  const references = el("details", null, "", el("summary", "処方と調整の番号", "text-button",
+    {"aria-label": "処方と調整の番号　" + origin}));
+  if (src.drug_name) references.append(el("p", origin));
+  else notes.push(el("p", origin));
+  for (const basis of entry.non_dispensed_basis || entry.evidence) {
+    const outcome = {removed: "処方から除外", not_dispensed: "非交付"}[basis.outcome];
+    const inquiry = basis.inquiry_id && "照会" + basis.inquiry_id + "・第" + basis.inquiry_version + "版";
+    notes.push(el("p", [basis.issued_on || "処方日不明", outcome ? "残薬調整で" + outcome : "調整結果を確認",
+      basis.reason, inquiry].filter(Boolean).join("　")));
+    references.append(el("p", "処方" + basis.prescription_id + "・第" + basis.prescription_version +
+      "版　" + (outcome || "非交付の区分未確認") + "（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
+  }
+  notes.push(references, el("p", "今回の処方に記載なし", "hc-quiet"));
+  if (entry.state === "inquiring" || entry.state === "answered") {
+    notes.push(el("p", entry.state === "inquiring" ? "薬剤師が照会中" : "照会の回答あり・今回の記載は未確認", "hc-caution"));
+  }
+  return notes;
+}
+
 function rxUnlistedSummary(data) {
   if (data.unlisted_status !== "ok") return "";
   const count = data.unlisted.length, held = data.unlisted_held;
@@ -640,23 +733,7 @@ function rxSavedEvidence(item, data) {
   if (unlisted) {
     const heading = el("summary", unlisted, "text-button");
     const box = el("details", null, "", {open: Boolean(data.unlisted.length)}, heading);
-    for (const entry of data.unlisted) {
-      const src = entry.source;
-      const origin = "元の処方" + src.source_prescription_id + "・第" + src.source_prescription_version +
-        "版・" + src.source_position + "行目";
-      const references = el("details", null, "", el("summary", "処方と調整の番号", "text-button",
-        {"aria-label": "処方と調整の番号　" + origin}));
-      box.append(el("p", null, "", el("strong", (src.drug_name || "薬名不明") + "　" + (src.strength || "規格不明"))),
-        el("p", "元の処方日　" + (src.issued_on || "不明"), "hc-quiet"));
-      (src.drug_name ? references : box).append(el("p", origin));
-      for (const basis of entry.non_dispensed_basis) {
-        const outcome = basis.outcome === "removed" ? "処方から除外" : "非交付";
-        box.append(el("p", (basis.issued_on || "処方日不明") + (basis.outcome ? "　残薬調整で" : "　") + outcome));
-        references.append(el("p", "処方" + basis.prescription_id + "・第" + basis.prescription_version +
-          "版　" + outcome + "（調整" + basis.adjustment_id + "・第" + basis.version + "版）"));
-      }
-      box.append(references);
-    }
+    for (const entry of data.unlisted) box.append(...rxUnlistedEvidence(entry));
     if (data.unlisted_held) box.append(el("p", "照合保留の薬は元の処方と調整の記録を確認してください。", "hc-caution"));
     box.append(el("button", "今回記載のない薬を閉じる", "text-button", {type: "button", onclick: () => {
       box.open = false;
@@ -664,7 +741,7 @@ function rxSavedEvidence(item, data) {
       heading.scrollIntoView?.({block: "nearest", inline: "nearest"});
     }}));
     result.push(box);
-  } else if (data.unlisted_status !== "ok") result.push(el("p", "今回記載のない薬　未取得", "hc-quiet"));
+  } else result.push(el("p", rxUnlistedStatus({status: data.unlisted_status, items: [], held: [], confirmed: []}, true), "hc-quiet"));
   return result;
 }
 

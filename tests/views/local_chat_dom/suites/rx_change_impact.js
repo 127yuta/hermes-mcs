@@ -846,7 +846,109 @@ async function packetBoundaries() {
   } finally {regular.remove(); panel.remove(); impact.remove(); h.restore();}
 }
 
+async function orderPacketDestinations() {
+  const h = rxWorkspaceHarness({pharmacist: true}), day = "2026-12-10";
+  const work = {patient: 1, prescription: 7, prescriptionVersion: 3, order: 13, orderVersion: 5};
+  const order = {patient_id: 1, prescription_id: 7, current_version: 3, current_digest: "synthetic",
+    order_id: 13, version: 5, step: "packaging", status: "open"};
+  const rx = {patient_id: 1, prescription_id: 7, version: 3, issued_on: day,
+    lines: [{drug_name: "合成薬C", timings: ["morning", "evening"], rp_no: 1}],
+    medication_changes: [{confirmation: "confirmed", relation: "replace", position: 1,
+      previous: {prescription_id: 31, position: 1, version: 2}, starts_on: day}]};
+  const old = {prescription_id: 31, prescription_version: 2, position: 7};
+  const target_key = "line:1", slots = [], links = [];
+  const delivery = {state: "recorded", conflict: true, use_id: 8, effective_days: 21, revision: "synthetic",
+    records: [{read_source_id: 5, version: 2, days: 19}]};
+  const diff = {...order, order_version: 5, versions: {current: {prescription_id: 7, prescription_version: 3,
+    digest: order.current_digest}, work_started: {}}, inquiries: [], residual_uses: [], unavailable_sources: [],
+    targets: [{target_key, effective_instruction: rx.lines[0], delivery, date_origin: {origin: "auto"},
+      evidence_recheck: {dates: "changed", packaging: "not_recorded"}, recheck_points: ["packaging_source_unavailable"],
+      old_pack_scope: {origin: "packet_impact",
+      prescription_id: 7, prescription_version: 3, incomplete_history: false, slots}}]};
+  const populate = (timing, places) => {
+    const state = places.length ? "confirmed" : "unknown";
+    const target = {...old};
+    delete target.instruction_version;
+    const candidates = places.map((place, i) => ({place, place_kind: "calendar", day, timing,
+      version: 2, observation_id: 17 + i, packets: 1, matched_targets: [target]}));
+    slots.push({day, timing, drug_name: "合成薬A", target, change: {number: 1, relation: "replace"},
+      evidence: {state, candidates}});
+    for (const row of candidates.length ? candidates : [null]) {
+      links.push({kind: "same_pack", destination: "pack_review", target_key, dated_on: day, target: work,
+        packet: {number: 1, day, timing, target: old, state: row ? state : "unconfirmed",
+          ...row && {observation_id: row.observation_id, observation_version: row.version, place: row.place, place_kind: row.place_kind}}});
+    }
+  };
+  populate("morning", []);
+  populate("evening", ["合成居間", "合成寝室"]);
+  const handoff = {order, role: "pharmacist", has_order: true, links, diff, reference_state: "verified"};
+  h.answers["hc/pharmacy/dispensing.order"] = {record: order, prescription: rx, handoff};
+  const projected = {drug_name: "合成薬C", rp_no: 1};
+  const deliveryReview = timings => sandbox.rxOrderReview(order, {...rx, lines: [{...projected, timings}]},
+    {...diff, targets: [{target_key, effective_instruction: projected, delivery}]}, work, () => true, [], true);
+  assert.match(content(deliveryReview([])), /合成薬C.*使用記録を見る/s);
+  assert.doesNotMatch(content(deliveryReview(["morning"])), /使用記録を見る/);
+  const panel = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+  document.body.append(panel);
+  try {
+    assert.match(content(panel), /開始日.*自動入力.*開始日の根拠.*変更あり.*包装の根拠.*照合できません/s);
+    const [use, morning, living, bedroom] = panel.querySelectorAll("details");
+    assert.match(content(use), /有効21日.*手帳19日.*活用済み.*交付記録が一致しません.*使用記録を見る/s);
+    assert.match(content(morning), /朝.*現物未確認/);
+    await open(bedroom);
+    assert.match(content(bedroom), /夕.*合成寝室.*現物記録 18・第2版/s);
+    assert.doesNotMatch(content(bedroom), /合成居間|現物記録 17/);
+    assert.ok(!living.open);
+    assert.equal(h.reads.length, 1);
+    assert.deepEqual(h.reads[0][1], {id: 13, patient: 1, prescription: 7, version: 5, prescription_version: 3,
+      actor: 1, part: "handoff"});
+    slots.shift();
+    links.shift();
+    populate("morning", ["合成朝"]);
+    await open(morning);
+    assert.match(content(morning), /朝.*現物確認済み/);
+    slots.pop();
+    links.pop();
+    populate("morning", []);
+    await open(morning);
+    assert.match(content(morning), /現物未確認/);
+    slots[0].target.instruction_version = 7;
+    await open(bedroom);
+    assert.match(content(bedroom), /照合できません/);
+    assert.doesNotMatch(content(bedroom), /合成寝室/);
+    const candidate = {patient_id: 1, prescription_id: 7, prescription_version: 3, source_prescription_id: 5,
+      source_prescription_version: 2, source_position: 3, state: "pending", revision: "合成版",
+      source_info: {drug_name: "合成薬F", issued_on: "2026-10-01"},
+      evidence: [{adjustment_id: 8, version: 2, prescription_id: 6, prescription_version: 1, outcome: "not_dispensed"}]};
+    diff.followups = [candidate];
+    const ref = {kind: "not_dispensed", destination: "followup", line: null, source_position: 3, state: "pending",
+      target: {patient: 1, prescription: 5, prescriptionVersion: 2}, revision: candidate.revision, evidence: candidate.evidence};
+    links.push(ref);
+    h.answers["hc/pharmacy/zero-dispense-followups"] = {status: "ok", current_id: 7, issue_versions: [[7, 3]],
+      display_context: {patient_id: 1, issued_on: day}, candidates: [candidate], confirmed: [], excluded: [], unresolved: []};
+    const current = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+    panel.append(current);
+    const focus = current.querySelectorAll("details").find(node => content(node).includes("合成薬F"));
+    await open(focus);
+    assert.match(content(focus), /調整8.*第2版/s);
+    focus.open = false;
+    await focus.ontoggle();
+    diff.order_version++;
+    const reads = h.reads.length;
+    await open(focus);
+    assert.match(content(focus), /指図か調整の根拠が変わりました/);
+    assert.equal(h.reads.length, reads + 1);
+    await open(use);
+    assert.match(content(use), /変わりました/);
+    handoff.role = "general";
+    await open(living);
+    assert.doesNotMatch(content(panel), /合成薬|合成居間|活用済み/);
+    assert.equal(h.posts.length, 0);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("2023 旧包の朝夕・同時点の別場所と確認の追加・取消を指図内で照合する", orderPacketDestinations)),
   whenPharmacy(collected("1882 変更影響の追加取得と明細の再取得で別の操作から移動しない", impactPageLifetime)),
   whenPharmacy(collected("1882 指図から変更日と現物を照合して同じ指図に戻る", orderChangeTargets)),
   whenPharmacy(collected("1882 指図の番号を示し、処方行から同じ版の指図だけに戻る", returnFromOrderLine)),

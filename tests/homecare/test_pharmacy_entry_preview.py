@@ -25,6 +25,8 @@ class EntryPreview(TestCase):
         default = self.preview(body)
         actual = self.preview(dict(body, entry_summary=True))
         summary = actual.pop("entry_summary")
+        zero = actual.pop("zero_dispense")
+        self.assertEqual((zero["status"], zero["candidates"]), ("ok", []))
         self.assertEqual(default, actual)
         self.assertEqual(body, original)
         self.assertEqual(count, self.case.db.total_changes)

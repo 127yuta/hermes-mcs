@@ -724,6 +724,66 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
     assert.ok(content(box).includes(size ? `1〜${size}件目 / ${size}件` : "手元に残る薬の記録は見つかりません"));
   }
   const queries = [];
+  const legacy = {...row(14), remaining: 14, reuse: 0};
+  assert.doesNotMatch(content(sandbox.residualDescription(legacy)), /今回使える量|活用する/);
+  const reserved = {...legacy, reuse: 1, available_quantity: 14, available_after_reservations: 0, reserved_quantity: 14};
+  assert.match(content(sandbox.residualDescription(reserved)), /全量予定済み/);
+  assert.equal(button(sandbox.residualEntry(reserved, () => {}), "使った残薬を記録"), null);
+  const original = {hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const posts = [];
+  answers["hc/pharmacy/prescriptions"] = () => ({items: [{patient_id: 7, prescription_id: 1, version: 2,
+    issued_on: "2026-12-01", lines: [{drug_name: legacy.drug_name, quantity_unit: "錠"}]}]});
+  try {
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, body]);
+      return {plan: {used_quantity: 1}, count_revision: body.count_revision && "changed"};
+    };
+    sandbox.reviewAction = async () => false;
+    for (const count_revision of [undefined, "basis"]) {
+      const form = await sandbox.residualUseForm({...legacy, version: 2, count_revision, reuse: 1, available_quantity: 14}, () => {});
+      document.body.append(form);
+      try {
+        const used = form.querySelector('[name="used_at"]');
+        assert.equal(Boolean(used), Boolean(count_revision));
+        if (used) used.value = "2026-12-02T09:00";
+        form.querySelector('[name="prescription"]').value = "1:1";
+        form.querySelector('[name="amount"]').value = "1";
+        await form.onsubmit({preventDefault() {}});
+        const [op, body] = posts.at(-1);
+        assert.equal(op, "pharmacy/residual.preview");
+        assert.equal(body.count_revision, count_revision);
+        assert.equal(body.used_at, used ? used.value : undefined);
+        if (used) assert.match(content(form), /実測後の記録が変わりました/);
+      } finally {form.remove();}
+    }
+    assert.equal(posts.length, 2);
+  } finally {Object.assign(sandbox, original);}
+  const stock = {...page(6, 5, true), total: 6, available_total: 2};
+  const measured = (key, quantity, used, reserved, available, reasons = []) => ({
+    ...row(key), version: 2, count_revision: "edition", reuse: true, quantity,
+    remaining: quantity == null ? null : quantity - used, used_quantity: used,
+    reserved_quantity: reserved, available_quantity: available, count_reasons: reasons});
+  stock.items = [measured(6, 14, 14, 0, 0), measured(5, 15, 0, 14, 1), measured(4, 14, 0, 14, 0),
+    measured(3, 15, 14, 0, 1), measured(2, null, 0, 0, null, ["count_order"])];
+  calls.length = 0;
+  answers[route] = params => params.before ? {...page(1, 1), total: 6, available_total: 2,
+    items: [measured(1, 0.5, 0.5, 0, 0)]} : stock;
+  const balances = (await show()).querySelector(".previsit-residuals");
+  assert.match(content(balances), /活用可能 2件 ・ 履歴 1〜5件目 \/ 6件/);
+  assert.equal(calls.filter(([kind]) => kind === route).length, 1, "the first page already carries both totals");
+  assert.match(content(balances), /実測 14錠[\s\S]*今回使える量 0錠（全量活用済み）[\s\S]*活用済み 14錠 ・ 台帳残り 0錠/);
+  assert.match(content(balances), /全量予定済み/);
+  assert.match(content(balances), /未計数[\s\S]*数えた順序が不明/);
+  assert.equal((content(balances).match(/今回使える量 1錠/g) || []).length, 2);
+  assert.equal((content(balances).match(/活用する/g) || []).length, 2);
+  await button(balances, "残り1件を見る").onclick();
+  assert.match(content(balances), /活用可能 2件 ・ 履歴 1〜6件目 \/ 6件/);
+  assert.match(content(document.activeElement), /合成薬1・実測 0.5錠/);
+  answers[route] = params => params.before ? {...page(1, 1), total: 6, available_total: 1} : stock;
+  const stale = (await show()).querySelector(".previsit-residuals");
+  await button(stale, "残り1件を見る").onclick();
+  assert.match(content(stale), /残薬の記録が変わりました/);
+  assert.doesNotMatch(content(stale), /合成薬/);
   let answerCount, answerLast;
   answers[route] = params => {
     queries.push(params);

@@ -362,7 +362,7 @@ class NextRegularOutlookTest(unittest.TestCase):
         src_f, prev_f = rx_course(10, "2026-02-01", [lf]), rx_course(11, "2026-03-01", [])
         zd = dict(prescriptions=[src_f, prev_f], adjustments=[dict(ACCESS, source_prescription_id=10, source_prescription_version=1, source_position=1, prescription_id=11, prescription_version=1,
                   adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)], decisions=[], confirmations=[], inquiries=[])
-        for extra, reason in ((dict(kind="strength_change", scope="patient"), "latest_strength_change"), (dict(kind="stop", source_position=1), "latest_stop")):
+        for extra, reason in ((dict(kind="strength_change", scope="patient"), "latest_strength_change"), (dict(kind="stop", source_position=1, source_prescription_id=10, source_prescription_version=1), "latest_stop")):
             with self.subTest(kind=extra["kind"]):
                 res = self.run_eval(self.second, previous=prev_f, zero_dispense_inputs=zd, latest_events=[dict(ACCESS, **extra)])
                 [item] = [it for it in res["items"] if it["source"] == "zero_dispense_followup"]

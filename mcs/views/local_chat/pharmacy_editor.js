@@ -1690,6 +1690,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const extras = el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作", "", icon("help")), el("p", RX_KEY_HINTS),
         el("p", "訂正時は薬の「内訳」で保存版と原指示を比較できます。Escで薬に戻ります。"),
+        el("p", "今回記載のない薬は、元の処方と残薬調整の記録を確認できます。「元の位置へ」で入力に戻ります。"),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
@@ -2300,7 +2301,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     trigger.textContent = "服用開始日（まとめて）へ";
     manualReference = null;
   };
+  // Only the same draft and operator may compare the pre-interruption source keys.
+  let lastMissing, interruptedMissing;
   const resume = rxEntryResume(form, (previousOwner, replacement) => {
+    if (lastMissing && !previousOwner && !replacement) interruptedMissing = lastMissing;
     const source = current, copy = copiedFrom, choice = replacement?.choice || (current ? null : selectedSource);
     const version = current?.version ?? copy?.version;
     const id = choice?.prescription_id ?? current?.prescription_id ?? copy?.id;
@@ -3217,12 +3221,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
         !form.contains(row) ? "修正した薬は今回の処方から外れています。" :
         link ? "この薬の差は解消し、現在の絞り込みには表示されません。" : "最新の比較結果を確認してください。"};
   };
-  const comparisonParts = (data, {rows, matches}, {reviewing = false, standalone = standaloneMarks(data)} = {}) => {
+  const comparisonParts = (data, {rows, matches}, {reviewing = false, standalone = standaloneMarks(data),
+    missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense)} = {}) => {
     const source = grid.viewSource();
     const copy = !current && copiedFrom && source ? {...source, issued_on: copiedFrom.issued_on,
       label: selectedSource ? "前回Doの写し元" : "写し元の処方"} : null;
     const turn = previewTurn, allowed = grid.changeScope(), level = hc.meta?.write_level;
     const edition = JSON.stringify([data.previous?.prescription_id, data.previous?.version,
+      data.zero_dispense?.status, data.zero_dispense?.revision,
       data.three_layer?.layers?.paper_origin?.header?.version,
       data.three_layer?.dispensing_sources?.map(item => [item.read_source_id, item.version]),
       data.dispensing_link?.source?.read_source_id, data.dispensing_link?.source?.version]);
@@ -3234,7 +3240,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       navigation.explain("処方の版か入力が変わりました。もう一度比較してください。", outlook);
       return false;
     };
-    return rxPrescriptionComparison(data, {reviewing, copy, kinds: RX_KINDS, defaults: !current && defaults?.review,
+    const parts = rxPrescriptionComparison(data, {reviewing, copy, missing, kinds: RX_KINDS, defaults: !current && defaults?.review,
       standalone, current, loadedPositions: current && rows.map(row => row.loadedPosition), list: comparisonList, sources: rows,
       changeNavigation: !reviewing && ((entries, restoreFilter) => navigation.changes.buttons("previous_diff", entries, {
         edition, restoreFilter, heading: () => outlook.querySelector("h3") || outlook,
@@ -3256,6 +3262,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
           return comparisonPosition(position);
         }});
       }});
+    if (missing) {
+      const text = rxUnlistedStatus(missing);
+      if (missing.items.length || missing.held.length) {
+        const details = el("details", null, "rx-entry-reasons", el("summary", text, "text-button rx-review-jump"));
+        for (const entry of missing.items) details.append(...rxUnlistedEvidence(entry));
+        details.append(...rxUnlistedHeld(missing.held));
+        parts.push(details);
+      } else if (text) parts.push(el("p", text, "hc-quiet"));
+    }
+    return parts;
   };
   const standaloneMarks = data => {
     const summary = data.entry_summary, result = [], items = data.standalone_preparation_comparison?.items;
@@ -3373,11 +3389,27 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const turn = previewTurn, scope = prior && rxWriteScope(form, patientId);
     grid.medication.compare(prior, records,
       () => turn === previewTurn && scope.current() && canUseRead() && canWriteNonclinical());
+    lastMissing = null;
     if (data) {
-      const standalone = standaloneMarks(data);
-      outlook.replaceChildren(...comparisonParts(data, submission, {standalone}));
+      const standalone = standaloneMarks(data), missing = data.zero_dispense && rxUnlistedReview(data.zero_dispense);
+      let resumed = "";
+      if (missing?.status === "ok") {
+        const items = [...missing.items, ...missing.confirmed];
+        const records = new Map(items.map(item => [rxUnlistedKey(item), [item.revision, item.state, item.inquiry?.version]]));
+        if (interruptedMissing?.current() && interruptedMissing.matches()) {
+          const before = interruptedMissing.records;
+          const names = items.filter(item => !rxEqual(records.get(rxUnlistedKey(item)), before.get(rxUnlistedKey(item))))
+            .map(item => item.source_info?.drug_name || "元の薬");
+          const gone = [...before.keys()].filter(key => !records.has(key)).length;
+          if (gone) names.push("確認対象を再照合 " + gone + "件");
+          if (names.length) resumed = "中断中の変更　" + names.join("、");
+        }
+        lastMissing = {current: entryOwner(), matches: submission.matches, records};
+      }
+      interruptedMissing = null;
+      outlook.replaceChildren(...comparisonParts(data, submission, {standalone, missing}));
       navigation.changes.entry(entrySummary, data, submission, comparison,
-        target => entryBasis(data, target, standalone.filter(mark => mark.position === target.info.position)));
+        target => entryBasis(data, target, standalone.filter(mark => mark.position === target.info.position)), missing, resumed);
     }
     if (comparisonReturn && data && document.activeElement === outlook && navigation.ready()) {
       navigation.land(comparisonPosition(comparisonReturn));
@@ -4206,6 +4238,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (!changed && activeOperator()) {nextRegular.sync(); return false;}
     nextRegular.clear();
     operator = hc.actor;
+    lastMissing = interruptedMissing = null;
     grid.readCarry?.withdrawOffer();
     // A submitted write still owns its receipt when the same staff ID is deactivated.
     if (changed || !busy && !pending) form.actorTurn++;
