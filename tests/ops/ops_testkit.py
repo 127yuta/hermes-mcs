@@ -24,6 +24,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -242,25 +243,26 @@ def _load():
     return mod
 
 
-def bounded_python(tmp_path, program, *args):
-    """Run one synthetic assertion with test guards and a bounded, reaped child."""
+def bounded_python(tmp_path, program, *args, setup=""):
+    """Give the checked operation five seconds after guarded child setup."""
     root = Path(__file__).resolve().parents[2]
-    ready = tmp_path / "bounded-child-ready"
     bootstrap = """
-import pathlib, runpy, sys
+import runpy, signal, sys
 runpy.run_path(sys.argv[1])
-pathlib.Path(sys.argv[2]).write_text('ready')
-sys.argv = [sys.argv[0], *sys.argv[3:]]
+sys.argv = [sys.argv[0], *sys.argv[2:]]
 """
+    # A kernel alarm also terminates a child stuck in a blocking FIFO open.
+    # The outer watchdog bounds cold imports and shutdown and reaps the child.
+    checked = "\nsignal.signal(signal.SIGALRM, signal.SIG_DFL)\nsignal.alarm(5)\n"
     try:
         result = subprocess.run(
-            [sys.executable, "-I", "-c", bootstrap + program,
-             str(root / "tests/conftest.py"), str(ready), *map(str, args)],
+            [sys.executable, "-I", "-c", bootstrap + setup + checked + program + "\nsignal.alarm(0)\n",
+             str(root / "tests/conftest.py"), *map(str, args)],
             env={**os.environ, "MCS_ROOT": str(tmp_path)},
-            capture_output=True, text=True, timeout=5)
+            capture_output=True, text=True, timeout=30)
     except subprocess.TimeoutExpired as error:
-        assert ready.is_file(), "synthetic child never reached the checked operation"
-        raise AssertionError("synthetic operation exceeded its 5-second deadline") from error
+        raise AssertionError("synthetic child exceeded its overall 30-second deadline") from error
+    assert result.returncode != -signal.SIGALRM, "synthetic operation exceeded its 5-second deadline"
     assert result.returncode == 0, result.stderr
     return result
 
