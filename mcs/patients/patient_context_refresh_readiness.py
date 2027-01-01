@@ -10,6 +10,7 @@ import patient_context_artifacts as context_artifacts
 from mcs_util import html_to_text, loads_dict, valid_hash
 from inference_version import VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
+import patient_context_migration as migration
 import patient_context_selection as context_selection
 import patient_context_projection as context_state
 import patient_context_quality_receipts
@@ -419,6 +420,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "summary_pending" if not complete
               else "excluded" if counts["eligible"] == 0 and counts["excluded"] else "empty" if counts["eligible"] == 0 else "complete")
     return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "complete": bool(complete), "publication_eligible": eligible,
+            "migration": migration.phase(doc, meta, progress, now=patient_context_refresh_state.time.time()),
             "status": status, "sources": counts, "quality": quality, "summary": {"current": bool(current),
             "published": bool(meta.get("published") and eligible)},
             "attachments": snapshot["attachment_coverage"],
@@ -599,6 +601,14 @@ def context_view_input(db, pid, *, cfg=None):
     """Read published context without computing an unrelated runtime-route status."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         return _context_view_input(db, pid, cfg=cfg, proof_for=proof_for)
+
+
+def _migration_visible(db, pid, cfg, doc, meta):
+    """Use exactly the publication reader's evidence and visibility checks for a method transfer."""
+    if patient_context_refresh_state._shown(db, pid) != (doc, meta):
+        return False
+    view = context_view_input(db, pid, cfg=cfg)
+    return view is not None and not view["coverage"]["partial"]
 
 
 def context_view_read(db, pid, *, cfg=None):

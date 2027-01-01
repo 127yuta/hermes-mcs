@@ -9,6 +9,7 @@ import inference_baseline
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
+import patient_context_migration as migration
 import patient_context_artifacts as context_artifacts
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
@@ -206,7 +207,7 @@ def _save_unit(u, fd):
         try:
             with inference_baseline.verify_displacements(ledger.db):
                 for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
-                             _save_records, _save_accounting):
+                             _save_records, _save_accounting, _verify_migration):
                     stopped = step(u)
                     if stopped is not None:
                         return stopped
@@ -491,6 +492,58 @@ def _save_daily_scan_wait(u, *, deferred_reason=None):
     return None
 
 
+def _migration_current(u, doc, meta):
+    db, pid = u.ledger.db, u.pid
+    key = meta.get("generation_input_key")
+    return (patient_context_refresh_readiness._migration_visible(db, pid, u.cfg, doc, meta)
+            and (key is None or context_quota.completed_input(
+                db, pid, key, now=patient_context_refresh_state.time.time())))
+
+
+def _save_migration(u):
+    """Discard a refused candidate without recording an ordinary publication failure."""
+    ledger, pid, plan = u.ledger, u.pid, u.generation_plan
+    stamp = max(u.now, patient_context_refresh_state.time.time())
+    progress = dict(u.progress)
+    if u.failure or u.deferred_reason:
+        attempts = progress[migration.RETRY]["attempts"] + 1
+        delay = min(10800, 60 * 2 ** min(8, attempts - 1))
+        reason = (u.failure or u.deferred_reason).removeprefix("patient_context_")
+        progress[migration.RETRY] = migration.retry(plan, reason, stamp + delay, attempts=attempts)
+    else:
+        previous, doc, meta = patient_context_refresh_state._shown_row(ledger.db, pid)
+        if previous != plan["previous_id"] or not _migration_current(u, doc, meta):
+            ledger.db.rollback()
+            return {"status": "source_changed", "done": 0}
+        progress.pop(migration.RETRY, None)
+        u.meta[migration.BINDING] = migration.binding(pid, u.snapshot, previous, stamp)
+        u.migrated_id = patient_context_refresh_state._replace(
+            ledger, patient_context_refresh_state.KIND, pid, u.result, u.meta)
+        ledger.bump_inference_analysis_epoch_tx()
+    u.migrated_progress = patient_context_refresh_state._replace(
+        ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
+    u.progress = progress
+
+
+def _verify_migration(u):
+    """Verify the publication, accounting and progress after the last write, before commit."""
+    if not getattr(u, "migration", None):
+        return None
+    db, pid = u.ledger.db, u.pid
+    verified = patient_context_refresh_state._adoption_artifact_matches(
+        db, u.migrated_progress, patient_context_refresh_state.PROGRESS, pid, None, u.progress, {})
+    if not u.failure and not u.deferred_reason:
+        current, doc, meta = patient_context_refresh_state._shown_row(db, pid)
+        verified = (verified and current == u.migrated_id
+                    and patient_context_refresh_state._adoption_artifact_matches(
+                        db, current, patient_context_refresh_state.KIND, pid, None, u.result, u.meta)
+                    and _migration_current(u, doc, meta))
+    if not verified:
+        db.rollback()
+        return {"status": "source_changed", "done": 0}
+    return None
+
+
 def _save_records(u):
     """In the save transaction, write the unit's outcome, its retry state and the patient's progress; an audit that
     adopts a source (lane C) may make only its counted writes.
@@ -499,6 +552,8 @@ def _save_records(u):
     import extract_llm
     ledger, cfg, pid, lane, snapshot, meta, now = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta, u.now
     failure, deferred_reason, result, saved, source = u.failure, u.deferred_reason, u.result, u.saved, u.source
+    if getattr(u, "migration", None):
+        return _save_migration(u)
     adoption_writes = ([0] if lane == "C" and u.source_quality_identity is not None else None)
     adoption_before = ledger.db.total_changes
     adoption_epoch = None
@@ -793,6 +848,9 @@ def _save_overview(u):
     prior_generation = (not published and shown_meta.get("published") is True
                         and patient_context_refresh_state._prior_scan_contract(shown_meta.get("contract")))
     quality_refused_input = not published and bool(prior_failure) and not quality_ok and not waits_for_quality
+    if published:
+        progress.pop(migration.RETRY, None)
+        u.meta[migration.BINDING] = migration.binding(pid, snapshot, shown_id, patient_context_refresh_state.time.time())
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**u.meta, "summary_checked": True,
         "scan_sig": u.frozen_scan_sig,
         # Scoped coverage counts omitted sources only. A failed scan can be inside the published scope.

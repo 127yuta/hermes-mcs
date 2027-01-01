@@ -158,6 +158,7 @@ class _Unit:
         self.frozen_ver = claim.frozen_ver
         self.frozen_scan_sig = frozen_scan_sig
         self.generation_plan = claim.generation_plan
+        self.migration = (claim.generation_plan or {}).get("migration")
         self.rotation = claim.rotation
         self.stats = claim.stats
         self.selected_at = claim.selected_at
@@ -883,6 +884,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     import cloud_inference
     import cloud_profile_contract
     pid, lane, snapshot, source_keys, stats = claim.pid, claim.lane, claim.snapshot, claim.source_keys, claim.stats
+    migrating = (claim.generation_plan or {}).get("migration")
     if lane == "A":
         # Facts need hydrated items; the hydrated read must still match the
         # selection-time signature the reused progress reset came from.
@@ -891,7 +893,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
             return None, {"status": "source_changed", "done": 0, **stats}
         hydrated["_cloud_scan"] = snapshot.get("_cloud_scan")
         try:
-            snapshot = patient_context_refresh_sources._overview_request(ledger.db, pid, cfg, hydrated)
+            snapshot = hydrated if migrating else patient_context_refresh_sources._overview_request(ledger.db, pid, cfg, hydrated)
         except cloud_inference.CloudFallback:
             return None, {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified", **stats}
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
@@ -902,7 +904,10 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         meta.update(source_scope=source_keys, source_coverage=snapshot['source_coverage'])
     # One reading gives the mode and, when it is off, why: the unit's decisions and its quality
     # step all use this reading.
-    mode, off_reason = extract_llm.cloud_route_mode(ledger, cfg, "patient_context", pid)
+    # A migration cannot dispatch, supersede or shadow a paid unit. It may
+    # only project verified evidence or ask the already admitted local lane.
+    mode, off_reason = (("off", None) if migrating else
+                        extract_llm.cloud_route_mode(ledger, cfg, "patient_context", pid))
     if role == "local" and mode == "on":
         # The cloud took this patient between its selection and now: a local lane never sends.
         return None, {"status": "deferred", "done": 0, "reason": "patient_context_role_changed", **stats}

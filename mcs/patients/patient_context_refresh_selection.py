@@ -7,6 +7,7 @@ import sqlite3
 import time
 from mcs_util import safe_error_code, valid_hash
 import patient_context_plan as context_plan
+import patient_context_migration as migration
 import patient_context_schedule as context_schedule
 import patient_context_scan_limits
 import patient_context_quota as context_quota
@@ -276,6 +277,8 @@ class _Selection:
         self.best, self.selected = {}, None
         self.rescan_fallback = None
         self.selecting_rescan = False
+        self.migration_fallback = None
+        self.selecting_migration = False
         # The live PROGRESS row (content, meta) the scan bookmark was last read from or written to.
         self.rotation = None
         self.covered = False
@@ -401,17 +404,20 @@ def _scan_candidates(sel):
                     continue
             if sel.role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, sel.seen):
                 sel.covered = True
-    if sel.selected is None and not sel.best and sel.rescan_fallback is not None:
-        pid = sel.rescan_fallback
+    # No ordinary work in this bounded pass. Reopen the candidate under its own
+    # lock, in priority order, and never trust an observation made before it.
+    for rescan, pid in ((True, sel.rescan_fallback), (False, sel.migration_fallback)):
+        if sel.selected is not None or sel.best or pid is None:
+            continue
         try:
             with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
-                sel.selecting_rescan = True
+                sel.selecting_rescan, sel.selecting_migration = rescan, not rescan
                 if _consider_patient(sel, reader, pid) == 'selected':
                     sel.selected = pid
                     sel.rotation = patient_context_refresh_state._latest(
                         sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
         finally:
-            sel.selecting_rescan = False
+            sel.selecting_rescan = sel.selecting_migration = False
 
 
 def _reserve_candidate(sel, reader, candidate_budget):
@@ -528,6 +534,8 @@ def _read_patient(sel, reader, pid):
                     reader.db, pid, sel.cfg, scope[0], heads, read=read)):
                 scope[2]['A'] = False
             _judge_scope(sel, reader, pid, published, scope)
+        if not sel.best and heads and not snapshot["unfinished"]:
+            _offer_migration(sel, reader, pid, published, snapshot, progress, heads[0])
         if 'A' in sel.best:
             sel.best['A'][0]['_generation_plan']['publication_fence'] = patient_context_refresh_state._publication_fence(heads)
         if 'A' in sel.best and len(sel.best) > 1:
@@ -751,6 +759,43 @@ def _judge_scope(sel, reader, pid, published, scope):
                 sel.best.update({lane: (candidate, state, published) for lane in offered})
             elif offered and sel.rescan_fallback is None:
                 sel.rescan_fallback = pid
+
+
+def _offer_migration(sel, reader, pid, published, snapshot, progress, head):
+    """Choose at most one old, otherwise idle live publication. No archive or model reads here."""
+    previous, doc, meta = head
+    if (not all(patient_context_refresh_state.options(sel.cfg).values())
+            or snapshot["scope"].get("is_archived") or progress.get("held") or progress.get("failure")
+            or migration.phase(doc, meta, progress, now=sel.now, previous_id=previous)["state"] not in ("pending", "running")
+            or not patient_context_refresh_sources._full_coverage(snapshot)
+            or patient_context_refresh_readiness._publication_route(sel.cfg, meta) is None):
+        return
+    # Resuming this edition must not borrow the original publication's generation.
+    # Its target key also stays stable across process and day boundaries.
+    key = patient_context_refresh_state._digest([migration.METHOD, pid, previous,
+        meta["source_sig"], doc.get("facts_sig"), snapshot["summary_contract"]])
+    generate = bool(doc["facts"] and not meta.get("quality_audit_key") and not meta.get("provider"))
+    if generate:
+        quota = context_quota.inspect(reader.db, pid, key, now=sel.now)
+        if not quota["allowed"]:
+            sel.count("wait_generation_quota")
+            sel.waiting += 1
+            if sel.observed_out is not None:
+                _note_generation_denial(sel.observed_out, quota)
+            return
+    if not sel.selecting_migration:
+        if sel.migration_fallback is None:
+            sel.migration_fallback = pid
+        return
+    if not _scope_readiness(sel, reader, pid, snapshot, snapshot.get("source_scope"), ("A",)):
+        sel.count("wait_readiness_unverified")
+        sel.waiting += 1
+        return
+    snapshot["_generation_plan"] = {
+        "migration": "regenerate" if generate else "reproject", "previous_id": previous,
+        "previous_sig": meta["source_sig"], "input_key": key, "catchup": False, "rebuilt": False,
+        "needed": generate, "quality_required": bool(meta.get("quality_audit_key"))}
+    sel.best["A"] = snapshot, progress, published
 
 
 def _generation_quota(sel, reader, pid, candidate, lanes):

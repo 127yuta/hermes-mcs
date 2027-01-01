@@ -8,6 +8,8 @@ import patient_context_artifacts as context_artifacts
 from mcs_util import safe_error_code
 from inference_version import current_meta_pred
 import patient_context_plan as context_plan
+import patient_context_migration as migration
+import patient_context_quota as context_quota
 import patient_context_selection as context_selection
 import mcs_queries as context_queries
 import patient_context_refresh_state
@@ -80,6 +82,9 @@ def _work_overview(u):
     generation_plan, quality_required = u.generation_plan, u.quality_required
     u.cloud_wait_unit = patient_context_refresh_readiness._overview_wait_unit(snapshot, u.frozen_scan_sig)
     u.guard_summary_sources()
+    if u.migration:
+        _upgrade_publication(u)
+        return
     if patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
         borrowed = ledger.db.in_transaction
         if not borrowed:
@@ -252,6 +257,60 @@ def _work_overview(u):
                 "source_sig": quality_snapshot["source_sig"] if same else snapshot["source_sig"],
                 "coverage": patient_context_refresh_sources._coverage(
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
+
+
+def _upgrade_publication(u):
+    """Re-derive from the pinned originals. A previous overview is a check, never a model input."""
+    db, pid, cfg = u.ledger.db, u.pid, u.cfg
+    previous, old, meta = patient_context_refresh_state._shown_row(db, pid)
+    if previous != u.generation_plan["previous_id"]:
+        raise patient_context_refresh_state.Deferred("patient_context_source_changed")
+    pinned = patient_context_refresh_readiness._publication_route(cfg, meta)
+    if pinned is None:
+        raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
+    original = patient_context_refresh_sources._snapshot(
+        db, pid, cfg, route=pinned, source_keys=meta.get("source_scope"))
+    if (original["source_sig"] != meta.get("source_sig")
+            or original["_signed"] != u.snapshot["_signed"]
+            or not patient_context_refresh_sources._full_coverage(original)
+            or not patient_context_refresh_readiness._migration_visible(db, pid, cfg, old, meta)):
+        raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
+    previous_key = meta.get("generation_input_key")
+    if previous_key is not None and not context_quota.completed_input(db, pid, previous_key, now=u.now):
+        raise patient_context_refresh_state.Deferred("patient_context_generation_unverified")
+    audited = bool(meta.get("quality_audit_key"))
+    workday = meta.get("workday_id") or meta.get("night_id")
+    facts, total, projection, all_facts, full_projection = patient_context_refresh_sources._all_facts(
+        db, pid, original, workday, include_all=True, cfg=cfg)
+    if audited and meta.get("quality_repair_ref"):
+        facts, total, projection = all_facts, len(all_facts), full_projection
+    # In a repaired summary the approved selection may have its own order. Never
+    # substitute an equally sized set or a quote from a different original.
+    if total != old.get("facts_total") or (not audited and len(facts) != len(old["facts"])):
+        raise ValueError("patient_context_migration_evidence_lost")
+    verified = migration.projected_facts(old["facts"], facts)
+    u.facts = verified
+    u.meta = dict(meta)
+    generated = old["generated_at"]
+    if u.migration == "regenerate":
+        if audited or meta.get("provider") or not u.local_admit():
+            raise patient_context_refresh_state.Deferred("patient_context_local_capacity")
+        u.begin_generation()
+        summary = patient_context_quality_controller._summary(
+            cfg, verified, u.deadline, lambda: u.local_admit() and u.generation_admit(),
+            source_sig=original["source_sig"],
+            local_guard=lambda prompt: u.guard_local_input("summary", None, prompt, allow=False))
+        if not migration.retains_citations(old["summary"], summary):
+            raise ValueError("patient_context_migration_evidence_lost")
+        generated = u.now
+    else:
+        by_id = {fact["id"]: fact for fact in verified}
+        summary = [{"text": context_selection.summary_text(by_id[item["fact_ids"][0]]),
+                    "fact_ids": item["fact_ids"]} for item in old["summary"]]
+    u.result = {**old, "facts": verified, "facts_sig": patient_context_refresh_state._facts_sig(verified),
+                "temporal_view": {key: projection[key] for key in ("groups", "relations")},
+                "summary": summary, "generated_at": generated,
+                "as_of": u.now if u.migration == "regenerate" else old["as_of"]}
 
 
 def _new_rescan_checkpoint(active, cfg):

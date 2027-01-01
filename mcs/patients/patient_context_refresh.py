@@ -22,6 +22,7 @@ from inference_version import VERSION_KEY as VERSION_KEY, current_meta_pred as c
 import patient_context_plan as context_plan  # noqa: F401 - retained module alias
 import patient_context_selection as context_selection  # noqa: F401 - retained module alias
 import patient_context_schedule as context_schedule
+import patient_context_migration as migration
 import patient_context_quota as context_quota  # noqa: F401 - retained module alias
 import mcs_queries as context_queries  # noqa: F401 - retained module alias
 import patient_context_refresh_state
@@ -693,10 +694,22 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                         # A further deferral needs proof of progress on these same originals.
                         progress = {**progress, "edit_turn": prior, "edit_input": snapshot["source_sig"],
                                     "edit_remaining": remaining}
-                progress = {**progress, "last_attempt": now,
-                            "last_attempt_unit": rotation.get("units", 0) + 1,
-                            "workday_id": workday_id,
-                            **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "source_scope": source_keys} if lane == "A" else {})}
+                if (generation_plan or {}).get("migration"):
+                    # The old publication keeps its workday, eligibility and retry state.
+                    # Only a generation lease, not this observation, owns the right to infer.
+                    prior = progress.get(migration.RETRY)
+                    count = (prior.get("attempts", 0) if isinstance(prior, dict)
+                             and prior.get("input_key") == generation_plan["input_key"] else 0)
+                    until = now + max(0, deadline - patient_context_refresh_state.time.monotonic())
+                    progress = {**progress, migration.RETRY: migration.retry(
+                        generation_plan, "processing", until, attempts=count if type(count) is int else 0)}
+                    stats["migration"] = generation_plan["migration"]
+                else:
+                    progress = {**progress, "last_attempt": now,
+                                "last_attempt_unit": rotation.get("units", 0) + 1,
+                                "workday_id": workday_id,
+                                **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"],
+                                    "source_scope": source_keys} if lane == "A" else {})}
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, {**rotation, "cursor": next_cursor, "units": rotation.get("units", 0) + 1}, scan_rotation[1])
                 if not extract_llm._writer_current(full=True):
