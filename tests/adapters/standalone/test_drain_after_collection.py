@@ -410,8 +410,32 @@ def test_without_saved_marks_a_surviving_run_is_not_repeated(world, job):
     assert world.started == [] and host.fired[job] == SLOT
 
 
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_pending_first_collection_does_not_count_as_overtaking_the_drain(world, interrupted):
+    host = world.host()
+    host.children["mcs_check"] = {"process": Child(), "kind": "core", "pending": None,
+                                  "adopted": True, "stopping_at": None}
+    host.tick(SLOT)
+    assert not world.started and _saved(world)["fired"] == {"mcs_deep": SLOT - 1}
+
+    # No tick between the inherited run at minute 10 and the next slot at minute 20.
+    _end(host, "mcs_check", SLOT + 600)
+    assert world.started == ["mcs_check"]
+    if interrupted:
+        host = world.host()
+        host.recover_inflight()
+        assert host.fired["mcs_check"] == SLOT + 600 - 1
+        host.tick(SLOT + 660)
+        assert world.started == ["mcs_check", "mcs_check"]
+
+    # Now a later collection really ran. At minute 30 the drain goes first.
+    _end(host, "mcs_check", SLOT + 1200)
+    assert world.started == ["mcs_check"] * (2 if interrupted else 1) + ["mcs_deep"]
+
+
+@pytest.mark.parametrize("stamp", [-1e20, -60 * 10**18])
 @pytest.mark.parametrize("clock_error", [OverflowError, OSError, ValueError])
-def test_out_of_range_saved_clock_keeps_both_jobs_runnable(world, monkeypatch, clock_error):
+def test_out_of_range_saved_clock_keeps_both_jobs_runnable(world, monkeypatch, clock_error, stamp):
     localtime = runtime.time.localtime
 
     def bounded_clock(stamp):
@@ -421,7 +445,7 @@ def test_out_of_range_saved_clock_keeps_both_jobs_runnable(world, monkeypatch, c
 
     monkeypatch.setattr(runtime.time, "localtime", bounded_clock)
     first = world.host()
-    first.fired = {"mcs_check": -1e20, "mcs_deep": 0}
+    first.fired = {"mcs_check": stamp, "mcs_deep": 0}
     first._save_fired()
     host = world.host()
     assert host.fired == first.fired
