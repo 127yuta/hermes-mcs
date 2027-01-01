@@ -2,7 +2,7 @@
 import importlib
 
 from homecare_module_config import module_list, module_list_problem
-from unanswered_contract import validate_modules
+from unanswered_contract import by_signal_type, validate_modules
 
 # Values only: importing the target never imports the occupation's API, routes, screens
 # or migrations. Mirrors patient_state_configuration; the two resolution paths must not
@@ -47,3 +47,13 @@ def modules_from_config(cfg=None, *, modules=None):
             raise ValueError("unanswered_module_owner_mismatch")
         found.append(declaration)
     return validate_modules(found)
+
+
+def request_signal_types(cfg=None, *, modules=None):
+    """Signal types of open unanswered requests of every declared occupation.
+
+    Callers outside the signals area use this to prioritize their own work without the
+    shared core depending on how this area interprets the declarations (#1201)."""
+    return sorted(spec.signal_type
+                  for _mod, spec, kind in by_signal_type(modules_from_config(cfg, modules=modules)).values()
+                  if kind == "request")

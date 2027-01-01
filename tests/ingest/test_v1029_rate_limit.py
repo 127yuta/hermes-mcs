@@ -89,7 +89,7 @@ def test_metadata_shadow_defers_locally_refused_targets_without_observations(mon
     targets = [{"project_id": 1, "message_id": m, "parent_id": None, "due_total": 2}
                for m in (11, 12)]
     monkeypatch.setattr(collection_stages.message_observations,
-                        "metadata_watch_targets", lambda db: targets)
+                        "metadata_watch_targets", lambda db, **_kw: targets)
     saved = []
     ledger = type("L", (), {"db": None, "save_metadata_shadow":
                             lambda self, *a, **k: saved.append(a)})()
@@ -172,7 +172,7 @@ def test_reaction_actor_refresh_defers_unsent_rate_limited_work_without_failure_
     adapter, calls, _sleeps = _adapter(monkeypatch, iter([]))
     adapter._rate_limited = mcs_adapter.RATE_LIMIT_STOP
     targets = [{"project_id": 1, "message_id": mid} for mid in (11, 12)]
-    monkeypatch.setattr(collection_stages.message_observations, "metadata_watch_targets", lambda _db: [])
+    monkeypatch.setattr(collection_stages.message_observations, "metadata_watch_targets", lambda _db, **_kw: [])
     monkeypatch.setattr(collection_stages.stamp_read, "reaction_actor_targets", lambda _db, **_kw: targets)
     saved = []
     store = type("L", (), {"db": None, "save_reaction_actors":

@@ -34,7 +34,7 @@ def metadata_tick_cap(now=None) -> int:
     return METADATA_SHADOW_NIGHT_CAP if start <= hour < end else METADATA_SHADOW_TICK_CAP
 
 
-def metadata_watch_targets(db, limit=None, *, now=None):
+def metadata_watch_targets(db, limit=None, *, now=None, watch_types=None):
     """Every post — thread root and reply alike — due for a stamp
         re-read, at most ``limit`` (default metadata_tick_cap; -1 all):
         unacked cards and open pharmacist requests first for up to half
@@ -51,13 +51,9 @@ def metadata_watch_targets(db, limit=None, *, now=None):
         METADATA_PRIORITY_FORCE_WINDOW_S; past that window they follow the
         normal tiers. Failures back off."""
     from signal_policy import resolved_thresholds
-    from unanswered_configuration import modules_from_config as _unanswered_modules_from_config
-    from unanswered_contract import by_signal_type as _unanswered_by_type
-    # Open unanswered requests of every declared occupation prioritize the stamp re-read (#1974);
-    # the watched types come from the same declarations detection and display use.
-    watch_types = sorted(spec.signal_type
-                         for _mod, spec, kind in _unanswered_by_type(_unanswered_modules_from_config(None)).values()
-                         if kind == "request")
+    # Open unanswered requests prioritize the stamp re-read (#1974); the watched types come from
+    # the caller, which resolves the same declarations detection and display use (#1201).
+    watch_types = tuple(watch_types or ())
     watch_marks = ",".join("?" for _ in watch_types)
     now = time.time() if now is None else now
     limit = metadata_tick_cap(now) if limit is None else limit
