@@ -147,6 +147,11 @@ async function checkEvidence() {
     assert.deepEqual(h.reads.filter(([r]) => r === route), [[route, {patient: 1, prescription: 7, part: "evidence"}]]);
     assert.equal(load.scrollOptions?.block, "nearest", "keep the focused button, not the whole long breakdown, visible");
     assert.equal(load.closest(".actor-restricted").scrollOptions, undefined);
+    rec.lines[0].delivery_conflict = true;
+    await load.onclick();
+    const warning = () => [...area.querySelectorAll(".hc-caution")].find(p => content(p).includes("交付と非交付"));
+    assert.equal(warning().scrollOptions?.block, "nearest");
+    assert.equal(document.activeElement, load);
     const port = form.grid.table.parentElement;
     for (const leave of [() => port.scrollTop++, () => {
       for (const handler of [...listeners.wheel]) handler({type: "wheel", target: port});
@@ -160,8 +165,11 @@ async function checkEvidence() {
       respond(data);
       await waiting;
       assert.equal(load.scrollOptions, null, "a late reload cannot take the reader back");
+      assert.equal(warning().scrollOptions, undefined);
     }
+    delete rec.lines[0].delivery_conflict;
     h.answers[route] = data;
+    await load.onclick();
     assert.match(content(area), /処方　28日分.*交付案　28日分.*手持ち（使用後）　0錠.*使用記録あり　7錠/s);
     assert.doesNotMatch(content(area), /交付実績|7日分/);
     const byName = () => {

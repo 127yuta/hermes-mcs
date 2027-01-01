@@ -1032,7 +1032,11 @@ function residualCorrection(row) {
         if (!guard()) clear();
         else {
           button.textContent = "残薬調整を再読み込み";
-          if (reveal && document.activeElement === button) button.scrollIntoView?.({block: "nearest", inline: "nearest"});
+          if (reveal && document.activeElement === button) {
+            // The focused control may already be at the bottom of a long prescription.
+            const target = result.querySelector(".hc-caution") || button;
+            target.scrollIntoView?.({block: "nearest", inline: "nearest"});
+          }
         }
         area.refreshActor();
       }
