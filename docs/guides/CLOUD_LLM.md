@@ -397,7 +397,7 @@ HTTPの応答があった試行は、エラーでも予約額のまま計上し�
 | [OpenAI](https://developers.openai.com/api/docs/pricing) | `gpt-6-luna`、[`gpt-6.1-sol`](https://developers.openai.com/api/docs/models/gpt-6.1-sol)、`gpt-6.2-sol` |
 
 `mcs_setup.py doctor` は期限の7日前から、キーを登録して利用中の提供元についてお知らせします。複数のモデルを使う場合は、最も早い期限を表示します。期限までに、新しい料金表を含む版に更新してください。期限を過ぎた場合や料金条件が分からない場合は、送信を止めます。
-AnthropicとOpenAIの利用記録は62日、Jevの利用記録は7日保持します。修復・添付OCR・現行の患者コンテキストが参照している利用記録は、参照が残る間は62日を超えても残します。
+利用記録の保管期間はAnthropicとOpenAIが62日、Jevが7日です。AnthropicとOpenAIの送信予約と利用結果は、両方が保管期限を過ぎてから一緒に削除します。修復・添付OCR・現行の患者コンテキストが参照している利用記録は、参照が残る間は62日を超えても保持します。
 `cloud-llm plan`・`estimate` の `source_repair_evidence_holds` には、原典修復の保留に関わる記録の件数が出ます。IDは出しません。
 `unattributable_accounting_rows` が1以上なら、利用記録の構造が壊れているため、すべての患者で原典修復の結果を採用しません。
 `old_reserved_repair_slots` は、600秒を過ぎても送信予約のままの修復の件数です（内容が長すぎて検査できないものは含みません）。実行中のものを含むことがあり、送信が途中で止まったとは限りません。止まった修復は再送せず、その原典の本文や対象範囲が変わるまで結果不明のまま残ります。

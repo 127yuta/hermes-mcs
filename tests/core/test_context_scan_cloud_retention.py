@@ -1,5 +1,6 @@
 """Receipts cited by current patient context keep their whole reservation past retention."""
 import json
+import sqlite3
 import time
 
 import pytest
@@ -175,6 +176,50 @@ def test_unreadable_receipt_of_a_citing_patient_is_retained(tmp_path):
         # It may be this patient's cited result or disposition, so it cannot be proved unrelated.
         assert damaged['result'] in remaining and elsewhere['result'] not in remaining
         assert not {damaged['reserve'], damaged['disposition']}.intersection(remaining)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('batch', [1, 5000])
+@pytest.mark.parametrize('delay', [0, 300])
+def test_retention_waits_for_the_result_to_expire_without_skipping_other_rows(tmp_path, monkeypatch, batch, delay):
+    db = _ledger(tmp_path)
+    try:
+        now = time.time()
+        cutoff = now - history_retention.CLOUD_USAGE_KEEP_S
+        pending = _repair_accounting(db, 1, 'a', header=False, slot=False)
+        expired = _repair_accounting(db, 1, 'b', header=False, slot=False)
+        cited = _repair_accounting(db, 2, 'c', header=False, slot=False)
+        _cite(db, 2, cited)
+        _expire_repair_accounting(db, now)
+        with db.db:
+            db.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (cutoff + delay, pending['result']))
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', batch)
+        history_retention._prune_cloud_usage(db.db, cutoff)
+        remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
+        assert _kept(pending) | _kept(cited) <= remaining
+        assert not set(expired.values()).intersection(remaining)
+        assert not {pending['dryrun'], pending['compare']}.intersection(remaining)
+        history_retention._prune_cloud_usage(db.db, cutoff + delay + 1)
+        remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
+        assert _kept(cited) <= remaining and not _kept(pending).intersection(remaining)
+    finally:
+        db.close()
+
+
+def test_expired_reservation_and_result_are_pruned_in_the_same_transaction(tmp_path, monkeypatch):
+    db = _ledger(tmp_path)
+    try:
+        now = time.time()
+        old = _repair_accounting(db, 1, 'a', header=False, slot=False)
+        _expire_repair_accounting(db, now)
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', 1)
+        db.db.execute("CREATE TEMP TRIGGER interrupt_result BEFORE DELETE ON artifacts "
+                      "WHEN OLD.kind='cloud_usage_result' BEGIN SELECT RAISE(ABORT, 'interrupted'); END")
+        with pytest.raises(sqlite3.IntegrityError, match='interrupted'):
+            history_retention._prune_cloud_usage(db.db, now - history_retention.CLOUD_USAGE_KEEP_S)
+        remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
+        assert _kept(old) <= remaining
     finally:
         db.close()
 

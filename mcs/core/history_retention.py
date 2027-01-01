@@ -10,6 +10,7 @@ import re
 import time
 
 from inference_version import current_meta_pred
+from ledger_cloud_usage_guard import CLOUD_USAGE_KINDS, CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_RESERVATION_SQL
 from maintenance_errors import MaintenanceError
 
 # A run that completed every stage: 'ok' with nothing recorded in error. A run that only
@@ -205,11 +206,6 @@ def _prune_analysis_artifacts(con, cutoff):
         last_id = rows[-1][0]
 
 
-# Usage receipts that a cloud-result owner may still cite; the three pin passes
-# below and _prune_cloud_usage keep exactly these kinds while pinned.
-_CLOUD_RECEIPT_KINDS = ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_disposition')
-
-
 def _json_object(raw, limit=None):
     """``raw`` parsed as a JSON object, or None when it is not one.
 
@@ -224,7 +220,50 @@ def _json_object(raw, limit=None):
     return value if isinstance(value, dict) else None
 
 
-def _source_repair_cloud_pins(con, rows):
+_USAGE_COLUMNS = ("artifact_id,kind,project_id,"
+                  "CASE WHEN typeof(meta)='text' AND length(meta)<=32768 THEN meta END")
+
+
+def _receipt_batch(con, rows, cutoff):
+    """Age a reservation and its result together, even across a commit boundary.
+
+    An in-window result still needs its original reservation for accounting and
+    resend checks. An ordinary expired pair is inspected by all three owners in
+    the same transaction. Disposition-only records retain their own lifetime.
+    """
+    batch = [(row, _json_object(row[3], limit=32768)) for row in rows if row[1] in CLOUD_USAGE_KINDS]
+    keys = {meta['reservation_id'] for _, meta in batch
+            if meta is not None and isinstance(meta.get('reservation_id'), str)}
+    if not keys:
+        return batch, set(), []
+    remaining, pairs = set(), []
+    # The predicate of the partial reservation index is needed for a keyed
+    # lookup. Aggregate first so duplicate receipts cannot expand the batch.
+    for key, latest, count, reserve, result in con.execute(
+            f"SELECT {CLOUD_USAGE_RESERVATION_SQL},MAX(created_at),COUNT(*),"
+            "MAX(artifact_id) FILTER (WHERE kind='cloud_usage_reserve'),"
+            "MAX(artifact_id) FILTER (WHERE kind='cloud_usage_result') "
+            f"FROM artifacts WHERE kind IN {CLOUD_USAGE_KINDS_SQL} "
+            "AND kind IN ('cloud_usage_reserve','cloud_usage_result') "
+            f"AND {CLOUD_USAGE_RESERVATION_SQL} IN (SELECT value FROM json_each(?)) GROUP BY 1",
+            (json.dumps(sorted(keys)),)):
+        if not isinstance(latest, (int, float)) or latest >= cutoff:
+            remaining.add(key)
+        elif count == 2 and reserve is not None and result is not None:
+            pairs.append((reserve, result))
+    pinned = {row[0] for row, meta in batch if meta is not None and
+              isinstance(meta.get('reservation_id'), str) and meta['reservation_id'] in remaining}
+    peers = {aid for pair in pairs for aid in pair}.difference(row[0] for row in rows)
+    if peers:
+        for row in con.execute(f"SELECT {_USAGE_COLUMNS} FROM artifacts "
+                               "WHERE artifact_id IN (SELECT value FROM json_each(?)) AND created_at<?",
+                               (json.dumps(sorted(peers)), cutoff)):
+            rows.append(row)
+            batch.append((row, _json_object(row[3], limit=32768)))
+    return batch, pinned, pairs
+
+
+def _source_repair_cloud_pins(con, old):
     """Pin only this deletion batch's source-repair receipts and ambiguous patient scopes.
 
     A local repair's rows (``repair_backend``) cite no receipt, so they neither pin nor hold one."""
@@ -240,7 +279,6 @@ def _source_repair_cloud_pins(con, rows):
     if con.execute('SELECT 1 FROM artifacts WHERE kind IN (?,?) AND '
                    "(typeof(project_id)!='integer' OR project_id<=0) LIMIT 1", (header_kind, slot_kind)).fetchone():
         raise MaintenanceError('source_repair_retention_scope_invalid')
-    old = [(row, _json_object(row[3], limit=32768)) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     has_repair = con.execute("SELECT 1 FROM artifacts WHERE kind IN (?,?) AND (CASE WHEN json_valid(meta) "
                              "THEN json_extract(meta,'$.repair_backend') END IS NOT ?) LIMIT 1",
                              (header_kind, slot_kind, patient_context_artifacts.LOCAL_REPAIR)).fetchone() is not None
@@ -252,7 +290,7 @@ def _source_repair_cloud_pins(con, rows):
         raise MaintenanceError('source_repair_retention_scope_invalid')
     projects = {pid for row, meta in old for pid in (row[2], meta.get('project_id') if meta else None)
                 if type(pid) is int and pid > 0}
-    wanted_ids = {row[0] for row in rows if row[1] == 'cloud_usage_reserve'}
+    wanted_ids = {row[0] for row, _ in old if row[1] == 'cloud_usage_reserve'}
     batch_uuids = {meta['reservation_id'] for _, meta in old if meta is not None and uuid_ok(meta.get('reservation_id'))}
     referenced_uuids = set()
     if batch_uuids:
@@ -349,9 +387,8 @@ def _source_repair_cloud_pins(con, rows):
     return held, reserve_ids
 
 
-def _attachment_cloud_pins(con, rows):
+def _attachment_cloud_pins(con, batch):
     """Keep adopted OCR receipts and unfinished OCR owners without granting adoption."""
-    batch = [(row, _json_object(row[3])) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     uuids = {meta['reservation_id'] for _, meta in batch if meta is not None
              and isinstance(meta.get('reservation_id'), str)}
     held, references, protected = set(), set(), set()
@@ -396,7 +433,7 @@ def _attachment_cloud_pins(con, rows):
     return held, pinned
 
 
-def _context_scan_cloud_pins(con, rows):
+def _context_scan_cloud_pins(con, batch):
     """Keep receipts that current patient-context scans, summaries and summary repairs still cite."""
     from inference_version import is_current, read_version
 
@@ -412,7 +449,6 @@ def _context_scan_cloud_pins(con, rows):
     citing_kinds = ('patient_context_scan_chunk_v1', 'patient_context_scan_v1',
                     'patient_context_scan_rescan_chunk_v1', 'patient_context_scan_rescan_v1',
                     summary_kind, repair_kind, candidate_kind)
-    batch = [(row, _json_object(row[3])) for row in rows if row[1] in _CLOUD_RECEIPT_KINDS]
     if not batch:
         return set(), set()
     uuids = {meta['reservation_id'] for _, meta in batch if meta is not None
@@ -423,9 +459,9 @@ def _context_scan_cloud_pins(con, rows):
     reserves = {}
     if uuids:
         for artifact_id, pid, reservation_id in con.execute(
-                "SELECT artifact_id,project_id,json_extract(meta,'$.reservation_id') FROM artifacts "
-                "WHERE kind='cloud_usage_reserve' AND CASE WHEN json_valid(meta) THEN "
-                "json_extract(meta,'$.reservation_id') IN (SELECT value FROM json_each(?)) END",
+                f"SELECT artifact_id,project_id,{CLOUD_USAGE_RESERVATION_SQL} FROM artifacts "
+                f"WHERE kind IN {CLOUD_USAGE_KINDS_SQL} AND kind='cloud_usage_reserve' "
+                f"AND {CLOUD_USAGE_RESERVATION_SQL} IN (SELECT value FROM json_each(?))",
                 (json.dumps(sorted(uuids)),)):
             reserves[artifact_id] = reservation_id
             if scope(pid):
@@ -507,7 +543,6 @@ def _prune_local_replacement_records(con, pid, raw):
     Local work may replace a paid request long after it was sent, so the record of that is
     younger than its reservation. It says nothing without the reservation and would otherwise
     stay behind as a disposition no reservation explains."""
-    from ledger_cloud_usage_guard import CLOUD_USAGE_KINDS_SQL, CLOUD_USAGE_RESERVATION_SQL
     from mcs_util import strict_json
     try:
         reservation_id = strict_json(raw).get('reservation_id')
@@ -525,7 +560,7 @@ def _prune_local_replacement_records(con, pid, raw):
 def _prune_cloud_usage(con, cutoff):
     """Delete expired cloud accounting, keeping evidence that repairs, attachment OCR and patient context still cite."""
     total, last_id = 0, 0
-    kinds = ('cloud_usage_reserve', 'cloud_usage_result', 'cloud_usage_dryrun', 'cloud_compare_v1', 'cloud_usage_disposition')
+    kinds = (*CLOUD_USAGE_KINDS, 'cloud_usage_dryrun', 'cloud_compare_v1')
     # Spending a patient-context reset carried over ages out with the rows it replaced.
     from cloud_usage_accounting import expired_carryover_ids
     with con:
@@ -540,28 +575,33 @@ def _prune_cloud_usage(con, cutoff):
         with con:
             if not con.in_transaction:
                 con.execute('BEGIN IMMEDIATE')
-            rows = con.execute("SELECT artifact_id,kind,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
-                'THEN meta END FROM artifacts WHERE kind IN (' + ','.join('?' for _ in kinds)
+            rows = con.execute(f"SELECT {_USAGE_COLUMNS} FROM artifacts WHERE kind IN (" + ','.join('?' for _ in kinds)
                 + ') AND created_at<? AND artifact_id>? ORDER BY artifact_id LIMIT ?',
                 (*kinds, cutoff, last_id, RETENTION_BATCH)).fetchall()
             if not rows:
                 return total
-            held, pinned_ids = _source_repair_cloud_pins(con, rows)
-            attachment_held, attachment_ids = _attachment_cloud_pins(con, rows)
-            context_held, context_ids = _context_scan_cloud_pins(con, rows)
+            # Advance only over the original page, not over a later result added to it.
+            last_id, finished = rows[-1][0], len(rows) < RETENTION_BATCH
+            batch, pinned_ids, pairs = _receipt_batch(con, rows, cutoff)
+            held, repair_ids = _source_repair_cloud_pins(con, batch)
+            attachment_held, attachment_ids = _attachment_cloud_pins(con, batch)
+            context_held, context_ids = _context_scan_cloud_pins(con, batch)
             held.update(attachment_held, context_held)
-            pinned_ids.update(attachment_ids, context_ids)
+            pinned_ids.update(repair_ids, attachment_ids, context_ids)
+            pinned_ids.update(row[0] for row, _ in batch if row[2] in held)
+            for pair in pairs:
+                if not pinned_ids.isdisjoint(pair):
+                    pinned_ids.update(pair)
             _mark_cloud_usage_pruned(con, cutoff)
             for artifact_id, kind, pid, raw in rows:
-                if kind in _CLOUD_RECEIPT_KINDS and (pid in held or artifact_id in pinned_ids):
+                if artifact_id in pinned_ids:
                     continue
                 deleted = con.execute('DELETE FROM artifacts WHERE artifact_id=? AND kind=?', (artifact_id, kind)).rowcount
                 total += deleted
                 if deleted and kind == 'cloud_usage_reserve':
                     total += _prune_local_replacement_records(con, pid, raw)
-        if len(rows) < RETENTION_BATCH:
+        if finished:
             return total
-        last_id = rows[-1][0]
 
 
 def _outbox_refs(con, tables: set) -> str:
