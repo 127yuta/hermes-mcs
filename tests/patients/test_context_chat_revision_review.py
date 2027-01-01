@@ -270,14 +270,15 @@ class ChatRevisionReview(unittest.TestCase):
         self.review_medication(named=False)
         self.assert_withdrawn(source, item)
 
-    def prove_target(self):
+    def prove_target(self, quotes=None):
         f = self.f
         source = dict(f.db.execute("SELECT * FROM messages WHERE message_id=2").fetchone())
-        item = {"name": "合成薬A", "subject": "patient", "evidence": source["body_text"]}
-        f.ledger.artifact_add("extract_llm", json.dumps({"meds": [item]}, ensure_ascii=False),
+        items = [{"name": "合成薬A", "subject": "patient", "evidence": quote}
+                 for quote in (quotes or [source["body_text"]])]
+        f.ledger.artifact_add("extract_llm", json.dumps({"meds": items}, ensure_ascii=False),
                               project_id=1, message_id=2, meta={VERSION_KEY: CURRENT_VERSION,
                               "hash": source["content_hash"], "source_binding": loss.source_binding(f.db, 1, 2)})
-        return source, item
+        return source, items[0]
 
     def assert_withdrawn(self, source, item):
         f = self.f
@@ -429,6 +430,55 @@ class ChatRevisionReview(unittest.TestCase):
         self.review_medication(named=False)
         self.assertEqual(self.originals(), 1)
         self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+
+    def test_wrapped_condition_is_not_a_completed_denial(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回しない\n場合は連絡します。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+
+    def test_completed_past_denial_does_not_require_a_new_target(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回していませんでした。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 0)
+        proof = loss.read(self.f.db, 1)
+        self.assertTrue(proof["complete"])
+        self.assertFalse(proof["losses"])
+
+    def test_only_the_quoted_stop_in_one_post_is_withdrawn(self):
+        f = self.f
+        stop = "本人は本日、合成薬Aを中止しました。"
+        other = "本日、本人は合成薬Aを中止しています。"
+        dose = "本人は本日、合成薬Aを服用しています。"
+        self.displace(f"本人は投稿#2の「{stop}」を撤回しました。")
+        f.post(2, 10902, stop + other)
+        source, item = self.prove_target([stop, other])
+        self.review_medication(named=False)
+        self.assert_withdrawn(source, item)
+        f.post(3, 10903, dose)
+        second = dict(f.db.execute("SELECT * FROM messages WHERE message_id=3").fetchone())
+        old, remaining, current = (projection.clinical_state_fact(row, {**item, "evidence": text}, "medications")
+                                   for row, text in ((source, stop), (source, other), (second, dose)))
+        proof = loss.read(f.db, 1)
+        for facts in ([old, remaining, current], [current, remaining, old]):
+            with self.subTest(first=facts[0]["message_id"]):
+                groups = projection.project(facts, dependency_losses=proof["losses"])["groups"]
+                self.assertCountEqual(groups["conflict"], [remaining["id"], current["id"]])
+                self.assertEqual(groups["unknown"], [old["id"]])
+                self.assertFalse(groups["current"])
+
+        # The canonical extraction can put the full stop outside the evidence span.
+        clipped = projection.clinical_state_fact(source, {**item, "evidence": stop[:-1]}, "medications")
+        groups = projection.project([clipped, remaining, current], dependency_losses=proof["losses"])["groups"]
+        self.assertEqual(groups["unknown"], [clipped["id"]])
+        self.assertCountEqual(groups["conflict"], [remaining["id"], current["id"]])
+        with f.db:
+            changed = f.db.execute(
+                "UPDATE artifacts SET content=json_remove(content,'$.origin.target_assertion') "
+                "WHERE kind=? AND json_extract(content,'$.target_origin.message_id')=2", (loss.KIND,))
+            self.assertGreater(changed.rowcount, 0)
+        self.assertFalse(loss.read(f.db, 1)["complete"])
+        self.assertEqual(self.originals(), 0)
 
     def test_withdrawn_stop_is_not_a_witness_against_a_different_dose_report(self):
         f = self.f

@@ -111,7 +111,9 @@ REVIEWED = {
     # Withdrawn reports cannot witness conflicts. Conditional denials in
     # displaced originals do not close a review. These checks can exclude
     # stale facts without changing the saved schema or the model protocol.
-    'summary': {1: 'a7588e4a2ab96992a089a54ac8e4d0da4e9621e2a8da66a636e35523ded0d2e8'},
+    # The local review of a displaced chat now binds the quoted span as well
+    # as the post. Existing overview facts, model input and selection are unchanged.
+    'summary': {1: '82103a71c80a7154bd3654e2f7711349f9a6a0cd0208f1b925fcc25bcc956787'},
 }
 
 

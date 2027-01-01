@@ -10,6 +10,7 @@ import chat_revision_receipts
 import clinical_scope
 import patient_medication_reports
 from mcs_util import locate_quote_span
+from mcs_values import payload_hash
 from clinical_medication_text import medication_dose_issue
 
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
@@ -392,6 +393,17 @@ def dependency_axes(fact):
     return sorted({axis for axis, _ in _values(fact)})
 
 
+def dependency_assertion(fact):
+    """Bind a quoted occurrence across extractors without retaining its text."""
+    span, quote = fact.get("evidence_span"), fact.get("evidence")
+    if (not isinstance(quote, str) or not quote or not isinstance(span, (list, tuple)) or len(span) != 2
+            or not all(type(i) is int for i in span) or span[0] < 0 or span[1] - span[0] != len(quote)):
+        return None
+    # As in _correction_occurrences, a final 。 can fall outside the clinical clause.
+    return payload_hash([fact["project_id"], fact.get("source_key", fact["message_id"]),
+                         fact["content_hash"], span[0], span[1] - int(quote.endswith("。"))])
+
+
 def dependency_values(fact):
     """Return transient comparison material; callers must not persist these values."""
     return _values(fact)
@@ -434,10 +446,11 @@ def _settled_revision_reference(body, ref):
     if ref["affirmed"]:
         ending = r"(?:した|しました|しています|している|済み(?:です)?|でした|です)"
     elif source_polarity(body, start, len(body), target_end=end) is True:
-        ending = r"(?:しません(?:でした)?|しない|(?:し|され)て(?:いない|いません))"
+        ending = r"(?:しません(?:でした)?|しない|(?:し|され)て(?:いない|いません(?:でした)?))"
     else:
         return False
-    return re.match(ending + r"[ \t　]*(?:[。．！!\n]|\Z)", body[end:]) is not None
+    # A line wrap can precede a condition or a second negation.
+    return re.match(ending + r"\s*(?:[。．！!]|\Z)", body[end:]) is not None
 
 
 def displaced_actions_covered(body, facts, recorded):
@@ -473,9 +486,9 @@ def _dependency_barriers(losses):
         origin = loss.get('origin') or {}
         target = loss.get('target_origin')
         if origin.get('kind') == chat_revision_receipts.KIND and target:
-            # A signed quote withdraws just this post and body. A drug stop
-            # remains an entity-wide barrier, including on the same date.
-            retracted.setdefault((target['message_id'], target['content_hash']), set()).add(key)
+            # A signed quote withdraws one assertion, not another stop in the same post.
+            retracted.setdefault((target['message_id'], target['content_hash']), set()).add(
+                (*key, origin['target_assertion']))
             continue
         group = indexed.setdefault(key, {})
         origin_key = (origin.get('message_id'), origin.get('source_key', origin.get('message_id')))
@@ -497,8 +510,8 @@ def _withdrawn(fact, retracted):
     axes = retracted.get((fact.get("message_id"), fact.get("content_hash")))
     if not axes:
         return False
-    entity = dependency_entity(fact)
-    return any((entity, axis) in axes for axis in dependency_axes(fact))
+    entity, assertion = dependency_entity(fact), dependency_assertion(fact)
+    return any((entity, axis, assertion) in axes for axis in dependency_axes(fact))
 
 
 def _dependency_blocked(fact, barriers):

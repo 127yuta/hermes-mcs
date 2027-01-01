@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "撤回された記述と同じ投稿の別の報告を区別する",
+  "summary": "一つの投稿に同じ薬の報告が複数ある場合、撤回の対象を引用位置まで確かめます。別の報告と服用実績が食い違うときは両方を残します。",
+  "upgrade": "追加操作は不要です。中間版の撤回対象を特定できない場合は確認待ちにします。",
+  "details": [
+    "改行を挟んだ撤回の条件文は確認待ちとし、撤回していなかったと明記した記録と区別します。",
+    "中間版の照合後に残すのは対象の版と引用位置などの照合記録です。引用の本文は追加保存しません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_projection.py",
+    "mcs/core/inference_dependency_loss.py"
+  ]
+}

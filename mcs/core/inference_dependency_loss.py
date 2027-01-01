@@ -13,6 +13,7 @@ import original_source_keys
 import chat_revision_receipts as reviews
 
 from mcs_util import loads_dict
+from mcs_values import valid_hash
 import patient_context_artifacts as context_artifacts
 
 KIND = 'inference_dependency_loss'
@@ -463,10 +464,16 @@ def _correction_targets(db, pid, bound_facts, records, gaps, *, verified=None):
                 if entity is None:
                     continue
                 temporal = fact['temporal']
+                resolved = origin
+                if verified is not None:
+                    assertion = state.dependency_assertion(target)
+                    if assertion is None:
+                        continue
+                    resolved = {**origin, 'target_assertion': assertion}
                 for axis in state.dependency_axes(target):
                     if verified is not None:
                         verified.add((fact['evidence_span'][0], target_mid, relation['type'], target['evidence']))
-                    records.append({'entity': entity, 'axis': axis, 'origin': origin,
+                    records.append({'entity': entity, 'axis': axis, 'origin': resolved,
                         'target_origin': {'message_id': target_mid, 'content_hash': target['content_hash']},
                         'day': temporal.get('as_of_day') or temporal.get('event_day') or temporal.get('posted_day'),
                         'support': _digest(['resolved_relation', relation['type'], state.dependency_values(target)])})
@@ -756,7 +763,7 @@ def review_barriers_tx(db, pid, origin, facts, body):
     # Do not coalesce two targets or days of a single assertion under the ordinary identity.
     unique = {}
     for item in records:
-        item['origin'] = {**checked, 'relation': _digest([item.get('target_origin'), item.get('day')])}
+        item['origin'] = {**item['origin'], 'relation': _digest([item.get('target_origin'), item.get('day')])}
         doc = _loss_document(pid, item, False)
         unique[_digest(doc)] = item
     return unique
@@ -832,8 +839,7 @@ def _valid_loss(doc):
         target = doc.get('target_origin')
         if target is not None and (not isinstance(target, dict) or type(target.get('message_id')) is not int
                 or not 0 < target['message_id'] < 2**63 or targets and target['message_id'] not in targets
-                or not isinstance(target.get('content_hash'), str)
-                or not re.fullmatch('[0-9a-f]{64}', target['content_hash'])):
+                or not valid_hash(target.get('content_hash')) or not valid_hash(origin.get('target_assertion'))):
             return False
         if origin.get('relation') != _digest([target, doc.get('day')]):
             return False
