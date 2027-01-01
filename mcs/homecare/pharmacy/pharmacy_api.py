@@ -111,6 +111,7 @@ import pharmacy_dose_timing
 import pharmacy_duration_stats
 import pharmacy_visit_windows
 import pharmacy_post_candidates
+import pharmacy_facility_rx_calendar
 import pharmacy_memo_draft
 import pharmacy_notices
 import pharmacy_outlook
@@ -275,6 +276,10 @@ def _write_post_candidate_record(db, body, op, ctx):
 
 def _write_post_candidate_decide(db, body, op, ctx):
     return pharmacy_post_candidates.decide(db, int(body["candidate"]), body["decision"], actor=ctx.actor)
+
+
+def _read_facility_rx_calendar(db, params, ctx):
+    return pharmacy_facility_rx_calendar.calendar(db, int(params["facility"]), today=params.get("today") or "")
 
 
 def _read_post_candidates(db, params, ctx):
@@ -1231,6 +1236,7 @@ READS = {
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(_read_dispensing_order, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
+    "facility-rx-calendar": homecare_registry.read(_read_facility_rx_calendar, subject="office"),
     "post-candidates": homecare_registry.read(_read_post_candidates, subject="office"),
     "visit-windows": homecare_registry.read(_read_visit_windows, subject="office"),
     "duration-stats": homecare_registry.read(_read_duration_stats, subject="office"),
