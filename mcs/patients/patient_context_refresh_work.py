@@ -197,9 +197,11 @@ def _work_overview(u):
             u._summary_quality_transient_unknown = transient_unknown
             if patient_context_refresh_state.quality_unsettled(quality_status) and not transient_unknown:
                 # Read outside the run lock from the rows this unit read; the save's input recheck
-                # proves the scan rows, the overview row and the source signature unchanged.
+                # proves the scan rows, the overview row and the source signature unchanged. The next
+                # selection compares the key on its live route, not on a resumed overview's sender.
                 u.summary_quality_key = patient_context_refresh_sources._summary_quality_state_key(
-                    cfg, snapshot, summary_scans, (old, old_meta), quality_status, u.workday_id)
+                    cfg, {**snapshot, "source_sig": u.selected_source_sig}, summary_scans, (old, old_meta),
+                    quality_status, u.workday_id)
             raise patient_context_refresh_state.Deferred("summary_quality_" + quality_status)
         u.quality_keys = quality_result.pop("_keys")
         u.quality_skipped = quality_status == "skipped"

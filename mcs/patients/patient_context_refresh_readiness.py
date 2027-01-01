@@ -338,6 +338,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
+    # The overview is checked on its own route; a scan proof of the live route does not cover it.
+    quality_proof = (read_proof if quality_snapshot["route"] == snapshot["route"]
+                     else proof_for(quality_snapshot, cfg) if proof_for is not None else None)
     current = (meta.get("summary_checked") is True and overview_bound
                and _publication_route(cfg, meta, prior=prior) is not None
                and (source_keys is None or len(sources) == len(source_keys))
@@ -348,8 +351,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                and (not patient_context_quality_receipts._summary_quality_required(
                         db, pid, quality_snapshot, _summary_quality_input_keys(
                             db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
-                            read_proof=read_proof))
-                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
+                            read_proof=quality_proof))
+                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=quality_proof,
                         cutoff=snapshot.get("publication_cutoff"), prior=prior)))
     if publication is not None:
         current = publication['summary']['current']
