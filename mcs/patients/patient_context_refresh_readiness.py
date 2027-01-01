@@ -315,7 +315,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 if waits:
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
-    doc, meta = patient_context_refresh_state._shown(db, pid)
+    shown_id, doc, meta = patient_context_refresh_state._shown_row(db, pid)
     progress = saved_progress
     if progress is None:
         progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
@@ -436,7 +436,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "summary_pending" if not complete
               else "excluded" if counts["eligible"] == 0 and counts["excluded"] else "empty" if counts["eligible"] == 0 else "complete")
     return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "complete": bool(complete), "publication_eligible": eligible,
-            "migration": migration.phase(doc, meta, progress, now=patient_context_refresh_state.time.time()),
+            "migration": migration.phase(doc, meta, progress, now=patient_context_refresh_state.time.time(),
+                                         previous_id=shown_id),
             "status": status, "sources": counts, "quality": quality, "summary": {"current": bool(current),
             "published": bool(meta.get("published") and eligible)},
             "attachments": snapshot["attachment_coverage"],
@@ -1383,14 +1384,17 @@ def _status_increments(db, pid, cfg, cloud_scan):
             # _pending resets stale retries. Coverage checks the stored progress and the shown
             # overview, which may be older than the latest one used to decide initial work.
             old, _ = overview
-            done = _inference_coverage(db, pid, cfg, snapshot,
-                read_proof=proof_for(snapshot, cfg), proof_for=proof_for, read=read, saved_progress=saved)["complete"]
+            coverage = _inference_coverage(db, pid, cfg, snapshot,
+                read_proof=proof_for(snapshot, cfg), proof_for=proof_for, read=read, saved_progress=saved)
     except (ValueError, TypeError, KeyError):
         return {"invalid": int(_unreadable_in_scope(db, pid, cfg))}
+    stage = coverage["migration"]
+    if not coverage["publication_eligible"] and stage["state"] != "unpublished":
+        stage = {"state": "unverified"}
     return {"initial_pending": int(not old), "delta_pending": int(bool(old) and pending["A"]),
             "history_pending": int(pending["B"]), "audit_pending": int(pending["C"]),
             "failed": int(bool(progress.get("failure") or snapshot["source_failures"])),
-            "complete": int(done)}
+            "complete": int(coverage["complete"]), "migration": stage}
 
 
 STATUS_COUNTS = ("initial_pending", "delta_pending", "history_pending", "audit_pending",
@@ -1408,7 +1412,7 @@ def status_keys(db):
         "SELECT COALESCE(is_archived,0)!=0,project_id FROM patients ORDER BY 1,2")]
 
 
-def count_status(db, cfg, patients, counts, archived, *, deadline=None, interruptible=True):
+def count_status(db, cfg, patients, counts, archived, *, deadline=None, interruptible=True, migration_counts=None):
     """Add the work-state increments of ``patients`` (``status_keys`` items) in order; returns how many were counted.
 
     The counted patients are always a prefix of ``patients``, so a caller can resume
@@ -1442,7 +1446,12 @@ def count_status(db, cfg, patients, counts, archived, *, deadline=None, interrup
         target = archived if is_archived else counts
         archived["patients"] += int(is_archived)
         for key, n in (increments or {}).items():
-            target[key] += n
+            if key != "migration":
+                target[key] += n
+            elif not is_archived and migration_counts is not None:
+                migration_counts[n["state"]] += 1
+                if "operation" in n:
+                    migration_counts[n["operation"]] += 1
         checked += 1
     return checked
 
@@ -1462,7 +1471,9 @@ def status(db, cfg, *, deadline=None):
     partial result; any other error is raised."""
     counts, archived = empty_status_counts()
     patients = status_keys(db)
-    checked = count_status(db, cfg, patients, counts, archived, deadline=deadline)
+    migrations = migration.empty_counts()
+    checked = count_status(db, cfg, patients, counts, archived, deadline=deadline, migration_counts=migrations)
+    counts["migration"] = migrations
     complete = checked == len(patients)
     counts["archived"] = archived
     # a bounded caller (doctor) reads lanes under its own budget

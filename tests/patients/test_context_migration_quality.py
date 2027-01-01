@@ -153,6 +153,8 @@ class MigrationQuality(unittest.TestCase):
         for key in ("source_scope", "provenance", "quality_audit_key", "quality_audit_status"):
             self.assertEqual(saved.get(key), meta.get(key), key)
         self.assertTrue(self.evidence(case) == before, "reprojection changed usage, QA, sources or generation slots")
+        stages = readiness.status(case.db, case.cfg)["migration"]
+        self.assertEqual((stages["reproject"], stages["regenerate"]), (1, 0))
         view, coverage = readiness.context_view_read(case.db, 1, cfg=case.cfg)
         self.assertTrue(view and coverage["complete"] and coverage["publication_eligible"])
         self.assertEqual(view["coverage"]["unreflected"], 0)

@@ -19,6 +19,7 @@ from functools import lru_cache
 import sqlite3
 
 from inference_version import CURRENT_VERSION, current_meta_pred
+import patient_context_migration as migration
 from stats_math import finite_number
 
 # Every status `_inference_coverage` can return (drift-tested against its source).
@@ -486,7 +487,7 @@ def _validated_work_counts(raw, now):
     if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
             or not valid_work_count_time(computed_at, now)):
         return None
-    return computed_at, patients, counts, archived
+    return computed_at, patients, counts, archived, migration.recorded_counts(value.get("migration"), patients)
 
 
 def recorded_work_counts(db, now):
@@ -518,9 +519,10 @@ def recorded_work_count_row(db, now):
     validated = _validated_work_counts(row[0], now)
     if validated is None:
         return {"state": "invalid", **empty}, None, None
-    computed_at, patients, counts, archived = validated
+    computed_at, patients, counts, archived, stages = validated
     age = max(0, int(now - computed_at))
     return ({"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
+             **({"migration": stages} if stages is not None else {}),
              "age_s": age, "patients": patients, "counts": counts, "archived": archived}, _stored_time(row[1]), row[2])
 
 

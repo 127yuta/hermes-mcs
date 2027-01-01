@@ -325,7 +325,8 @@ def record_status(ledger, cfg, *, deadline, role="any"):
                 ledger._patient_context_status_worker_wait = (row_id, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
-        count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
+        count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived,
+                     migration=migration.empty_counts(), content=None)
     elif not same_write and stored_at is not None and (stored_at > count["started"] or recent):
         # Another worker stored a count while this worker was still counting: drop duplicate work.
         ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
@@ -347,12 +348,14 @@ def record_status(ledger, cfg, *, deadline, role="any"):
             # The worker's writer has no progress handler here, so a read that returns is
             # whole: it is kept even past the slice, never read again by every later unit.
             checked = patient_context_refresh_readiness.count_status(
-                db, cfg, patients, count["counts"], count["archived"], deadline=stop, interruptible=False)
+                db, cfg, patients, count["counts"], count["archived"], deadline=stop, interruptible=False,
+                migration_counts=count["migration"])
             if checked:
                 count["after"], count["checked"] = patients[checked - 1], count["checked"] + checked
             if checked < len(patients):
                 return "counting"
             count["content"] = {"counts": dict(count["counts"]), "archived": dict(count["archived"]),
+                                "migration": dict(count["migration"]),
                                 "patients": count["checked"] - count["archived"]["patients"],
                                 "computed_at": count["started"]}
         # The write waits for a busy database only within this slice, never into the unit's time.

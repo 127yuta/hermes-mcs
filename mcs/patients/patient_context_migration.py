@@ -8,12 +8,32 @@ import math
 METHOD = "pc154.r1"
 RETRY = "publication_migration"
 BINDING = "publication_binding"
+STAGES = ("pending", "running", "waiting", "current", "unverified", "unpublished")
+OPERATIONS = ("reproject", "regenerate")
+_WAIT_REASONS = ("processing", "generation_unverified", "readiness_unverified", "migration_evidence_lost",
+                 "invalid_response", "incomplete_response", "invalid_items", "endpoint_unavailable",
+                 "endpoint_unsent", "turn_busy", "admission_deferred", "local_capacity", "length_stop")
 _DISCOVERY = ("found_at", "found_workday_id", "found_night_id", "discovery")
 _DERIVED = ("temporal", "view_bucket", "relations")
 
 
 class EvidenceLost(Exception):
     """The transfer cannot account for evidence in the previous publication."""
+
+
+def empty_counts():
+    """One stage per active publication. The operations are subsets of current, not extra patients."""
+    return dict.fromkeys((*STAGES, *OPERATIONS), 0)
+
+
+def recorded_counts(value, patients):
+    """Old counts omit migration entirely. Never infer zero from a missing or partial observation."""
+    if (not isinstance(value, dict) or value.keys() != empty_counts().keys()
+            or any(type(v) is not int or v < 0 for v in value.values())
+            or sum(value[k] for k in STAGES) > patients
+            or sum(value[k] for k in OPERATIONS) > value["current"]):
+        return None
+    return value
 
 
 def binding(pid, snapshot, previous_id, now):
@@ -35,7 +55,9 @@ def phase(doc, meta, progress, *, now, previous_id=None):
     if BINDING in meta:
         method = marker.get("method") if isinstance(marker, dict) else None
         if method == METHOD:
-            return {"state": "current"}
+            operation = marker.get("operation")
+            return ({"state": "current", "operation": operation} if operation in OPERATIONS
+                    else {"state": "current"})
         if method != "pc154.r0":
             return {"state": "unverified"}
     if (meta.get("summary_checked") is not True or type(doc.get("version")) is not int
@@ -47,13 +69,14 @@ def phase(doc, meta, progress, *, now, previous_id=None):
     retry = progress.get(RETRY)
     if (isinstance(retry, dict) and retry.get("target") == METHOD
             and retry.get("source_sig") == meta["source_sig"]
-            and (previous_id is None or previous_id == retry.get("previous_id"))):
+            and (previous_id is None or type(retry.get("previous_id")) is int and previous_id == retry["previous_id"])):
         until = retry.get("next_try")
         if type(until) not in (int, float) or not 0 <= until < 253402268400 or not math.isfinite(until):
             return {"state": "unverified"}
         if until > now:
-            return {"state": "running" if retry.get("reason") == "processing" else "waiting",
-                    "reason": retry.get("reason"), "next_try": until}
+            reason = retry.get("reason")
+            return {"state": "running" if reason == "processing" else "waiting",
+                    "reason": reason if reason in _WAIT_REASONS else "retry_scheduled", "next_try": until}
     return {"state": "pending"}
 
 

@@ -6,6 +6,8 @@ from unittest.mock import patch
 
 import inference_baseline as baseline
 import patient_context_quota as quota
+import patient_context_refresh as refresh
+import patient_context_status as status
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_save as save
 import patient_context_refresh_state as state
@@ -55,12 +57,16 @@ class PublicationMigration(unittest.TestCase):
         old = self.two()
         charges = self.charges()
         before = {pid: self.ledger_state(pid) for pid in old}
+        self.assertEqual(readiness.status(f.db, f.cfg)["migration"]["pending"], 2)
         for remaining in (1, 0):
             f.open_ledger()
             result = f.step()
             self.assertEqual((result.get("lane"), result["done"], result.get("migration")), ("A", 1, "regenerate"))
             pending = [pid for pid in old if not self.migrated(pid)]
             self.assertEqual(len(pending), remaining)
+            stages = readiness.status(f.db, f.cfg)["migration"]
+            self.assertEqual((stages["pending"], stages["current"], stages["regenerate"], stages["reproject"]),
+                             (remaining, 2 - remaining, 2 - remaining, 0))
             for pid in pending:
                 self.assertEqual(self.ledger_state(pid), before[pid])
             for pid in old:
@@ -282,3 +288,50 @@ class PublicationMigration(unittest.TestCase):
         self.assertEqual(f.step()["done"], 0)
         self.assertEqual(self.ledger_state(2), peer)
         self.assertEqual(f.calls, [("A", 2)])
+
+    def test_retry_display_is_bound_to_the_publication_and_never_echoes_arbitrary_text(self):
+        f = self.f
+        original, doc, meta = self.two()[1]
+        progress, _ = state._latest(f.db, state.PROGRESS, 1)
+        def write(previous, reason):
+            progress["publication_migration"] = {"previous_id": previous, "target": "pc154.r1",
+                "source_sig": meta["source_sig"], "reason": reason, "next_try": f.now + 180}
+            with f.db:
+                f.db.execute("UPDATE artifacts SET content=? WHERE kind=? AND project_id=1",
+                             (json.dumps(progress), state.PROGRESS))
+            return readiness.inference_coverage(f.db, 1, f.cfg)["migration"]
+        self.assertEqual(write(original + 1, "processing"), {"state": "pending"})
+        self.assertEqual(write(original, "processing"),
+                         {"state": "running", "reason": "processing", "next_try": f.now + 180})
+        self.assertEqual(write(original, "synthetic private text"),
+                         {"state": "waiting", "reason": "retry_scheduled", "next_try": f.now + 180})
+        totals = readiness.status(f.db, f.cfg)
+        self.assertEqual((totals["migration"]["pending"], totals["migration"]["waiting"]), (1, 1))
+        self.assertEqual(totals["complete"], 2)
+        self.assertNotIn("synthetic private text", json.dumps(totals))
+        self.assertEqual(state._shown_row(f.db, 1), (original, doc, meta))
+
+    def test_resident_migration_counts_survive_restart_without_recount_or_old_row_guess(self):
+        f = self.f
+        self.two()
+        f.step()
+        with patch.object(state.time, "monotonic", return_value=0.0) as mono:
+            self.assertEqual(refresh.record_status(f.ledger, f.cfg, deadline=600), "waiting")
+            mono.return_value = refresh.STATUS_RECORD_INTERVAL_S + 1
+            self.assertEqual(refresh.record_status(f.ledger, f.cfg, deadline=mono.return_value + 600), "recorded")
+        f.open_ledger()
+        saved = status.recorded_work_counts(f.db, f.now)
+        self.assertEqual(saved["state"], "fresh")
+        counts = saved["migration"]
+        self.assertEqual((counts["pending"], counts["current"], counts["regenerate"]), (1, 1, 1))
+        raw, _ = state._latest(f.db, state.WORK_COUNTS, 0)
+        for missing in (True, False):
+            if missing:
+                raw.pop("migration")
+            else:
+                raw["migration"] = {**counts, "pending": 4}
+            with f.db:
+                f.db.execute("UPDATE artifacts SET content=? WHERE kind=?", (json.dumps(raw), state.WORK_COUNTS))
+            previously = status.recorded_work_counts(f.db, f.now)
+            self.assertIsNone(previously.get("migration"))
+            self.assertEqual(previously["counts"], saved["counts"])

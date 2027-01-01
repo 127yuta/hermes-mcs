@@ -517,7 +517,8 @@ def _save_migration(u):
             ledger.db.rollback()
             return {"status": "source_changed", "done": 0}
         progress.pop(migration.RETRY, None)
-        u.meta[migration.BINDING] = migration.binding(pid, u.snapshot, previous, stamp)
+        u.meta[migration.BINDING] = {**migration.binding(pid, u.snapshot, previous, stamp),
+                                     "operation": u.migration}
         u.migrated_id = patient_context_refresh_state._replace(
             ledger, patient_context_refresh_state.KIND, pid, u.result, u.meta)
         ledger.bump_inference_analysis_epoch_tx()

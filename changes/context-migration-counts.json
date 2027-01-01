@@ -1,0 +1,19 @@
+{
+  "category": "fixed",
+  "title": "概況の移行と通常の更新を分けて集計",
+  "summary": "通常の概況が読める患者でも、移行が待機中か完了したかを確認できます。別の版の待機理由は引き継ぎません。",
+  "upgrade": "以前の集計に移行の内訳がない場合は、次の定期集計まで件数を未計測として扱います。",
+  "details": [
+    "処理待ち、処理中、再試行待ち、現行方式、確認不能、未公開を区別します。再投影と再生成は現行方式の内訳として記録します。",
+    "患者ごとの公開判定で確認した結果を使うため、集計のために患者をもう一度走査する必要はありません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_migration.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_status.py",
+    "tests/patients/test_context_publication_migration.py",
+    "tests/patients/test_context_migration_quality.py"
+  ]
+}
