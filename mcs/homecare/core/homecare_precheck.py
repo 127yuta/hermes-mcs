@@ -34,6 +34,29 @@ class Drug:
 
 
 @dataclass(frozen=True)
+class Collation:
+    """A provider-specific collation contribution (#2003): who collates, against what,
+    and how the execution ended.
+
+    ``provider`` identifies the contributing occupation's collation (the pharmacy's drug
+    master), ``target`` what the text is collated against (the current prescriptions),
+    and ``state`` is ``executed`` when the collation actually ran or ``failed`` when its
+    material could not be fetched. The contribution never appears in a composition whose
+    occupations do not declare it: without it the drug/amount check kinds are inert, so a
+    composition that runs no prescription collation never shows a prescription mismatch.
+    """
+    provider: str
+    target: str
+    state: str = "executed"
+
+    def __post_init__(self):
+        if (not isinstance(self.provider, str) or not self.provider
+                or not isinstance(self.target, str)
+                or self.state not in ("executed", "failed")):
+            raise ValueError("invalid_fields")
+
+
+@dataclass(frozen=True)
 class Material:
     drugs: tuple[Drug, ...] = ()
     dates: tuple[tuple[str, str], ...] = ()
@@ -42,6 +65,10 @@ class Material:
     recipient_names: tuple[str, ...] = ()
     internal_texts: tuple[str, ...] = ()
     recognise: Callable[[str], bool] | None = None
+    # None: this composition contributes no drug collation — drug/amount kinds are inert.
+    # "failed": the material could not be fetched — mismatches are never emitted, and the
+    # review is told to confirm against the original instead of silently omitting the check.
+    collation: Collation | None = None
 
 
 @dataclass(frozen=True)
@@ -315,6 +342,22 @@ def _parties(raw, material, emit):
                 emit("party", *line.span(), "、".join(material.recipient_names))
 
 
+def _collation_state(material):
+    """The effective drug-collation state of this material (#2003).
+
+    An explicit contribution decides first. Without one, a material carrying the
+    provider's drug-collation inputs (prescription rows or the master recogniser) means
+    the provider executed its collation — the long-standing pharmacy shape. A material
+    with neither is no collation at all: the composition runs none, and drug/amount
+    kinds stay inert instead of emitting pharmacy-shaped guidance.
+    """
+    if material.collation is not None:
+        return material.collation.state
+    if material.drugs or material.recognise is not None:
+        return "executed"
+    return None
+
+
 def compare(texts, material):
     """照合位置は各項目の原文の文字単位、終端を含まない。"""
     issues = []
@@ -340,7 +383,7 @@ def compare(texts, material):
 
             if "date" in text.kinds:
                 unread += _dates(sentence[0], material, report)
-            if "drug" in text.kinds or "amount" in text.kinds:
+            if ("drug" in text.kinds or "amount" in text.kinds) and _collation_state(material) == "executed":
                 limited |= material.recognise is None
                 gap = text.value[last:sentence.start()]
                 if gap not in ("\n", "\r", "\r\n"):
@@ -348,4 +391,7 @@ def compare(texts, material):
                 previous = _medicines(sentence[0], material, index, report, previous, skipped)
                 last = sentence.end()
     notices = ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",) if limited else ()
+    if _collation_state(material) == "failed":
+        # 照合材料を取得できなかった確認は省略しない: 不一致は出さず、原文での再確認へ戻す
+        notices += ("処方の照合材料を取得できなかったため、薬の名前と用量は照合できていません。原文で確認してください。",)
     return Result(tuple(issues), unread, notices + tuple(sorted(skipped)))
