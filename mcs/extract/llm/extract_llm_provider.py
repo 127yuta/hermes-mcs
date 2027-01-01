@@ -51,7 +51,7 @@ _FMT_TS = 0.0
 
 # Every target keeps its own probe verdict. The active target is mirrored in
 # the legacy pair above so existing callers and tests keep one coherent view.
-_FMT_CACHE = {}
+_FMT_CACHE = local_llm.FormatMemory()
 _FMT_TARGET = None
 
 
@@ -77,36 +77,29 @@ def _resolved_llm() -> tuple[str, str]:
             resolved_model(cfg))
 
 
-def _format_cache_entry(key):
-    """Return the target's cached verdict; the legacy pair seeds only its own target."""
-    entry = _FMT_CACHE.get(key)
-    if entry is not None:
-        return entry
-    if _FMT_MODE is not None and (_FMT_TARGET is None or _FMT_TARGET == key):
-        return (_FMT_MODE, _FMT_TS)
-    return None
+def _format_memory(key):
+    """An unkeyed legacy override may seed a read. A mirror must not revive an evicted target."""
+    if _FMT_MODE is not None and _FMT_TARGET is None and key not in _FMT_CACHE:
+        return {key: (_FMT_MODE, _FMT_TS)}
+    return _FMT_CACHE
 
 
-def _store_format_cache(key, mode, ts):
-    """Store one target's verdict and mirror the newest one for legacy observers."""
+def _mirror_format(key, mode, ts):
     global _FMT_MODE, _FMT_TS, _FMT_TARGET
-    _FMT_CACHE[key] = (mode, ts)
     _FMT_TARGET = key
     _FMT_MODE = mode
     _FMT_TS = ts
 
 
+def _store_format_cache(key, mode, ts):
+    """Store one target's verdict and mirror the newest one for legacy observers."""
+    _FMT_CACHE[key] = (mode, ts)
+    _mirror_format(key, mode, ts)
+
+
 def _cached_format(key):
     """The target's usable format verdict, or None when unprobed/stale."""
-    entry = _format_cache_entry(key)
-    if entry is None:
-        return None
-    mode, ts = entry
-    if mode == "schema":
-        return mode
-    if mode is not None and time.monotonic() - ts < _PROBE_RETRY_S:
-        return mode
-    return None
+    return local_llm.cached_format(_format_memory(key), *key, ("schema", "object", "plain"), _PROBE_RETRY_S)
 
 
 def _probe_format(deadline: float | None = None,
@@ -122,9 +115,6 @@ def _probe_format(deadline: float | None = None,
     cached = _cached_format(key)
     if cached is not None:
         return cached
-    seeded = _format_cache_entry(key)
-    if seeded is not None and key not in _FMT_CACHE:
-        _FMT_CACHE[key] = seeded
     mode = local_llm.probe_format_cached(
         endpoint, model, extract_schema.SCHEMA, memory=_FMT_CACHE,
         client_route="mcs.extract", timeout=timeout, deadline=deadline,
@@ -134,7 +124,11 @@ def _probe_format(deadline: float | None = None,
         # a probe run that ended unobserved/unconfirmed is not a verdict —
         # defer the body even when a stale mode is still cached
         return None
-    _store_format_cache(key, mode, _FMT_CACHE[key][1])
+    # Another lane can evict or supersede this verdict before we mirror it.
+    # Keep the result for this call without writing over that newer state.
+    entry = _FMT_CACHE.get(key)
+    if entry is not None:
+        _mirror_format(key, *entry)
     return mode
 
 
@@ -556,8 +550,9 @@ def _llm_call(prompt: str, deadline: float | None = None,
 
     def _format_downgraded(next_fmt, _response, _err, count):
         nonlocal downgrades
-        entry = _format_cache_entry((endpoint, model))
-        _store_format_cache((endpoint, model), next_fmt,
+        key = (endpoint, model)
+        entry = _format_memory(key).get(key)
+        _store_format_cache(key, next_fmt,
                             entry[1] if entry is not None else time.monotonic())
         downgrades = count
 

@@ -13,6 +13,7 @@ tool access.  There is no cloud fallback and no service change.
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import fcntl
 import json
 import math
@@ -1584,27 +1585,50 @@ def _make_recent(memory, key):
         memory.pop(next(iter(memory)))
 
 
-class FormatMemory(dict):
-    """Bounded endpoint verdicts for resident callers, including direct body downgrades."""
+class FormatMemory(MutableMapping):
+    """Expose (mode, verdict time) pairs while tracking idle time separately."""
+
+    def __init__(self):
+        self._entries = {}
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __iter__(self):
+        with _format_lock:
+            return iter(tuple(self._entries))
+
+    def __getitem__(self, key):
+        with _format_lock:
+            return self._entries[key][0]
+
+    def __delitem__(self, key):
+        with _format_lock:
+            del self._entries[key]
+
+    def clear(self):
+        with _format_lock:
+            self._entries.clear()
 
     def __setitem__(self, key, entry):
         with _format_lock:
-            _make_recent(self, key)
-            super().__setitem__(key, entry)
+            _make_recent(self._entries, key)
+            self._entries[key] = (entry, entry[1])
 
     def cached(self, key, strongest, retry_s, now):
         with _format_lock:
-            for pair, (mode, stamp) in tuple(self.items()):
-                lifetime = _FORMAT_IDLE_S if mode == strongest else retry_s
-                if mode is None or not now - stamp < lifetime:
-                    del self[pair]
-            entry = self.pop(key, None)
-            if entry is None:
+            for pair, ((mode, stamp), touched) in tuple(self._entries.items()):
+                fresh = (now - touched < _FORMAT_IDLE_S if mode == strongest
+                         else mode is not None and now - stamp < retry_s)
+                if not fresh:
+                    del self._entries[pair]
+            hit = self._entries.pop(key, None)
+            if hit is None:
                 return None
-            mode, stamp = entry
-            # Touching a fallback must not postpone its upward retry.
-            super().__setitem__(key, (mode, now if mode == strongest else stamp))
-            return mode
+            # A hit must not rebase a later extraction downgrade on the access time.
+            entry, _ = hit
+            self._entries[key] = (entry, now)
+            return entry[0]
 
 
 def _defer_probe(key, now, busy):
@@ -1661,7 +1685,7 @@ def remember_plain_format(path: str, endpoint: str, model: str, *,
         pass
 
 
-def cached_format(memory: dict, endpoint: str, model: str, ladder: tuple,
+def cached_format(memory: MutableMapping, endpoint: str, model: str, ladder: tuple,
                   retry_s: float = FORMAT_PROBE_RETRY_S, clock=None):
     """The pair's usable cached verdict, or ``None`` when absent/stale."""
     now = (clock or time.monotonic)()
@@ -1684,7 +1708,7 @@ def cached_format(memory: dict, endpoint: str, model: str, ladder: tuple,
 
 
 def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
-                        memory: dict, client_route: str,
+                        memory: MutableMapping, client_route: str,
                         retry_s: float = FORMAT_PROBE_RETRY_S,
                         durable_path: str | None = None,
                         timeout: float = 10,

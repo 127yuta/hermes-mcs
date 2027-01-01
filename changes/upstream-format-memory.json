@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "抽出と意味解析で過去のモデル設定が残り続ける問題を修正",
+  "summary": "モデル設定を何度切り替えても、応答形式の判定結果は抽出、意味解析の事実抽出、要約の各処理で直近64件まで保持します。形式の確認直後に別の処理が記録を削除・更新しても、確認中の処理は中断せず、新しい記録を上書きしません。",
+  "details": ["使われなくなった設定は1時間経過後の照合で除きます。形式を一段下げた場合は、従来の10分の再確認間隔を維持します。"],
+  "upgrade": "追加操作は不要です。モデルの選択、生成枠、送信条件、保存済みの解析結果の扱いは変わりません。",
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/llm/transport/local_llm.py", "mcs/extract/llm/extract_llm_provider.py", "mcs/semantic/semantic_transport.py"]
+}

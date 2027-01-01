@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial, wraps
@@ -904,7 +904,7 @@ LLM_SUMMARY_MAX_TOKENS = 2048
 # degrades one rung for the retry and re-probes after the cooldown.
 _FMT_MODE = None      # legacy newest verdict mirror: None=unprobed | "object" | "plain"
 _FMT_TS = 0.0
-_FMT_CACHE = {}
+_FMT_CACHE = local_llm.FormatMemory()
 _FMT_MIRROR = None
 _PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
 _FMT_REJECT_STATUSES = local_llm.FORMAT_REJECT_STATUSES
@@ -930,7 +930,7 @@ def _mirror_format(mode, ts):
     _FMT_MIRROR = (mode, ts)
 
 
-def _format_memory(endpoint: str, model: str) -> dict:
+def _format_memory(endpoint: str, model: str) -> MutableMapping:
     """Keyed verdict memory, with the legacy newest pair as a compatibility seed."""
     global _FMT_MIRROR
     key = (endpoint, model)
@@ -943,12 +943,13 @@ def _format_memory(endpoint: str, model: str) -> dict:
         if current is None:
             _FMT_CACHE.clear()
         else:
-            _FMT_CACHE[key] = current
+            # An external strongest-mode seed becomes active on this first use.
+            _FMT_CACHE[key] = ("object", time.monotonic()) if current[0] == "object" else current
         _FMT_MIRROR = current
     return _FMT_CACHE
 
 
-def _cached_format(endpoint: str, model: str, memory: dict | None = None) -> str | None:
+def _cached_format(endpoint: str, model: str, memory: MutableMapping | None = None) -> str | None:
     """The endpoint/model pair's usable verdict, mirroring the probe's early returns."""
     if _format_key(endpoint, model) in _format_marks():
         return "plain"
@@ -978,7 +979,7 @@ def _probe_format(endpoint: str, model: str, timeout: float = 10,
     return mode
 
 
-_SUMMARY_FMT_CACHE = {}
+_SUMMARY_FMT_CACHE = local_llm.FormatMemory()
 _SUMMARY_SCHEMA_NAME = "semantic_summary"
 _SUMMARY_RESPONSE_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -1306,10 +1307,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
     def _format_downgraded(next_fmt, _response, _err, _count):
         nonlocal prior_send
         prior_send = True
-        format_memory[(endpoint, model)] = (next_fmt, time.monotonic())
+        entry = (next_fmt, time.monotonic())
+        format_memory[(endpoint, model)] = entry
         if not summary_target:
-            _mirror_format(next_fmt, time.monotonic())
-            _FMT_CACHE[(endpoint, model)] = (_FMT_MODE, _FMT_TS)
+            _mirror_format(*entry)
         if next_fmt == "plain":
             _remember_plain(endpoint, model)
 
