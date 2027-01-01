@@ -34,10 +34,17 @@ def _adjustments(db, patient, current):
         JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
         JOIN pharmacy_prescriptions s ON s.patient_id=a.patient_id AND s.prescription_id=a.source_prescription_id
         LEFT JOIN pharmacy_rx_sources k ON k.source_id=s.source_id
-        WHERE a.patient_id=? AND p.issued_on<?
+        WHERE a.patient_id=? AND (p.issued_on<? OR (p.version<>a.prescription_version AND EXISTS (
+              SELECT 1 FROM audit_events e
+              WHERE e.entity_id=p.prescription_id AND e.kind LIKE 'pharmacy.prescription.%'
+                AND CASE WHEN json_valid(e.after_json) THEN
+                    json_extract(e.after_json,'$.patient_id')=a.patient_id
+                    AND json_extract(e.after_json,'$.prescription_id')=a.prescription_id
+                    AND json_extract(e.after_json,'$.version')=a.prescription_version
+                    AND json_extract(e.after_json,'$.issued_on')<? END)))
           AND s.void_kind IS NOT 'wrong_patient' AND p.void_kind IS NOT 'wrong_patient'
           AND coalesce(k.merged_into,s.source_id) IS ?
-        ORDER BY a.adjustment_id""", (patient, current["issued_on"], current["source_key"])):
+        ORDER BY a.adjustment_id""", (patient, current["issued_on"], current["issued_on"], current["source_key"])):
         if row["cancelled_at"] is None:
             active.append(dict(row))
         else:
@@ -135,7 +142,7 @@ def _basis(row, source, history, stock, deliveries, courses, day):
         return "product_unknown", {}
     name = search_fold(line["drug_name"])
     target = courses[row["prescription_id"]]
-    issue, versions = adjustments.delivery_status(deliveries[row["prescription_id"]], product, name, target)
+    issue, versions = adjustments.delivery_status(deliveries[row["prescription_id"]], product, name)
     actuals = {"stock": stock[product], "deliveries": versions}
     if issue:
         return issue, actuals
@@ -168,7 +175,7 @@ def _review_issue(row, source, position):
             or row["content_changed"] or row["target_current_version"] != row["sent_prescription_version"]
             or row["reflected_version"] != row["current_version"]):
         return "answer_changed"
-    if row["status"] == "partial":
+    if row["status"] in ("partial", "reflected"):
         lines = [dict(line, ordinal=n, line_key=line["position"]) for n, line in enumerate(source["lines"], 1)]
         scoped, error = residual._resolve_scope(row, lines, has_stored_positions=row["prescription_id"] == source["prescription_id"])
         if error or not any(line["ordinal"] == position for line in scoped or ()):

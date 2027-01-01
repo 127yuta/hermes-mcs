@@ -292,8 +292,56 @@ def test_cancel_later_decision_does_not_restore_old_confirmation_or_revision(tmp
         result = _read(w, current)
         assert not result["confirmed"] and result["candidates"][1] == other
         assert result["candidates"][0]["revision"] != item["revision"]
+        # 取消後に発行日を今回より先に移しても、当時の調整版に対する取消は残る。
+        prescriptions.update(db, later["prescription_id"], {"issued_on": "2027-01-05"},
+                             expected_version=later["version"], actor=w.actor)
+        moved = _read(w, current)
+        assert not moved["confirmed"] and moved["candidates"] == result["candidates"]
         with pytest.raises(Conflict, match="version_conflict"):
             w.write("zero-dispense.review", _body(w, current, done, "withdraw"))
+
+
+@pytest.mark.parametrize("scope,expected", [("pos:1", "answered"), ("pos:2", "inquiring")])
+def test_reflected_answer_is_limited_to_its_explicit_scope(tmp_path, scope, expected):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, _, current = _case(w)
+        item, = _read(w, current)["candidates"]
+        sent = _sent(w, source)
+        w.write("zero-dispense.review", _body(w, current, item, "inquire",
+                                              inquiry_id=sent["inquiry_id"], inquiry_version=sent["version"]))
+        answer = _answer(w, sent)
+        w.write("inquiry.resolve", dict(id=answer["inquiry_id"], expected_version=answer["version"],
+                                         status="reflected", reflected_scope=scope,
+                                         reflected_prescription_id=current["prescription_id"],
+                                         prescription_version=current["version"]))
+        item, = _read(w, current)["candidates"]
+        assert item["state"] == expected
+        if expected == "answered":
+            w.write("zero-dispense.review", _body(w, current, item))
+            assert _read(w, current)["confirmed"]
+        else:
+            assert item["inquiry"]["issue"] == "scope_unknown"
+            with pytest.raises(Conflict, match="bad_transition"):
+                w.write("zero-dispense.review", _body(w, current, item))
+            w.write("zero-dispense.review", _body(w, current, item, "withdraw"))
+            assert _read(w, current)["candidates"][0]["state"] == "pending"
+
+
+def test_dose_correction_keeps_the_original_link_to_a_different_product(tmp_path, monkeypatch):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, synthetic_ledger(db, monkeypatch) as ledger, _world(db) as w:
+        source = w.create("2026-11-09", [_drug("A"), _drug("B", 2)])
+        previous = w.create("2026-12-07", [_drug("A")])
+        rows = [*example(date="R081218")[:7], *oral_rp(1, name="合成後発錠５ｍｇ", code="690000012")]
+        key = _create(ledger, _scan(ledger, rows))
+        _link(ledger, key, previous, [{"source_position": 1, "prescription_position": 1}])
+        changed = prescriptions.update(db, previous["prescription_id"],
+                                       {"lines": [_drug("A", amount="2")], "prep_groups": [], "mixes": []},
+                                       expected_version=previous["version"], actor=w.actor)
+        assert db.execute("SELECT state FROM pharmacy_dispensing_sources").fetchone()[0] == "stale"
+        with pytest.raises(Conflict, match="residual_conflict"):
+            w.save_zero(changed, source, outcome="not_dispensed")
+        assert not w.read_zero()["items"]
+        assert w.save_zero(changed, source, position=2)["record"]["source_position"] == 2
 
 
 def test_late_link_to_different_product_and_void_require_fresh_review(tmp_path, monkeypatch):
