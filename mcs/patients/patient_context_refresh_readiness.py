@@ -884,17 +884,23 @@ def _rescan_due(db, pid, cfg, source, scan, route, now=None):
     if hidden is None or _retry_signal_changed(hidden, cfg):
         return {"lane": "B", "hidden": hidden, "restart": True}
     state = hidden.get("rescan_state")
-    if state in ("not_promoted", "held", "promoted"):
+    if state not in ("scanning", "complete", "failed") or not _ready(hidden, now, cfg):
         return None
     if state == "failed":
         attempts = hidden.get("attempts", 0)
-        if type(attempts) is not int or attempts < 0 or attempts >= 5:
+        signal = patient_context_refresh_sources._rescan_signal(hidden.get("_source_meta", {}))
+        if (type(attempts) is not int or not 0 <= attempts < 5
+                or patient_context_refresh_state.quality_refused(hidden.get("quality_state"))
+                or signal != patient_context_refresh_state._rescan_signal(cfg)):
             return None
-        return {"lane": "B", "hidden": hidden, "restart": False} if _ready(hidden, now, cfg) else None
-    if state == "scanning" and _ready(hidden, now, cfg):
-        return {"lane": "B", "hidden": hidden, "restart": False}
-    if state == "complete" and not hidden.get("failure") and _ready(hidden, now, cfg):
+    elif hidden.get("failure"):
+        return None
+    # A failed audit keeps its completed checkpoint. _current_rescan has
+    # checked its base and chunk ranges. B would reset the end cursor to zero.
+    if state in ("complete", "failed") and hidden.get("complete") is True:
         return {"lane": "C", "hidden": hidden, "restart": False}
+    if state in ("scanning", "failed") and hidden.get("complete", False) is False:
+        return {"lane": "B", "hidden": hidden, "restart": False}
     return None
 
 

@@ -619,7 +619,7 @@ def _rescan_sig(db, pid, source_key=None):
 
 
 def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
-    """Live hidden chunk rows bound to one hidden scan, as raw rows."""
+    """Live hidden chunks as (artifact id, stored content, decoded metadata)."""
     meta = scan.get("_source_meta") or {}
     signal = _rescan_signal(meta)
     if signal is None:
@@ -646,11 +646,23 @@ def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
     return out
 
 
+def _rescan_chunk_proof(rows):
+    """Bind this read to the selected rows without changing the stored content signature."""
+    proofs = [patient_context_refresh_state._digest([meta.get("chunk_key"), content]) for _, content, meta in rows]
+    units = {artifact_id: meta.get("unit_key") for artifact_id, _, meta in rows}
+    return units, patient_context_refresh_state._digest(sorted(proofs))
+
+
 def _rescan_chunks(db, pid, source, scan):
     """Read hidden rescan chunks in the same validated shape as original chunks."""
-    rows = ((content, meta, artifact_id) for artifact_id, content, meta in
-            _rescan_chunk_entries(db, pid, source, scan))
-    yield from _source_chunk_rows(rows, source, {"contract": scan.get("_source_meta", {}).get("contract")}, scan)
+    rows = _rescan_chunk_entries(db, pid, source, scan)
+    # A missing or replaced part must not turn a completed audit into an
+    # empty or partial one between checkpoint selection and quotation checks.
+    if scan.get("complete") is not True or not rows:
+        raise ValueError("patient_context_chunk_proof_invalid")
+    if _rescan_chunk_proof(rows) != (scan.get("_rescan_units"), scan.get("_chunks_sig")):
+        raise ValueError("patient_context_artifact_changed")
+    yield from _source_chunk_rows(rows, source, {"contract": scan["_source_meta"]["contract"]}, scan)
 
 
 def _current_rescan(db, pid, source, active, route, *, signal=None):
@@ -677,13 +689,17 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
     artifact_id, doc, meta = selected
     scan = _scan_checkpoint(doc, meta)
     scan["_artifact_id"] = artifact_id
-    proofs, units, ranges = [], {}, []
-    for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
-        proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))
+    chunks = _rescan_chunk_entries(db, pid, source, scan)
+    scan["_rescan_units"], scan["_chunks_sig"] = _rescan_chunk_proof(chunks)
+    units, ranges = {}, []
+    for _, content, row_meta in chunks:
         chunk = loads_dict(content) or {}
         part, count, unit_key = chunk.get("part"), chunk.get("parts"), row_meta.get("unit_key")
-        if (not isinstance(unit_key, str) or type(part) is not int or type(count) is not int
-                or not 0 <= part < count):
+        if (type(part) is not int or type(count) is not int or not 0 <= part < count <= source.get("body_length", 0)
+                or not isinstance(row_meta.get("source_occurrence"), dict)
+                or row_meta.get("source_binding") != row_meta["source_occurrence"].get("source_binding")
+                or unit_key != patient_context_refresh_state._stored_unit_key(row_meta, chunk.get("chunk_span"))
+                or row_meta.get("chunk_key") != patient_context_refresh_state._digest([unit_key, part])):
             ranges.append(None)
             continue
         unit = units.setdefault(unit_key, {"span": chunk.get("chunk_span"), "count": count, "seen": set(), "valid": True})
@@ -692,7 +708,6 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
         unit["seen"].add(part)
     for unit in units.values():
         ranges.append(unit["span"] if unit["valid"] and len(unit["seen"]) == unit["count"] else None)
-    scan["_chunks_sig"] = patient_context_refresh_state._digest(sorted(proofs))
     if scan.get("audited_chunks_sig") != scan["_chunks_sig"]:
         scan["audited"] = False
     if scan.get("complete") and not context_plan.ranges_complete(ranges, source.get("body_length", 0)):
@@ -814,21 +829,22 @@ def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
     meta = scan.get("_source_meta") or {"source_sig":_source_sig(source), **scan.get("_binding", {})}
     rows = context_artifacts.original_rows(db, pid, context_plan.source_key(source), meta, scan,
         artifact_ids=artifact_ids, body_size=source.get("body_length"), current_only=True)
-    yield from _source_chunk_rows(((row["content"], row["meta"], row["artifact_id"]) for row in rows),
+    yield from _source_chunk_rows(((row["artifact_id"], row["content"], loads_dict(row["meta"]) or {}) for row in rows),
                                  source, route, scan)
 
 
 def _source_chunk_rows(rows, source, route, scan):
-    for row in rows:
-        doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
+    """Both readers supply decoded metadata alongside the stored content."""
+    for artifact_id, content, meta in rows:
         if (meta.get("invalidated") in (None, False, 0)
                 and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == _source_sig(source)
                 and _scan_piece_accepts(route, meta)
                 and _binding(meta) == scan.get("_binding")):
+            doc = loads_dict(content) or {}
             if not isinstance(doc.get("facts"), list) or len(doc["facts"]) > context_plan.MAX_SOURCE_FACTS:
                 yield {"chunk_span": None, "facts": []}
             else:
-                yield {**doc, "_artifact_id": row[2]}
+                yield {**doc, "_artifact_id": artifact_id}
 
 
 

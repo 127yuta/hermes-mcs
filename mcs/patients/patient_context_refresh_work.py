@@ -309,13 +309,20 @@ def _work_sources(u):
         u.cloud_wait_unit = patient_context_refresh_readiness._scan_wait_unit(candidate, rescan=due is not None)
         if due is not None:
             hidden = due.get("hidden")
+            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
+                ledger.db, pid, context_plan.source_key(candidate))
+            # A hold or a change to hidden chunks between selection and this
+            # save fence is invisible to the active scan signature.
+            if hidden and hidden.get("rescan_state") == "failed":
+                if (hidden.get("source_occurrence") != u.selected_occurrence
+                        or patient_context_refresh_readiness._rescan_due(
+                            ledger.db, pid, cfg, u.source, stored, snapshot["route"], now=u.now) != due):
+                    return {"status": "source_changed", "done": 0}
             u.rescan = True
             u.rescan_restart = due.get("restart") is True
             u.rescan_signal_key = patient_context_refresh_state._rescan_signal(cfg)
             u.saved = (_new_rescan_checkpoint(stored, cfg) if hidden is None or u.rescan_restart
                        else {key: value for key, value in hidden.items() if key != "_artifact_id"})
-            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
-                ledger.db, pid, context_plan.source_key(candidate))
         if lane == "B":
             return _work_scan(u)
         _work_audit(u)
@@ -563,7 +570,7 @@ def _work_audit(u):
     result = u.result = {**saved, "audited": True, "audited_chunks_sig": saved["_chunks_sig"]}
     # Reconstruct all quotations, refusing stored polarity or
     # subject rewrites; confidence scores are not evidence.
-    audited_ids = []
+    audited_ids, rescan_spans = [], []
     with _audit_read(u):
         chunk_rows = (patient_context_refresh_sources._rescan_chunks(ledger.db, pid, source, saved) if u.rescan
                       else patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved))
@@ -571,6 +578,12 @@ def _work_audit(u):
             if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
                 raise ValueError("patient_context_audit_mismatch")
             audited_ids.append(part["_artifact_id"])
+            if u.rescan:
+                rescan_spans.append(part.get("chunk_span"))
+        if u.rescan and saved.get("complete") is True and (
+                audited_ids != list(saved["_rescan_units"])
+                or not context_plan.ranges_complete(rescan_spans, source["body_length"])):
+            raise ValueError("patient_context_chunk_proof_invalid")
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
         for key in ("source_quality_state", "quality_state", "quality_hold_key",
