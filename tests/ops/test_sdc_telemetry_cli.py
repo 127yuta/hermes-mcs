@@ -74,6 +74,21 @@ def queue_unsent_report(peer, tick, outbox_ids):
     return queued[0]
 
 
+def test_performance_disclosure_precedes_consent(world, monkeypatch, capsys):
+    def decline(_prompt):
+        report = capsys.readouterr().out
+        assert 'performance:' in report
+        assert '台帳の容量と空き容量' in report
+        assert '書き込みログ（WAL）の容量' in report
+        assert 'スナップショットの公開からの経過秒数' in report
+        assert '手動バックアップの合計容量' in report
+        return '2'
+
+    monkeypatch.setattr('builtins.input', decline)
+    assert sdc_telemetry_cli.main(['enable', '--section', 'performance']) == 0
+    assert '変更せず終了' in capsys.readouterr().out
+
+
 def test_reconsent_after_disable_never_sends_report_collected_before_revoke(world):
     peer, tick, outbox_ids = world
     before_revoke = queue_unsent_report(peer, tick, outbox_ids)
