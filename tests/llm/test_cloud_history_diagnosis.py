@@ -2,6 +2,7 @@
 from contextlib import nullcontext, redirect_stderr
 import io
 import json
+import sqlite3
 import time
 from unittest.mock import patch
 
@@ -167,3 +168,37 @@ def test_unreadable_shared_totals_are_named_the_same_way(tmp_path):
         assert type(error) is cloud_client.CloudNotSent and unit.refusal == ('history', 'unknown')
         assert event['history_scope'] == 'shared_accounting' and 'history_refusal' not in event
         assert cloud_inference.supersede_refused(unit) is False
+
+
+def test_invalid_reservation_cost_is_a_shared_refusal_without_another_locked_read(tmp_path):
+    with Cloud(str(tmp_path / 'synthetic.db')) as cloud:
+        answer, events = cloud.ask(cloud.unit(BROKEN, 'paid'), 'paid prompt')
+        assert isinstance(answer, dict) and not events
+        with cloud.ledger.db:
+            assert cloud.ledger.db.execute(
+                "UPDATE artifacts SET meta=json_remove(meta,'$.max_cost_usd') "
+                "WHERE kind='cloud_usage_reserve' AND project_id=?", (BROKEN,)).rowcount == 1
+        unit = cloud.unit(CLEAN, 'new')
+        before, sent = cloud.rows(), len(cloud.calls)
+        error, (event,) = cloud.ask(unit, 'new prompt')
+        assert type(error) is cloud_client.CloudNotSent and unit.refusal == ('history', 'unknown')
+        assert unit.possibly_sent and len(cloud.calls) == sent
+        assert event['error_category'] == 'value_error' and event.get('history_scope') == 'shared_accounting'
+        with patch.object(cloud_inference.CloudInferenceUnit, 'supersede_local') as replace:
+            assert cloud_inference.supersede_refused(unit) is False
+            replace.assert_not_called()
+        assert cloud.rows() == before
+
+
+def test_transient_tally_errors_do_not_skip_the_normal_retry(tmp_path):
+    with Cloud(str(tmp_path / 'synthetic.db')) as cloud:
+        for failure in (sqlite3.OperationalError('synthetic'), ValueError('unrelated')):
+            unit = cloud.unit(CLEAN, 'new')
+            with patch.object(cloud_usage_tally, '_tally', side_effect=failure):
+                error, (event,) = cloud.ask(unit, 'new prompt')
+            assert type(error) is cloud_client.CloudNotSent and unit.possibly_sent
+            assert 'history_scope' not in event and 'synthetic' not in str(event)
+            assert not cloud.calls
+            with patch.object(cloud_inference.CloudInferenceUnit, 'supersede_local', return_value=[]) as replace:
+                assert cloud_inference.supersede_refused(unit) is False
+                replace.assert_called_once()

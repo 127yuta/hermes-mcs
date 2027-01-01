@@ -1054,9 +1054,11 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
                 if cloud_usage_tally._tally(ledger).invalid:
                     raise cloud_request_guard._classified(
                         AnthropicError("pricing_unverified", "cloud_unit_unresolved"), "receipt_inconsistent")
-            except AnthropicError as error:
-                # This unit's own history already verified above: the period's shared totals refused.
-                error.shared_accounting = True
+            except (AnthropicError, ValueError) as error:
+                # _decimal raises cost_invalid for a malformed reservation. Leave other
+                # read errors eligible for a fresh check, including transient database faults.
+                if isinstance(error, AnthropicError) or error.args == ("cost_invalid",):
+                    error.shared_accounting = True
                 raise
             return (block_reason(ledger, c, route, project_id, model=candidate['model'], owner=owner)
                     or setting_block_reason(c)

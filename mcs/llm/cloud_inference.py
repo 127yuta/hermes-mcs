@@ -85,6 +85,9 @@ def _history_read_error(phase, error, *, observation=None):
             (TypeError, "type_error"), (KeyError, "key_error"),
             (cloud_client.CloudError, "cloud_error")) if isinstance(error, cls)), "read_error")
         values = {"phase": phase, "error_category": category}
+        if phase == "request_send_block_reason" and getattr(error, "shared_accounting", False) is True:
+            # This unit's own history verified before the shared accounting check failed.
+            values["history_scope"] = "shared_accounting"
         if isinstance(error, cloud_client.CloudError):
             for field, value, allowed in (
                     ("error_kind", error.kind, _HISTORY_CLOUD_KINDS),
@@ -94,9 +97,6 @@ def _history_read_error(phase, error, *, observation=None):
             if refusal is not None:
                 values["history_refusal"] = (refusal if type(refusal) is str
                                              and refusal in cloud_request_guard.HISTORY_REFUSALS else "unknown")
-            if getattr(error, "shared_accounting", False) is True:
-                # The unit's own history verified: the faulty receipt may be another patient's.
-                values["history_scope"] = "shared_accounting"
             compared = getattr(error, 'history_observation', None)
             if phase == 'request_send_block_reason' and type(compared) is dict:
                 for key, allowed in _HISTORY_OBSERVATIONS.items():
