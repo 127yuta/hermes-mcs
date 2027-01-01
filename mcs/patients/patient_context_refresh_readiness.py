@@ -126,14 +126,7 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
                         alternate_input_keys=captured.get("alternate_input_keys")) is not None
                 if not patient_context_quality_receipts._quality_passed(db, pid, identity):
                     return False
-                for start in range(0, len(identity["fact_ids"]), 12):
-                    ids = identity["fact_ids"][start:start + 12]
-                    answers = patient_context_quality_receipts._quality_answers(db, pid, identity["audit_key"], ids)
-                    if set(answers) != set(ids) or any(
-                            answers[fid]["choice"] != ("supports" if fid in selected else "omission_ok")
-                            for fid in ids):
-                        return False
-                return True
+                return patient_context_quality_receipts._quality_answers_pass(db, pid, identity, selected)
             return False
         finally:
             if owns_read:
@@ -1095,6 +1088,13 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                 for policy in policies
             }
         quality_changed = meta.get("quality_schedule_key") not in valid_schedule_keys
+        # An audit key names a check, not its PASS. Only probe the marker on an
+        # otherwise settled overview. The claimed step re-proves every answer.
+        if (reuse_candidate and not quality_changed and not summary_skipped
+                and valid_hash(meta["quality_audit_key"])
+                and not patient_context_quality_receipts._quality_pass_present(
+                    db, pid, {"audit_key": meta["quality_audit_key"]})):
+            snapshot["_restore_summary_pass"] = meta["quality_audit_key"]
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or reuse_route is None or not route_consistent
@@ -1103,6 +1103,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or bool(quality_required and not meta.get("quality_audit_key"))
                     or bool(recheck["summary"] and summary_skipped)
                     or quality_changed
+                    or "_restore_summary_pass" in snapshot
                     # The display shows an overview only while it reads the stored scans it was
                     # made from (`current` above), so a change to those scans makes it due here.
                     or not scans_unchanged

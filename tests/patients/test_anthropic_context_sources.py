@@ -960,6 +960,16 @@ def test_paired_read_retains_distinct_pinned_and_current_contracts(runtime, clou
         assert removed.rowcount == 1
     context, coverage = patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)
     assert context is None and not coverage['complete'] and not coverage['summary']['current']
+    before = (len(cloud[0]), len(led.synthetic_jev_requests), len(runtime[2]))
+    snapshot, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert snapshot['unfinished'] and pending == {'A': True, 'B': False, 'C': False}
+    result = step(runtime)
+    assert result.get('lane') == 'A' and result['done'] == 1, result
+    context, coverage = patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)
+    assert coverage['complete'] and context['summary'] == published['summary']
+    assert context['generated_at'] == published['generated_at']
+    assert step(runtime)['done'] == 0
+    assert (len(cloud[0]), len(led.synthetic_jev_requests), len(runtime[2])) == before
 
 
 @pytest.mark.parametrize('early', ['missing', 'cfg_none', 'unpublished', 'disabled', 'publication_off'])

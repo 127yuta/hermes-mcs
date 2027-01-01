@@ -1700,7 +1700,8 @@ def _quality_outcome(st):
 
 
 def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_mode, base_doc=None, base_meta=None,
-                  quality_route=None, source=None, source_candidate_ref=None, local_repair=None, local_admit=None, source_rescan_key=None):
+                  quality_route=None, source=None, source_candidate_ref=None, local_repair=None, local_admit=None,
+                  source_rescan_key=None, restore_pass=None):
     """Audit one bounded page of the current candidate outside DB and run locks.
 
     ``cloud_mode`` is the cloud mode the caller's unit runs under; a cloud repair is sent only
@@ -1716,6 +1717,9 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         if stopped is not None:
             return stopped
 
+    if restore_pass is not None and (source is not None or st.identity["audit_key"] != restore_pass):
+        _note("identity_changed")
+        return "deferred", None
     # Before any source question is judged unknown, earlier unresolved source
     # reservations get their one-time disposition (its own commit, outside every fence).
     if source is not None and not _supersede_unresolved_source_requests(ledger, deadline):
@@ -1729,6 +1733,14 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             return "deferred", None
         return "unknown", {**st.identity, "_unclaimed": True} if source is not None else st.identity
     try:
+        if restore_pass is not None:
+            # This step has no generation reservation. Never fall through to a
+            # skip, a new question or a repair, even if evidence has disappeared.
+            selected = {row["fact_ids"][0] for row in st.summary}
+            patient_context_quality_receipts._quality_mark_pass(
+                ledger, pid, st.identity, st.claim, selected, st.current, st.scfg["match_threshold"],
+                deadline=deadline, restore=st.initial)
+            return "passed", {**st.identity, "_keys": patient_context_refresh_state.quality_credential_tag(cfg)}
         for stage in (_quality_settled, _quality_bind_client, _quality_pages):
             stopped = stage(st)
             if stopped is not None:

@@ -178,9 +178,10 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         if taken is not None and not valid_hash(taken):
             raise ValueError('patient_context_generation_unverified')
         catchup = taken is None or taken == key
-    return {'input_key': key, 'catchup': catchup, 'rebuilt': rebuilt,
+    restore_pass = snapshot.get('_restore_summary_pass')
+    return {'input_key': key, 'catchup': catchup, 'rebuilt': rebuilt, 'restore_pass': restore_pass,
             'quality_input_key': quality_input_key, 'quality_required': quality,
-            'needed': bool(facts) and not same or quality}
+            'needed': restore_pass is None and (bool(facts) and not same or quality)}
 
 
 _WAIT_COUNTER_KEYS = (

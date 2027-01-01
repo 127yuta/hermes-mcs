@@ -153,7 +153,14 @@ def _work_overview(u):
         for key in ("quality_repair_ref", "cloud_receipts"):
             if key in old_meta:
                 meta[key] = old_meta[key]
-    if facts and not same or quality_required:
+    restore_pass = generation_plan.get("restore_pass")
+    if restore_pass is not None:
+        # A receipt-only claim cannot turn into generation or a fresh question.
+        if not same or not quality_required or old_meta.get("quality_audit_key") != restore_pass:
+            raise patient_context_refresh_state.Deferred("patient_context_source_changed")
+        if "generation_input_key" in old_meta:
+            meta["generation_input_key"] = old_meta["generation_input_key"]
+    elif facts and not same or quality_required:
         generation_plan['needed'] = True
         if facts and not same:
             u.cloud_wait()
@@ -164,7 +171,7 @@ def _work_overview(u):
             u.quality_route = quality_snapshot["route"]
             quality_status, quality_result = u.quality_step(
                 ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta,
-                quality_route=u.quality_route)
+                quality_route=u.quality_route, **({"restore_pass": restore_pass} if restore_pass is not None else {}))
             repaired = None
             if quality_status == "candidate":
                 if quality_result.get("repair_ref") is not None:

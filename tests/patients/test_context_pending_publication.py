@@ -1,4 +1,5 @@
 """Synthetic overviews that wait for their Jev check while the cloud sender changes or stops."""
+from contextlib import closing
 from datetime import datetime
 import json
 import os
@@ -18,10 +19,12 @@ if __name__ == "__main__":
 import extract_llm
 import inference_dependency_loss
 import patient_context_quota as quota
+import patient_context_quality_receipts as receipts
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
 import semantic_jev
+import semantic_runtime
 import test_cloud_switch_settlement as settlement
 
 SCAN = '{"new":[{"u":[0],"category":"living","subject":"unspecified","details":[]}]}'
@@ -125,6 +128,108 @@ class PendingPublication(unittest.TestCase):
         coverage = self.coverage()
         self.assertTrue(coverage["complete"] and coverage["publication_eligible"], coverage)
         self.assertIsNotNone(readiness.context_view_input(self.db, 1, cfg=self.fixture.cfg))
+
+    def remove_pass(self):
+        key = state._shown(self.db, 1)[1]["quality_audit_key"]
+        with self.db:
+            removed = self.db.execute("DELETE FROM artifacts WHERE project_id=1 AND kind=? "
+                                      "AND json_extract(meta,'$.audit_key')=?", (state.QUALITY_PASS, key))
+            self.assertEqual(removed.rowcount, 1)
+        self.assertEqual(self.coverage()["status"], "summary_pending")
+        self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.fixture.cfg))
+        return key
+
+    def accounting(self):
+        return (len(self.fixture.posts), self.jev, [tuple(row) for row in self.db.execute(
+            "SELECT * FROM artifacts WHERE kind IN (?,?) ORDER BY artifact_id", (quota.KIND, state.QUALITY))])
+
+    def test_missing_pass_reopens_only_overview_after_reconnect(self):
+        self.assert_published_once()
+        key = self.remove_pass()
+        before = self.accounting()
+        path = self.db.execute("PRAGMA database_list").fetchone()[2]
+        self.ledger = self.enterContext(closing(settlement.Ledger(path)))
+        self.db = self.ledger.db
+        snapshot, _, pending = readiness._pending(self.db, 1, self.fixture.cfg, now=self.now)
+        results = [self.step(), self.step()]
+        self.assertEqual((snapshot["unfinished"], pending, [(r.get("lane"), r["done"]) for r in results]),
+                         (True, {"A": True, "B": False, "C": False}, [("A", 1), (None, 0)]), results)
+        self.assertEqual(self.accounting(), before)
+        self.assertEqual(state._shown(self.db, 1)[1]["quality_audit_key"], key)
+        self.assertTrue(self.coverage()["complete"])
+        self.assertIsNotNone(readiness.context_view_input(self.db, 1, cfg=self.fixture.cfg))
+
+    def test_restore_uses_published_route_when_sender_changes(self):
+        self.assert_published_once()
+        cfg = self.fixture.cfg
+        settings = settlement.cloud_inference.resolve_cloud_settings(cfg)
+        before = self.accounting()
+        for mode in ("off", "shadow", "key_removed"):
+            with self.subTest(mode=mode):
+                key = self.remove_pass()
+                if mode == "key_removed":
+                    self.fixture.env.write_text("")
+                live = "off" if mode == "key_removed" else mode
+                with (patch.object(settlement.cloud_inference, "resolve_cloud_settings",
+                                   return_value={**settings, "mode": live}),
+                      patch.object(extract_llm, "cloud_route_mode", return_value=(live, None))):
+                    self.assertIsNone(state._route(cfg, 1)["provider"])
+                    result = self.step()
+                    self.assertEqual((result.get("lane"), result["done"]), ("A", 1), result)
+                    self.assertEqual(self.step()["done"], 0)
+                    self.assertEqual(state._shown(self.db, 1)[1]["quality_audit_key"], key)
+                    view, coverage = readiness.context_view_read(self.db, 1, cfg=cfg)
+                    self.assertTrue(view and coverage["complete"])
+                    self.assertEqual(self.accounting(), before)
+
+    def test_missing_pass_does_not_reverse_a_prior_refusal(self):
+        self.assert_published_once()
+        key = state._shown(self.db, 1)[1]["quality_audit_key"]
+        meta = json.loads(self.db.execute("SELECT meta FROM artifacts WHERE project_id=1 AND kind=? "
+            "AND json_extract(meta,'$.audit_key')=?", (state.QUALITY_PASS, key)).fetchone()[0])
+        self.remove_pass()
+        self.ledger.artifact_add(state.QUALITY_FAIL, "{}", project_id=1, meta={**meta, "failure_key": "a" * 64})
+        before = self.accounting()
+        result = self.step()
+        self.assertEqual(result.get("lane"), "A")
+        self.assertFalse(receipts._quality_pass_present(self.db, 1, {"audit_key": key}))
+        self.assertFalse(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+
+    def test_missing_pass_never_reasks_or_overrides_lost_claim(self):
+        self.assert_published_once()
+        key = self.remove_pass()
+        before = self.accounting()
+        with patch.object(receipts, "_quality_owns", return_value=False):
+            result = self.step()
+        self.assertEqual(result.get("lane"), "A")
+        self.assertFalse(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+        original = semantic_runtime.patient_summary_request_problem
+
+        def unresolved(db, pid, identity, *args, **kwargs):
+            if identity["audit_key"] == key:
+                return "patient_summary_quality_unresolved_request"
+            return original(db, pid, identity, *args, **kwargs)
+
+        self.now += 3600
+        with patch.object(semantic_runtime, "patient_summary_request_problem", unresolved):
+            result = self.step()
+        self.assertEqual(result.get("lane"), "A")
+        self.assertFalse(self.coverage()["complete"])
+        self.assertEqual(self.accounting(), before)
+        with self.db:
+            removed = self.db.execute("DELETE FROM artifacts WHERE artifact_id=(SELECT artifact_id FROM artifacts "
+                "WHERE kind=? AND project_id=1 AND json_extract(meta,'$.audit_key')=? LIMIT 1)", (state.QUALITY, key))
+            self.assertEqual(removed.rowcount, 1)
+        before = self.accounting()
+        self.now += 3600
+        result = self.step()
+        self.assertEqual(result.get("lane"), "A")
+        self.assertTrue(result.get("reason", "").startswith("summary_quality_"), result)
+        self.assertFalse(self.coverage()["complete"])
+        self.assertFalse(receipts._quality_pass_present(self.db, 1, {"audit_key": key}))
+        self.assertEqual(self.accounting(), before)
 
     def test_every_sender_change_publishes_the_waiting_overview_once(self):
         for case in ("priority", "stopped", "takeover"):

@@ -100,11 +100,10 @@ def _summary_prior_quality_failure(db, pid, input_key):
 
 def _summary_quality_required(db, pid, snapshot, input_key=None):
     """Keep substantive zero-fact sources and unresolved same-input failures subject to summary quality checks."""
-    prior = (_summary_prior_quality_failure(db, pid, input_key) if input_key is not None
-             else _summary_quality_failure_recorded(db, pid))
-    return bool(snapshot['route']['provider']
-        and any(context_plan.source_usable(source) for source in snapshot['sources'])
-        or prior)
+    if snapshot['route']['provider'] and any(context_plan.source_usable(source) for source in snapshot['sources']):
+        return True
+    return (_summary_prior_quality_failure(db, pid, input_key) if input_key is not None
+            else _summary_quality_failure_recorded(db, pid))
 
 
 def _profiled_summary_repair_exists(db, pid, input_key):
@@ -741,7 +740,21 @@ def _quality_pass_present(db, pid, identity):
                       (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_PASS, identity), pid, identity["audit_key"])).fetchone() is not None
 
 
-def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, threshold, *, descriptor=None, deadline=math.inf):
+def _quality_answers_pass(db, pid, identity, selected_ids):
+    """Require the same complete answer set when issuing and reading a PASS."""
+    for start in range(0, len(identity["fact_ids"]), 12):
+        ids = identity["fact_ids"][start:start + 12]
+        answers = _quality_answers(db, pid, identity["audit_key"], ids,
+                                   purpose=identity.get("purpose", "summary"), identity=identity)
+        if set(answers) != set(ids) or any(
+                answers[fid]["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected_ids)
+                for fid in ids):
+            return False
+    return True
+
+
+def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, threshold, *, descriptor=None,
+                       deadline=math.inf, restore=None):
     import semantic_runtime
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
@@ -753,15 +766,13 @@ def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, thre
     purpose = identity.get("purpose", "summary")
 
     def read(reader):
+        if restore is not None and _quality_skip_blocked(
+                reader.db, pid, identity, alternate_input_keys=restore.get("alternate_input_keys")):
+            raise ValueError("patient_summary_quality_incomplete")
         if semantic_runtime.patient_summary_request_problem(reader.db, pid, identity, identity["fact_ids"], purpose=purpose):
             raise ValueError("patient_summary_quality_unresolved_request")
-        for start in range(0, len(identity["fact_ids"]), 12):
-            ids = identity["fact_ids"][start:start + 12]
-            answers = _quality_answers(reader.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
-            if set(answers) != set(ids) or any(
-                    answers[fid]["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected_ids)
-                    for fid in ids):
-                raise ValueError("patient_summary_quality_incomplete")
+        if not _quality_answers_pass(reader.db, pid, identity, selected_ids):
+            raise ValueError("patient_summary_quality_incomplete")
         pass_content = _quality_pass_content(reader.db, pid, identity, threshold=threshold, descriptor=descriptor)
         if pass_content is None:
             raise ValueError("patient_source_quality_receipt_missing")
