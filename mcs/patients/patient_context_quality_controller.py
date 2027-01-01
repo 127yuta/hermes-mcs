@@ -1072,7 +1072,7 @@ class _QualityStep:
         import semantic_jev
         import semantic_policy
         import semantic_runtime
-        from mcs_queries import paused
+        from mcs_queries import patient_context_scope, paused
         from mcs_util import saved_provider_key_matches
         from semantic_store import jev_usage_today
 
@@ -1135,6 +1135,12 @@ class _QualityStep:
                 return self.refused("jev_withheld")
             if semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(live)[0], self.pid):
                 return self.refused("jev_scope_excluded")
+            # Source QA can lose access even when only fetch_state changed.
+            # Use the same patient scope as the overview before a new send.
+            if self.source is not None and not self.judge_local and not receiving:
+                scope = patient_context_scope(reader.db, self.pid)
+                if patient_context_refresh_state._out_of_scope({"scope": scope}):
+                    return self.refused("scope_excluded")
         if paused(reader.db, self.pid):
             return self.refused("patient_paused")
         # A standing stop blocks every new dispatch and the later pass, not
