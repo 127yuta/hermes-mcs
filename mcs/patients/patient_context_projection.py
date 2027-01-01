@@ -1,5 +1,6 @@
 """Project source-bound context history without replacing facts or guessing clinical state."""
 from datetime import datetime, timedelta
+from itertools import product
 import re
 import hashlib
 import json
@@ -577,6 +578,11 @@ def _questioned_medications(named, buckets, barriers):
                 yield fact, max(found, key=posted)
 
 
+def _clinical(fact):
+    """Clinical rollup categories never enter a stored patient overview."""
+    return fact["category"] in ("medications", "symptoms")
+
+
 def _target_time(fact):
     """Rank undated reports after every possible backward correction target."""
     posted = (fact.get("temporal") or {}).get("posted_at_ts")
@@ -587,23 +593,29 @@ def _target_time(fact):
 
 def _correction_occurrences(facts):
     """Count matching clinical extractions of one source assertion only once."""
-    quotes = {ref["quote"] for f in facts for ref in (f.get("temporal") or {}).get("corrections", ())}
+    quotes = {ref["quote"].removesuffix("。") for f in facts
+              for ref in (f.get("temporal") or {}).get("corrections", ())}
     if not quotes:
         return
     copies = {}
     for fact in facts:
-        if fact.get("evidence") not in quotes:
+        # A clause extracted by source_assertion_span ends before 。. Group
+        # the same span with or without that mark, but index only real quotes.
+        text = (fact.get("evidence") or "").removesuffix("。")
+        if text not in quotes:
             continue
         span = fact.get("evidence_span")
         subject = (fact.get("temporal") or {}).get("subject")
-        if (fact["category"] not in ("medications", "symptoms") or not span or not fact.get("content_hash")
+        if (not _clinical(fact) or not text or not fact.get("content_hash")
+                or not isinstance(span, (list, tuple)) or len(span) != 2 or not all(type(i) is int for i in span)
+                or span[1] - span[0] != len(fact["evidence"])
                 or fact.get("reported_subject") not in (None, "unspecified", subject)
                 or fact.get("source") not in ("extract_v1", "extract_llm", "canonical_projection", "semantic_facts_v4")):
             yield (fact,)
             continue
         details = tuple(sorted((d["key"], d["value"]) for d in fact.get("details", ())))
         key = (fact["project_id"], fact["message_id"], fact.get("source_key", fact["message_id"]),
-               fact["content_hash"], tuple(span), fact["evidence"], _target_time(fact),
+               fact["content_hash"], span[0], text, _target_time(fact),
                fact["category"], subject, fact.get("dose_scope"), details)
         copies.setdefault(key, []).append(fact)
     for rows in copies.values():
@@ -626,19 +638,74 @@ def _correction_scope(fact):
 
 
 def _unconfirmed_use(fact):
-    """Check the completion of した independently of its medication prefix."""
+    """A request or an unfinished predicate establishes neither use nor a dose."""
+    from clinical_scope import _AXIS13_REPORT_END, target_clause
+    from extract_med_grounding import use_unconfirmed
+    from extract_schema import RX_DOSE, RX_PARTICLE
+
     t = fact["temporal"]
-    if t.get("action") or t.get("negated") is not False:
+    if t.get("action") or t.get("corrections") or t.get("negated") is True:
         return False
     name = next((d["value"] for d in fact["details"] if d["key"] == "drug_name"), None)
     quote = fact.get("evidence") or ""
     if not name or quote.count(name) != 1:
         return False
     tail = quote.partition(name)[2]
-    verb = re.search(r"服用|内服|使用|投与", tail)
-    # Reuse the action boundary for wishes and conditions (したい, した場合).
-    return bool(verb and tail.startswith("した", verb.end())
-                and source_polarity(tail, 0, len(tail), target_end=verb.end()) is not False)
+    verb = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?(服用|内服|使用|投与)", tail)
+    if not verb:
+        return False
+    # The medication polarity reader accepts the prefix した. Require a
+    # completed predicate there, not the beginning of a longer inflection.
+    if use_unconfirmed(tail[verb.start(1):]):
+        return True
+    if not tail.startswith("した", verb.end()) or _AXIS13_REPORT_END.match(tail, verb.end() + len("した")):
+        return False
+    return target_clause(tail, verb.end()).strip() != "した"
+
+
+def _correction_targets(facts):
+    """Retain at most two source occurrences per exact quote and scope."""
+    targets = {}
+    for occurrence in _correction_occurrences(facts):
+        old = occurrence[0]
+        subject = (old.get("temporal") or {}).get("subject")
+        base = (old["project_id"], old["category"], subject)
+        specific = _correction_scope(old)
+        scopes = {None, specific, (specific[0], None)} if specific else (None,)
+        quotes = {row["evidence"] for row in occurrence}
+        for mid, quote, scope in product({old["message_id"], None}, quotes, scopes):
+            matches = targets.setdefault((*base, mid, quote, scope), [])
+            # Published overviews use the first two in input order.
+            if len(matches) == 2 and not _clinical(old):
+                continue
+            matches.append(occurrence)
+            if len(matches) > 2:
+                # The earliest two suffice for every strict time cutoff.
+                matches.sort(key=lambda row: _target_time(row[0]))
+                matches.pop()
+    return targets
+
+
+def _prior_occurrences(targets, fact, ref):
+    """Resolve only an affirmed, backward reference within the same source scope."""
+    t = fact["temporal"]
+    if ref.get("affirmed") is not True or t.get("subject") not in ("patient", "family", "other"):
+        return []
+    key = (fact["project_id"], fact["category"], t["subject"], ref["message_id"], ref["quote"])
+    scope = _correction_scope(fact)
+    if _clinical(fact):
+        # A future record cannot change which attribute the correction names.
+        posted = _target_time(fact)
+        return [rows for rows in targets.get((*key, scope), ()) if _target_time(rows[0]) < posted < math.inf]
+    # Keep the overview generation's existing attribute and timestamp checks.
+    candidates = targets.get((*key, (scope[0], None) if scope else None), ())
+    if len(candidates) > 1 and scope and scope[1]:
+        candidates = targets.get((*key, scope), ())
+    posted = t.get("posted_at_ts")
+    if type(posted) not in (int, float) or any(rows[0]["id"] == fact["id"] for rows in candidates):
+        return []
+    return [rows for rows in candidates if type((rows[0].get("temporal") or {}).get("posted_at_ts")) in (int, float)
+            and rows[0]["temporal"]["posted_at_ts"] < posted]
 
 
 def project(facts, *, dependency_losses=()):
@@ -651,23 +718,7 @@ def project(facts, *, dependency_losses=()):
     """
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
-    targets = {}
-    for occurrence in _correction_occurrences(by_id.values()):
-        old = occurrence[0]
-        subject = (old.get("temporal") or {}).get("subject")
-        base = (old["project_id"], old["category"], subject)
-        specific = _correction_scope(old)
-        scopes = {None, specific, (specific[0], None)} if specific else (None,)
-        for mid in {old["message_id"], None}:
-            for scope in scopes:
-                key = (*base, mid, old.get("evidence"), scope)
-                matches = targets.setdefault(key, [])
-                matches.append(occurrence)
-                if len(matches) > 2:
-                    # The earliest two suffice for every strict posting-time
-                    # cutoff. Sort at most three, even for years of repeats.
-                    matches.sort(key=lambda row: _target_time(row[0]))
-                    matches.pop()
+    targets = _correction_targets(by_id.values())
     for fact in facts:
         t = fact.get("temporal") or {}
         if fact.get("historical") or t.get("subject") in ("family", "other") or t.get("period") == "past":
@@ -689,16 +740,7 @@ def project(facts, *, dependency_losses=()):
             bucket = "current"
         buckets[fact["id"]] = bucket
         for ref in t.get("corrections", []):
-            # Attribute scope belongs to the correction itself. A later
-            # report must not change which index an earlier correction uses.
-            scope = _correction_scope(fact)
-            key = (fact["project_id"], fact["category"], t.get("subject"), ref["message_id"], ref["quote"], scope)
-            candidates = targets.get(key, []) if ref.get("affirmed") is True and t.get("subject") in ("patient", "family", "other") else []
-            # A correction must refer backwards to an existing report.
-            # This also excludes circular or future-target relations without
-            # discarding either source assertion.
-            posted = _target_time(fact)
-            candidates = [rows for rows in candidates if _target_time(rows[0]) < posted < math.inf]
+            candidates = _prior_occurrences(targets, fact, ref)
             relation = {"type": ref["kind"], "source_fact_id": fact["id"], "evidence_span": ref["span"]}
             if len(candidates) == 1:
                 for old in candidates[0]:
@@ -712,7 +754,7 @@ def project(facts, *, dependency_losses=()):
     # selecting a current state merely from their posting order.
     unbound = {}
     for fact in facts:
-        if (fact["id"] in replaced or fact["category"] in ("medications", "symptoms")
+        if (fact["id"] in replaced or _clinical(fact)
                 or _entity(fact) is not None or buckets[fact["id"]] not in ("current", "unknown")):
             continue
         key = (fact["project_id"], fact["category"], _unbound_target(fact))
@@ -747,15 +789,15 @@ def project(facts, *, dependency_losses=()):
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
-        # Direct opposites dispute this day only, without adding a dependency
-        # axis or inferring a stop. Actions and symptoms have their own axes.
-        t = fact["temporal"]
-        if buckets[fact["id"]] == "current" and _unconfirmed_use(fact):
-            buckets[fact["id"]] = "unknown"
-            unbound_actions.add(fact["id"])
-        if (buckets[fact["id"]] == "current" and not t.get("symptom_state")
-                and not fact.get("open_medication_quote") and not t.get("action") and type(t.get("negated")) is bool):
-            groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
+        if fact["category"] == "medications":
+            # A wish provides no actual regimen, even when it reports a dose.
+            if _unconfirmed_use(fact):
+                buckets[fact["id"]] = "unknown"
+                continue
+            t = fact["temporal"]
+            if (buckets[fact["id"]] == "current" and not fact.get("open_medication_quote")
+                    and not t.get("action") and type(t.get("negated")) is bool):
+                groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
         for key, value in _observed_values(fact):
             if key in ("action", "use_state") and fact["id"] in unbound_actions:
                 continue
