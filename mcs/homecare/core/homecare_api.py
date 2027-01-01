@@ -68,6 +68,7 @@ import homecare_duty
 import homecare_external_ids
 import homecare_imports
 import homecare_referrals
+import homecare_disasters
 import homecare_shifts
 import homecare_check_results
 import homecare_checks
@@ -625,6 +626,21 @@ def _read_referrals(db, params, ctx):
     return {"items": homecare_referrals.listed(db, stage=None if stage in (None, "") else stage),
             "declined_matches": homecare_referrals.match_declined(db, params["match"])
             if params.get("match") else []}
+
+
+def _read_disasters(db, params, ctx):
+    return {"items": homecare_disasters.listed(db)}
+
+
+def _read_disaster_roster(db, params, ctx):
+    tag_ids = params.get("tag_ids")
+    ids = [int(x) for x in str(tag_ids).split(",") if x.strip()] if tag_ids else None
+    return homecare_disasters.roster(db, int(params["disaster_id"]), tag_ids=ids,
+                                     district=params.get("district") or None)
+
+
+def _read_disaster_history(db, params, ctx):
+    return {"items": homecare_disasters.history(db, int(params["disaster_id"]), int(params["patient_id"]))}
 
 
 def _read_referral_handoff(db, params, ctx):
@@ -1563,6 +1579,9 @@ READS = {
     "external-intakes": homecare_registry.read(_read_external_intakes, subject="office"),
     "import-status": homecare_registry.read(_read_import_status, subject="office"),
     "referrals": homecare_registry.read(_read_referrals, subject="office"),
+    "disasters": homecare_registry.read(_read_disasters, subject="office"),
+    "disaster-roster": homecare_registry.read(_read_disaster_roster, subject="office"),
+    "disaster-history": homecare_registry.read(_read_disaster_history, subject="office"),
     "office-monthly": homecare_registry.read(_read_office_monthly, subject="office"),
     "referral-handoff": homecare_registry.read(_read_referral_handoff, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
@@ -2439,6 +2458,21 @@ def _write_referral_create(db, body, op, ctx):
     return {"record": homecare_referrals.create(db, body.get("values"), actor=body.get("actor"))}
 
 
+def _write_disaster_create(db, body, op, ctx):
+    return homecare_disasters.create(db, body.get("values") or {}, actor=body.get("actor"))
+
+
+def _write_disaster_end(db, body, op, ctx):
+    return homecare_disasters.end(db, body["id"], ended_on=body.get("values", {}).get("ended_on"),
+                                  expected_version=body.get("expected_version"), actor=body.get("actor"))
+
+
+def _write_disaster_record(db, body, op, ctx):
+    values = body.get("values") or {}
+    return homecare_disasters.record(db, body["id"], int(values["patient_id"]), values["status"],
+                                     reason=values.get("reason"), actor=body.get("actor"))
+
+
 def _write_referral_update(db, body, op, ctx):
     return {"record": homecare_referrals.update(db, _id(body.get("id")), body.get("values"),
                                                 expected_version=body.get("expected_version"), actor=body.get("actor"))}
@@ -3180,6 +3214,9 @@ WRITES = {
     "facility-contact.create": homecare_registry.write(_write_facility_contact_create, level="nonclinical_write"),
     "facility-contact.update": homecare_registry.write(_write_facility_contact_update, level="nonclinical_write"),
     "referral.create": homecare_registry.write(_write_referral_create, level="nonclinical_write"),
+    "disaster.create": homecare_registry.write(_write_disaster_create, level="nonclinical_write"),
+    "disaster.end": homecare_registry.write(_write_disaster_end, level="nonclinical_write"),
+    "disaster.record": homecare_registry.write(_write_disaster_record, level="nonclinical_write"),
     "referral.update": homecare_registry.write(_write_referral_update, level="nonclinical_write"),
     "referral.transition": homecare_registry.write(_write_referral_transition, level="nonclinical_write"),
     "round.create": homecare_registry.write(_write_round_create, level="nonclinical_write"),
