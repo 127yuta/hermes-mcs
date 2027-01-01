@@ -252,7 +252,7 @@ def _source_reask_blocked(db, pid, cfg):
         return True
 
 
-def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
+def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None, saved_progress=None):
     """The patient's analysis state on one snapshot.
 
     ``sources`` puts every source in one bucket; one whose audit failed is ``pending`` there, for
@@ -305,7 +305,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
     doc, meta = patient_context_refresh_state._shown(db, pid)
-    progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+    progress = saved_progress
+    if progress is None:
+        progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     source_keys = snapshot.get('source_scope')
     publication = None
     snapshots = {patient_context_refresh_sources._source_scope(source_keys): snapshot}
@@ -316,7 +318,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             snapshots[patient_context_refresh_sources._source_scope(meta['source_scope'])] = published_snapshot
             publication = _inference_coverage(db, pid, cfg, published_snapshot,
                 read_proof=proof_for(published_snapshot, cfg) if proof_for is not None else None,
-                proof_for=proof_for, read=read)
+                proof_for=proof_for, read=read, saved_progress=saved_progress)
         except (ValueError, TypeError):
             pass
     else:
@@ -324,7 +326,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, read=read)
             if prior is not None:
                 publication = _inference_coverage(db, pid, cfg, prior,
-                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for, read=read)
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for,
+                    read=read, saved_progress=saved_progress)
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
@@ -575,7 +578,7 @@ def _overview_route_consistent(db, pid, cfg, meta, *, read=None):
         return False
     try:
         pinned = patient_context_refresh_sources._snapshot(
-            db, pid, cfg or {}, hydrate=False, route=route,
+            db, pid, cfg if cfg is not None else {}, hydrate=False, route=route,
             source_keys=meta.get('source_scope'), read=read)
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
         return False
@@ -958,20 +961,23 @@ def _audit_due(snapshot, key, scan, now, cfg):
 
 
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
-             observed_out=None, read=None):
+             observed_out=None, read=None, progress=None, overview=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
 
     ``read`` is the caller's source read of this observation (``_read_sources``), reused by
-    every snapshot made here."""
+    every snapshot made here. A status count can also supply the progress and latest
+    overview read in the same transaction."""
     snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route,
                                                          source_keys=source_keys, read=read)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
-    progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+    if progress is None:
+        progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read,
                                     keyless_alternate=estimate):
         progress = {**progress, "attempts": 0, "next_try": 0, "failure": None, "held": False,
                     "quality_state": None}
-    old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    old, meta = overview if overview is not None else patient_context_refresh_state._latest(
+        db, patient_context_refresh_state.KIND, pid)
     snapshot["initial"] = not old
     block = cfg.get("semantic", {}) if isinstance(cfg, dict) else {}
     estimate_cfg = (None if estimate and (not isinstance(block, dict)
@@ -1248,13 +1254,22 @@ def _status_increments(db, pid, cfg, cloud_scan):
     """One patient's work-state increments; None when run_due never works on the patient."""
     try:
         with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
-            snapshot, progress, pending = _pending(db, pid, cfg, proof_for=proof_for,
-                                                  cloud_scan=cloud_scan(pid))
+            cloud = cloud_scan(pid)
+            saved, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+            overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+            # Only stored work can require another scope or route on this patient's snapshot.
+            read = None
+            if (saved or any(overview)) and getattr(db, "read_witness", None) is None:
+                read = patient_context_refresh_sources._read_sources(db, pid, cfg)
+            snapshot, progress, pending = _pending(db, pid, cfg, proof_for=proof_for, cloud_scan=cloud,
+                                                  read=read, progress=saved, overview=overview)
             if patient_context_refresh_state._out_of_scope(snapshot):
                 return None
-            old, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+            # _pending resets stale retries. Coverage checks the stored progress and the shown
+            # overview, which may be older than the latest one used to decide initial work.
+            old, _ = overview
             done = _inference_coverage(db, pid, cfg, snapshot,
-                read_proof=proof_for(snapshot, cfg), proof_for=proof_for)["complete"]
+                read_proof=proof_for(snapshot, cfg), proof_for=proof_for, read=read, saved_progress=saved)["complete"]
     except (ValueError, TypeError, KeyError):
         return {"invalid": int(_unreadable_in_scope(db, pid, cfg))}
     return {"initial_pending": int(not old), "delta_pending": int(bool(old) and pending["A"]),
