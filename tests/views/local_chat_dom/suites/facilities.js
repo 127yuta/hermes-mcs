@@ -1922,7 +1922,7 @@ async function checkFacilitySheet() {
 // ---------- The facility's windows above the tabs (facilities.js facilityWindows, #593) ----------
 async function checkFacilityWindows() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), savedHome = {...home}, savedApi = sandbox.api;
-  const contact = (contact_id, role, time_band, phone) => ({contact_id, role, time_band, phone, name: "", note: ""});
+  const contact = (contact_id, role, time_band, phone, more = {}) => ({contact_id, role, time_band, phone, name: "", note: "", ...more});
   const place = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 0, absent: 0, units: [], residencies: []};
   const strip = contacts => {
     sandbox.windowFacility = {...place, contacts};
@@ -1934,13 +1934,16 @@ async function checkFacilityWindows() {
     const empty = strip([]);
     assert.match(content(empty.querySelector(".facility-windows")), /窓口の登録がありません/);
     const card = strip([contact(1, "看護の窓口", "日中", "03-0000-0001"), contact(2, "夜間の窓口", "", "内線 2"),
-      contact(3, "事務", "平日", "03-0000-0003"), contact(4, "相談員", "", "03-0000-0004")]);
+      contact(3, "事務", "平日", "03-0000-0003", {starts_at: "09:00", ends_at: "17:00"}), contact(4, "相談員", "", "03-0000-0004")]);
     const box = card.querySelector(".facility-windows"), text = content(box);
     assert.match(text, /看護の窓口　日中[\s\S]*03-0000-0001[\s\S]*夜間の窓口[\s\S]*内線 2[\s\S]*事務　平日/);
     assert.doesNotMatch(text, /相談員|窓口の登録がありません/);
     assert.deepEqual(box.querySelectorAll(".tel").map(node => node.href), ["tel:0300000001", "tel:0300000003"]);
     await button(box, "連絡先を開く（ほか1件）").onclick();
     assert.match(content(card.querySelector(".facility-contacts")), /相談員/);
+    // 構造化した勤務の時間帯（#571）: 登録した行にだけ読みやすく出す。
+    assert.match(content(card.querySelector(".facility-contacts")), /事務[^]*勤務 09:00〜17:00/);
+    assert.doesNotMatch(content(card.querySelector(".facility-contacts")).replace(/事務[^]*?勤務 09:00〜17:00/, ""), /勤務 [0-9]/);
     assert.equal(button(card, "連絡先").getAttribute("aria-pressed"), "true");
     // A facility no longer used has no 連絡先 tab to lead to.
     sandbox.windowFacility = {...place, active: 0, contacts: []};

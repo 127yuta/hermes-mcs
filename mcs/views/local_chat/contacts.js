@@ -146,7 +146,15 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
       bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
         purpose(), person.kind, person.id]);
     }
-    phone.replaceChildren(...(person ? [withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : [])] : []));
+    const shiftLines = [];
+    if (person?.in_shift === false) {
+      shiftLines.push(el("p", "登録された勤務の時間帯の外です。", "hc-quiet"));
+      const alternative = data.recipients.find(row => row.kind === "facility" && row.role === person.role &&
+        row.in_shift === true && contactKey(row) !== contactKey(person));
+      if (alternative) shiftLines.push(el("p", `${alternative.name}は時間内です。宛先の変更は記録する人が選びます。`, "hc-quiet"));
+    }
+    phone.replaceChildren(...(person ? [withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : []),
+      ...shiftLines] : []));
     text.replaceChildren(...(box ? [box] : []));
     reset.compare();
   };
