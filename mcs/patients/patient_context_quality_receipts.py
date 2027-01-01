@@ -493,15 +493,19 @@ def _stored_quality_answers(db, pid, audit_key, fact_ids, *, purpose="summary"):
         if len(rows) > 1:
             raise ValueError("patient_summary_quality_answers_ambiguous")
         if rows:
-            answer = loads_dict(rows[0][0])
-            if (not isinstance(answer, dict) or set(answer) != {"choice", "confidence"}
-                    or answer.get("choice") not in ({"supports", "contradicts", "not_supported", "ambiguous"}
-                          | ({"complete", "missing"} if purpose == "source" else {"omission_ok", "important_missing"}))
-                    or type(answer.get("confidence")) not in (int, float)
-                    or not math.isfinite(answer["confidence"]) or not 0 <= answer["confidence"] <= 1):
-                raise ValueError("patient_summary_quality_answers_invalid")
-            answers[fact_id] = answer
+            answers[fact_id] = _stored_quality_answer(rows[0][0], purpose)
     return answers
+
+
+def _stored_quality_answer(raw, purpose):
+    answer = loads_dict(raw)
+    if (not isinstance(answer, dict) or set(answer) != {"choice", "confidence"}
+            or answer.get("choice") not in ({"supports", "contradicts", "not_supported", "ambiguous"}
+                  | ({"complete", "missing"} if purpose == "source" else {"omission_ok", "important_missing"}))
+            or type(answer.get("confidence")) not in (int, float)
+            or not math.isfinite(answer["confidence"]) or not 0 <= answer["confidence"] <= 1):
+        raise ValueError("patient_summary_quality_answers_invalid")
+    return answer
 
 
 def _summary_answer_findings(answers, selected, fact_ids=None):
@@ -793,6 +797,22 @@ def _quality_pass_present(db, pid, identity):
 
 def _quality_answers_pass(db, pid, identity, selected_ids):
     """Require the same complete answer set when issuing and reading a PASS."""
+    if identity.get("purpose", "summary") == "summary":
+        # Read the entire audit once. A per-page lookup cannot see extra answers
+        # and would issue a PASS that the scheduler immediately rejects.
+        remaining = set(identity["fact_ids"])
+        rows = db.execute("SELECT json_extract(meta,'$.fact_id'),content FROM artifacts "
+                          "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+                          + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=?",
+                          (patient_context_refresh_state.QUALITY, pid, identity["audit_key"]))
+        for fid, raw in rows:
+            if fid not in remaining:
+                return False
+            remaining.remove(fid)
+            if _stored_quality_answer(raw, "summary")["choice"] != patient_context_refresh_state._quality_expected(
+                    identity, fid, selected_ids):
+                return False
+        return not remaining
     for start in range(0, len(identity["fact_ids"]), 12):
         ids = identity["fact_ids"][start:start + 12]
         answers = _quality_answers(db, pid, identity["audit_key"], ids,

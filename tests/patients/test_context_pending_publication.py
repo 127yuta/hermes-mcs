@@ -18,6 +18,7 @@ if __name__ == "__main__":
 
 import extract_llm
 import inference_dependency_loss
+from inference_version import LEGACY_VERSION
 import patient_context_quota as quota
 import patient_context_quality_receipts as receipts
 import patient_context_refresh as refresh
@@ -283,6 +284,57 @@ class PendingPublication(unittest.TestCase):
         self.assertEqual(self.step()["done"], 1)
         self.assertTrue(self.coverage()["complete"])
         self.assertEqual(self.accounting(), before)
+
+    def add_extra_answer(self, key):
+        content, raw = self.db.execute("SELECT content,meta FROM artifacts WHERE project_id=1 AND kind=? "
+            "AND json_extract(meta,'$.audit_key')=? LIMIT 1", (state.QUALITY, key)).fetchone()
+        extra = {**json.loads(raw), "fact_id": state._digest("extra synthetic fact")}
+        return self.ledger.artifact_add(state.QUALITY, content, project_id=1, meta=extra)
+
+    def test_extra_answer_holds_restoration_until_the_audit_matches(self):
+        self.assert_published_once()
+        key = self.remove_pass()
+        row = self.add_extra_answer(key)
+        before = self.accounting()
+        results = [(self.step(), self.coverage()["complete"]) for _ in range(3)]
+        self.assertEqual([(r.get("lane"), r["done"], complete) for r, complete in results],
+                         [("A", 0, False), ("A", 0, False), (None, 0, False)])
+        first, _ = results[0]
+        self.assertEqual(first["reason"], "summary_quality_held")
+        self.assertEqual(first["quality_detail"], "save_receipt_invalid")
+        self.assertFalse(receipts._quality_pass_present(self.db, 1, {"audit_key": key}))
+        self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.fixture.cfg))
+        self.assertEqual(self.accounting(), before)
+        # Correct only the synthetic association. A different audit must not block this one.
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.audit_key',?) WHERE artifact_id=?",
+                            (state._digest("other synthetic audit"), row))
+        before = self.accounting()
+        self.assertEqual(self.step()["done"], 1)
+        self.assertTrue(self.coverage()["complete"])
+        self.assertEqual(self.step()["done"], 0)
+        self.assertEqual(self.accounting(), before)
+
+    def test_extra_answer_does_not_overwrite_an_existing_pass(self):
+        self.assert_published_once()
+        key = state._shown(self.db, 1)[1]["quality_audit_key"]
+        row = self.add_extra_answer(key)
+        before = self.accounting()
+        original = self.ledger.artifacts(state.QUALITY_PASS)
+        overview = state._overview_rows(self.db, 1)
+        self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.fixture.cfg))
+        result = self.step()
+        self.assertEqual((result.get("reason"), result["done"]), ("summary_quality_held", 0))
+        self.assertEqual(self.ledger.artifacts(state.QUALITY_PASS), original)
+        self.assertEqual(state._overview_rows(self.db, 1), overview)
+        self.assertEqual(self.accounting(), before)
+        # The same audit key from a prior inference generation is out of scope.
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=json_set(meta,?,?) WHERE artifact_id=?",
+                            ("$." + state.VERSION_KEY, LEGACY_VERSION, row))
+        self.assertTrue(self.coverage()["complete"])
+        self.assertEqual(self.step()["done"], 0)
+        self.assertEqual(self.ledger.artifacts(state.QUALITY_PASS), original)
 
     def test_missing_pass_never_reasks_or_overrides_lost_claim(self):
         self.assert_published_once()
