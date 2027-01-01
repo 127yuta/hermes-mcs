@@ -1,5 +1,5 @@
 """Synthetic pending overviews and source checks with a charged but unanswered question."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,7 +15,9 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "mcs"), str(root / "tests/llm")]
     import _mcs_path  # noqa: F401
 
+from ledger import Ledger
 import patient_context_quality_receipts as receipts
+import patient_context_refresh as refresh
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 import semantic_store
@@ -55,7 +57,7 @@ class UnansweredQuality(unittest.TestCase):
             self.assertEqual(result["reason"], "summary_quality_deferred")
             self.assertEqual(p.jev, p.judged)
 
-    def test_other_claim_preserves_the_due_question_until_one_reask(self):
+    def due_source(self):
         p = self.pending
         self.assertEqual(p.step()["reason"], "summary_quality_pending")
         p.refuse_next = True
@@ -68,12 +70,18 @@ class UnansweredQuality(unittest.TestCase):
                       if "quality_result" not in json.loads(row["meta"])]
         due = held["quality_reask_at"]
         self.assertEqual(due, request["created_at"] + usage.UNANSWERED_REASK_S)
-        sent = p.jev
         # Let the overview settle without this source before its question comes due.
         for _ in range(4):
             if p.step().get("reason") == "patient_context_waiting":
                 break
         p.now = due
+        return held, request
+
+    def test_other_claim_preserves_the_due_question_until_one_reask(self):
+        p = self.pending
+        held, request = self.due_source()
+        due = held["quality_reask_at"]
+        sent = p.jev
         with self.other_claim():
             result = p.step()
             self.assertEqual(result["quality_detail"], "claim_unavailable")
@@ -90,12 +98,94 @@ class UnansweredQuality(unittest.TestCase):
         self.assertEqual(p.step()["reason"], "source_quality_pending")
         sealed = json.loads(p.db.execute(original, (request["artifact_id"],)).fetchone()[0])
         self.assertEqual(sealed["quality_result"]["superseded"], usage.SUPERSEDED_UNANSWERED)
+        self.assert_source_recovers(sent)
+
+    def assert_source_recovers(self, sent):
+        p = self.pending
         for _ in range(6):
             if sources._scan_ready(self.scan()):
                 break
             p.step()
         self.assertTrue(sources._scan_ready(self.scan()))
         self.assertTrue(sources._scan_usable(self.scan()))
+        self.assertEqual(p.jev, sent + 1)
+
+    @contextmanager
+    def compete_during_reask(self):
+        p = self.pending
+        self.due_source()
+        judge, observed = p.judge, []
+
+        def scan_rows():
+            return p.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=1 "
+                                "ORDER BY artifact_id", (state.SCAN,)).fetchall()
+
+        def answer(body, timeout):
+            before = scan_rows()
+            with patch.object(p, "judge", judge):
+                result = refresh.run_due(other, p.fixture.cfg, deadline=time.monotonic() + 600,
+                                         admit=lambda: True, local_admit=lambda: False, record_status_enabled=False)
+            observed.append((result, before == scan_rows(), sources._scan_usable(self.scan())))
+            return judge(body, timeout)
+
+        path = p.db.execute("PRAGMA database_list").fetchone()[2]
+        with closing(Ledger(path)) as other, patch.object(p, "judge", answer):
+            yield observed
+
+    def test_patient_lock_keeps_normal_workers_apart_during_reask(self):
+        p = self.pending
+        with self.compete_during_reask() as observed:
+            sent = p.jev
+            owner = p.step()
+        (other, unchanged, usable), = observed
+        self.assertEqual(other["wait_patient_busy"], 1)
+        self.assertTrue(unchanged)
+        self.assertFalse(usable)
+        self.assertEqual(owner["reason"], "source_quality_pending")
+        self.assert_source_recovers(sent)
+
+    def reask_with_competing_claim(self, *, lost=False):
+        p = self.pending
+        with self.compete_during_reask() as observed:
+            sent = p.jev
+            p.refuse_next = lost
+            # Exercise the quality claim independently of the outer worker's patient lock.
+            unit = refresh._run_due_unit(p.ledger, p.fixture.cfg, deadline=time.monotonic() + 600,
+                                         admit=lambda: True, complete=None, local_admit=lambda: False, returned=[])
+            with self.assertRaises(StopIteration) as done:
+                next(unit)
+        (other, _, usable), = observed
+        self.assertEqual(other["status"], "deferred")
+        self.assertEqual(other["quality_detail"], "claim_unavailable")
+        self.assertFalse(usable)
+        # The other selection moved PROGRESS. The owner may commit its answers, but
+        # must not overwrite the newer progress with its own stale scan snapshot.
+        self.assertEqual(done.exception.value["status"], "source_changed")
+        scan = self.scan()
+        self.assertEqual(scan["quality_state"], "unknown")
+        self.assertIsNone(scan["quality_reask_at"])
+        self.assertFalse(scan["_quality_held"])
+        self.assertEqual(scan["next_try"], p.now + 60)
+        self.assertNotEqual(p.step().get("lane"), "C")
+        self.assertEqual(p.jev, sent + 1)
+        return sent
+
+    def test_competing_claim_rechecks_the_saved_answer_without_resending(self):
+        sent = self.reask_with_competing_claim()
+        self.assertEqual(self.pending.step()["lane"], "C")
+        self.assertTrue(sources._scan_ready(self.scan()))
+        self.assertTrue(sources._scan_usable(self.scan()))
+        self.assertEqual(self.pending.jev, sent + 1)
+
+    def test_competing_claim_never_allows_a_third_send_after_a_lost_reask(self):
+        p = self.pending
+        sent = self.reask_with_competing_claim(lost=True)
+        self.assertEqual(p.step()["reason"], "source_quality_unknown")
+        self.assertTrue(self.scan()["_quality_held"])
+        self.assertIsNone(self.scan()["quality_reask_at"])
+        p.now += 2 * usage.UNANSWERED_REASK_S
+        self.assertNotEqual(p.step().get("lane"), "C")
+        self.assertFalse(sources._scan_usable(self.scan()))
         self.assertEqual(p.jev, sent + 1)
 
     def test_spent_daily_budget_keeps_the_summary_wait_without_a_prior_failure(self):

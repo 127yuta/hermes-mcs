@@ -1712,10 +1712,17 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     st.claim = patient_context_quality_receipts._quality_claim(ledger, pid, st.identity["input_key"], deadline, st.current)
     if st.claim is None:
         _note("claim_unavailable")
-        # Preserve the unanswered input and its wait without sealing or resending another owner's request.
-        if st.request_status() == "unknown":
-            return "unknown", st.identity
-        return "deferred", None
+        if st.request_status() != "unknown":
+            return "deferred", None
+        if source is not None:
+            import semantic_runtime
+
+            # A reask in flight has no further reask time. Only the owner may conclude that
+            # its outcome stays unknown. Keep the source out but recheck its receipts on the
+            # plain retry schedule: the hold key cannot see an answer that arrives later.
+            if semantic_runtime.patient_source_reask_at(ledger.db, pid, st.identity, st.identity["fact_ids"]) is None:
+                return "unknown", None
+        return "unknown", st.identity
     try:
         for stage in (_quality_settled, _quality_bind_client, _quality_pages):
             stopped = stage(st)
