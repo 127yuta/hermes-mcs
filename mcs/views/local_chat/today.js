@@ -682,11 +682,15 @@ function workItemLine({patient, identity, subject, time, body, action, open, all
     const reader = postReadGuard(), same = () => reader() && live();
     const more = el("div", null, "today-item-evidence");
     const go = el("button", action, "button", {type: "button", hidden: Boolean(evidence)});
-    const panel = el("div", null, "today-item-panel", kv(fields()), more, go);
+    const facts = kv(fields());
+    const panel = el("div", null, "today-item-panel", facts, more, go);
     detail.refreshTodayHeading();
     openItemPanel(panel, detail);
     const run = detailRun;
     state.detailReader = same;
+    panel.refreshFields = () => {
+      if (run.current() && same()) facts.replaceChildren(...kv(fields()).children);
+    };
     const followFromDetail = messageId => {
       if (!run.current() || !same()) return;
       closeDetailByReader();
@@ -1212,11 +1216,12 @@ function visitsLeft(visits, now) {
   if (!today.length) return {text: "今日の訪問予定はありません"};
   if (!left.length) return {text: `今日の訪問 残り 0件（実施 ${today.length}件）`};
   const text = `今日の訪問 残り ${left.length}件`;
-  let next = null, together = 0, past = 0;
+  const pastIds = new Set();
+  let next = null, together = 0;
   for (const visit of left) {
     if (!visit.start_time) continue;
     if (visit.start_time < now) {
-      if (!(visit.progress && visit.progress.phase && visit.progress.phase !== "planned")) past++;
+      if (!visit.progress?.phase || visit.progress.phase === "planned") pastIds.add(visit.visit_id);
       continue;
     }
     if (!next || visit.start_time < next.start_time) {
@@ -1224,17 +1229,17 @@ function visitsLeft(visits, now) {
       together = 1;
     } else if (visit.start_time === next.start_time) together++;
   }
-  const pastText = past ? `予定時刻を過ぎた記録未確認 ${past}件` : "";
-  if (!next) return {text: [text, pastText].filter(Boolean).join("・"), total: text, past, pastText};
+  const past = pastIds.size, pastText = past ? `予定時刻を過ぎた記録未確認 ${past}件` : "";
+  if (!next) return {text: [text, pastText].filter(Boolean).join("・"), total: text, past, pastIds, pastText};
   const patient = sameNameLabels(left, visit => visit.patient_name ? visit.patient_name + "さん" : "")(next);
   const others = together > 1 ? `同時刻にほか${together - 1}件` : "";
   const nextPrefix = past ? "この先の予定" : "次は";
   const nextText = `${nextPrefix} ${next.start_time} ${patient}` + (others ? "・" + others : "");
   return {text: [text, pastText, nextText].filter(Boolean).join("・"),
-    total: text, past, pastText, nextPrefix, patient, next: dayVisitRef(next), together, others};
+    total: text, past, pastIds, pastText, nextPrefix, patient, next: dayVisitRef(next), together, others};
 }
 // The board and recording review share one schedule: undefined while reading, null on failure.
-function todayVisitLine(screenSignal, readHeader, show = () => {}) {
+function todayVisitLine(screenSignal, readHeader, show = () => {}, updatePast) {
   const line = el("section", null, "today-collab-banner today-visit-line actor-restricted", {"aria-label": "今日の訪問", role: "status"});
   const reads = panelReads(screenSignal);
   const label = el("span", null, "today-visit-summary");
@@ -1260,6 +1265,7 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
     target = {date, next, current, allStaff: summary.together > 1};
     const title = summary.text + "。訪問予定を開く";
     if (button.getAttribute("aria-label") !== title) {
+      updatePast?.(summary.pastIds);
       button.setAttribute("aria-label", title);
       label.replaceChildren(el("b", summary.total || summary.text));
       if (summary.pastText) label.append(el("span", summary.pastText, "today-visit-past"));
@@ -1300,8 +1306,9 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
       visits = inside.map(({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at, progress}) =>
         ({visit_id, patient_id, patient_name, start_time, kind, status, version, created_at,
           progress: progress ? {phase: progress.phase} : null}));
+      // Apply the same clock reading to the newly mounted rows and the header.
+      if (date === siteToday()) show(inside, date, {signal});
       line.updateVisit();
-      if (visits) show(inside, date, {signal});
     } catch {
       if (active()) problem("今日の訪問予定を読み込めませんでした。");
     }
@@ -1465,15 +1472,16 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     }
   }
   function visitRow(visit) {
-    const chips = [], controls = [];
-    const pastUnconfirmed = visit.status === "planned" && visit.visit_date === siteToday() &&
-      Boolean(visit.start_time) && visit.start_time < siteDateTime().slice(11) &&
-      !(visit.progress && visit.progress.phase && visit.progress.phase !== "planned");
-    if (visit.status === "done") chips.push(visitChip(visit));
-    appendVisitProgress({append: node => chips.push(node)}, visit, true);
-    if (pastUnconfirmed) chips.push(chip("予定時刻経過", "warn"));
-    appendConfirmedTime({append: node => chips.push(node)}, visit);
-    if (!chips.length) chips.push(visitChip(visit));
+    const controls = [];
+    let pastUnconfirmed = false;
+    function visitChips() {
+      const chips = [], container = {append: node => chips.push(node)};
+      if (visit.status === "done") chips.push(visitChip(visit));
+      appendVisitProgress(container, visit, true);
+      if (pastUnconfirmed) chips.push(chip("予定時刻経過", "warn"));
+      appendConfirmedTime(container, visit);
+      return chips.length ? chips : [visitChip(visit)];
+    }
     const step = visit.status === "planned" && visit.progress && BOARD_STEPS[visit.progress.phase];
     if (visit.status === "planned" && visit.progress === null) {
       // Starting creates the record of the visit's progress, with the cautions the schedule shows beside it.
@@ -1489,7 +1497,7 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
     }
     const time = visit.start_time || "時刻未定", staff = scheduledStaffName(visit);
     const li = todayBoardRow({key: "visit:" + visit.visit_id, person: visit,
-      subject: kindLabel(visit.kind), time: el("time", time), facts: "担当 " + staff, chips, controls,
+      subject: kindLabel(visit.kind), time: el("time", time), facts: "担当 " + staff, chips: visitChips(), controls,
       fields: () => [["訪問予定", longDay(visit.visit_date) + " " + time], ["状態", VISIT_STATUS[visit.status]],
         ["進行", visitProgress(visit, true)?.[0]],
         ["予定時刻", pastUnconfirmed ? "予定時刻を過ぎています（進行の記録なし）" : ""],
@@ -1498,7 +1506,18 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
         ["予定の所要時間", visit.planned_minutes ? visit.planned_minutes + "分" : ""],
         ["実績", visitActualText(visit)], ["訪問先", visit.manual_destination ? "個別に確認" : visit.current_residency?.label]],
       action: "訪問を開く", open: back => openVisit(visit, back)});
-    if (visit.status === "planned") changes.forEach(part => part.visit(li, visit));
+    if (visit.status === "planned") {
+      li.updatePast = ids => {
+        const past = ids.has(visit.visit_id);
+        if (past === pastUnconfirmed) return;
+        pastUnconfirmed = past;
+        const meta = li.querySelector(".today-item-meta");
+        for (const node of meta.querySelectorAll(".chip")) node.remove();
+        meta.append(...visitChips());
+        if (li.contains(state.detailOpener)) $("detail-content").firstElementChild?.refreshFields?.();
+      };
+      changes.forEach(part => part.visit(li, visit));
+    }
     return li;
   }
   function drawFinished() {
@@ -1556,6 +1575,9 @@ function todayBoard(screenSignal, reread, origin, contacts = null) {
   box.refreshActor = () => readWork(siteToday());
   return {
     box, start: () => readWork(shownDate),
+    updatePast(ids) {
+      for (const row of rows.querySelectorAll(".today-board-row")) row.updatePast(ids);
+    },
     show(list, date) {
       closeTodayDetail(rows);
       closeTodayDetail(finishedBody);
@@ -1658,7 +1680,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date, read) => {
     audioResume?.show(rows, read);
     if (!read.keep) board?.show(rows, date);
-  }) : null;
+  }, ids => board.updatePast(ids)) : null;
   const visitContacts = visits && contactsEnabled() ? visitContactPanel(signal, header.read, contactTarget?.visitContact) : null;
   const audioResume = visits && typeof visitAudioReviewResumeCard === "function" ? todayAudioResume(visits.read) : null;
   if (visits) {

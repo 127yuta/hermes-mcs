@@ -143,6 +143,57 @@ async function checkBoardParts() {
   });
 }
 
+async function checkTodayVisitClock() {
+  await withBoard(async h => {
+    h.answers["hc/schedule"] = () => ({visits: [
+      visit(1, {start_time: "09:00", progress: null}),
+      visit(2, {start_time: "09:00", progress: progress("onsite"), patient_name: "合成 患者1"}),
+      visit(3, {start_time: "09:10", progress: progress("planned"), patient_id: 1, patient_name: "合成 患者1"}),
+    ]});
+    const page = await h.open(), summary = page.querySelector(".today-visit-line");
+    const rows = part(page, "今日の訪問の一覧").querySelectorAll(".today-board-row");
+    const detail = () => content(document.getElementById("detail-content"));
+    const clock = minute => h.run(`Date.now = () => Date.UTC(2026, 5, 16, 0, ${minute}); snapshotNote()`);
+    const reads = h.asked.length, first = button(rows[0], "詳細");
+    first.onclick();
+    try {
+      const focused = document.activeElement;
+      assert.doesNotMatch(content(rows[0]), /予定時刻経過/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      clock(1);
+      assert.match(content(summary), /記録未確認 1件/);
+      assert.match(content(rows[0]), /予定時刻経過/);
+      assert.doesNotMatch(content(rows[1]) + content(rows[2]), /予定時刻経過/);
+      assert.match(detail(), /予定時刻を過ぎています（進行の記録なし）/);
+      assert.equal(document.activeElement, focused);
+      assert.equal(h.run("state.detailOpener"), first);
+      h.run("closeDetailByReader()");
+      first.onclick();
+      assert.match(detail(), /予定時刻を過ぎています/);
+      button(rows[1], "詳細").onclick();
+      clock(11);
+      assert.match(content(summary), /記録未確認 2件/);
+      assert.match(content(rows[2]), /予定時刻経過/);
+      assert.match(detail(), /訪問中/);
+      assert.match(content(document.getElementById("detail-position")), /患者ID 2/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      button(rows[2], "詳細").onclick();
+      assert.match(detail(), /予定時刻を過ぎています/);
+      clock(10);
+      assert.doesNotMatch(content(rows[2]), /予定時刻経過/);
+      assert.doesNotMatch(detail(), /予定時刻を過ぎています/);
+      assert.equal(h.asked.length, reads);
+      h.home.actor = 2;
+      clock(11);
+      assert.match(content(summary), /表示範囲が変わりました/);
+      assert.equal(h.run("state.detailOpener"), null);
+      assert.doesNotMatch(detail(), /合成 患者|予定時刻/);
+    } finally {
+      h.run("closeDetail()");
+    }
+  });
+}
+
 // One detail panel follows the selected row, independently of the list's navigation and record controls.
 async function checkTodayRowDetail() {
   await withBoard(async h => {
@@ -1490,6 +1541,7 @@ module.exports = [
   collected("today board return to an open contact", checkOpenContactReturn),
   collected("today scope report follows the active screen", checkTodayScopeReport),
   collected("today shared row and detail reader", checkTodayRowDetail),
+  collected("today clock keeps visit rows and the open detail in sync", checkTodayVisitClock),
   collected("today full heading follows its detail reader", checkTodayFullHeading),
   collected("a clipped patient caption does not shorten a legible name", checkHeadingCaptionOverflow),
   collected("today detail follows only its own record and receipt", checkTodayDetailReceipt),
