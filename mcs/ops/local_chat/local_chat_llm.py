@@ -27,10 +27,11 @@ def key_states(root):
 
 
 def switches(root, keys):
-    """The first Jev registration in this screen is always private until a separate confirmation."""
-    values = {name: mcs_util.provider_enabled(key, root) for name, key in KEYS.items()}
-    if keys["jev"] != "saved" and values["jev"] is not None:
-        values["jev"] = False
+    """Only a registered provider with a separate, explicit confirmation is switched on."""
+    values = {}
+    for name, key in KEYS.items():
+        enabled = mcs_util.provider_enabled(key, root, require_explicit=True)
+        values[name] = enabled if keys[name] == "saved" or enabled is None else False
     return values
 
 
@@ -66,8 +67,10 @@ def _jev_plan(cfg, present, review, now):
 
 def destinations(root, cfg, present, review, now, *, jev_override=None):
     """Use the proposed Jev setting for a change, and the live one for other providers."""
-    jev_key_present = (cfg is not None and semantic_policy.runtime_key_present(cfg, root)
-                       if jev_override is None else jev_override)
+    jev_key_present = jev_override
+    if jev_key_present is None:
+        jev_key_present = (cfg is not None and mcs_util.provider_enabled(KEYS["jev"], root, require_explicit=True) is True
+                           and semantic_policy.runtime_key_present(cfg, root))
     plan = cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
     if plan is not None:
         plan["jev"] = _jev_plan(cfg, jev_key_present, review, now)

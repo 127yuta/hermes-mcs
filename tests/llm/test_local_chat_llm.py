@@ -62,7 +62,7 @@ def test_global_pause_is_visible_on_jev_alongside_the_individual_switch(office):
 def test_status_distinguishes_response_current_key_and_provider_stop(office):
     handler, view, root = office
     env = root / ".env"
-    env.write_text("MCS_OPENAI_API_KEY=" + PRIVATE + "\n")
+    env.write_text("MCS_OPENAI_API_KEY=" + PRIVATE + "\nMCS_OPENAI_ENABLED=on\n")
     env.chmod(0o600)
     at = NOW - 360
     counts = {"responded": 2, "failed": 1, "not_sent": 0, "unknown": 0,
@@ -87,7 +87,7 @@ def test_status_distinguishes_response_current_key_and_provider_stop(office):
     assert result["cloud"]["counts"] == {"responded": 1, "not_sent": 1, "failed": 1, "unknown": 0,
                                           "last_at": NOW - 15, "last_response_at": NOW - 100}
     assert result["keys"] == {"anthropic": "missing", "openai": "saved", "jev": "missing"}
-    assert result["enabled"] == {"anthropic": True, "openai": True, "jev": False}
+    assert result["enabled"] == {"anthropic": False, "openai": True, "jev": False}
     assert result["policy"]["providers"] == ["openai"]
     assert result["stops"] == {"anthropic": "auth_error"}
     assert result["cloud"]["providers"]["anthropic"]["responded"] == 1
@@ -349,15 +349,18 @@ def test_switch_preserves_key_and_replacement_preserves_switch(key_board, provid
     handler, root = key_board
     key = screen.KEYS[provider]
     preview = _post(handler, keys.PREVIEW, {"provider": provider})
-    assert preview["enabled"] is (provider != "jev")
+    assert preview["enabled"] is False
     if provider == "jev":
         for invalid in ("sk-" + PRIVATE, "sk-ant-" + PRIVATE, PRIVATE + "\nX=1"):
             _post(handler, keys.SAVE, _confirmation(preview, invalid), status=400)
     assert _post(handler, keys.SAVE, _confirmation(preview, prefix + PRIVATE))["state"] == "saved"
     assert _read(handler)["policy"] == preview["policy"]
+    assert mcs_util.private_env_problem(key, root) == "provider_disabled"
+    enabled = _switch(handler, provider, True)
     if provider == "jev":
-        assert mcs_util.private_env_problem(key, root) == "provider_disabled"
-        assert _switch(handler, provider, True)["policy"]["jev"]["state"] == "eligible"
+        assert enabled["policy"]["jev"]["state"] == "eligible"
+    else:
+        assert enabled["policy"]["providers"] == [provider]
     assert mcs_util.private_env_value(key, root) == prefix + PRIVATE
     paused = _switch(handler, provider, False)
     assert provider not in paused["policy"]["providers"]
@@ -370,6 +373,59 @@ def test_switch_preserves_key_and_replacement_preserves_switch(key_board, provid
     _switch(handler, provider, True)
     assert mcs_util.private_env_value(key, root) == prefix + PRIVATE + "-new"
     assert (root / ".env").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "jev"])
+def test_only_the_selected_legacy_key_is_enabled_after_restart(key_board, provider):
+    handler, root = key_board
+    env = root / ".env"
+    original = "".join(f"{key}={PRIVATE}\n" for key in screen.KEYS.values())
+    env.write_text(original)
+    env.chmod(0o600)
+    initial = _read(handler)
+    assert initial["enabled"] == dict.fromkeys(screen.KEYS, False)
+    assert not initial["policy"]["providers"]
+    assert initial["policy"]["jev"]["state"] == "local"
+    assert env.read_text() == original
+    selected = _switch(handler, provider, True)
+    assert selected["enabled"] == {name: name == provider for name in screen.KEYS}
+    assert selected["policy"]["providers"] == ([] if provider == "jev" else [provider])
+    assert selected["policy"]["jev"]["state"] == ("eligible" if provider == "jev" else "local")
+    assert env.read_text() == original + mcs_util.provider_switches()[screen.KEYS[provider]] + "=on\n"
+    handler.server.llm_key_reviews = keys.Reviews()
+    restored = _read(handler)
+    for field in ("keys", "enabled", "policy"):
+        assert restored[field] == selected[field]
+    for name, key in screen.KEYS.items():
+        assert mcs_util.private_env_value(key, root, require_explicit=True) == (PRIVATE if name == provider else None)
+
+
+@pytest.mark.parametrize("existing,reason", [("", "register"), ("MCS_OPENAI_API_KEY=\n", "repair")])
+def test_registration_does_not_reuse_an_orphaned_switch(key_board, existing, reason):
+    handler, root = key_board
+    env = root / ".env"
+    env.write_text(existing + "MCS_OPENAI_ENABLED=on\n")
+    env.chmod(0o600)
+    preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
+    assert preview["reason"] == reason and preview["enabled"] is False
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert _read(handler)["policy"] == preview["policy"]
+    assert mcs_util.provider_enabled(screen.KEYS["openai"], root) is False
+
+
+def test_provider_opt_in_leaves_global_stop_and_other_provider_off(key_board):
+    handler, root = key_board
+    env = root / ".env"
+    original = f"MCS_OPENAI_API_KEY={PRIVATE}\nMCS_ANTHROPIC_API_KEY={PRIVATE}\nMCS_ANTHROPIC_ENABLED=off\n"
+    env.write_text(original)
+    env.chmod(0o600)
+    config = root / "config.json"
+    config.write_text('{"cloud_llm":{"mode":"off"}}')
+    result = _switch(handler, "openai", True)
+    assert result["policy"]["state"] == "off" and not result["policy"]["providers"]
+    assert not result["enabled"]["anthropic"]
+    assert config.read_text() == '{"cloud_llm":{"mode":"off"}}'
+    assert env.read_text() == original + "MCS_OPENAI_ENABLED=on\n"
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai"])
@@ -396,7 +452,8 @@ def test_switch_only_changes_the_destination_of_new_automatic_work(key_board):
 
     handler, root = key_board
     env = root / ".env"
-    env.write_text(f"MCS_OPENAI_API_KEY=sk-{PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\n")
+    env.write_text(f"MCS_OPENAI_API_KEY=sk-{PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\n"
+                   "MCS_OPENAI_ENABLED=on\nMCS_ANTHROPIC_ENABLED=on\n")
     env.chmod(0o600)
     cfg = {"cloud_llm": {"mode": "on", "provider": "auto", "provider_order": ["anthropic", "openai"],
                          "project_ids": [1], "daily_cost_limit_usd": 3, "monthly_cost_limit_usd": 23}}
@@ -430,7 +487,7 @@ def test_switch_binds_the_reviewed_action_key_and_settings(key_board):
     _post(handler, keys.SAVE, dict(_toggle_body(original), reason="enable"), status=409)
     assert not (root / ".env").exists()
     env = root / ".env"
-    env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\n")
+    env.write_text(f"TYPESAFE_API_KEY={PRIVATE}\nMCS_JEV_ENABLED=on\n")
     env.chmod(0o600)
     request = {"provider": "jev", "enabled": False}
     for stale in ("action", "file", "config"):
@@ -503,18 +560,19 @@ def test_cloud_key_preview_matches_status_after_save_without_exposing_credential
     (root / "config.json").write_text(json.dumps(cfg))
     if jev_value is not None:
         env = root / ".env"
-        env.write_text(f"TYPESAFE_API_KEY={jev_value}\n")
+        env.write_text(f"TYPESAFE_API_KEY={jev_value}\nMCS_JEV_ENABLED=on\n")
         env.chmod(0o600)
     assert _read(handler)["policy"]["state"] == "no_key"
     preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
-    policy = preview["policy"]
+    assert preview["enabled"] is False and not preview["policy"]["providers"]
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert _read(handler)["policy"] == preview["policy"]
+    result = _switch(handler, "openai", True)
+    policy = result["policy"]
     assert policy["routes"] == ["patient_context", "reextract"] + (["semantic_backlog"] if enabled else [])
     assert policy["semantic_count"] == (1 if enabled else None)
     assert policy["providers"] == ["openai"] and policy["scope_count"] == 2
     assert policy["provider_budgets"] == {"openai": budget}
-    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
-    result = _read(handler)
-    assert result["policy"] == policy
     jev_status = "missing" if jev_value is None else "saved" if enabled else "invalid"
     assert result["keys"] == {"anthropic": "missing", "openai": "saved", "jev": jev_status}
     assert set(preview) == {"provider", "reason", "ticket", "current", "policy", "enabled"}
@@ -534,6 +592,10 @@ def test_cloud_key_save_rechecks_jev_availability_on_the_reviewed_installation(k
     cfg = {"cloud_llm": {"provider": "openai", "provider_budgets": {"openai": budget},
                          "routes": ["semantic_backlog"]}}
     (root / "config.json").write_text(json.dumps(cfg))
+    env = root / ".env"
+    original = f"MCS_OPENAI_API_KEY={PRIVATE}\nMCS_OPENAI_ENABLED=on\nTYPESAFE_API_KEY={PRIVATE}\nMCS_JEV_ENABLED=on\n"
+    env.write_text(original)
+    env.chmod(0o600)
     available = False
 
     def key_present(config, installation):
@@ -545,7 +607,7 @@ def test_cloud_key_save_rechecks_jev_availability_on_the_reviewed_installation(k
     assert preview["policy"]["state"] == "no_scope"
     available = True
     assert _post(handler, keys.SAVE, _confirmation(preview), status=409) == "review_changed"
-    assert not (root / ".env").exists()
+    assert env.read_text() == original
 
 
 @pytest.mark.parametrize("jev_key", [False, True])
@@ -556,7 +618,8 @@ def test_key_preview_and_status_use_the_same_default_judge(key_board, jev_key):
                          "routes": ["reextract", "semantic_backlog"], "project_ids": [1]}}
     (root / "config.json").write_text(json.dumps(cfg))
     env = root / ".env"
-    env.write_text("MCS_OPENAI_API_KEY=" + PRIVATE + "\n" + ("TYPESAFE_API_KEY=" + PRIVATE + "\n" if jev_key else ""))
+    env.write_text(f"MCS_OPENAI_API_KEY={PRIVATE}\nMCS_OPENAI_ENABLED=on\n" +
+                   (f"TYPESAFE_API_KEY={PRIVATE}\nMCS_JEV_ENABLED=on\n" if jev_key else ""))
     env.chmod(0o600)
     routes = ["reextract", "semantic_backlog"] if jev_key else ["reextract"]
     assert _read(handler)["policy"]["routes"] == routes
@@ -572,12 +635,14 @@ def test_registration_keeps_the_shown_policy_when_spending_limits_are_removed(ke
     config = {"cloud_llm": {"daily_cost_limit_usd": None, "monthly_cost_limit_usd": None, **extra}}
     (root / "config.json").write_text(json.dumps(config))
     preview = _post(handler, keys.PREVIEW, {"provider": "openai"})
-    policy = preview["policy"]
+    assert preview["enabled"] is False and not preview["policy"]["providers"]
+    assert not (root / ".env").exists()
+    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
+    assert _read(handler)["policy"] == preview["policy"]
+    policy = _switch(handler, "openai", True)["policy"]
     assert policy["state"] == state
     assert policy["daily_usd"] is policy["monthly_usd"] is policy["window_usd"] is None
     assert policy["providers"] == (["openai"] if state == "on" else [])
-    assert not (root / ".env").exists()
-    assert _post(handler, keys.SAVE, _confirmation(preview))["state"] == "saved"
     assert json.loads((root / "config.json").read_text()) == config
     assert keys._configuration(root, {"openai"})[0] == policy
 
@@ -585,7 +650,7 @@ def test_registration_keeps_the_shown_policy_when_spending_limits_are_removed(ke
 def test_review_save_and_read_one_receipt_without_replaying_or_exposing_keys(key_board):
     h, root = key_board
     env = root / ".env"
-    before = f"# keep\nUNRELATED={PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\n"
+    before = f"# keep\nUNRELATED={PRIVATE}\nMCS_ANTHROPIC_API_KEY=sk-ant-{PRIVATE}\nMCS_ANTHROPIC_ENABLED=on\n"
     env.write_text(before)
     env.chmod(0o600)
     preview = _post(h, keys.PREVIEW, {"provider": "openai"})
@@ -597,11 +662,12 @@ def test_review_save_and_read_one_receipt_without_replaying_or_exposing_keys(key
     assert _post(h, keys.RESULT, receipt)["state"] == "saved"
     _post(h, keys.SAVE, _confirmation(preview, "sk-other"), status=409)
     assert env.stat().st_mode & 0o777 == 0o600 and env.read_text().startswith(before)
-    assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) == "sk-" + PRIVATE
+    assert mcs_util.saved_provider_key_matches("MCS_OPENAI_API_KEY", root, "sk-" + PRIVATE)
+    assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) is None
     change = _post(h, keys.PREVIEW, {"provider": "openai"})
     assert change["current"] == "saved" and change["reason"] == "replace"
     assert _post(h, keys.SAVE, _confirmation(change, "sk-next"))["state"] == "saved"
-    assert env.read_text() == before + "MCS_OPENAI_API_KEY=sk-next\n"
+    assert env.read_text() == before + "MCS_OPENAI_ENABLED=off\nMCS_OPENAI_API_KEY=sk-next\n"
     assert [call.kwargs["outcome"] for call in h._audit.call_args_list] == [
         "ok", "confirmed", "saved", "ok", "confirmed", "saved"]
 
@@ -707,7 +773,8 @@ def test_key_save_distinguishes_pre_and_post_replacement_conflicts(key_board, mo
     assert _post(h, keys.RESULT, {"provider": "openai", "ticket": preview["ticket"]}) == result
     _post(h, keys.SAVE, _confirmation(preview), status=409)
     if stage == "config_after_replace":
-        assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) == "sk-" + PRIVATE
+        assert mcs_util.saved_provider_key_matches("MCS_OPENAI_API_KEY", root, "sk-" + PRIVATE)
+        assert mcs_util.private_env_value("MCS_OPENAI_API_KEY", root) is None
     elif stage == "file_during_write":
         assert env.read_text() == "# competing edit\n"
     else:
@@ -739,4 +806,5 @@ def test_refuse_before_reading_credentials_and_do_not_infer_registration_on_fail
     receipt = {"provider": "anthropic", "ticket": preview["ticket"]}
     assert _post(h, keys.RESULT, receipt) == result
     _post(h, keys.SAVE, _confirmation(preview, "sk-ant-next"), status=409)
-    assert mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY", root) == "sk-ant-" + PRIVATE
+    assert mcs_util.saved_provider_key_matches("MCS_ANTHROPIC_API_KEY", root, "sk-ant-" + PRIVATE)
+    assert mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY", root) is None

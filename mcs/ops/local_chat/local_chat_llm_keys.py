@@ -190,7 +190,7 @@ def _save(handler, root, body, key):
             updates = {mcs_util.provider_switches()[key]: "on" if item.reason == "enable" else "off"}
         else:
             updates = {key: value}
-            if provider == "jev" and item.reason != "replace":
+            if item.reason != "replace":
                 updates[mcs_util.provider_switches()[key]] = "off"
         api_key_setup._save(root / ".env", updates, base, parent_identity=parent, admission=admitted)
     except (api_key_setup.EnvChangedBeforeReplace, api_key_setup.EnvLockError):
