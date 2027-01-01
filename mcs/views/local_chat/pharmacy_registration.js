@@ -12,17 +12,25 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     packaging_only_with_leftover: "残薬調整は引き継ぎません", medication_change_recheck: "薬の変更を確認してください",
     latest_strength_change: "規格が変わりました", crush_recheck_required: "粉砕の指示を確認してください",
     narcotic_continuous_sc_recheck_required: "麻薬の持続皮下注射の指示を確認してください",
+    delivery_conflict: "交付記録が一致しません", copack_delivery_conflict: "同包する薬の交付記録を確認してください",
+    delivery_missing: "手帳に明細なし", ambiguous_dispense_breakdown: "交付の内訳を確認してください",
+    explicit_non_delivery: "非交付の記録を確認してください", history_unchecked: "調整の履歴を取得できません",
+    residual_reserved: "手持ちが不足しています", residual_overallocated: "使用量が必要量を超えています",
+    residual_allocation_unconfirmed: "手持ちの予定量を確認してください", residual_review: "手持ちの記録を確認してください",
+    residual_duplicate: "手持ちの活用先を確認してください", allocation_review: "手持ちの活用先を確認してください",
+    period_conflict: "服用期間を確認してください", in_use: "手持ちの活用先を確認してください",
     comparison_unknown: "前回との違いを確認できません", invalid_date: "日付を確認できません",
     insufficient_basis: "根拠が不足しています", previous_zero_dispense: "前回非交付のため確認のみ", transfer: "振替",
   };
   // These reasons are already in the server's sentence, label or period status.
   const described = new Set(["same_composition_candidate", "ordinary_carry", "onetime_restore_if_same_composition",
     "temporary_addition", "stopped", "latest_stop", "latest_transfer", "medication_change_stop", "ends_this_time",
-    "period_unconfirmed", "period_origin_unknown", "confirmation_only"]);
+    "period_unconfirmed", "period_origin_unknown", "confirmation_only", "zero_dispense_previous_not_dispensed"]);
   const periods = {unknown: "期間の根拠不明", unconfirmed: "期間未確定", insufficient: "期間の根拠不足",
     ends_this_time: "次回の期間なし", not_applicable: "期間の対象外"};
   const unavailable = "次回の見通しを取得できません。入力内容を確認し、もう一度開いてください。";
-  const summary = el("summary", "次回の定期に何が残る？");
+  const title = "次回の定期に何が残る？";
+  const summary = el("summary", title);
   const status = el("p", "", "hc-quiet", {role: "status"});
   const rows = el("div");
   const node = el("details", null, "rx-next-regular", summary, status, rows);
@@ -45,6 +53,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
   // comparison. Only sync(data) and sync(null) replace or retire its basis.
   function clear() {
     active = null;
+    summary.textContent = title;
     node.open = false;
     status.textContent = "";
     rows.replaceChildren();
@@ -60,7 +69,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     }
     // Only share an identical next-time sentence and evidence for the same stored line.
     // An unfamiliar sentence stays intact and separate, never inferred from its label.
-    const groups = [];
+    const groups = [], held = new Map(), reminders = new Map();
     // A transfer can have a source row without being a pending follow-up.
     const candidate = entry => entry.position == null && entry.reference === "previous_zero_dispense" &&
       entry.classification !== "ends_this_time";
@@ -78,7 +87,13 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
       if (!line?.drug_name || !line.text || !entry.label || !Array.isArray(entry.reasons) ||
           !["position", "drug_name", "timing", "source_ref"].every(key => rxEqual(entry[key], line[key]))) throw new Error();
       // A held or superseded source must not suppress another drug's valid outlook.
-      if (candidate(entry) && followups && !match(entry)) return;
+      if (candidate(entry) && followups && !match(entry)) {
+        const key = rxUnlistedKey(entry.source_ref);
+        const pending = key && review.held.filter(r => rxUnlistedKey(r) === key && entry.reasons.includes(r.reason) &&
+          r.source_info?.drug_name === entry.drug_name);
+        if (entry.classification !== "insufficient_basis" || pending?.length !== 1) return;
+        held.set(key, pending[0]);
+      }
       const {timing, ...basis} = entry;
       const parts = line.text.match(/^([^。]+)。(次回[^。]+)$/u);
       const known = Object.hasOwn(RX_TIMINGS, timing) && parts?.[1].startsWith("今回の" + RX_TIMINGS[timing] + "は");
@@ -96,7 +111,11 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     for (const {basis: entry, instructions, next} of groups) {
       instructions.sort((a, b) => RX_DOSE_TIMING_ORDER.indexOf(a.timing) - RX_DOSE_TIMING_ORDER.indexOf(b.timing));
       const period = entry.period_confirmed ? "期間確定済み" : periods[entry.period_status] || "期間の確定状況不明";
-      const notes = [...new Set(entry.reasons.filter(key => !described.has(key)).map(key => {
+      const pending = held.get(rxUnlistedKey(entry.source_ref));
+      const notes = [...new Set(entry.reasons.filter(key => !described.has(key) &&
+        !(key === "ambiguous_dispense_breakdown" && entry.reasons.some(k => ["delivery_conflict", "delivery_missing"].includes(k))) &&
+        !(entry.position == null && ["stop", "transfer", "replace", "switch", "ended"].includes(key))).map(key => {
+        if (pending?.reason === key) return rxUnlistedHeld([pending])[0].textContent.replace(/。$/, "");
         if (key === "care_transfer") {
           const day = entry.transfer_on;
           // The server can trace a copied row back to a previous transfer. Only a
@@ -110,6 +129,11 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
         }
         return Object.hasOwn(reasons, key) ? reasons[key] : "変更の根拠を確認してください";
       }))];
+      const stock = entry.stock;
+      const amount = Number.isSafeInteger(stock?.days) && stock.days > 0 ? stock.days + "日分" : "";
+      const stockText = stock?.status === "partial" ? "手持ちの一部を活用済み" :
+        amount && (stock.status === "reserved" ? "手持ちから" + amount + "を予定" :
+          stock.status === "used" ? amount + "を活用済み" : "");
       const ref = entry.source_ref;
       const key = rxUnlistedKey(ref);
       const found = candidate(entry) && key && match(entry);
@@ -117,6 +141,10 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
         el("summary", "元の薬を確認", "text-button"), rxUnlistedEvidence(found)) : null;
       if (found) shown.add(key);
       const source = ref ? `処方ID ${ref.source_prescription_id} 第${ref.source_prescription_version}版 ${ref.source_position}行目` : "";
+      if (entry.label === "次回要確認") {
+        const why = notes[0] || (entry.confirmation_only ? "前回の調整を確認" : period);
+        reminders.set(key || entry.position, [entry.drug_name, why].join("　"));
+      }
       const flags = [period, entry.recheck_required && "次回に再照合が必要", entry.confirmation_only && "確認のみ"];
       // Preview positions address the submitted draft. Show the editor's RP and drug labels,
       // never a stored position or an ordinal inferred from the timing groups.
@@ -127,10 +155,13 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
         el("div", null, "", el("strong", entry.drug_name), location ? el("p", location, "hc-quiet") : null, el("span", entry.label)),
         el("div", null, "rx-now", ...instructions.map(item => el("span", item.text))),
         el("div", null, "", next && !repeatsLabel ? el("p", next) : null, notes.length ? el("p", notes.join("。") + "。") : null,
+          stockText && el("p", (stock.scope === "previous" ? "前回の処方　" : "今回の処方　") + stockText),
           el("p", flags.filter(Boolean).join("・"), "hc-quiet"), source && el("p", source, "hc-quiet"), evidence),
       ], {rowHeader: true}));
     }
-    rows.replaceChildren(...(groups.length ? [table] : []), ...rxUnlistedHeld(review.held));
+    rows.replaceChildren(...(groups.length ? [table] : []), ...rxUnlistedHeld(review.held.filter(r => held.get(rxUnlistedKey(r)) !== r)));
+    if (reminders.size) active.reminder = [...reminders.values()][0] +
+      (reminders.size > 1 ? "　ほか" + (reminders.size - 1) + "薬" : "");
     const note = followups || review.status !== "ok" ? rxUnlistedStatus(review, true) : "";
     status.textContent = [reason || "次回の処方や日付は確定しません。", note].filter(Boolean).join("　");
     return review.status === "ok" || review.status === "not_requested";
@@ -140,6 +171,7 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     data.dispensing_link?.source, data.onetime_carry, data.zero_dispense?.status, data.zero_dispense?.revision]);
   function mismatch() {
     active.mismatch = true;
+    summary.textContent = title;
     status.textContent = review ? "比較元が変わりました。入力に戻って、前回ともう一度比較してください。" :
       "比較元が変わりました。前回と比較し直してから、見通しを開いてください。";
     if (review) rows.replaceChildren();
@@ -157,8 +189,10 @@ function rxNextRegularOutlook(form, comparison, capture, inspect, retryPreview) 
     if (!node.open) {
       if (!active?.loaded || active.mismatch || !active.current()) return clear();
       active.collapsed = true;
+      if (active.reminder) summary.textContent = title + "　" + active.reminder;
       return;
     }
+    summary.textContent = title;
     if (active?.collapsed && !active.mismatch && active.current() && (!review || review.current())) {
       active.collapsed = false;
       return;

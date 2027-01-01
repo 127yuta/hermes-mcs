@@ -2,6 +2,8 @@
 
 [判定モジュール](../../mcs/homecare/pharmacy/pharmacy_next_regular_outlook.py)は今回の案と有効履歴から次回定期の見通しを試算する。DB・外部通信・現在時刻を使わず、入力を変更せず、未来日付を生成しない。時点別の表示内容は[表示用の処理](../../mcs/homecare/pharmacy/pharmacy_next_regular_disclosure.py)で組み立てる。試算では今回の包装を変更せず、次回の処方も登録しない。
 
+手帳の明細がないときはその薬の交付の内訳を確認する。交付記録が矛盾するときは、その薬と一緒に包む薬だけ包装も再確認する。ほかの薬の期間は変えない。手持ちから使う予定の日数と活用済みの日数は、今回と前回を分けて詳細に示す。次回の処方には引き継がない。
+
 ## 4区分と独立軸
 - 区分は次の4種に限る：`candidate_if_same_composition`（同構成なら次回候補）、`ends_this_time`（今回限り終了・次回追加なし）、`needs_recheck_next`（次回要再確認）、`insufficient_basis`（根拠不足）。
 - 各行に独立した4軸を根拠付きで返す：`packaging`（包装）、`period_basis`（期間根拠）、`onetime_adjustment`（今回限り調整）、`approval_and_actuals`（承認・実績・照会結果・減数の複製禁止）。

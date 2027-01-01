@@ -49,6 +49,19 @@ class NextRegularPreview(TestCase):
                 self.assertEqual(row[key], detail[key])
         return [row["text"] for row in result["current"] if row["timing"] == "evening"]
 
+    def test_stock_disclosure_separates_plans_use_and_shortages(self):
+        allocation = dict(status="reserved", used_quantity=0)
+        line = dict(allocation=allocation, course_decision=dict(status="selected", action="residual_first",
+                                                               course=dict(days=28), supply=dict(days=21)))
+        self.assertEqual(projection._stock(line, True), dict(scope="current", status="reserved", days=7))
+        allocation.update(used_quantity=2)
+        self.assertEqual(projection._stock(line, True), dict(scope="current", status="partial"))
+        allocation.update(status="used", used_quantity=7)
+        self.assertEqual(projection._stock(line, False), dict(scope="previous", status="used", days=7))
+        allocation.update(reason="residual_reserved", status="review")
+        self.assertIsNone(projection._stock(line, True))
+        self.assertIsNone(projection._stock(dict(active_days=7), False))
+
     def test_opt_in_does_not_change_save_or_digest(self):
         body = self.copy(self.first, SECOND, EVENING_APART)
         before = self.db.total_changes

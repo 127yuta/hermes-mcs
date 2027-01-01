@@ -1486,6 +1486,23 @@ async function checkNextRegularReasons() {
     assert.doesNotMatch(content(node), /次回は要確認/);
     assert.match(content(node), /次回要確認.*中止で同包.*「今回だけ」が続いた.*期間確定済み.*今回で終了.*今回の夕は中止/s);
     projection = view => {
+      Object.assign(view.details[0], {label: "次回要確認", reasons: ["delivery_conflict", "ambiguous_dispense_breakdown"],
+        stock: {status: "reserved", days: 7, scope: "current"}});
+      view.details[1].stock = {status: "used", days: 7, scope: "previous"};
+      return view;
+    };
+    await open();
+    assert.match(content(node), /交付記録が一致しません.*手持ちから7日分を予定.*前回の処方.*7日分を活用済み/s);
+    assert.doesNotMatch(content(node), /交付の内訳を確認/);
+    const reads = h.posts.length;
+    node.open = false;
+    await node.ontoggle();
+    assert.match(content(node.querySelector("summary")), /見本錠.*交付記録が一致しません/);
+    assert.doesNotMatch(content(node.querySelector("summary")), /7日分|活用済み/);
+    await open();
+    assert.equal(h.posts.length, reads);
+    assert.doesNotMatch(content(node.querySelector("summary")), /見本錠/);
+    projection = view => {
       view.current[0].text = "今回の夕は臨時・別包。次回の追加なし";
       Object.assign(view.details[0], {label: "今回で終了", classification: "ends_this_time",
         reasons: ["temporary_addition"], period_status: "ends_this_time"});

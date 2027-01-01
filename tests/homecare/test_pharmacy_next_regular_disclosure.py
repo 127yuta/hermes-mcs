@@ -189,6 +189,19 @@ class DisclosureTest(unittest.TestCase):
         self.assertTrue(follow["confirmation_only"])
         self.assertEqual((follow["drug_name"], follow["timing"]), ("合成F", "morning"))
         self.assertIn("前回非交付", view["current"][-1]["text"])
+        zd["adjustments"][0]["outcome"] = "removed"
+        removed = self.opened(previous=prev, zero_dispense_inputs=zd)
+        self.assertIn("処方から除外", removed["current"][-1]["text"])
+        self.assertNotIn("前回非交付", removed["current"][-1]["text"])
+        zd["adjustments"][0].update(scope="unknown", outcome="not_dispensed")
+        old_timings = f["timings"]
+        f["timings"] = []
+        held = self.opened(previous=prev, zero_dispense_inputs=zd)
+        self.assertIn("scope_unknown", held["details"][-1]["reasons"])
+        self.assertIsNone(held["current"][-1]["timing"])
+        self.assertNotRegex(held["current"][-1]["text"], "時点不明|前回非交付")
+        f["timings"] = old_timings
+        zd["adjustments"][0]["scope"] = "linked"
 
         zd["decisions"] = [dict(patient_id=7, authorized=True, source_prescription_id=10,
                                 source_prescription_version=1, source_position=1, prescription_id=4,
@@ -197,6 +210,8 @@ class DisclosureTest(unittest.TestCase):
         ended = self.opened(previous=prev, zero_dispense_inputs=zd)
         self.assertEqual(ended["details"][-1]["label"], "今回で終了")
         self.assertIn("transfer", ended["details"][-1]["reasons"])
+        self.assertIn("振替", ended["current"][-1]["text"])
+        self.assertNotIn("前回非交付", ended["current"][-1]["text"])
         self.assertIn("次回の追加なし", ended["current"][-1]["text"])
         del zd["inquiries"]
         cached = entry_preview.evaluate_zero_dispense(self.draft, zd)

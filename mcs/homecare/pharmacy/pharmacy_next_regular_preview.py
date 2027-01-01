@@ -2,7 +2,7 @@
 import sqlite3
 
 import homecare_links
-from mcs_util import canonical, payload_hash
+from mcs_util import canonical, payload_hash, positive
 import pharmacy_carryover_evidence as eligibility
 import pharmacy_entry_preview as entry_preview
 import pharmacy_medication_changes as medication
@@ -170,6 +170,26 @@ def _check_later_changes(db, rx, before, source):
                        for p, line in enumerate(rx["lines"], 1)]
 
 
+def _stock(line, editing):
+    """服用日数への換算を再計算せず、既存の照合が裏付けた日数だけを示す。"""
+    allocation = line.get("allocation") or {}
+    choice = line.get("course_decision") or {}
+    scope = "current" if editing else "previous"
+    if allocation.get("reason"):
+        return None
+    if line.get("use_id") and positive(line.get("active_days")):
+        return dict(scope=scope, status="used", days=line["active_days"])
+    if (choice.get("status") != "selected" or choice.get("action") != "residual_first"
+            or allocation.get("status") not in ("used", "reserved")):
+        return None
+    days = choice["course"]["days"] - choice["supply"]["days"]
+    if not positive(days):
+        return None
+    if allocation["status"] == "reserved" and allocation["used_quantity"]:
+        return dict(scope=scope, status="partial")
+    return dict(scope=scope, status=allocation["status"], days=days)
+
+
 def _adjustments(db, draft, record, ctx):
     """実際の受付と共通の残薬・照会の照合を、版と用法・用量が一致する行だけに適用する。"""
     if not record or record.get("voided_at") is not None or draft.get("prescription_kind") != "regular":
@@ -195,17 +215,37 @@ def _adjustments(db, draft, record, ctx):
     current = dict(draft, prescription_id=None) if editing else draft
     try:
         basis = eligibility.Evidence(record, current, pairs, None)
-        basis._residuals(db, ctx)
+        basis._residuals(db, ctx, adopted=True)
         basis._inquiries(db, ctx)
     except (*eligibility.READ_ERRORS, ValueError, KeyError, TypeError, IndexError, AttributeError, OSError):
         return {n: {"period_reasons": ["history_unchecked"]} for n in pairs.values()}
     result = {}
-    for pos, facts in basis.items.items():
+    review = basis.reconciliation
+    checks = {}
+    if review:
+        by_key = {line["line_key"]: line for line in review["lines"]}
+        checks = {target["ordinal"]: by_key[target["line_key"]]
+                  for target in review["basis"]["original_prescription"]["lines"]}
+    for old, pos in pairs.items():
+        facts = basis.items.get(pos, [])
         reasons = {r for fact in facts if fact["period"] for r in fact["reasons"]}
-        adjusted = any(f["kind"] == "adjustment" or f["reference"].get("uses") for f in facts)
+        check = checks.get(old, {})
+        allocation = check.get("allocation") or {}
+        if allocation.get("reason"):
+            reasons.add(allocation["reason"])
+        if "delivery_missing" in check.get("delivery_reasons", ()):
+            reasons.add("delivery_missing")
+        if check.get("delivery_conflict"):
+            reasons.add("delivery_conflict")
+        if check.get("non_delivery_records"):
+            reasons.add("explicit_non_delivery")
+        stock = _stock(check, editing)
+        adjusted = stock or allocation or any(f["kind"] == "adjustment" or f["reference"].get("uses") for f in facts)
         if reasons or adjusted:
+            revision = payload_hash([record["prescription_id"], record["version"], facts, allocation,
+                                     check.get("use_id"), check.get("non_delivery_records"), stock])
             result[pos] = dict(kind="leftover" if adjusted else "review", period_reasons=sorted(reasons),
-                               revision=payload_hash([record["prescription_id"], record["version"], facts]))
+                               revision=revision, stock=stock)
     return result
 
 
