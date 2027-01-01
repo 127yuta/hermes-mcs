@@ -475,6 +475,19 @@ def valid_work_count_time(computed_at, now):
     return finite_number(computed_at) and 0 <= computed_at <= now + _WORK_COUNTS_SKEW_S
 
 
+def is_empty_work_report(report, created):
+    """Accept only the worker's exact zero counts during setup, including pre-migration reports."""
+    stamp = report.get("computed_at")
+    if type(stamp) not in (int, float) or not 0 < stamp < 1e12 or not valid_work_count_time(stamp, created):
+        return False
+    counts = dict.fromkeys(WORK_COUNTS, 0)
+    empty = {"computed_at": stamp, "patients": 0, "counts": counts, "archived": {"patients": 0, **counts}}
+    if "migration" in report:
+        empty["migration"] = migration.empty_counts()
+    # JSON distinguishes zero from false and 0.0, unlike Python dictionary equality.
+    return json.dumps(report, sort_keys=True) == json.dumps(empty, sort_keys=True)
+
+
 def _validated_work_counts(raw, now):
     """Only a readable count with a credible start time can attest to a stored update."""
     try:

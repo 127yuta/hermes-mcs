@@ -329,22 +329,6 @@ def _empty_context_progress(progress):
     return True
 
 
-def _empty_context_counts(report, created):
-    """A worker left running during setup can publish its first all-zero status count."""
-    import patient_context_migration
-    from patient_context_status import WORK_COUNTS, valid_work_count_time
-
-    stamp = report.get("computed_at")
-    if type(stamp) not in (int, float) or not 0 < stamp < 1e12 or not valid_work_count_time(stamp, created):
-        return False
-    counts = dict.fromkeys(WORK_COUNTS, 0)
-    empty = {"computed_at": stamp, "patients": 0, "counts": counts, "archived": {"patients": 0, **counts}}
-    if "migration" in report:
-        empty["migration"] = patient_context_migration.empty_counts()
-    # JSON distinguishes zero from false and 0.0, unlike Python dictionary equality.
-    return json.dumps(report, sort_keys=True) == json.dumps(empty, sort_keys=True)
-
-
 def _startup_artifacts_match(db):
     """Check global housekeeping records only. Each context writer replaces its single current row."""
     from inference_version import CURRENT_VERSION, VERSION_KEY
@@ -370,8 +354,10 @@ def _startup_artifacts_match(db):
         if kind == "patient_context_progress_v1":
             if not _empty_context_progress(_document(raw)):
                 return False
-        elif not _empty_context_counts(_document(raw), created):
-            return False
+        else:
+            from patient_context_status import is_empty_work_report
+            if not is_empty_work_report(_document(raw), created):
+                return False
     return True
 
 

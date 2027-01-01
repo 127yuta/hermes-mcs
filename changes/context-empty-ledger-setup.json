@@ -7,7 +7,8 @@
     "改訂履歴の保管方式を示す初期値と、移行件数を含めてすべてゼロの集計を識別します。事業所を確認できない既存の業務記録がある場合は、引き続き登録を止めます。"
   ],
   "refs": [
-    "mcs/core/tenant_database.py"
+    "mcs/core/tenant_database.py",
+    "mcs/patients/patient_context_status.py"
   ],
   "meaning_contract": "unchanged"
 }
