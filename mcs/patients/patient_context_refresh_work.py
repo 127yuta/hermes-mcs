@@ -267,11 +267,12 @@ def _work_sources(u):
     for index, candidate in enumerate(usable_sources):
         key = context_plan.source_key(candidate)
         stored = scans.get(key, {})
-        cloud_pending = (lane == "B" and patient_context_refresh_readiness._needs_cloud_scan(
-            stored, u.mode == "on"))
-        ready = patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg)
-        ordinary = ready and ((lane == "B" and (not stored.get("complete") or cloud_pending)) or
-                              (lane == "C" and stored.get("complete") and not stored.get("audited")))
+        if lane == "C":
+            ordinary = patient_context_refresh_readiness._audit_due(snapshot, key, stored, u.now, cfg)
+        else:
+            cloud_pending = patient_context_refresh_readiness._needs_cloud_scan(stored, u.mode == "on")
+            ordinary = ((not stored.get("complete") or cloud_pending) and key not in waiting
+                        and patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg))
         reopened = bool(stored.get("failure") and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
         if lane != 'B':
             source_order = index
@@ -279,7 +280,7 @@ def _work_sources(u):
             source_order = (1, 0, index)
         else:
             source_order = (0, -(candidate.get('parent_message_id') or candidate.get('message_id') or 0), index)
-        if ordinary and (lane != "B" or key not in waiting):
+        if ordinary:
             entries.append((0 if reopened else 1, source_order, candidate, stored, None))
             continue
         due = rescan_targets.get(key)
