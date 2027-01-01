@@ -462,6 +462,33 @@ async function checkPrescriptionEntry() {
   }
 }
 
+async function checkReceiptTransferAfterPreviousCopy() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const source = rxPreviousRecord();
+    h.answers["hc/pharmacy/prescriptions"] = {items: [source], previous: [source], more: false};
+    const receipt = {patient_id: 1, receipt_id: 10, version: 2, received_at: "2026-12-20T09:00", channelLabel: "紙",
+      issued_on: "2026-12-19", institution: "受取医院", prescriber: "受取 医"};
+    const form = h.run("rxForm")(1, null, () => {}, {receipt});
+    await settle();
+    const panel = form.querySelector(".rx-receipt-reference");
+    const transfer = panel && button(panel, "医療機関・処方医を空欄に入れる");
+    assert.ok(panel && transfer && !transfer.hidden, content(form));
+    assert.equal(form.querySelector('[name="institution"]').value, "");
+
+    form.querySelector(".rx-do").click();
+    await settle();
+    await settle();
+
+    assert.equal(form.querySelector('[name="institution"]').value, "合成クリニック");
+    assert.ok(transfer.hidden, "the receipt transfer is not offered after 前回Do replaced the heading");
+    transfer.click();
+    assert.equal(form.querySelector('[name="institution"]').value, "合成クリニック");
+    assert.match(content(panel), /受取番号 10/);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
 async function checkPrescriptionCopyShortcut() {
   // #629, reworked for #1084: a draft from this patient's own prescription keeps every rp, group, instruction and
   // comment; the issue date and the periods are entered again, and the reception is this one's.
@@ -2965,6 +2992,7 @@ module.exports = [
   direct(checkPatientEditComparison),
   direct(checkPrescriptionReads),
   direct(checkPrescriptionEntry),
+  whenPharmacy(collected("前回Doの後は受取の転記を出さず参照だけを残す", checkReceiptTransferAfterPreviousCopy)),
   direct(checkPrescriptionCopyShortcut),
   direct(checkPlanRegistrationSummary),
   direct(checkPrescriptionAndPlanAccess),
