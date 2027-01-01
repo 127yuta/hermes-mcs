@@ -11,6 +11,7 @@ import pharmacy_dispensing_api as dispensing
 import pharmacy_prescriptions as prescriptions
 import pharmacy_regular_continuation as continuation
 import pharmacy_sources as sources
+from rx_separate_testkit import separate_decision
 from techo_testkit import encode, example, oral_rp
 import test_pharmacy_evidence_retry as retry
 from test_pharmacy_medication_changes import _drug
@@ -96,6 +97,82 @@ class PeriodDeliveryReview(TestCase):
         self.unlink(first)
         self.assertEqual(w.adopted(w.plan(old)), [1, 2])
         self.assertEqual(w.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
+
+    def test_reduced_deliveries_without_use_only_change_the_affected_period(self):
+        w, old = self.w, self.previous()
+        first = self.link(old, 21)
+        before, independent = self.read_periods(w.drugs())
+        self.assertIsNone(before["auto_started_on"])
+        other = self.link(old, 20)
+        changed, unchanged = self.read_periods(w.drugs())
+        self.assertNotEqual(changed["period_revision"], before["period_revision"])
+        self.assertIn("delivery_conflict", changed["reasons"])
+        self.assertIsNone(changed["auto_started_on"])
+        self.assertEqual(unchanged["period_revision"], independent["period_revision"])
+        self.assertEqual((unchanged["auto_started_on"], unchanged["auto_ended_on"]), ("2027-01-01", "2027-01-28"))
+        self.unlink(other)
+        again, sibling = self.read_periods(w.drugs())
+        self.assertNotEqual(again["period_revision"], changed["period_revision"])
+        self.assertIsNone(again["auto_started_on"])
+        self.assertEqual(sibling["auto_ended_on"], "2027-01-28")
+        self.unlink(first)
+        self.assertEqual(w.adopted(w.plan(old)), [1, 2])
+        self.assertEqual(w.db.execute("SELECT COUNT(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
+
+    def test_missing_drug_added_to_the_same_rp_cannot_take_its_siblings_date(self):
+        w, old = self.w, self.previous()
+        self.link(old, None)
+        a, b = w.drugs()
+        self.assertEqual(self.read_periods([dict(b, rp_no=1)])[0]["auto_started_on"], "2027-01-01")
+        together = self.read_periods([a, dict(b, rp_no=1)])
+        self.assertEqual([row["auto_started_on"] for row in together], [None, None])
+        self.assertEqual(w.adopted(w.plan(old)), [2])
+
+    def test_book_for_b_and_a_separate_sheet_for_a_do_not_restore_removed_packing(self):
+        w = self.w
+        source = w.create(w.values("2026-11-06", w.drugs()))
+        a, b = w.drugs()
+        previous_b = w.values("2026-12-04", [dict(b, rp_no=1)])
+        previous_b["prep_groups"] = [dict(group_no=1, kind="separate", positions=[1], timings=["morning"])]
+        old = w.create(previous_b)
+        w.write("zero-dispense.save", request_key=w.key(), values=dict(
+            patient_id=w.pid, prescription_id=old["prescription_id"], prescription_version=old["version"],
+            source_prescription_id=source["prescription_id"], source_prescription_version=source["version"],
+            source_position=1, category="residual", outcome="removed", scope="linked", role="continue",
+            reason="合成の残薬調整"))
+        day = "2027-01-01"
+        values = w.values(day, [dict(b, rp_no=1, started_on="2027-01-03", ended_on="2027-01-30")])
+        previous = {k: old[k] for k in ("prescription_id", "version")}
+        request = dict(entry_route="manual", previous=previous, protected={"1": {"packing": {"morning": "cleared"}}})
+        offer = w.write("prescription.preview", values=values, read_carryover=request)["read_carryover"]
+        self.assertFalse(offer["proposals"]["prep_groups"])
+        current = w.create(values)
+
+        def followups():
+            before = w.db.total_changes
+            result = w.read("zero-dispense-followups", prescription=current["prescription_id"], version=current["version"])
+            saved = prescriptions.prescription(w.db, current["prescription_id"])
+            self.assertEqual(saved["lines"], current["lines"])
+            self.assertEqual(saved["lines"][0]["started_on"], "2027-01-03")
+            self.assertFalse(saved["prep_groups"])
+            self.assertEqual(before, w.db.total_changes)
+            return [row["source_position"] for row in result["candidates"]]
+
+        self.assertEqual(followups(), [1])
+        read, _ = self.scan(None)
+        self.reconcile(action="link", read_id=read, prescription_id=old["prescription_id"],
+                       prescription_version=old["version"], pairs=[dict(source_position=1, prescription_position=1)])
+        self.assertEqual(followups(), [1])
+        separate = w.values(day, [a])
+        choice = separate_decision(w.write("prescription.preview", values=separate))
+        sheet = w.write("prescription.create", values=separate, request_key=w.key(), **choice)["record"]
+        self.assertEqual(followups(), [])
+        prescriptions.void(w.db, sheet["prescription_id"], "entry_error", "", actor=w.actor, expected_version=sheet["version"])
+        self.assertEqual(followups(), [1])
+        next_values = w.values("2027-02-01", [dict(b, rp_no=1)], copied_from=current["prescription_id"])
+        next_do = w.write("prescription.preview", values=next_values, expected_source_version=current["version"],
+                          expected_previous_key=w.source_key(current))
+        self.assertFalse(next_do["prep_groups"])
 
     def test_relinking_the_same_breakdown_requires_review_only_for_the_adopted_use(self):
         w = self.w
@@ -233,6 +310,14 @@ class PeriodDeliveryReview(TestCase):
         row, = w.db.execute("SELECT prescription_id,prescription_version FROM pharmacy_dispensing_source_versions "
                             "WHERE read_source_id=? AND state='linked'", (pending["read_source_id"],))
         self.assertEqual(tuple(row), (done["prescription_id"], 2))
+        created, confirmed = [loads_dict(row[0]) for row in w.db.execute(
+            "SELECT after_json FROM audit_events WHERE entity_id=? "
+            "AND kind IN ('pharmacy.prescription.create','pharmacy.prescription.confirm-periods') ORDER BY event_id",
+            (done["prescription_id"],))]
+        self.assertEqual((created["version"], confirmed["version"]), (1, done["version"]))
+        self.assertEqual(created["carryover"]["version"], old["version"])
+        self.assertEqual([item["origin"] for item in created["period_origins"]], ["auto", "auto"])
+        self.assertEqual(confirmed["lines"], done["lines"])
         self.assertEqual(w.db.execute("SELECT COUNT(*) FROM pharmacy_dispensing_orders WHERE prescription_id=?",
                                       (done["prescription_id"],)).fetchone()[0], 1)
 
