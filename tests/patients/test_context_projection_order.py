@@ -149,25 +149,39 @@ def test_wishes_and_conditions_are_not_completed_use():
             groups = state.project(pair)["groups"]
             assert groups["current"] == [denial["id"]]
             assert not groups["conflict"] and groups["unknown"] == [uncertain["id"]]
-    for tail in ("服用した", "服用しました", "服用しています", "服用した、残薬は3錠です"):
+    for tail in ("服用した", "服用しました", "服用しています", "服用した、残薬は3錠です",
+                 "服用した後に眠気があります"):
         taken = _med(1, f"本人は本日合成薬Aを{tail}。")
         assert state.project([taken, denial])["groups"]["conflict"] == [taken["id"], denial["id"]]
 
 
-def test_requested_dose_is_preserved_without_disputing_an_actual_dose():
-    def dose(mid, amount, predicate):
-        body = f"本人は本日合成薬Aを{amount}{predicate}。"
-        item = {"name": "合成薬A", "evidence": body, "dose": amount}
-        return state.clinical_state_fact(_message(mid, body), item, "medications")
+def _dose(mid, amount, predicate):
+    body = f"本人は本日合成薬Aを{amount}{predicate}。"
+    item = {"name": "合成薬A", "evidence": body, "dose": amount}
+    return state.clinical_state_fact(_message(mid, body), item, "medications")
 
-    actual = dose(1, "5mg", "服用中です")
-    for predicate in ("服用希望", "の服用を希望しています", "服用したい", "服用したくない"):
-        wish = dose(2, "10mg", predicate)
-        assert ("actual_dose", "10mg") in state.dependency_values(wish)
-        for order in permutations([actual, wish]):
+
+def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
+    actual = _dose(1, "5mg", "服用中です")
+    for predicate in ("服用希望", "の服用を希望しています", "服用したい", "服用したくない",
+                      "内服したいと希望しています", "使用した場合", "投与したとき",
+                      "服用したかった", "服用したつもり", "服用したことはありません"):
+        unconfirmed = _dose(2, "10mg", predicate)
+        assert ("actual_dose", "10mg") in state.dependency_values(unconfirmed)
+        for order in permutations([actual, unconfirmed]):
             groups = state.project(order)["groups"]
-            assert groups["current"] == [actual["id"]] and groups["unknown"] == [wish["id"]]
+            assert groups["current"] == [actual["id"]] and groups["unknown"] == [unconfirmed["id"]]
             assert not groups["conflict"]
-        assert wish["reported"]["dose"] == "10mg"
-    taken = dose(3, "10mg", "服用しました")
-    assert state.project([actual, taken])["groups"]["conflict"] == [actual["id"], taken["id"]]
+        assert unconfirmed["reported"]["dose"] == "10mg"
+
+
+def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
+    actual = _dose(1, "5mg", "服用中です")
+    for predicate in ("服用しました", "服用した後に眠気があります", "内服したので残薬は3錠です",
+                      "使用したところ発赤があります", "投与したため経過を観察しています",
+                      "服用したと報告がありました", "服用したが眠気はありません"):
+        taken = _dose(2, "10mg", predicate)
+        for order in permutations([actual, taken]):
+            groups = state.project(order)["groups"]
+            assert groups["conflict"] == [f["id"] for f in order], predicate
+            assert not groups["current"] and not groups["unknown"]

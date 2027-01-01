@@ -86,7 +86,7 @@ REVIEWED = {
     # use the same patient linkage, artifact order and checks, including empty heads.
     # Clinical corrections and medication comparisons do not apply to overview
     # categories. The overview keeps its original target order and selection.
-    'summary': {1: '8cd804be31559f7f5932e879cb9ec751c57c118ddc5edf3d1e7bd94ed1589ca8'},
+    'summary': {1: 'd9bbcb276c49ae4cdd63735cb9d1c822748e9ce1a9d1625adc9e41f262e3caf4'},
 }
 
 

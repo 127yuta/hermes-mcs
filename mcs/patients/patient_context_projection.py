@@ -638,8 +638,8 @@ def _correction_scope(fact):
 
 
 def _unconfirmed_use(fact):
-    """A request or an unfinished predicate establishes neither use nor a dose."""
-    from clinical_scope import _AXIS13_REPORT_END, target_clause
+    """A requested or hypothetical use establishes neither use nor a dose."""
+    from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
     from extract_schema import RX_DOSE, RX_PARTICLE
 
@@ -654,13 +654,15 @@ def _unconfirmed_use(fact):
     verb = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?(服用|内服|使用|投与)", tail)
     if not verb:
         return False
-    # The medication polarity reader accepts the prefix した. Require a
-    # completed predicate there, not the beginning of a longer inflection.
     if use_unconfirmed(tail[verb.start(1):]):
         return True
-    if not tail.startswith("した", verb.end()) or _AXIS13_REPORT_END.match(tail, verb.end() + len("した")):
+    if not tail.startswith("した", verb.end()):
         return False
-    return target_clause(tail, verb.end()).strip() != "した"
+    # The medication polarity reader accepts the prefix した. Only a modifier
+    # on that verb can withhold the dose. A later effect can follow actual use.
+    return (_AXIS13_USE_DENIED.match(tail, verb.start(1)) is not None
+            or re.match(rf"し(?:た(?:い|く|かった|予定|つもり|{CONDITION_TIME})|{CONDITION_LINK})",
+                        tail[verb.end():]) is not None)
 
 
 def _correction_targets(facts):
