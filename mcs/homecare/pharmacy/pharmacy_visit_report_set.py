@@ -116,7 +116,7 @@ def _shown(db, registry, document_id, *, allowed, today):
 
 
 def _prescription_rows(db, ids):
-    return [dict(db.execute("SELECT prescription_id,issued_on,institution,department,prescription_kind "
+    return [dict(db.execute("SELECT prescription_id,version,issued_on,institution,department,prescription_kind "
                             "FROM pharmacy_prescriptions WHERE prescription_id=?", (row_id,)).fetchone())
             for row_id in ids]
 

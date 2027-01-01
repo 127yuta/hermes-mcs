@@ -109,7 +109,7 @@ async function rxOrderReadEvidence(order) {
   return {rx, diff, links: handoff.reference_state === "verified" ? handoff.links : []};
 }
 
-// The diff omits null values, while the reference carries instruction_version even when no instruction exists.
+// No instruction can be represented by null or an omitted field in the two projections.
 function rxOrderPacket(rx, diff, link) {
   const {packet, target_key: key, target} = link;
   if (!packet || target?.patient !== rx.patient_id || target.prescription !== rx.prescription_id ||
@@ -117,9 +117,9 @@ function rxOrderPacket(rx, diff, link) {
       !rxDoseValidDay(packet.day) || link.dated_on !== packet.day || !rxTimings([packet.timing])) return null;
   const old = packet.target, change = rx.medication_changes?.[packet.number - 1];
   const sameOld = line => line && ["prescription_id", "prescription_version", "position", "instruction_version"]
-    .every(k => (line[k] ?? null) === old[k]);
+    .every(k => (line[k] ?? null) === (old[k] ?? null));
   if (![packet.number, old?.prescription_id, old?.prescription_version, old?.position, change?.previous?.position]
-    .every(rxOrderPositive) || old.instruction_version !== null && !rxOrderPositive(old.instruction_version) ||
+    .every(rxOrderPositive) || old.instruction_version != null && !rxOrderPositive(old.instruction_version) ||
       change.confirmation !== "confirmed" || old.prescription_id !== (change.previous.prescription_id ?? rx.prescription_id) ||
       key !== (["stop", "hold"].includes(change.relation) ? "change:" + packet.number : "line:" + change.position)) return null;
   const targets = diff.targets.filter(row => row.target_key === key);
@@ -216,11 +216,45 @@ function rxOrderDeliveryPanel(order, number, line, delivery, current) {
     const books = review.basis.dispensing_records.filter(row => row.line_key === source.line_key);
     if (books.length !== latest.records.length || !latest.records.every(ref => books.some(row =>
       ["read_source_id", "version", "dispensed_on", "source_position", "recheck_required", "unmatched_reason"]
-        .every(k => (row[k] ?? null) === (ref[k] ?? null)) && (ref.recheck_required || row.days === ref.days)))) return changed();
+        .every(k => (row[k] ?? null) === (ref[k] ?? null)) && (ref.recheck_required || (row.days ?? null) === (ref.days ?? null))))) return changed();
     const facts = residualCorrectionFacts(data, source, null, {current: valid, reload, fromOrder: true});
     return el("div", null, "", ...facts.items);
   }, {current, loading: "手持ちと交付を照合しています…", failure: "手持ちと交付を読み込めませんでした。"});
   bindDisclosureEscape(panel);
+  return panel;
+}
+
+function rxOrderFollowupPanel(order, rx, candidate, link, current) {
+  const panel = rxFollowupReference(rx, candidate, current);
+  if (!panel.ontoggle) return panel;
+  const open = panel.ontoggle, notice = el("div");
+  panel.append(notice);
+  const reads = sectionRuntime({turn: 0}, "turn");
+  panel.ontoggle = async () => {
+    reads.cancel();
+    notice.replaceChildren();
+    if (!panel.open) return open();
+    const scope = careOperatorReadGuard();
+    const read = reads.begin(() => current() && scope() && panel.open && panel.isConnected);
+    if (!read.current()) return;
+    notice.append(el("p", "指図と残薬調整を照合しています…", "hc-quiet", {role: "status"}));
+    try {
+      const live = await rxOrderReadEvidence(order);
+      if (!read.current()) return;
+      const refs = live?.links.filter(row => row.kind === "not_dispensed" && row.revision === candidate.revision);
+      const items = live?.diff.followups?.filter(row => row.revision === candidate.revision);
+      if (refs?.length !== 1 || !rxEqual(refs[0], link) || items?.length !== 1 || !rxEqual(items[0], candidate)) {
+        notice.replaceChildren(el("p", "指図か調整の根拠が変わりました。指図を開き直してください。", "hc-caution"));
+        return;
+      }
+      notice.replaceChildren();
+      await open();
+    } catch (error) {
+      if (!read.current()) return;
+      if (pharmacyReferenceDenied(error)) return panel.onReferenceInvalid?.(error);
+      notice.replaceChildren(readProblem("指図と残薬調整を読み込めませんでした。", error, panel.ontoggle));
+    }
+  };
   return panel;
 }
 
@@ -293,20 +327,17 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
   }
   for (const target of diff.targets) {
     const {target_key: key, original_diff: original} = target;
-    const delivery = target.delivery;
-    if (delivery && /^line:[1-9][0-9]*$/.test(key)) {
-      const number = Number(key.slice(5)), linked = matchingLine(number, key);
-      if (linked && (!["recorded", "unlinked"].includes(delivery.state) || delivery.conflict || delivery.use_id || delivery.course ||
-          delivery.allocation || delivery.records?.length)) {
-        deliveryKeys.add(key);
-        if (delivery.state === "unavailable" || !delivery.revision) rows.push([linked.line.drug_name, "交付記録を取得できません"]);
-        else addPanel(rxOrderDeliveryPanel(order, number, linked.line, delivery, current));
-      }
+    const number = typeof key === "string" && /^line:[1-9][0-9]*$/.test(key) && Number(key.slice(5));
+    const match = number && matchingLine(number, key), delivery = target.delivery;
+    if (match && delivery && (!["recorded", "unlinked"].includes(delivery.state) || delivery.conflict ||
+        delivery.use_id || delivery.course || delivery.allocation || delivery.records?.length)) {
+      deliveryKeys.add(key);
+      if (delivery.state === "unavailable" || !delivery.revision) rows.push([match.line.drug_name, "交付記録を取得できません"]);
+      else addPanel(rxOrderDeliveryPanel(order, number, match.line, delivery, current));
     }
     const points = Array.isArray(target.recheck_points) ? target.recheck_points : [];
-    const origins = typeof key === "string" && key.startsWith("line:") ? rxOrderOrigins(target, points) : [];
+    const origins = number ? rxOrderOrigins(target, points) : [];
     if (!original && !points.length && !origins.length) continue;
-    const match = typeof key === "string" && /^line:[1-9][0-9]*$/.test(key) && matchingLine(Number(key.slice(5)), key);
     const changes = match ? origins : [];
     if (!match || points.includes("original_line_unmatched")) {
       changes.push(match ? "原指示の対応行が不明" : "対象の行を照合できません");
@@ -324,7 +355,7 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
       "対象薬未確認", changes.join("　")]);
   }
   // Stops and holds have a change number, not a line in the new prescription.
-  // Carry only the identifiers of one confirmed observation, never the packet contents.
+  // Older servers returned only a change number. Never guess among multiple slots.
   const orderChange = ref => {
     const matches = diff.targets.filter(t => t.target_key === ref.target_key);
     if (matches.length !== 1 || !Array.isArray(rx.medication_changes)) return null;
@@ -369,7 +400,8 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     const [name, destination] = destinations[ref.kind], target = ref.target;
     const same = target?.patient === work.patient && target.prescription === work.prescription &&
       target.prescriptionVersion === rx.version;
-    if (ref.kind === "on_hand" && same && deliveryKeys.has(ref.target_key)) continue;
+    if (ref.kind === "on_hand" && deliveryKeys.has(ref.target_key) &&
+        (same || ref.use_id && diff.targets.some(row => row.target_key === ref.target_key && row.delivery?.use_id === ref.use_id))) continue;
     if (ref.kind === "same_pack" && (ref.packet || !/^change:[1-9][0-9]*$/.test(ref.target_key))) {
       const panel = same && verified && rxOrderPacketPanel(order, rx, diff, ref, current);
       if (panel) addPanel(panel);
@@ -378,6 +410,21 @@ function rxOrderReview(order, rx, diff, work, current, links, verified) {
     }
     const other = verified && target?.patient === work.patient && target.prescription !== work.prescription &&
       [target.prescription, target.prescriptionVersion].every(n => Number.isSafeInteger(n) && n > 0);
+    if (ref.kind === "not_dispensed") {
+      const candidates = (diff.followups || []).filter(item => other && ref.destination === "followup" &&
+        ref.line == null && item.patient_id === rx.patient_id && item.prescription_id === rx.prescription_id &&
+        item.prescription_version === rx.version && item.source_prescription_id === target.prescription &&
+        item.source_prescription_version === target.prescriptionVersion && rxOrderPositive(item.source_position) &&
+        item.source_position === ref.source_position && item.revision && item.revision === ref.revision &&
+        item.state === ref.state && Array.isArray(item.evidence) && item.evidence.length &&
+        item.evidence.length === ref.evidence?.length && item.evidence.every((e, i) =>
+          [e.adjustment_id, e.version, e.prescription_id, e.prescription_version].every(rxOrderPositive) &&
+          ["adjustment_id", "version", "prescription_id", "prescription_version", "outcome", "inquiry_id", "inquiry_version"]
+            .every(k => (e[k] ?? null) === (ref.evidence[i]?.[k] ?? null))));
+      if (candidates.length === 1) addPanel(rxOrderFollowupPanel(order, rx, candidates[0], ref, current));
+      else rows.push(["今回記載なし", "元の処方と残薬調整を照合できません。指図を開き直してください。"]);
+      continue;
+    }
     const inquiry = ref.kind === "inquiry" && Number.isSafeInteger(ref.inquiry_id) && ref.inquiry_id > 0 &&
       [...diff.inquiries, ...diff.residual_uses].some(row => row.inquiry_id === ref.inquiry_id);
     if (ref.kind === "inquiry" && !inquiry) continue;

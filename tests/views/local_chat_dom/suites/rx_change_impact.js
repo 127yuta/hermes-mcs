@@ -855,7 +855,7 @@ async function orderPacketDestinations() {
     lines: [{drug_name: "合成薬C", timings: ["morning", "evening"], rp_no: 1}],
     medication_changes: [{confirmation: "confirmed", relation: "replace", position: 1,
       previous: {prescription_id: 31, position: 1, version: 2}, starts_on: day}]};
-  const old = {prescription_id: 31, prescription_version: 2, position: 7, instruction_version: null};
+  const old = {prescription_id: 31, prescription_version: 2, position: 7};
   const target_key = "line:1", slots = [], links = [];
   const delivery = {state: "recorded", conflict: true, use_id: 8, effective_days: 21, revision: "synthetic",
     records: [{read_source_id: 5, version: 2, days: 19}]};
@@ -911,7 +911,28 @@ async function orderPacketDestinations() {
     await open(bedroom);
     assert.match(content(bedroom), /照合できません/);
     assert.doesNotMatch(content(bedroom), /合成寝室/);
+    const candidate = {patient_id: 1, prescription_id: 7, prescription_version: 3, source_prescription_id: 5,
+      source_prescription_version: 2, source_position: 3, state: "pending", revision: "合成版",
+      source_info: {drug_name: "合成薬F", issued_on: "2026-10-01"},
+      evidence: [{adjustment_id: 8, version: 2, prescription_id: 6, prescription_version: 1, outcome: "not_dispensed"}]};
+    diff.followups = [candidate];
+    const ref = {kind: "not_dispensed", destination: "followup", line: null, source_position: 3, state: "pending",
+      target: {patient: 1, prescription: 5, prescriptionVersion: 2}, revision: candidate.revision, evidence: candidate.evidence};
+    links.push(ref);
+    h.answers["hc/pharmacy/zero-dispense-followups"] = {status: "ok", current_id: 7, issue_versions: [[7, 3]],
+      display_context: {patient_id: 1, issued_on: day}, candidates: [candidate], confirmed: [], excluded: [], unresolved: []};
+    const current = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
+    panel.append(current);
+    const focus = current.querySelectorAll("details").find(node => content(node).includes("合成薬F"));
+    await open(focus);
+    assert.match(content(focus), /調整8.*第2版/s);
+    focus.open = false;
+    await focus.ontoggle();
     diff.order_version++;
+    const reads = h.reads.length;
+    await open(focus);
+    assert.match(content(focus), /指図か調整の根拠が変わりました/);
+    assert.equal(h.reads.length, reads + 1);
     await open(use);
     assert.match(content(use), /変わりました/);
     handoff.role = "general";

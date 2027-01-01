@@ -501,7 +501,72 @@ async function reportProvisionReferences() {
   }
 }
 
+async function visitReportFollowups() {
+  const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
+  const host = document.createElement("div"), path = "hc/pharmacy/zero-dispense-followups";
+  document.body.append(host);
+  const day = "2026-12-10", visit = {visit_id: 5, version: 3, visit_date: day, status: "done"};
+  const source = {prescription_id: 7, version: 2, issued_on: day, institution: "合成医院"};
+  const item = {source_prescription_id: 4, source_prescription_version: 3, source_position: 2, revision: "合成版",
+    source_info: {drug_name: "合成薬F", issued_on: "2026-10-01", strength: "10mg"},
+    evidence: [{adjustment_id: 2, version: 3, prescription_id: 6, prescription_version: 2,
+      issued_on: "2026-11-01", outcome: "not_dispensed", reason: "合成の理由"}], state: "inquiring",
+    inquiry: {inquiry_id: 3, version: 1}};
+  const answer = {status: "ok", current_id: 7, display_context: {patient_id: 1, issued_on: day}, issue_versions: [[7, 2]],
+    candidates: [item], confirmed: [], unresolved: [], excluded: []};
+  const record = {patient_id: 1, visit_id: 5, recipient: {relation: "physician"}, values: {visit_date: day},
+    evidence: {points: [["pharmacy.visit_record", 4]]}};
+  h.answers["hc/pharmacy/visit-report-materials"] = {record: {patient_id: 1, record_id: 4}, visit,
+    prescriptions: {items: [source]}};
+  h.answers[path] = answer;
+  const edit = h.run("visitReportExcludedInput")({item: "prescription_excluded", type: "lines"}, [], "synthetic", record);
+  host.append(edit.node);
+  try {
+    await settle();
+    assert.match(content(edit.node), /合成薬F.*今回記載なし.*前回は残薬のため交付なし.*現在 照会中/s);
+    assert.deepEqual(h.reads.filter(([route]) => route === path), [[path, {patient: 1, prescription: 7, version: 2}]]);
+    const panel = edit.node.querySelector("details");
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /合成の理由/);
+    assert.equal(edit.input.value, "");
+    edit.input.value = "7";
+    edit.sync();
+    assert.doesNotMatch(content(edit.node), /合成薬F/);
+    edit.input.value = "6";
+    edit.sync();
+    await settle();
+    assert.doesNotMatch(content(edit.node), /合成薬F/);
+    let finish;
+    h.answers[path] = () => new Promise(resolve => {finish = resolve;});
+    edit.input.value = "";
+    edit.sync();
+    await settle();
+    edit.input.value = "7";
+    edit.sync();
+    finish(answer);
+    await settle();
+    assert.doesNotMatch(content(edit.node), /合成薬F/);
+    h.answers[path] = answer;
+    const diff = {state: "no_change", items: [], evidence: [source, {...source, prescription_id: 6}]};
+    const part = h.run("previsitChange")(1, diff, () => {}, visit);
+    host.append(part);
+    await settle();
+    assert.match(content(part), /違いはありません.*現在 照会中/s);
+    assert.equal(edit.input.value, "7");
+    const before = h.reads.length;
+    host.append(h.run("previsitChange")(1, diff, () => {}));
+    await settle();
+    assert.equal(h.reads.length, before);
+    h.model.staff[0].qualifications = ["core.clerk"];
+    for (const node of part.querySelectorAll(".actor-restricted")) node.refreshActorRead?.();
+    assert.doesNotMatch(content(part), /合成薬F/);
+    assert.equal(h.posts.length, 0);
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("2025 訪問前と報告編集中に今回記載なしの根拠を開き、除外と役割変更で隠す", visitReportFollowups)),
   whenPharmacy(collected("2021 同番号の旧・新様式を区別し、取消・別患者・別訪問の報告を表示しない", reportProvisionReferences)),
   whenPharmacy(collected("visit report month, recipient bundles and stale reads", reportOutputs)),
   whenPharmacy(collected("1586 report_outputs change-impact delivered and unjudged regression", reportChangeImpactRegression)),

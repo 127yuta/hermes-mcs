@@ -253,7 +253,7 @@ function provisionForm(report, data, doc, reload, denied) {
 // operator could record a delivery from the report workspace.
 function residualReportReferences(row, patient, reference) {
   const positive = n => Number.isSafeInteger(n) && n > 0;
-  const current = () => reference.current() && hc.patient === patient && scopeAllowsPatient(patient);
+  const current = () => reference.current() && scopeAllowsPatient(patient);
   const items = [], seen = new Set();
   if (row.provision_date_review) items.push(el("p", "処方日・訪問日と提供日を確認してください。", "hc-caution"));
   if (row.provision_unavailable) items.push(el("p", "提供記録と確定版を照合できません。", "hc-caution"));
