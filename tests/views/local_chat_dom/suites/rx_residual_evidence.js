@@ -114,6 +114,11 @@ async function checkResidualReferences() {
       assert.ok(!h.reads.some(([p]) => p === path));
       assert.match(content(area), /手帳/);
       assert.match(content(area), /報告7.*2026-12-22/);
+      assert.match(content(area), /訂正元の処方7.*確定版を照合できません/s);
+      const data = h.answers["hc/pharmacy/residuals"];
+      const facts = h.run("residualCorrectionFacts")(data, data.reconciliation.basis.original_prescription.lines[0],
+        null, {current: () => true, fromOrder: true});
+      assert.match(content(facts.items[0]), /^指図の処方7/);
       h.answers[path] = {records: [{...record, patient_id: 1, status: "confirmed", guidance: "合成の指導", points: "合成の留意点"}]};
       const detail = await open(area, /訪問記録11/);
       assert.deepEqual(h.reads.filter(([p]) => p === path), [[path, {patient_id: 1, record_id: 11}]]);

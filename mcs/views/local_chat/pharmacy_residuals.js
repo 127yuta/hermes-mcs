@@ -1659,12 +1659,7 @@ function residualFollowUp(info, patient, reference) {
         record.visit_id === row.visit_id && record.status === "confirmed" && record.version === row.version
         ? pharmacyRecordContents(record) : null;
     }, reference.reload));
-    for (const p of row.provisions) {
-      const source = valid(p.document_id) && valid(p.confirmed_version) ? `文書${p.document_id}・確定第${p.confirmed_version}版` :
-        valid(p.report_id) && valid(p.report_version) ? `報告${p.report_id}・第${p.report_version}版` : null;
-      if (!source || !rxDoseValidDay(p.provided_on)) throw new Error();
-      items.push(el("p", `医師への提供記録　${source}　${p.provided_on}`));
-    }
+    items.push(...residualReportReferences(row, patient, reference));
   }
   if (typeof info.notebook_used === "boolean") items.push(el("p", "手帳の使用欄　" + (info.notebook_used ? "あり" : "なし")));
   if (rxDoseValidDay(info.due_on)) items.push(el("p", "期限　" + info.due_on));
@@ -1768,7 +1763,8 @@ function residualCorrectionFacts(data, line, previous, reference) {
     !item.reasons.some(r => ["removed", "recounted", "visit_cancelled", "taken_back", "check_unit"].includes(r));
   const days = value => value == null ? "" : value + "日分";
   const amount = (value, unit) => value == null || !unit ? "" : value + unit;
-  const facts = [el("strong", `訂正元の処方${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
+  const title = reference.fromOrder ? "指図の処方" : "訂正元の処方";
+  const facts = [el("strong", `${title}${data.prescription_id}・第${data.version}版　${line.ordinal}行目 ${line.drug_name}`)];
   const add = (label, ...values) => facts.push(el("p", label + "　" + (values.filter(Boolean).join("・") || "未確認")));
   const decision = check.course_decision;
   const selection = decision && residualDecisionFacts(basis, line, check);
