@@ -547,6 +547,80 @@ def _rollup_groups(order):
             rollup_builder._medication_rows(order, by_id, "unverified", 10))
 
 
+def test_qualifiers_bound_through_particles_in_validated_reports():
+    import extract_validation
+    import rollup_builder
+    import structured_view
+
+    for ending, negative in (
+        ("服用しているのか確認してください。", False),
+        ("服用していないのか教えてください。", True),
+        ("服用しているのでしょうか。", False),
+        ("服用中の可能性があります。", False),
+        ("服用中だと思います。", False),
+        ("服用していると思います。", False),
+        ("服用しないようにと指示されました。", True),
+        ("服用していないことを確認していただけますか。", True),
+        ("服用していないことをご確認いただけましたか。", True),
+    ):
+        body = "本人は本日合成薬Aを" + ending
+        raw = {"name": "合成薬A", "status": "current", "subject": "patient",
+               "negated": negative, "evidence": body, "action": "none"}
+        validated = extract_validation.validate({"meds": [raw]}, body)
+        item, = validated["meds"]
+        assert item["evidence"] == body
+        assert not structured_view.med_in_patient_scope(item, (body, None, "patient"))
+        rows = {}
+        rollup_builder._med_states(_message(1, body), {}, validated, rows)
+        row, = rows.values()
+        only, current, held = _rollup_groups([row])
+        assert only["unknown"] == [row["id"]] and not current and len(held) == 1
+        opposite = _rollup_med(2, "服用しています。" if negative else "服用していません。")
+        for order in permutations([row, opposite]):
+            groups, current, unverified = _rollup_groups(order)
+            assert groups["unknown"] == [row["id"]] and not groups["conflict"]
+            assert groups["current"] == [opposite["id"]]
+            assert len(current) == int(negative) and len(unverified) == 2 - int(negative)
+
+
+def test_completed_confirmation_by_someone_else_is_not_a_request():
+    positive = _rollup_med(1, "服用しています。")
+    for ending in ("確認していただけました。", "ご確認頂けた。", "ご確認いただけました。連絡をお願いします。"):
+        negative = _rollup_med(2, "服用していないことを" + ending)
+        for order in permutations([positive, negative]):
+            groups, current, unverified = _rollup_groups(order)
+            assert not current and len(unverified) == 2
+            assert groups["conflict"] == [item["id"] for item in order]
+
+
+def test_same_dose_occasion_survives_clipping_the_quote_at_the_medication():
+    def timed(mid, timing, amount, clipped, predicate="服用しています"):
+        snippet = f"合成薬Aを{amount}{predicate}。"
+        body = f"本人は本日{timing}に{snippet}"
+        item = {"name": "合成薬A", "evidence": snippet if clipped else body, "dose": amount}
+        result = state.clinical_state_fact(_message(mid, body), item, "medications")
+        assert result["evidence"] == result["reported"]["evidence"] == item["evidence"]
+        return result
+
+    for same in (True, False):
+        for clipped in (True, False):
+            rows = (timed(1, "朝食後", "5mg", clipped),
+                    timed(2, "朝食後" if same else "夕食後", "10mg", True))
+            for order in permutations(rows):
+                groups = state.project(order)["groups"]
+                assert groups["conflict" if same else "current"] == [item["id"] for item in order]
+
+    # An occasion identifies a dose, not an event date. A clipped quote
+    # about completed use alone lacks the date needed to assert it as current.
+    undated = timed(1, "朝食後", "5mg", True, "服用しました")
+    assert state.project([undated])["groups"]["unknown"] == [undated["id"]]
+    quote = "合成薬Aを5mg服用しています。"
+    for prefix in ("本日朝食後に合成薬Bを服用。", "本日朝食後に\n"):
+        row = state.clinical_state_fact(_message(3, prefix + quote),
+                                       {"name": "合成薬A", "evidence": quote, "dose": "5mg"}, "medications")
+        assert not row.get("preceding_intake")
+
+
 def test_question_or_instruction_does_not_conflict_with_confirmed_use():
     from copy import deepcopy
 

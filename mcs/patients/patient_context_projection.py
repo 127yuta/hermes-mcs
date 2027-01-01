@@ -982,6 +982,12 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
         temporal["unknown"] = True
     if dose_issue == "daily_total":
         fact["dose_scope"] = "daily"
+    if category == "medications" and span and name_span and span[0]:
+        # The quote may start at the medicine. Keep the occasion only
+        # for comparison, never append it to the original evidence.
+        before = patient_medication_reports.preceding_time(body, span[0] + name_span[0])
+        if before:
+            fact["preceding_intake"] = before
     # A quote can end immediately before a denial or question in the source.
     # Only close the assertion at a real boundary. Never extend stored evidence.
     if (category == "medications" and span

@@ -100,7 +100,8 @@ REVIEWED = {
     # the comparison of clinical medication reports. Daily scope and the
     # stored temporal axes for dependency checks are preserved.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: '12a429e941ad84707fd81567cd59b8b5ae93a0bd98b9047acf04d1bcf5bf7a95'},
+    # Source-local meal and time cues affect dose comparison only, never stored overview selection.
+    'summary': {1: '442e2520321fb7f5870be061211dae670098bfb1c22bd4ae337f999514f5f393'},
 }
 
 

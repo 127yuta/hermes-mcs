@@ -26,9 +26,14 @@ _USE_REPORT = re.compile(
 # Match only the ending of this predicate. In particular, neither から nor
 # 確認しました asks a question, and a later request may concern another fact.
 _UNCONFIRMED_END = re.compile(
-    r"[ \t　]*(?:[?？]|(?:でしょう)?か(?!ら|な[いく])|(?:という|との)?可能性|と思われ"
-    r"|よう(?:です|だ|に?(?:指示|命令|依頼|伝え|言わ|説明|勧め))"
-    rf"|(?:こと|事|の|旨)[をはの]?(?:ご)?確認{_REQUEST_DIRECT})")
+    r"[ \t　]*(?:[?？]|(?:の|ん)?(?:でしょう|です)?か(?!ら|な[いく])"
+    r"|(?:という|との|の|である)?可能性|(?:だ|のだ)?と思(?:われ|いま|う|って)"
+    r"|よう(?:です|だ|に?と?(?:指示|命令|依頼|伝え|言わ|説明|勧め))"
+    # The shared request cue accepts the stem いただけ. A completed
+    # confirmation can report a fact; an inquiry about it cannot.
+    r"|(?:こと|事|の|旨)[をはの]?(?:ご)?確認"
+    r"(?!(?:を)?(?:して)?(?:いただけ|頂け)(?:ました|た)(?!か|[?？]))"
+    rf"{_REQUEST_DIRECT})")
 _NECESSITY = r"(?:こと[をはがも]?[ \t　]*)?(?:必要|不要)"
 _USE_DIRECTIVE = re.compile(
     rf"{_USE_VERB}(?:(?:する|[がの])?{_NECESSITY}(?:です|[がは](?:あります|ありません|ある|ない))?"
@@ -40,8 +45,14 @@ _INTAKE_TIME = (
     r"(?:朝|昼|夕)食(?:前|後)|就寝前|起床時|今?[朝昼夕晩夜]"
     r"|(?<!\d)(?:午[前後])?(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分|半)?|[:：][0-5]\d)")
 _BEFORE_DRUG = re.compile(
-    rf"(?:^|本日|今日|[、，, \t　はがの])(?P<when>{_INTAKE_TIME})(?:に|は|の|分の)?[、，,]?[ \t　]*$")
+    rf"(?:^|本日|今日|[。．！!?？;；\n、，, \t　はがの])(?P<when>{_INTAKE_TIME})(?:に|は|の|分の)?[、，,]?[ \t　]*\Z")
 _AFTER_DRUG = re.compile(rf"(?P<when>{_INTAKE_TIME})(?:に|は|の)?[ \t　]*(?=服用|内服|投与|使用|飲|使)")
+
+
+def preceding_time(body, name_start):
+    """Return only a time immediately before this occurrence of the drug."""
+    match = _BEFORE_DRUG.search(body, 0, name_start)
+    return match["when"] if match else None
 
 
 def _occasion(value):
@@ -85,8 +96,8 @@ def mention(fact, action, *, schema):
         return None
     prefix, _, tail = quote.partition(name)
     predicate, after = use_predicate(tail, schema)
-    before = _BEFORE_DRUG.search(prefix)
-    when = _occasion((after or before)["when"]) if after or before else None
+    before = fact.get("preceding_intake") or preceding_time(prefix, len(prefix))
+    when = _occasion(after["when"] if after else before)
     service = changed = False
     if action.search(quote):
         sentences = re.split(r"[。．！!?？;；\n、，,]", quote)
