@@ -88,19 +88,22 @@ def _karte_block(db, project_id: int, posted_at: str | None) -> str:
     Injected only when the summary's updated_at is at or before the
     target's posted_at — a later summary may describe what the post
     did not know. Missing/unparseable timestamps inject nothing."""
+    return _format_karte_block(_karte_row(db, project_id), posted_at)
+
+
+def _karte_row(db, project_id):
     # Read the link and the newest original in one snapshot even outside a
     # transaction. Filtering by karte_id in SQL would revive older versions.
     try:
-        row = db.execute(
-            "SELECT p.karte_id,a.meta,a.content FROM patients p "
+        return db.execute(
+            "SELECT p.karte_id,a.meta,a.content,a.artifact_id FROM patients p "
             "JOIN artifacts a ON a.project_id=p.project_id "
             "WHERE p.project_id=? AND a.kind='karte_summary' "
             "ORDER BY +a.artifact_id DESC LIMIT 1", (project_id,)).fetchone()
     except sqlite3.OperationalError as error:
         if str(error).startswith(("no such table:", "no such column:")):
-            return ""  # A legacy snapshot cannot prove the link.
+            return None  # A legacy snapshot cannot prove the link.
         raise
-    return _format_karte_block(row, posted_at)
 
 
 def _format_karte_block(row, posted_at):
@@ -124,24 +127,47 @@ def _format_karte_block(row, posted_at):
     return _KARTE_HEAD + _sanitize_ctx(comment[:_KARTE_MAX]) + _KARTE_TAIL
 
 
+def karte_source_meta(db, target, text):
+    """Pin the original under the frame writer's lock, outside the request payload."""
+    if not text or not text.startswith(_KARTE_HEAD):
+        return {}
+    row = _karte_row(db, target["project_id"])
+    block = _format_karte_block(row, target["posted_at"])
+    if not block or not text.startswith(block):
+        raise ValueError("context_source_changed")
+    return {"karte_source": {"artifact_id": row[3], "karte_id": row[0]}}
+
+
 def frozen_karte_current(db, target, frame):
-    """Recheck a frozen summary only for retry, without changing the stored frame."""
-    text = frame["text"]
+    """Recheck a frozen summary on retry and before dispatch, without rewriting it."""
+    text = (frame or {}).get("text")
     if not text or not text.startswith(_KARTE_HEAD):
         return True
-    # Frames do not store a karte ID. Reproduce the summary at the frame's
-    # insertion boundary, and require both it and the latest row to belong
-    # to today's link. Later edits on the same karte keep the original input.
+    # Legacy frames only have the insertion boundary. For new ones also
+    # require the exact source: an older identical summary cannot replace it.
     row = db.execute(
-        "SELECT p.karte_id,a.meta,a.content,"
+        "SELECT p.karte_id,a.meta,a.content,a.artifact_id,f.meta,"
         "(SELECT n.meta FROM artifacts n WHERE n.project_id=p.project_id "
         "AND n.kind='karte_summary' ORDER BY +n.artifact_id DESC LIMIT 1) "
         "FROM patients p JOIN artifacts a ON a.project_id=p.project_id "
-        "WHERE p.project_id=? AND a.kind='karte_summary' AND a.artifact_id<? "
+        "JOIN artifacts f ON f.project_id=p.project_id AND f.artifact_id=? AND f.kind=? "
+        "WHERE p.project_id=? AND a.kind='karte_summary' AND a.artifact_id<f.artifact_id "
         "ORDER BY +a.artifact_id DESC LIMIT 1",
-        (target["project_id"], frame["artifact_id"])).fetchone()
-    if not row or mcs_queries.bound_karte_meta(row[3], row[0]) is None:
+        (frame["artifact_id"], extraction_context.KIND, target["project_id"])).fetchone()
+    if not row or mcs_queries.bound_karte_meta(row[5], row[0]) is None:
         return False
+    try:
+        meta = strict_json(row[4])
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if not isinstance(meta, dict):
+        return False
+    if "karte_source" in meta:
+        pin = meta["karte_source"]
+        if (not isinstance(pin, dict) or type(pin.get("artifact_id")) is not int
+                or pin["artifact_id"] != row[3] or type(pin.get("karte_id")) is not int
+                or pin["karte_id"] != row[0]):
+            return False
     block = _format_karte_block(row, target["posted_at"])
     return bool(block) and text.startswith(block)
 
@@ -256,7 +282,8 @@ def _extraction_dispatch_current(ledger, r, lease, deadline):
         return (time.monotonic() < deadline and _owns_current_source(ledger, r, lease)
                 and _prior_matches(ledger.db, r, r.get("_expected_prior"))
                 and _protected_prior_current(ledger.db, r)
-                and _medication_reference_current(ledger.db, r, deadline=deadline))
+                and _medication_reference_current(ledger.db, r, deadline=deadline)
+                and frozen_karte_current(ledger.db, r, r.get("_frame")))
     except (mcs_util.ProviderSettingsUnreadable, OSError, sqlite3.Error, ValueError, TypeError, KeyError, RecursionError):
         return False
 

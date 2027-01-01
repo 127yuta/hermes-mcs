@@ -202,10 +202,16 @@ def test_retry_keeps_frozen_karte_only_for_its_verified_link(tmp_path):
         def resume():
             return extract_llm._pending_context_frame(led.db, row, attempt=attempt, enabled=False)
 
+        link(30)
+        store(30, "合成A")
         link(10)
         store(10, "合成A")
+        original = led.db.execute("SELECT MAX(artifact_id) FROM artifacts WHERE kind='karte_summary'").fetchone()[0]
         frozen = prepare()
         assert "合成A" in frozen["text"]
+        meta = json.loads(led.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?",
+                                         (frozen["artifact_id"],)).fetchone()[0])
+        assert meta["karte_source"] == {"artifact_id": original, "karte_id": 10}
         binding = extract_llm._chunk_context({**row, "_frame": frozen}, frozen["text"], checkpoint=True)
         led.artifact_add("extract_llm_chunk", "{}", project_id=1, message_id=row["message_id"], model=model,
                          meta={VERSION_KEY: CURRENT_VERSION, "hash": row["content_hash"], "actual_model": model,
@@ -221,6 +227,16 @@ def test_retry_keeps_frozen_karte_only_for_its_verified_link(tmp_path):
             assert state.load(led.db, frozen["artifact_id"], row) == frozen
             assert led.db.total_changes == before
 
+        def set_meta(value):
+            with led.db:
+                led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                               (json.dumps(value), frozen["artifact_id"]))
+
+        set_meta({key: value for key, value in meta.items() if key != "karte_source"})
+        assert prepare() == resume() == frozen  # Pre-pin checkpoint hashes remain valid.
+        set_meta({**meta, "karte_source": {"artifact_id": original, "karte_id": 30}})
+        held()
+        set_meta(meta)
         store(10, "同じカルテの合成更新")
         assert prepare() == resume() == frozen
         link(None)
@@ -236,9 +252,67 @@ def test_retry_keeps_frozen_karte_only_for_its_verified_link(tmp_path):
         store(10, "合成再取得")
         assert prepare() == resume() == frozen
         with led.db:
-            led.db.execute("UPDATE artifacts SET meta=? WHERE kind='karte_summary' AND artifact_id<?",
-                           ('{"karte_id":20,"karte_id":10}', frozen["artifact_id"]))
+            led.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                           ('{"karte_id":20,"karte_id":10}', original))
         held()
+        with led.db:
+            led.db.execute("DELETE FROM artifacts WHERE artifact_id=?", (original,))
+        link(30)
+        store(30, "合成A")
+        # Both surviving summaries have identical text and the current ID,
+        # but neither is the exact original recorded at freeze time.
+        held()
+    finally:
+        led.close()
+
+
+def test_karte_switch_after_prepare_blocks_local_cloud_and_shadow_dispatch(tmp_path):
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import extract_llm_runner as runner
+    import extract_llm_source_contract
+
+    led = _ledger(tmp_path)
+    try:
+        led.ensure_patient(1)
+        row = target(led)
+        row.update(_target=("", "synthetic-model"), _chunk_size=extract_llm._CHUNK_SIZE, _splits={})
+
+        def link(karte_id):
+            with led.db:
+                led.db.execute("UPDATE patients SET karte_id=? WHERE project_id=1", (karte_id,))
+            led.karte_summary_store(1, karte_id, {"comment": "合成同文", "updated_at": "2026-10-01T10:00:00+09:00"})
+
+        link(10)
+        text = extract_llm._thread_context(led.db, row)
+        row["_frame"] = state.prepare(led, row, model=row["_target"][1], contract=extract_llm._context_contract(),
+                                      attempt={}, enabled=False, base_context=text, version=extract_llm.EXTRACT_VERSION)
+        with patch.object(extract_llm_source_contract, "_writer_current", return_value=True):
+            lease = extract_llm._claim(led, row)
+        assert lease is not None
+        job = SimpleNamespace(ledger=led, deadline=time.monotonic() + 300, leases=[lease], parallel=False,
+                              vital_policy=None, _owner_call=lambda fn: fn(), shadow_tasks=[(row, {}, text, {})])
+        with patch.object(runner, "llm_extract") as local:
+            runner._ExtractPass._infer(job, row, text, {}, {}, None, 0, {}, {})
+        local_guards = local.call_args.kwargs
+        row.update(_cloud_mode="on", _cloud_config={}, _cloud_selection={})
+        with patch.object(runner.cloud_inference, "CloudInferenceUnit", side_effect=StopIteration) as cloud:
+            with pytest.raises(StopIteration):
+                runner._ExtractPass._extract_call(job, row, text, {}, {}, None, 0, {}, {})
+            with pytest.raises(StopIteration):
+                runner._ExtractPass._compare_shadows(job)
+        guards = [call.kwargs["dispatch_current"] for call in cloud.call_args_list]
+        assert len(guards) == 2 and all(guard() for guard in guards)
+        assert local_guards["medication_guard"]() and local_guards["request_guard"]("prompt") is None
+        link(20)
+        assert extract_llm._thread_context(led.db, row) == text
+        before = led.db.total_changes
+        assert not any(guard() for guard in guards)
+        assert not local_guards["medication_guard"]()
+        assert local_guards["request_guard"]("prompt", kind="repair") == "currentness_unverified"
+        assert led.db.total_changes == before
     finally:
         led.close()
 
