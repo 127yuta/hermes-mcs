@@ -1172,7 +1172,9 @@ class _QualityStep:
                      patient_context_refresh_sources._quality_capture(
                         reader.db, pid, live, self.workday_id, self.summary, self.assessment, self.display_projection,
                         route=self.quality_route, source_keys=self.source_keys))
-        if refreshed["identity"] != self.identity:
+        if (refreshed["identity"] != self.identity
+                or (self.skip_reason is not None
+                    and refreshed.get("alternate_input_keys") != self.initial.get("alternate_input_keys"))):
             return self.refused("identity_changed")
         if source is not None and refreshed["chunks_sig"] != self.initial["chunks_sig"]:
             return self.refused("chunks_changed")
@@ -1503,7 +1505,9 @@ def _quality_settled(st):
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
-        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
+        alternate_keys = initial.get("alternate_input_keys")
+        if patient_context_quality_receipts._quality_skip_blocked(
+                ledger.db, pid, identity, alternate_input_keys=alternate_keys):
             return st.skip_blocked_status(), identity
         if purpose == "source":
             # A question still without its answer is not skipped: the source stays out until it is answered.
@@ -1512,8 +1516,9 @@ def _quality_settled(st):
             if problem:
                 _note("request_problem")
                 return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
-        patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, selected, current,
-                              scfg["match_threshold"], st.skip_reason, deadline=deadline)
+        patient_context_quality_receipts._quality_mark_skipped(
+            ledger, pid, identity, claim, selected, current, scfg["match_threshold"], st.skip_reason,
+            alternate_input_keys=alternate_keys, deadline=deadline)
         return "skipped", {**identity, "_keys": patient_context_refresh_state.quality_credential_tag(st.cfg),
             "_skip_reason": st.skip_reason,
             **({"_candidate_ref": source_candidate_ref, "_source_chunks_sig": initial["chunks_sig"]}
@@ -1625,12 +1630,15 @@ def _quality_not_evaluated(st, outcome, page_key):
     current = st.current
     reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
     if reason is not None:
-        if (patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source') if purpose == 'source' else patient_context_quality_receipts._summary_prior_quality_failure(ledger.db, pid, identity.get('input_key'))):
+        alternate_keys = initial.get("alternate_input_keys")
+        if patient_context_quality_receipts._quality_skip_blocked(
+                ledger.db, pid, identity, alternate_input_keys=alternate_keys):
             return st.skip_blocked_status(), identity
         st.skip_reason = reason
         try:
-            patient_context_quality_receipts._quality_mark_skipped(ledger, pid, identity, claim, st.selected, current,
-                                  scfg["match_threshold"], reason, deadline=st.deadline)
+            patient_context_quality_receipts._quality_mark_skipped(
+                ledger, pid, identity, claim, st.selected, current, scfg["match_threshold"], reason,
+                alternate_input_keys=alternate_keys, deadline=st.deadline)
         except (ValueError, patient_context_refresh_state.Deferred):
             _note("skip_unrecorded")
             return "unknown", identity

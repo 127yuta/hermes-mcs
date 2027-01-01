@@ -31,13 +31,14 @@ _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
 
 
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
-                          *, expected=None):
+                          *, expected=None, alternate_input_keys=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
             or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)
             or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy)):
         return "save_policy_changed"
-    if ((not patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, live_policy["match_threshold"])
+    if ((not patient_context_quality_receipts._quality_skip_receipt(
+            db, pid, identity, selected, live_policy["match_threshold"], alternate_input_keys=alternate_input_keys)
          if skipped else not patient_context_quality_receipts._quality_passed(db, pid, identity, expected=expected))
             or patient_context_quality_receipts._quality_failed(db, pid, identity)):
         return "save_receipt_invalid"
@@ -269,7 +270,8 @@ def _recheck_guards(u):
             repair_verified = False
         refusal = (_quality_save_refusal(ledger.db, pid, live_cfg, live_policy, problems, u.fresh["sources"],
                                          u.quality_identity, u.quality_keys, u.quality_skipped,
-                                         {row["fact_ids"][0] for row in result["summary"]})
+                                         {row["fact_ids"][0] for row in result["summary"]},
+                                         alternate_input_keys=u.refreshed_quality.get("alternate_input_keys"))
                    or (None if repair_verified else "save_repair_unverified"))
         if refusal is not None:
             ledger.db.rollback()
@@ -630,9 +632,16 @@ def _save_overview(u):
     usable = (not scan_rows or any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows)) \
         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-    quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
-    prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
-        ledger.db, pid, quality_input_key)
+    if u.quality_skipped and u.quality_identity is not None:
+        # Use the same fenced inputs as the receipt check. A later PASS can
+        # resolve an earlier failure under a different route or scope.
+        refreshed = getattr(u, "refreshed_quality", None) or {}
+        prior_failure = patient_context_quality_receipts._quality_skip_blocked(
+            ledger.db, pid, u.quality_identity, alternate_input_keys=refreshed.get("alternate_input_keys"))
+    else:
+        quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
+        prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
+            ledger.db, pid, quality_input_key)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None
                   and (not u.quality_skipped or not prior_failure))
     ready = bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact

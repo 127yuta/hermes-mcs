@@ -121,7 +121,9 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
                                                            read_proof=read_proof, cutoff=cutoff)):
                     return False
                 if meta.get("quality_audit_status") == "SKIPPED":
-                    return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, policy["match_threshold"]) is not None
+                    return patient_context_quality_receipts._quality_skip_receipt(
+                        db, pid, identity, selected, policy["match_threshold"],
+                        alternate_input_keys=captured.get("alternate_input_keys")) is not None
                 if not patient_context_quality_receipts._quality_passed(db, pid, identity):
                     return False
                 for start in range(0, len(identity["fact_ids"]), 12):

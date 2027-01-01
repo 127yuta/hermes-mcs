@@ -1215,7 +1215,8 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
         raise ValueError("patient_summary_quality_source_incomplete")
     # Only this capture's completeness and fact reads share a proof. The next
     # capture (including the save-time recheck) observes its own snapshot.
-    with _scan_read_owner(db, pid) if read_proof is None else nullcontext() as proof_for:
+    compare_failures = patient_context_quality_receipts._summary_quality_failure_recorded(db, pid)
+    with _scan_read_owner(db, pid) if read_proof is None or compare_failures else nullcontext() as proof_for:
         if read_proof is None:
             read_proof = proof_for(snapshot, cfg)
         scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
@@ -1230,7 +1231,13 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
                     raise ValueError("patient_summary_quality_source_incomplete")
         _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
         identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)
-    return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
+        # The paid repair signs the entire identity. Keep the other representations
+        # separate, with their own route proofs from this same read. None means no
+        # comparison was made: a failure arriving after capture must block a skip.
+        alternate_keys = (tuple(_alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for))
+                          if compare_failures else None)
+    return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state,
+            "alternate_input_keys": alternate_keys}
 
 
 def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None,

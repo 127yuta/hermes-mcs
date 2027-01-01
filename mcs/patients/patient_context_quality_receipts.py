@@ -496,13 +496,24 @@ def _summary_answer_findings(answers, selected, fact_ids=None):
 _quality_failed = context_artifacts.quality_failed
 
 
-def _quality_skip_evidence(db, pid, identity, selected, threshold):
+def _quality_skip_blocked(db, pid, identity, *, alternate_input_keys):
+    """Compare failures for the captured input. None means its aliases were not checked.
+
+    A failure recorded after that capture blocks skipping until the next read.
+    A direct comparison with no aliases uses only the supplied identity.
+    """
+    if identity.get("purpose") == "source":
+        return _has_prior_quality_failure(db, pid, purpose="source")
+    keys = None if alternate_input_keys is None else (identity.get("input_key"), *alternate_input_keys)
+    return _summary_prior_quality_failure(db, pid, keys)
+
+
+def _quality_skip_evidence(db, pid, identity, selected, threshold, *, alternate_input_keys=()):
     """Reject unresolved or adverse existing answers before accepting a skip."""
     import semantic_runtime
     purpose = identity.get("purpose", "summary")
-    prior = (_has_prior_quality_failure(db, pid, purpose='source') if purpose == 'source'
-             else _summary_prior_quality_failure(db, pid, identity.get('input_key')))
-    if (prior or _quality_failed(db, pid, identity)
+    if (_quality_skip_blocked(db, pid, identity, alternate_input_keys=alternate_input_keys)
+            or _quality_failed(db, pid, identity)
             or semantic_runtime.patient_summary_request_problem(
                 db, pid, identity, identity["fact_ids"], purpose=purpose)):
         return False
@@ -515,13 +526,14 @@ def _quality_skip_evidence(db, pid, identity, selected, threshold):
     return True
 
 
-def _quality_skip_receipt(db, pid, identity, selected, threshold):
+def _quality_skip_receipt(db, pid, identity, selected, threshold, *, alternate_input_keys=None):
     """Read an identity-bound skip without turning it into an audit PASS."""
     rows = db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
                       + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=?",
                       (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_SKIP, identity), pid, identity["audit_key"])).fetchall()
-    if len(rows) != 1 or not _quality_skip_evidence(db, pid, identity, selected, threshold):
+    if len(rows) != 1 or not _quality_skip_evidence(
+            db, pid, identity, selected, threshold, alternate_input_keys=alternate_input_keys):
         return None
     try:
         content, meta = strict_json(rows[0][0]), strict_json(rows[0][1])
@@ -539,14 +551,17 @@ def _quality_skip_receipt(db, pid, identity, selected, threshold):
     return content
 
 
-def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, threshold, reason, *, deadline=math.inf):
+def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, threshold, reason, *,
+                          alternate_input_keys, deadline=math.inf):
     """Persist a bounded skip only while the source, scope and owner remain current."""
     if not current():
         raise ValueError("patient_summary_quality_source_changed")
     def read(reader):
-        if not _quality_skip_evidence(reader.db, pid, identity, selected, threshold):
+        if not _quality_skip_evidence(reader.db, pid, identity, selected, threshold,
+                                      alternate_input_keys=alternate_input_keys):
             raise ValueError("patient_summary_quality_unresolved_request")
-        return _quality_skip_receipt(reader.db, pid, identity, selected, threshold)
+        return _quality_skip_receipt(reader.db, pid, identity, selected, threshold,
+                                     alternate_input_keys=alternate_input_keys)
 
     prior, matches = _quality_read(ledger, deadline, read)
     fd = _acquire(current=current, deadline=deadline)
@@ -573,7 +588,8 @@ def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, thres
                     project_id=pid, meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, **{key: identity[key] for key in
                         ("input_key", "candidate_key", "audit_key")}})
                 writes = 1
-            if not _quality_skip_receipt(ledger.db, pid, identity, selected, threshold) or not current(writes):
+            if not _quality_skip_receipt(ledger.db, pid, identity, selected, threshold,
+                                         alternate_input_keys=alternate_input_keys) or not current(writes):
                 raise ValueError("patient_summary_quality_source_changed")
             ledger.db.commit()
         except BaseException:
