@@ -122,6 +122,21 @@ def test_a_missing_adapter_leaves_its_binary_route_unexecuted(monkeypatch):
     assert module_http.raw_post("api/hc/pharmacy/prescription.scan", registry) is None
 
 
+def test_signed_out_reaches_a_disabled_modules_adapter(monkeypatch):
+    import local_chat_module_http as module_http
+
+    imported, dropped = [], []
+    def adapter(name):
+        imported.append(name)
+        return SimpleNamespace(signed_out=dropped.append)
+
+    monkeypatch.setattr(module_http, "import_module", adapter)
+    registry = Registry([], bundled=homecare_catalog.AVAILABLE.values())
+    module_http.signed_out(registry, 7)
+    assert imported == ["local_chat_pharmacy_read"]
+    assert dropped == [7]
+
+
 def test_signed_out_disposes_only_the_authenticated_staffs_pending_reads(monkeypatch):
     dropped, evidence = [], []
     monkeypatch.setattr(pharmacy_read_session, "STORE", SimpleNamespace(discard_staff=dropped.append))
