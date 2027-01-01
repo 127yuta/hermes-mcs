@@ -97,6 +97,11 @@ def _read_save_proofs(u):
     return None
 
 
+def _completed_expired():
+    """A completed unit ran out of save time. Its paid receipts remain usable for recovery."""
+    return {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
+
+
 def _wait_run_lock(u):
     """Take the run lock for the save. A completed unit (a paid one, or a local result) that would wait longer is
     suspended instead, and checked again when its caller resumes it.
@@ -147,7 +152,7 @@ def _wait_run_lock(u):
             # receipt remains and cannot authorize another POST.
             u.deadline = min(u.deadline, resume_deadline)
             if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= u.deadline:
-                return None, {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
+                return None, _completed_expired()
             import notify_spool
             if (not u.admit() or not extract_llm._writer_current(full=True)
                     or not extract_llm._same_but_operating_limits(resume_cfg, completed_cfg)
@@ -344,14 +349,14 @@ def _recheck_inputs(u):
                  ledger.db, pid, context_plan.source_key(u.selected_source)) != u.frozen_rescan_sig)
              or snapshot["contract"].get(VERSION_KEY) != patient_context_refresh_state.CURRENT_VERSION
              or not _selected_occurrence_matches(u, fresh, write_state))
-    if moved or patient_context_refresh_state.time.monotonic() >= u.deadline:
-        # another publisher (a second lane-3 process) wrote this
-        # patient's context or progress since selection: our
-        # inputs are stale, the next unit re-selects
+    if moved:
         ledger.db.rollback()
-        if u.provider is not None and moved and u.answer_stale(fresh):
+        if u.provider is not None and u.answer_stale(fresh):
             u.provider.discard()
         return {"status": "source_changed", "done": 0}
+    if patient_context_refresh_state.time.monotonic() >= u.deadline:
+        ledger.db.rollback()
+        return _completed_expired()
     return None
 
 
