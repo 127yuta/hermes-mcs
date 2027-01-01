@@ -1050,9 +1050,14 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
                                                         answer_current=answer_current, verify_retry=verify_retry)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
-            if cloud_usage_tally._tally(ledger).invalid:
-                raise cloud_request_guard._classified(AnthropicError("pricing_unverified", "cloud_unit_unresolved"),
-                                  "receipt_inconsistent")
+            try:
+                if cloud_usage_tally._tally(ledger).invalid:
+                    raise cloud_request_guard._classified(
+                        AnthropicError("pricing_unverified", "cloud_unit_unresolved"), "receipt_inconsistent")
+            except AnthropicError as error:
+                # This unit's own history already verified above: the period's shared totals refused.
+                error.shared_accounting = True
+                raise
             return (block_reason(ledger, c, route, project_id, model=candidate['model'], owner=owner)
                     or setting_block_reason(c)
                     or budget_block_reason(ledger, c, max_tokens=candidate['max_tokens'],
