@@ -151,7 +151,7 @@ class CloudSwitchSettlement(unittest.TestCase):
                     lambda client, *args, **kw: self.post(client, *args, **kw)))
             yield
 
-    def seed_summary(self):
+    def seed_local_extraction(self):
         db = self.ledger.db
         row = dict(db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
         row.update(_source_binding=inference_dependency_loss.source_binding(db, 1, 1),
@@ -162,6 +162,10 @@ class CloudSwitchSettlement(unittest.TestCase):
             db.execute("UPDATE patients SET fetch_state='complete', history_floor=-1 WHERE project_id=1")
             self.assertEqual(extract_llm._replace_current_tx(self.ledger, row, '{"summary":"synthetic"}',
                              integrity=integrity, extra_meta={"thin_retried": True}), "written")
+        return row
+
+    def seed_summary(self):
+        self.seed_local_extraction()
         self.on_post = lambda: None
         self.reply = '{"new":[{"u":[0],"category":"living","subject":"unspecified","details":[]}]}'
         self.save_context(self.context_work("B"))

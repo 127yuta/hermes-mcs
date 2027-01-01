@@ -498,17 +498,37 @@ class _UnitGuard:
                 or cloud_policy.semantic_kept_local(live, root=HOME)):
             raise CloudFallback("cloud_send_blocked")
 
-    def current_settings(self, *, reserving=False):
+    def check_sender(self, settings):
+        """New work needs a live opt-in for the very key bound to this client."""
+        if not cloud_policy.requires_explicit_send(self.route):
+            return
+        if settings["mode"] != "on":
+            self.unit._refuse("pre_send", "mode_off")
+            raise CloudFallback("cloud_send_blocked")
+        provider = self.unit.selection["provider"]
+        if settings["provider"] != provider:
+            raise CloudObservationIncomplete("cloud_profile_changed")
+        key = cloud_policy.provider_key(provider, HOME, self.route)
+        if not key or key != self.unit.client.api_key:
+            name = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+            problem = cloud_policy.private_env_problem(name, HOME, require_explicit=True)
+            self.unit._refuse("pre_send", problem or "env_file_unreadable")
+            raise CloudObservationIncomplete("cloud_key_unverified")
+
+    def current_settings(self, *, reserving=False, sending=False):
         pin = self.unit._send_pin
-        if pin is None and not (reserving and self.route == "semantic_backlog"):
+        check_sender = (reserving or sending) and cloud_policy.requires_explicit_send(self.route)
+        if pin is None and not check_sender and not (reserving and self.route == "semantic_backlog"):
             return _current_cloud_settings()
 
         def resolve(live):
             if reserving:
                 self._check_semantic_send(live)
-            if pin is None:
-                return resolve_cloud_settings(live)
-            return self._pinned(live, pin, inference=True)[0]
+            settings = (resolve_cloud_settings(live) if pin is None
+                        else self._pinned(live, pin, inference=True)[0])
+            if check_sender:
+                self.check_sender(settings)
+            return settings
 
         return _read_settings(resolve)
 
@@ -622,6 +642,8 @@ class _UnitGuard:
             raise CloudFallback("cloud_unit_changed")
         if inference and self.dispatch_current is not None:
             self._checkpoint()
+        if inference:
+            self.check_sender(now)
 
 
 class CloudInferenceUnit:
@@ -793,6 +815,8 @@ class CloudInferenceUnit:
             guard.reserved_caps.clear()
             guard.reserved_caps.update(current_caps)
             hook = {"on_reserved_tx": on_reserved_tx} if on_reserved_tx is not None else {}
+            if cloud_policy.requires_explicit_send(route):
+                hook["verify_sender"] = guard.check_sender
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,
@@ -1223,7 +1247,7 @@ class CloudInferenceUnit:
 
     def _send_fresh(self, request, http_deadline):
         prompt, tokens, prefix, response_format = request
-        capacity = self._current_settings()["max_concurrency"]
+        capacity = self._current_settings(sending=True)["max_concurrency"]
         self._effect_started = True   # admission to new request work
         with cloud_backlog.request_slot(HOME, capacity) as held:
             if not held:
@@ -1447,12 +1471,12 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
         message_id=message_id, unit_key=unit_key, request_factory=request)
 
 
-def resolve_cloud_settings(cfg):
+def resolve_cloud_settings(cfg, *, route=None, root=None):
     if not cfg:
         # an unreadable config (load_config's {}) never auto-enables the paid
         # route: a real config always carries mcs_login_id, so {} means unread
         return cloud_policy.cloud_config({})[0]
-    return cloud_policy.resolve_settings(cfg, HOME)[0]
+    return cloud_policy.resolve_settings(cfg, HOME if root is None else root, route=route)[0]
 
 
 # Reuse key: the provider and its fixed request shape. The inference rule

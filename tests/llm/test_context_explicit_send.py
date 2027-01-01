@@ -1,0 +1,189 @@
+"""Patient material needs the actual sender's explicit switch for every new cloud attempt."""
+from itertools import product
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+if __name__ == "__main__":
+    if os.environ.get("MCS_TEST_SANDBOX") != "1":
+        raise SystemExit("Use scripts/run_tests.sh --synthetic-benchmark")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
+    import _mcs_path  # noqa: F401
+
+import cloud_inference
+import cloud_mode
+import cloud_policy
+import cloud_profile_contract
+import cloud_request_guard
+import cloud_usage_tally
+import mcs_util
+import patient_context_refresh_readiness as readiness
+import provider_registry
+import semantic_runtime
+import test_cloud_switch_settlement as settlement
+
+
+ROUTES = ("patient_context", "reextract")
+
+
+class ExplicitContextSend(unittest.TestCase):
+    def setUp(self):
+        self.run_cloud = settlement.CloudSwitchSettlement()
+
+    def test_a_local_final_needs_no_unapproved_cloud_extraction(self):
+        case = self.run_cloud
+        with case.callers("reextract"):
+            db = case.ledger.db
+            row = case.seed_local_extraction()
+            self.assertFalse(readiness._cloud_extraction_ready(db, 1, case.cfg))
+            case.switch(original=None, other="off")
+            self.assertTrue(readiness._cloud_extraction_ready(db, 1, case.cfg))
+            self.assertTrue(readiness._raw_extraction_current(db, row, case.cfg)[0])
+            self.assertFalse(case.posts or case.ledger.artifacts("cloud_usage_reserve"))
+
+    def test_registration_alone_never_reserves_or_posts(self):
+        case = self.run_cloud
+        for route, implicit, pinned in product(ROUTES, (False, True), (False, True)):
+            with self.subTest(route=route, implicit=implicit, pinned=pinned), case.scenario(
+                    route, implicit=implicit, pinned=pinned):
+                case.block["provider"] = case.original
+                case.switch(original=None, other="on")
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    case.ask(case.unit())
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts)), (0, 0))
+                self.assertEqual(cloud_mode.cloud_route_mode(case.ledger, case.cfg, route, 1)[0], "off")
+
+    def test_shadow_and_dry_run_never_reserve_or_post(self):
+        case = self.run_cloud
+        for route, mode in product(ROUTES, ("shadow", "dry_run", "off")):
+            with self.subTest(route=route, mode=mode), case.scenario(route):
+                case.block["mode"] = mode
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    case.ask(case.unit())
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts)), (0, 0))
+                if mode == "shadow":
+                    state, reason = cloud_mode.cloud_route_mode(case.ledger, case.cfg, route, 1)
+                    self.assertEqual(state, "off")
+                    self.assertFalse(cloud_request_guard.classify_unit_stop(
+                        ("pre_send", reason), progress=True, history=True)[2])
+
+    def test_auto_skips_an_implicit_first_choice_for_patient_work_only(self):
+        case = self.run_cloud
+        for route, sender in product(ROUTES, provider_registry.CLOUD_PROVIDERS):
+            with self.subTest(route=route, sender=sender), case.scenario(route, sender, implicit=True):
+                case.switch(other=None)
+                self.assertEqual(cloud_policy.resolve_settings(case.cfg, route="semantic_backlog")[0]["provider"],
+                                 case.other)
+                self.assertEqual(cloud_mode.cloud_route_mode(case.ledger, case.cfg, route, 1), ("on", None))
+                self.assertEqual(cloud_inference.resolve_cloud_settings(case.cfg, route=route)["provider"], sender)
+                self.assertFalse(cloud_profile_contract.failover_available(case.cfg, sender, route=route,
+                    purpose="patient_context" if route == "patient_context" else "backlog",
+                    root=cloud_inference.HOME, ledger=case.ledger))
+                case.on_post = lambda: case.switch(original=None, other=None)
+                answer = case.ask(case.unit())
+                before = cloud_usage_tally.usage_report(case.ledger)
+                restored = case.ask(case.unit())
+                self.assertTrue(restored.pop("reused_response"))
+                self.assertEqual(restored, answer)
+                self.assertEqual(case.posts, [sender])
+                self.assertEqual(cloud_usage_tally.usage_report(case.ledger), before)
+
+    def test_an_unregistered_first_choice_does_not_prove_the_paid_key_is_lost(self):
+        case = self.run_cloud
+        with case.scenario(implicit=True):
+            key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+            case.env.write_text(f"{key}=synthetic\n")
+            self.assertEqual(cloud_mode.cloud_route_mode(case.ledger, case.cfg, case.route, 1),
+                             ("off", "provider_disabled"))
+
+    def test_sending_stays_closed_when_scope_review_budget_or_pause_denies_it(self):
+        case = self.run_cloud
+        with case.scenario():
+            for reason in ("scope", "route", "review", "budget", "pause"):
+                with self.subTest(reason=reason):
+                    block = {"scope": {"exclude_project_ids": [1]}, "route": {"routes": ["reextract"]},
+                             "budget": {"daily_cost_limit_usd": 0}}.get(reason, {})
+                    review = {"state": "pending", "auto_enable": False} if reason == "review" else case.review
+                    if reason == "pause":
+                        cloud_policy.stop(case.ledger)
+                    with patch.dict(case.block, block), patch.object(case, "review", review):
+                        with self.assertRaises(cloud_inference.CloudFallback):
+                            case.ask(case.unit())
+                    self.assertFalse(case.posts or case.ledger.artifacts("cloud_usage_reserve"))
+
+    def test_a_switch_removed_during_the_database_wait_prevents_the_insert(self):
+        case = self.run_cloud
+        with case.scenario():
+            reserve = semantic_runtime.reserve_artifact
+
+            def after_wait(ledger, check, write):
+                case.switch(original=None, other="off")
+                return reserve(ledger, check, write)
+
+            with patch.object(semantic_runtime, "reserve_artifact", after_wait):
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    case.ask(case.unit())
+            self.assertFalse(case.posts or case.ledger.artifacts("cloud_usage_reserve"))
+
+    def test_a_lost_grant_in_dispatch_blocks_before_reserving_and_before_posting(self):
+        case = self.run_cloud
+        for route, stage in product(ROUTES, ("reserve", "post")):
+            with self.subTest(route=route, stage=stage), case.scenario(route):
+                unit = case.unit()
+                reserve = unit.reserve
+
+                def revoke(body, timeout):
+                    if stage == "reserve":
+                        case.switch(original=None, other="off")
+                    result = reserve(body, timeout)
+                    case.switch(original=None, other="off")
+                    return result
+
+                unit.reserve = revoke
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    case.ask(unit)
+                self.assertFalse(case.posts)
+                self.assertEqual(len(case.ledger.artifacts("cloud_usage_reserve")), int(stage == "post"))
+                if stage == "post":
+                    result, = case.ledger.artifacts("cloud_usage_result")
+                    self.assertEqual(json.loads(result["meta"])["http_class"], "not_sent")
+                    self.assertEqual(cloud_usage_tally.usage_report(case.ledger)["unresolved_requests"], 0)
+
+    def test_split_and_repair_need_their_own_live_grant(self):
+        case = self.run_cloud
+        with case.scenario("reextract"):
+            case.on_post = lambda: None
+            unit = case.unit()
+            case.ask(unit)
+            repair = unit.spawn_quality_repair()
+            case.switch(original=None, other="off")
+            for request in (unit, repair):
+                with self.assertRaises(cloud_inference.CloudFallback):
+                    case.ask(request, "next synthetic part")
+            self.assertEqual(case.posts, [case.original])
+            self.assertEqual(len(case.ledger.artifacts("cloud_usage_reserve")), 1)
+
+    def test_invalid_settings_never_enter_a_request_slot(self):
+        case = self.run_cloud
+        with case.scenario(), patch.object(cloud_inference.cloud_backlog, "request_slot") as slot:
+            case.block["provider"] = case.original
+            key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+            switch = mcs_util.provider_switches()[key]
+            for setting in (None, "off", "invalid", f"on\n{switch}=on", f"on\n{key}=duplicate"):
+                with self.subTest(setting=setting):
+                    case.switch(original=setting)
+                    with self.assertRaises(cloud_inference.CloudFallback):
+                        case.ask(case.unit())
+            case.switch()
+            case.env.chmod(0o644)
+            with self.assertRaises(cloud_inference.CloudFallback):
+                case.ask(case.unit())
+            slot.assert_not_called()
+            self.assertFalse(case.posts or case.ledger.artifacts("cloud_usage_reserve"))
+
+
+if __name__ == "__main__":
+    unittest.main()

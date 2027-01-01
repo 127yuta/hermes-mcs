@@ -1395,14 +1395,18 @@ def status(db, cfg, *, deadline=None):
 
 
 def _required_cloud_extraction_contract(cfg, pid):
-    """Resolve the configured extraction requirement independently of key availability."""
+    """An extraction the patient route cannot send must not hold a verified local final."""
     import cloud_policy
     import cloud_profile_contract
     import extract_llm
-    settings = cloud_inference.resolve_cloud_settings(cfg)
-    if settings["mode"] != "on" or not cloud_policy.eligible(settings, "reextract", pid):
+    if not cloud_policy.route_open("reextract", cfg):
         return None
-    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=extract_llm.HOME)
+    settings = cloud_inference.resolve_cloud_settings(cfg, route="reextract", root=extract_llm.HOME)
+    if (settings["mode"] != "on" or not cloud_policy.in_scope(settings, "reextract", pid)
+            or not cloud_policy.provider_key(settings["provider"], extract_llm.HOME, "reextract")):
+        return None
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="reextract", purpose="backlog", root=extract_llm.HOME, ordered=True)
     if errors or selection is None:
         raise ValueError("patient_cloud_extraction_contract_unverified")
     return cloud_inference.cloud_provider_contract(selection=selection)
