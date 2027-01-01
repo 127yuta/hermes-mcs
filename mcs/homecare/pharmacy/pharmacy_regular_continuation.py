@@ -477,7 +477,11 @@ def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_contin
             result["schedule_sources"] = references["schedule_sources"]
         for line in result["lines"]:
             pos = line["position"]
-            line["extension"] = _extension(line, rows[pos]["evidence"], current["lines"][pos - 1])
+            facts = rows[pos]["evidence"]
+            line["extension"] = _extension(line, facts, current["lines"][pos - 1])
+            # 登録時に採用した薬だけを再照合できるよう、別剤や包装だけの根拠を混ぜない。
+            period = [fact for fact in facts if fact["period"]]
+            line["period_revision"] = payload_hash([rows[pos]["period"], period, line["decision"], line["reasons"]])
             # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
             line["packing"] = rows[pos]["packing"]
         result["revision"] = payload_hash([result, carried["revision"]])

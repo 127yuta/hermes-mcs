@@ -39,7 +39,7 @@
 | `actor` | 通常起動では確認でも送る。サインイン中の確認で省くと本人とする |
 | `expected_period_digest` | 登録で、確認が返した `period_review.digest` を送る |
 
-`auto` を認めるのは、`carryover` で開始日を採用した行のうち、継続判定が同じ日付を自動の初期値にする行だけである。開始日を採用した行を `manual` と申告した要求は拒否する。引継ぎの対象でも、開始日を手で直した行は `manual` と申告できる。自動の行か `carryover` があれば、サーバーは `auto_used` を `true` にする。前回末と根拠は継続判定から入れ、画面の値は使わない。操作者、権限、資格はサーバーが確かめ、`operation` と `state` は `create` と `ready` に固定する。
+`auto` を認めるのは、`carryover` で開始日を採用した行のうち、継続判定が同じ日付を自動の初期値にする行だけである。開始日を自動で採用した行の由来が `auto` 以外の場合や、由来の申告がない場合は要求を拒否する。引継ぎの対象でも、開始日を手で直した行は `manual` と申告できる。自動の行か `carryover` があれば、サーバーは `auto_used` を `true` にする。前回末と根拠は継続判定から入れ、画面の値は使わない。操作者、権限、資格はサーバーが確かめ、`operation` と `state` は `create` と `ready` に固定する。
 
 ### 画面が受け取る値
 確認の応答に `period_review` が加わる。欄は `digest`、`can_register`、`can_confirm`、`initial_checked`、`previous_rps`、`individual_rps`、`periods` である。`periods` は明細順で、各行に `rp_no`、`started_on`、`ended_on`、`origin`、`previous_end`、`basis` が入る。
