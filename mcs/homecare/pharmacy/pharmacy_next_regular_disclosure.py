@@ -33,15 +33,10 @@ def _packing(groups, pos, timing, default):
     return _PACK[next(iter(kinds))] if kinds else default
 
 
-def _targets(item, draft, refs, evidence):
+def _targets(item, draft, refs):
     pos = item["position"]
     if pos is None:
-        source = item["source_ref"] or {}
-        for rx in evidence.get("zero_dispense_inputs", {}).get("prescriptions", evidence.get("history", ())):
-            if (rx["prescription_id"], rx["version"]) == (source.get("source_prescription_id"), source.get("source_prescription_version")):
-                line = rx["lines"][source["source_position"] - 1]
-                return None, line.get("timings") or [None], "previous_zero_dispense"
-        return None, [None], "previous_zero_dispense"
+        return None, item["basis"]["timings"] or [None], "previous_zero_dispense"
     line = draft["lines"][pos - 1]
     stored = line.get("position", pos)
     ref = refs.get(stored, {})
@@ -105,7 +100,7 @@ def _instruction(draft, pos, timing, reasons, changes):
     return method
 
 
-def _project(draft, summary, result, evidence, changes):
+def _project(draft, summary, result, changes):
     refs = {r["position"]: r for k, rows in summary["references"].items() if k.startswith("dispensing_") or k == "new_only" for r in rows}
     current, basis, status = [], [], "ready"
     ready = summary["status"] == "ready"
@@ -115,9 +110,15 @@ def _project(draft, summary, result, evidence, changes):
         if "zero_dispense_failed" in item["reasons"]:
             continue
         pos, axes = item["position"], item["axes"]
-        if not item["drug_name"] or (not ready and pos is None):
+        if pos is None and item["classification"] == outlook.ENDS_THIS_TIME:
             continue
-        stored, timings, bucket = _targets(item, draft, refs, evidence)
+        if not item["drug_name"]:
+            if pos is None:
+                status = "unknown"
+            continue
+        if not ready and pos is None:
+            continue
+        stored, timings, bucket = _targets(item, draft, refs)
         pkg, period = axes["packaging"], axes["period_basis"]
         reasons = list(dict.fromkeys(item["reasons"] + pkg["reasons"] + period["reasons"]))
         cls = item["classification"]
@@ -152,6 +153,8 @@ def _project(draft, summary, result, evidence, changes):
             current.append({**target, "text": f"{text}。{condition}"})
             if ready:
                 extra = {key: item[key] for key in ("transfer_on", "transfer_evidence") if key in item}
+                extra.update({k: item["basis"][k] for k in ("adjustment_revision", "zero_dispense_ref")
+                              if item["basis"].get(k)})
                 basis.append((target, cls, bucket, reasons, period, item["confirmation_only"], extra))
     zero = result["summary"]["zero_dispense_status"]
     if not ready:
@@ -211,7 +214,7 @@ class Disclosure:
                 summary = entry.summarize_entry(draft, comparison=comparison)
                 if not result["items"] and summary["status"] == "ready":
                     return unavailable("unknown")
-                self._cache = _project(draft, summary, result, evidence, changes)
+                self._cache = _project(draft, summary, result, changes)
                 self._key = key
             elif expanded is not None and self._cache[1] is not None:
                 self._expanded = expanded

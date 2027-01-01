@@ -178,7 +178,7 @@ class DisclosureTest(unittest.TestCase):
         src, prev = course(10, [f, b], []), course(11, [b], [])
         src["issued_on"], prev["issued_on"] = "2026-02-01", "2026-03-01"
         zd = dict(prescriptions=[src, prev], adjustments=[dict(patient_id=7, authorized=True, source_prescription_id=10, source_prescription_version=1,
-                  source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)])
+                  source_position=1, prescription_id=11, prescription_version=1, adjustment_id=4, version=1, category="residual", outcome="not_dispensed", role="continue", scope="linked", cancelled_at=None)], decisions=[], confirmations=[], inquiries=[])
         view = self.opened(previous=prev, zero_dispense_inputs=zd)
         c, d, follow = view["details"][::2]
         self.assertEqual((c["label"], d["label"], follow["label"]), ("今回で終了", "次回要確認", "次回要確認"))
@@ -298,7 +298,7 @@ class DisclosureTest(unittest.TestCase):
     def test_zero_dispense_status_and_cache_without_comparison(self):
         with patch.object(disclosure.outlook, "evaluate", wraps=disclosure.outlook.evaluate) as calc, patch.object(disclosure.entry, "summarize_entry", wraps=disclosure.entry.summarize_entry) as summary:
             other = disclosure.Disclosure()
-            for inputs, expected in ((None, "not_requested"), ({}, "ok"), (dict(prescriptions=None), "failed")):
+            for inputs, expected in ((None, "not_requested"), ({}, "failed"), (dict(prescriptions=[], adjustments=[], inquiries=[], decisions=[], confirmations=[]), "ok")):
                 args = dict(comparison=None, zero_dispense_inputs=inputs)
                 first = self.read(**args)
                 self.assertEqual(self.read("registration", expanded=True, **args), first)
