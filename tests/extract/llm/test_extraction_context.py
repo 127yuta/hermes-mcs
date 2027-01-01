@@ -447,6 +447,86 @@ def test_local_karte_switch_reprepares_after_commit_hold(tmp_path, checkpoint, c
         led.close()
 
 
+@pytest.mark.parametrize("reservation", ["on_return", "before_send", "before_commit", None])
+def test_return_to_original_karte_keeps_reservation_guards_and_frame(tmp_path, reservation):
+    from unittest.mock import patch
+
+    import extract_llm_prepare
+    import extract_llm_runner as runner
+
+    led = _ledger(tmp_path)
+    calls = []
+    cfg = {"cloud_llm": {"mode": "off"}}
+
+    def reserve():
+        led.artifact_add("cloud_usage_reserve", "{}", project_id=1, message_id=999,
+                         meta={"route": "reextract", "unit_key": "999"})
+
+    def local(body, **options):
+        assert not led.db.in_transaction and options["medication_guard"]()
+        assert "provider" not in options
+        guard = options["request_guard"]
+        if len(calls) == 2 and reservation == "before_send":
+            reserve()
+            if guard is not None:
+                assert guard("synthetic") == "cloud_unit_unresolved"
+                return runner._DEFERRED
+        if guard is not None:
+            assert guard("synthetic") is None
+        calls.append(led.karte_id(1))
+        if len(calls) == 1:
+            _link_karte(led, 20)
+        elif len(calls) == 2:
+            _link_karte(led, 10)
+            if reservation == "on_return":
+                reserve()
+        elif reservation == "before_commit":
+            reserve()
+        return {"summary": "合成の候補"}
+
+    def run():
+        return extract_llm.run_pending(led, limit=1, budget_s=30, allow_cloud=False)
+
+    def resume():
+        nonlocal led
+        until = led.db.execute("SELECT next_try FROM fetch_jobs WHERE kind='extract_claim'").fetchone()[0]
+        led.close()
+        led = _ledger(tmp_path)
+        with patch("time.time", return_value=until + 1):
+            return run()
+
+    try:
+        led.ensure_patient(1)
+        target(led)
+        _link_karte(led, 10)
+        with (patch.object(runner, "_resolved_llm", return_value=("", "synthetic-model")),
+              patch.object(runner, "llm_extract", local),
+              patch.object(runner, "load_config", return_value=cfg),
+              patch.object(extract_llm_prepare, "load_config", return_value=cfg)):
+            assert run()["defer_reasons"] == {"commit_context": 1}
+            [original] = led.artifacts(state.KIND)
+            reason = "commit_superseded_guard" if reservation == "on_return" else "commit_context"
+            assert resume()["defer_reasons"] == {reason: 1}
+            assert not led.artifacts(extract_llm.KIND)
+            frames = [dict(item) for item in led.artifacts(state.KIND)]
+            third = resume()
+            assert [dict(item) for item in led.artifacts(state.KIND)] == frames
+            assert len(led.artifacts("cloud_usage_reserve")) == int(reservation is not None)
+            if reservation is None:
+                assert third["done"] == 1 and calls == [10, 20, 10]
+                [saved] = led.artifacts(extract_llm.KIND)
+                assert json.loads(saved["meta"])["context_snapshot"] == original["artifact_id"]
+            else:
+                assert third["done"] == 0 and not led.artifacts(extract_llm.KIND)
+                assert calls == ([10, 20, 10] if reservation == "before_commit" else [10, 20])
+                if reservation == "on_return":
+                    assert third["defer_reasons"] == {"prepare_context_load_reference_changed": 1}
+                if reservation == "before_commit":
+                    assert third["defer_reasons"] == {"commit_superseded_guard": 1}
+    finally:
+        led.close()
+
+
 def test_local_relinked_frame_survives_restart_and_stays_history_after_source_edit(tmp_path):
     from unittest.mock import patch
 

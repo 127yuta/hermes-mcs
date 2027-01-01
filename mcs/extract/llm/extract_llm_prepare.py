@@ -363,11 +363,12 @@ def _karte_relink_unowned(db, r):
 
 
 def _local_karte_attempt(db, r, attempt, enabled):
-    """Separate a proven change of karte from a retry of the same local input."""
+    """Return the local attempt and whether relinking requires reservation checks."""
     if not has_karte_prefix(r["_input_context"]):
-        return attempt
+        return attempt, False
     model = r["_target"][1]
-    relinked = None
+    current = None
+    relinked_to = None
     contracts = None
     # Only an intact frame of this source and attempt can establish a switch.
     # Keep the original binding for ordinary resumes, including pre-pin frames.
@@ -388,20 +389,21 @@ def _local_karte_attempt(db, r, attempt, enabled):
         links = _frozen_karte_links(db, r, frame)
         if links is None:
             raise ValueError("pending_context_reference_changed")
-        if links[0] == links[1]:
-            if "karte_id" not in matched:
-                return attempt
-            relinked = matched
+        # Returning to the original frame restores its exact binding, but
+        # does not end the reservation checks required by a proven switch.
+        if links[0] == links[1] and current is None:
+            current = matched
+        if links[0] != links[1] or "karte_id" in matched:
+            relinked_to = links[1]
+        if current is not None and relinked_to is not None:
             break
-        # A return to an earlier verified karte can resume its own frame.
-        relinked = {**attempt, "karte_id": links[1]}
-    if relinked is not None:
-        if not _karte_relink_unowned(db, r):
-            raise ValueError("pending_context_reference_changed")
-        # The attempt is part of the frame digest and therefore also the
-        # checkpoint binding, even when both summaries rendered identical text.
-        return relinked
-    return attempt
+    if relinked_to is None:
+        return attempt, False
+    if not _karte_relink_unowned(db, r):
+        raise ValueError("pending_context_reference_changed")
+    if current is None:
+        current = {**attempt, "karte_id": relinked_to}
+    return current, True
 
 
 def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
@@ -558,9 +560,7 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         stage = "load"
         try:
             if mode == "off" and not superseded and rebuild_state is None and not r.get("qc_cloud"):
-                attempt = _local_karte_attempt(ledger.db, r, attempt, enabled)
-                if "karte_id" in attempt:
-                    r["_karte_relinked"] = True
+                attempt, r["_karte_relinked"] = _local_karte_attempt(ledger.db, r, attempt, enabled)
             if mode == "on" and not r.get("qc_cloud"):
                 selection = _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection)
                 r["_cloud_selection"] = selection
