@@ -2,12 +2,64 @@
 import sqlite3
 
 import homecare_links
-from mcs_util import canonical
+from mcs_util import canonical, payload_hash
+import pharmacy_carryover_evidence as eligibility
+import pharmacy_entry_preview as entry_preview
 import pharmacy_medication_changes as medication
 import pharmacy_medication_review as review
 import pharmacy_next_regular_disclosure as disclosure
+from pharmacy_change_reasons import medication_evidence
+import pharmacy_zero_dispense_followups as followups
 import pharmacy_onetime_packaging as packaging
 import pharmacy_onetime_store as store
+import pharmacy_regular_history as history_review
+import pharmacy_sources as sources
+
+
+def reviewed_draft(db, draft, values):
+    """訂正で残した変更の根拠も再読し、失効した指示だけを確認に戻す。保存案には書き戻さない。"""
+    draft = dict(draft, original_read=followups.original_read(draft))
+    retained = draft.get("retained_medication_changes")
+    if not retained:
+        return draft
+    if "medication_changes" in values:
+        return dict(draft, medication_changes=draft.get("medication_changes", []))
+    ids = {c["reason_id"] for c in retained if "reason_id" in c}
+    try:
+        reasons = medication_evidence(db, draft["patient_id"], ids)
+    except (ValueError, TypeError, KeyError, sqlite3.Error):
+        reasons = {}
+    changes = [dict(c, confirmation="pending") if "reason_id" in c and
+               reasons.get(c["reason_id"], {}).get("version") != c["reason_version"] else c for c in retained]
+    return dict(draft, medication_changes=changes)
+
+
+def zero_dispense(db, draft, ctx):
+    """権限と入力を確認した処方の比較欄と次回見通しで、同じ照合結果を共有する。"""
+    import pharmacy_zero_dispense_review
+
+    patient = draft["patient_id"]
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    try:
+        current = dict(draft)
+        if draft["prescription_id"] is not None:
+            before = db.execute("""
+                SELECT p.issued_on, s.prescription_id, s.version
+                FROM pharmacy_prescriptions p
+                LEFT JOIN pharmacy_prescriptions s ON s.patient_id=p.patient_id AND s.issued_on=p.issued_on
+                    AND p.issued_on<>? AND s.void_kind IS NOT 'wrong_patient'
+                WHERE p.patient_id=? AND p.prescription_id=? AND p.version=? AND p.voided_at IS NULL
+                ORDER BY s.prescription_id""", (draft["issued_on"], patient, draft["prescription_id"],
+                                                draft["current_version"])).fetchall()
+            if not before:
+                return entry_preview.zero_dispense_failed()
+            current.update(previous_issued_on=before[0][0],
+                           previous_issue_versions=[[row[1], row[2]] for row in before if row[1]])
+        query = dict(current, version=draft["current_version"]) if draft["prescription_id"] else current
+        inputs = pharmacy_zero_dispense_review.inputs(db, patient, query, allowed=ctx.allowed)
+        return entry_preview.evaluate_zero_dispense(current, inputs)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, sqlite3.Error):
+        return entry_preview.zero_dispense_failed()
 
 
 def _unavailable(status):
@@ -118,7 +170,46 @@ def _check_later_changes(db, rx, before, source):
                        for p, line in enumerate(rx["lines"], 1)]
 
 
-def _project(db, body, draft, shown, carryover):
+def _adjustments(db, draft, record, ctx):
+    """実際の受付と共通の残薬・照会の照合を、版と用法・用量が一致する行だけに適用する。"""
+    if not record or record.get("voided_at") is not None or draft.get("prescription_kind") != "regular":
+        return {}
+    editing = draft["prescription_id"] == record["prescription_id"]
+    if (not editing and (record["issued_on"] >= draft["issued_on"] or record["prescription_kind"] != "regular")
+            or record.get("instruction_state") not in ("empty", "cleared", "present")):
+        return {}
+    source = sources.key_of(db, record)
+    series = history_review.series_key(source, record["institution"], record["department"])
+    if not source or series != history_review.series_key(draft["source_id"], draft["institution"], draft["department"]):
+        return {}
+    old = eligibility.line_keys(record, same_prescription=editing)
+    links = {k: i for i, k in enumerate(old, 1) if k}
+    new = eligibility.line_keys(draft, same_prescription=editing)
+    pairs = {links[k]: pos for pos, k in enumerate(new, 1) if k in links}
+    if not editing and record["prescription_id"] == draft.get("copied_from"):
+        declared = history_review.draft_links(record, draft)
+        pairs = {prior: pos for prior, pos in pairs.items() if declared[pos - 1] == prior}
+    if not pairs:
+        return {}
+    # 訂正時の照会も保存版の表示順で読み、編集後の行番号に一度だけ対応させる。
+    current = dict(draft, prescription_id=None) if editing else draft
+    try:
+        basis = eligibility.Evidence(record, current, pairs, None)
+        basis._residuals(db, ctx)
+        basis._inquiries(db, ctx)
+    except (*eligibility.READ_ERRORS, ValueError, KeyError, TypeError, IndexError, AttributeError, OSError):
+        return {n: {"period_reasons": ["history_unchecked"]} for n in pairs.values()}
+    result = {}
+    for pos, facts in basis.items.items():
+        reasons = {r for fact in facts if fact["period"] for r in fact["reasons"]}
+        adjusted = any(f["kind"] == "adjustment" or f["reference"].get("uses") for f in facts)
+        if reasons or adjusted:
+            result[pos] = dict(kind="leftover" if adjusted else "review", period_reasons=sorted(reasons),
+                               revision=payload_hash([record["prescription_id"], record["version"], facts]))
+    return result
+
+
+def _project(db, body, draft, shown, carryover, ctx):
     patient, key = draft["patient_id"], draft["prescription_id"]
     comparison = draft["selection"]
     previous = comparison["previous"]
@@ -157,13 +248,30 @@ def _project(db, body, draft, shown, carryover):
     refs = {ref["prescription_id"] for item in rx.get("medication_changes", ())
             if "prescription_id" in (ref := item.get("previous", {}))}
     history = list(medication.load_courses(db, patient, refs).values())
+    if "zero_dispense" in shown:
+        zero = entry_preview.checked_zero_dispense(draft, shown["zero_dispense"])
+    else:
+        zero = zero_dispense(db, draft, ctx)
+    if zero and zero["status"] == "ok":
+        # 表示用に印の仮番号や後着指示を加える前の案で照合済み。ここで作った表示用の複製だけに結び直す。
+        _, view = disclosure._change_view(rx)
+        zero = dict(zero, draft_revision=entry_preview._draft_revision(view, zero))
+    base = before or source
+    if not base and carryover:
+        base = _record(db, patient, carryover["prescription_id"])
+    elif not base and previous and previous.get("prescription_kind") == "regular":
+        base = _record(db, patient, previous["prescription_id"])
+        if base["version"] != previous["version"]:
+            return _unavailable("expired")
+    adjustments = _adjustments(db, draft, base, ctx)
     slot = disclosure.Disclosure()
     args = dict(patient_id=patient, authorized=True, valid=True, inquiry_revision=None, tab_revision=None,
                 comparison=comparison, previous=previous, normal=normal, history=history,
+                zero_dispense_review=zero, line_adjustments=adjustments,
                 latest_defaults_revision=revision, period_origins=shown.get("period_review", {}).get("periods"))
     # 初回で根拠を固定し、同じ要求内だけで再利用して詳細を展開する。
     initial = slot.read("edit", rx, request=slot.begin(), **args)
-    if initial["status"] not in ("ready", "unknown") or not initial["current"]:
+    if not initial["current"] or initial["status"] not in ("ready", "unknown", "failed"):
         return initial
     return slot.read("edit", rx, request=slot.begin(), expanded=True, **args)
 
@@ -175,7 +283,9 @@ def preview(db, body, draft, shown, ctx, *, carryover=None):
             homecare_links.require_patient_scope(db, draft["patient_id"], ctx.allowed)
         if store.RECOVERY:
             return _unavailable("disabled")
-        return _project(db, body, draft, shown, carryover)
+        if "original_read" not in draft:
+            draft = reviewed_draft(db, draft, body.get("values", {}))
+        return _project(db, body, draft, shown, carryover, ctx)
     except PermissionError:
         return _unavailable("denied")
     except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, sqlite3.Error):

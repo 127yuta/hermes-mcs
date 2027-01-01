@@ -1969,6 +1969,17 @@ class TestRegularHistory(TestCase):
         assert not item["issues"] and not item["skipped"]
         assert "stop" in item["rows"][0]["checks"][0]["reasons"]
 
+    def test_intervening_stop_only_marks_the_named_timing(self):
+        old = self.w.create(FIRST, [_drug("A", slots=("morning", "evening"), amount="2"), _drug("B", 2)])
+        stop = _item("stop", previous=_ref(old), start=MIDDLE, timings=["morning"])
+        self.w.create(MIDDLE, [_drug("C")], kind="temporary", changes=[stop])
+        item = self.source()
+        assert item["positions"] == [2]
+        checks = {row["timing"]: row for row in item["rows"][0]["checks"]}
+        assert "intervening_change" in checks["morning"]["reasons"]
+        assert checks["evening"]["status"] == "eligible"
+        assert item["rows"][1]["checks"][0]["status"] == "eligible"
+
     def test_expired_replacement_and_stop_do_not_block_an_unrelated_product(self):
         w = self.w
         old = w.create(FIRST, [_drug("A"), _drug("B", 2), _drug("C", 3)])

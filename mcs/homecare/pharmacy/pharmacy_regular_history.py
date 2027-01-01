@@ -989,7 +989,13 @@ def check_rows(item, rx, events, through, source_ends):
                     or before["position"] != row["position"] or change.get("starts_on", "") > last
                     or change["relation"] == "none"):
                 continue
-            reasons.add("intervening_change")
+            # 一部の時点に限った指示を他の時点に広げない。時点の対応が読めない場合は全体を保留する。
+            times = change.get("timings")
+            scoped = set(times or ()) & row["checks"].keys()
+            if event["issues"] or not scoped:
+                scoped = row["checks"]
+            for slot in scoped:
+                row["checks"][slot].add("intervening_change")
             row["references"].add((event["prescription_id"], event["version"], event["number"]))
         for checks in row["checks"].values():
             checks.update(reasons)
