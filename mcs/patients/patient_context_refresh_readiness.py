@@ -1528,7 +1528,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
     root = row['parent_id'] or mid
     if (intake_check or _intake_check(db))(pid, root):
         return False
-    empty = row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == ''
+    empty = row['body_state'] == 'deleted' or row['body_state'] in (None, 'full') and row['body_text'] == ''
     # Nonempty summary-enabled members carry their own bound audit proof below;
     # without a reader of the job results no semantic job is waited on.
     consumed = semantic_policy.primary_verdicts_consumed(policy)

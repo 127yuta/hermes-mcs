@@ -1,22 +1,99 @@
 """First publication must have a verified basis, including at the final save fence."""
 from contextlib import closing
+import hashlib
 
 import pytest
 
+import extraction_predicates
 import ledger
 import patient_context_quota as quota
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
 from test_patient_context_refresh import CFG, document, finish, runtime as runtime, seed, step
 
 
 OCR = {**CFG, 'attachment_ocr': {'enabled': True, 'executable': '/synthetic/ocr'}}
+SEMANTIC_OFF = {**CFG, 'semantic': {'mode': 'off'}}
 
 
-def _pending_attachment(led):
+def _seed_empty(led, body_state):
+    seed(led, body='<p></p>', proof=False)
     with led.db:
-        led.db.execute("INSERT INTO attachments(message_id,file_id,state) VALUES(2,'synthetic','pending')")
+        led.db.execute('UPDATE messages SET body_state=? WHERE message_id=1', (body_state,))
+
+
+@pytest.mark.parametrize('body_state', ['full', None])
+def test_verified_empty_body_is_published_once_without_extraction(runtime, body_state):
+    led, clock, calls = runtime
+    _seed_empty(led, body_state)
+    assert led.db.execute('SELECT body_text FROM messages WHERE message_id=1').fetchone()[0] == ''
+    assert not led.db.execute(f'SELECT 1 FROM messages m WHERE {extraction_predicates.ELIGIBLE_MESSAGE}').fetchone()
+    snapshot = sources._snapshot(led.db, 1, SEMANTIC_OFF, hydrate=False)
+    keys = readiness._eligible_source_keys(led, 1, SEMANTIC_OFF, snapshot, deadline=clock.mono + 60)
+    first = step(runtime, cfg=SEMANTIC_OFF)
+    assert keys == (1,)
+    assert (first['status'], first['lane'], first['done']) == ('progressed', 'A', 1)
+    doc, meta = state._latest(led.db, state.KIND, 1)
+    assert meta['published'] and meta['source_scope'] == [1]
+    second = step(runtime, cfg=SEMANTIC_OFF)
+    assert (second['status'], second['done']) == ('complete', 0)
+    assert first['wait_no_eligible_sources'] == second['wait_no_eligible_sources'] == 0
+    view, coverage = readiness.context_view_read(led.db, 1, cfg=SEMANTIC_OFF)
+    assert doc['facts'] == doc['summary'] == view['facts'] == view['summary'] == []
+    assert coverage['complete'] and coverage['status'] == 'empty'
+    assert not calls and not led.artifacts(quota.KIND) and not led.artifacts(state.SCAN)
+
+
+def _pending_attachment(led, mid=2):
+    with led.db:
+        led.db.execute("INSERT INTO attachments(message_id,file_id,state) VALUES(?,'synthetic','pending')", (mid,))
+
+
+@pytest.mark.parametrize('blocked', ['null_text', 'whitespace', 'incomplete', 'nonempty_html', 'hash_mismatch',
+                                     'acquisition', 'attachment', 'intake_hold', 'access_revoked'])
+def test_legacy_empty_body_still_requires_verified_sources(runtime, blocked):
+    led, _, calls = runtime
+    _seed_empty(led, None)
+    cfg = SEMANTIC_OFF
+    with led.db:
+        if blocked == 'null_text':
+            led.db.execute('UPDATE messages SET body_text=NULL')
+        elif blocked == 'whitespace':
+            led.db.execute("UPDATE messages SET body_text=' '")
+        elif blocked == 'incomplete':
+            led.db.execute("UPDATE messages SET body_state='snippet'")
+        elif blocked == 'nonempty_html':
+            html = '<p>合成の本文</p>'
+            led.db.execute('UPDATE messages SET body_html=?,content_hash=?',
+                           (html, hashlib.sha256(html.encode()).hexdigest()))
+        elif blocked == 'hash_mismatch':
+            led.db.execute('UPDATE messages SET content_hash=?', ('0' * 64,))
+        elif blocked == 'acquisition':
+            led.db.execute("UPDATE patients SET fetch_state='incomplete',history_floor=NULL")
+        elif blocked == 'attachment':
+            cfg = {**cfg, 'attachment_ocr': OCR['attachment_ocr']}
+            _pending_attachment(led, mid=1)
+        elif blocked == 'intake_hold':
+            led.artifact_add('semantic_intake_hold_v1', '{}', project_id=1, model='1')
+        elif blocked == 'access_revoked':
+            led.db.execute("UPDATE patients SET fetch_reason='access_revoked'")
+    assert step(runtime, cfg=cfg)['done'] == 0
+    assert document(led) is None and readiness.context_view_input(led.db, 1, cfg=cfg) is None
+    assert not readiness.inference_coverage(led.db, 1, cfg)['complete']
+    assert not calls and not led.artifacts(quota.KIND)
+
+
+def test_legacy_empty_and_nonempty_posts_share_one_complete_overview(runtime):
+    led, _, calls = runtime
+    _seed_empty(led, None)
+    seed(led, mid=2)
+    finish(runtime, cfg=SEMANTIC_OFF)
+    view, coverage = readiness.context_view_read(led.db, 1, cfg=SEMANTIC_OFF)
+    assert coverage['complete'] and {fact['message_id'] for fact in view['facts']} == {2}
+    assert state._latest(led.db, state.KIND, 1)[1]['source_scope'] == [1, 2]
+    assert calls and len(led.artifacts(quota.KIND)) == 1
 
 
 @pytest.mark.parametrize('body_state', ['full', 'deleted'])
