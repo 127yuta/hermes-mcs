@@ -5,10 +5,11 @@ from pathlib import Path
 
 from homecare_contact_texts import ContactPurpose
 import homecare_inference_contract as inference_contract
-from homecare_modules import DeliveredKind, Module, Role, SystemActor, VisitCauseTarget
+from homecare_modules import DeliveredKind, EvidenceSource, Module, Role, SystemActor, VisitCauseTarget
 import pharmacy_api
 import pharmacy_care_plans
 import pharmacy_episodes
+import pharmacy_evidence
 import pharmacy_http
 import pharmacy_inquiries
 import pharmacy_prescriptions
@@ -291,6 +292,9 @@ MODULE = Module(
     profile_checks=pharmacy_profile.CHECKS,
     visit_cause_targets=(VisitCauseTarget("処方", "prescription", ("core.cause.rx_change",),
                                           pharmacy_prescriptions.visit_cause_target),),
+    evidence_sources={"records": EvidenceSource("訪問記録", pharmacy_evidence.declared_rows),
+                      "prescriptions": EvidenceSource("処方行", pharmacy_evidence.declared_rows)},
+    local_chat_adapter="local_chat_pharmacy_read",
     inference_contracts=INFERENCE_CONTRACTS,
     audit_field_labels=AUDIT_FIELD_LABELS,
     visit_limit_rules=pharmacy_visit_limits.RULES)

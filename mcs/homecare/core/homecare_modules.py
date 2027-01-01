@@ -272,6 +272,29 @@ class RecordRetention:
 
 
 @dataclass(frozen=True)
+class EvidenceSource:
+    """One ledger source of the per-patient evidence search.
+
+    ``rows(db, patient_id, source, start, end, position, *, detail, **provider_params)`` yields keyed rows in a
+    total order. The core owns dates, scope, pagination and detail tokens; the module owns what rows mean and receives
+    only the extra query fields it names in ``params``."""
+    label: str
+    rows: Callable
+    # Query fields this source alone receives, beside the core's patient, dates, continuation and detail token.
+    params: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if (not isinstance(self.label, str) or not self.label or not callable(self.rows)
+                or not isinstance(self.params, tuple)
+                or any(not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,30}", key)
+                       or key in {"patient", "source", "from", "to", "cursor", "detail", "db", "position",
+                                "group", "order", "limit", "actor", "scope", "provider_params"}
+                       for key in self.params)
+                or len(set(self.params)) != len(self.params)):
+            raise ValueError("malformed evidence source")
+
+
+@dataclass(frozen=True)
 class VisitCauseTarget:
     """One kind of ledger record a visit may name as its cause.
 
@@ -414,6 +437,13 @@ class Module:
     # Records a visit may name as its cause. The reference stores the declaring module as owner, so same-numbered
     # records of two occupations never identify the same target.
     visit_cause_targets: tuple[VisitCauseTarget, ...] = ()
+    # Ledger originals this occupation offers to the per-patient evidence search. ``records`` and ``prescriptions``
+    # are the compatibility keys of existing data; a key with a dot must stay in this module's namespace.
+    # ``chat`` is the core's own source.
+    evidence_sources: dict[str, EvidenceSource] = field(default_factory=dict)
+    # Name of this occupation's optional local-chat HTTP adapter. The declaration is inert data here; the local-chat
+    # server imports it only while this module is enabled, so the core never depends on the adapter.
+    local_chat_adapter: str | None = None
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -513,6 +543,16 @@ class Module:
             if (warning.get("type") != "int" or type(low) is not int or type(high) is not int
                     or not 0 <= low <= high <= 366):
                 raise ValueError(f"{self.name} requires its own setting of 0 to 366 days for the warning: {kind}")
+        if (self.local_chat_adapter is not None
+                and (not isinstance(self.local_chat_adapter, str)
+                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", self.local_chat_adapter))):
+            raise ValueError(f"{self.name} declares a malformed local-chat adapter")
+        for key, source in self.evidence_sources.items():
+            namespaced = key.startswith(self.name + ".") and key.count(".") == 1
+            legacy = key in {"records", "prescriptions"}
+            if (key == "chat" or not isinstance(source, EvidenceSource) or not (namespaced or legacy)
+                    or not re.fullmatch(r"[a-z][a-z0-9_]{0,30}(?:\.[a-z][a-z0-9_]{0,30})?", key)):
+                raise ValueError(f"{self.name} declares a malformed evidence source: {key}")
         for kind, delivered in self.delivered_kinds.items():
             if not isinstance(delivered, DeliveredKind) or not _LIMIT.fullmatch(kind.removeprefix(self.name + ".")):
                 raise ValueError(f"{self.name} declares a malformed delivered kind: {kind}")
@@ -770,6 +810,14 @@ class Registry:
                                     for module in self.modules for target in module.visit_cause_targets}
         self.known_visit_cause_targets = {f"{module.name}/{target.kind}": target
                                           for module in self.bundled for target in module.visit_cause_targets}
+        known_evidence = {}
+        for module in self.bundled:
+            for key, source in module.evidence_sources.items():
+                if key in known_evidence:
+                    raise ValueError(f"an evidence source is declared by two modules: {key}")
+                known_evidence[key] = source
+        self.known_evidence_sources = known_evidence
+        self.evidence_sources = {key: source for module in self.modules for key, source in module.evidence_sources.items()}
         # Told only while its module is enabled, named afterwards as well.
         self.communication_subjects = {k: v for m in self.modules for k, v in m.communication_subjects.items()}
         self.known_communication_subjects = {k: v for m in self.bundled for k, v in m.communication_subjects.items()}
@@ -947,6 +995,8 @@ class Registry:
                 # Stored visits keep their qualification rules without making disabled kinds selectable.
                 **({"known_done_requires": {kind: list(codes) for kind, codes in self.known_done_requires.items()}}
                    if self.known_done_requires.keys() - self.done_requires.keys() else {}),
+                **({"evidence_sources": {key: source.label for key, source in self.evidence_sources.items()}}
+                   if self.evidence_sources else {}),
                 "outlook_kinds": self.outlook_kinds,
                 "notices": self.notices,
                 "schedule_checks": self.schedule_checks,

@@ -15,9 +15,7 @@ ALLOWED = {
     # Installation and defaults, the HTTP registration and its dedicated adapter.
     "mcs/core/mcs_config.py": ["pharmacy"],
     "mcs/core/tenant_database.py": ["pharmacy"] * 2,
-    "mcs/ops/local_chat/local_chat_module_http.py": ["import local_chat_pharmacy_read"],
-    "mcs/ops/local_chat/local_chat_pharmacy_read.py": [
-        "import pharmacy_evidence", "import pharmacy_read_session", "pharmacy"],
+    "mcs/ops/local_chat/local_chat_pharmacy_read.py": ["import pharmacy_read_session", "pharmacy"],
     "mcs/ingest/run_derive.py": ["pharmacy_module_disabled"],
     "mcs/notify/notify_assignment.py": ["pharmacy.pharmacist"],
     # Compatibility with the original backup inventories.

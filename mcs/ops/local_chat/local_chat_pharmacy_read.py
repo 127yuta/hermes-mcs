@@ -13,11 +13,9 @@ from homecare_document_contract import ContractError
 import homecare_store
 import local_chat_homecare
 import local_chat_qr
-import pharmacy_evidence
 import pharmacy_read_session as read_session
 
 MODULE = "pharmacy"
-EVIDENCE = pharmacy_evidence
 OP = f"{MODULE}/prescription.scan"
 ROUTE = f"api/hc/{OP}"
 # 読み取り器の理由 → 画面へ返す符号。ほかは写真が使えなかったことにする。
@@ -118,3 +116,6 @@ def _receive(handler, length, patient_id, staff_id, scan_id, reservation):
 def signed_out(staff_id):
     """ログアウトした職員の読取結果と再照合の根拠を破棄する。"""
     read_session.discard_staff(staff_id)
+
+
+RAW_POSTS = {ROUTE: scan}

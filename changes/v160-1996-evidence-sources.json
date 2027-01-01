@@ -1,0 +1,25 @@
+{
+  "category": "changed",
+  "title": "患者内の根拠検索を職種の宣言へ分離",
+  "summary": "患者内の根拠検索で、本人の部屋の投稿は薬局モジュールがなくても検索できるようになりました。訪問記録や処方などの台帳の検索元は、有効な職種モジュールが宣言したものだけが使えます。",
+  "upgrade": "追加操作は不要です。薬局だけを使っている事業所では、検索種類の名前（訪問記録・処方行）と既存の検索結果は変わりません。画面に出す検索種類は、サーバーが返す有効な職種の宣言と同じ一覧になります。",
+  "details": [
+    "未登録の検索元や無効な職種の検索元は、台帳を開く前に拒否します。職種固有の照合項目は宣言した検索元だけへ渡します。同じ名前の検索元を2つの職種が宣言する構成は起動時に拒否します。",
+    "薬局の写真読取りの HTTP 処理は薬局が宣言するアダプターとして遅延して読み込み、薬局を有効にしない構成では経路を実行しません。職員のログアウト時に読取り状態を破棄する従来の扱いは変わりません。",
+    "ページの続きと原文表示では、これまでどおり患者・職員・閲覧範囲・期間・検索語・検索元と台帳の世代を再照合します。検索元が失敗しても、ほかの検索元と手入力は止めません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_evidence.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/homecare/pharmacy/pharmacy_evidence.py",
+    "mcs/ops/local_chat/local_chat_evidence.py",
+    "mcs/ops/local_chat/local_chat_module_http.py",
+    "mcs/ops/local_chat/local_chat_pharmacy_read.py",
+    "mcs/ops/local_chat/local_chat_search.py",
+    "mcs/ops/mcs_local_chat.py",
+    "mcs/views/local_chat/patient_evidence_search.js",
+    "mcs/views/local_chat/patient_sheet.js",
+    "docs/specs/homecare-module-contract.md"
+  ]
+}

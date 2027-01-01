@@ -1,23 +1,41 @@
-"""Wire the shipped occupations' local-chat handlers at the HTTP boundary, outside the ledger."""
-import local_chat_pharmacy_read as pharmacy
-
-# Binary posts bypass JSON parsing. Every handler must check the session and its own CSRF content type.
-_RAW_POSTS = {pharmacy.ROUTE: pharmacy.scan}
-_SIGNED_OUT = (pharmacy.signed_out,)
+"""Wire enabled occupations' local-chat adapters at the HTTP boundary, outside the ledger."""
+from importlib import import_module
 
 
-def raw_post(route):
-    """Return the handler only for an exact binary upload route."""
-    return _RAW_POSTS.get(route)
+def _adapter(module):
+    name = module.local_chat_adapter
+    if name is None:
+        return None
+    try:
+        return import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name == name:
+            return None
+        raise
 
 
-def signed_out(staff_id):
-    """Discard any staff-bound state held by the HTTP adapters."""
-    for discard in _SIGNED_OUT:
-        discard(staff_id)
+def _adapters(registry, *, enabled=True):
+    if registry is None:
+        return ()
+    modules = registry.modules if enabled else registry.bundled
+    return tuple(adapter for module in modules if (adapter := _adapter(module)) is not None)
+
+
+def raw_post(route, registry):
+    """Return the binary upload handler of an enabled module only for its exact declared route."""
+    for adapter in _adapters(registry):
+        if handler := getattr(adapter, "RAW_POSTS", {}).get(route):
+            return handler
+    return None
+
+
+def signed_out(registry, staff_id):
+    """Discard staff-bound state held by every shipped module adapter, including one just disabled."""
+    for adapter in _adapters(registry, enabled=False):
+        if discard := getattr(adapter, "signed_out", None):
+            discard(staff_id)
 
 
 def evidence(registry):
-    """The public patient-evidence search has one owner. Check it is enabled before any read."""
-    registry.module(pharmacy.MODULE)
-    return pharmacy.EVIDENCE
+    """The enabled modules' patient-evidence sources; the core-owned ``chat`` source is never here."""
+    return registry.evidence_sources
