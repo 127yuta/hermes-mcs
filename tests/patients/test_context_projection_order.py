@@ -356,6 +356,38 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
         assert not groups["current"] and not groups["conflict"]
 
 
+def test_following_report_of_taking_the_requested_dose_has_its_own_polarity():
+    from copy import deepcopy
+
+    actual = _dose(1, "5mg", "服用中です")
+    same = _dose(2, "10mg", "服用しています")
+    denial = _dose(3, "10mg", "服用していません")
+    for suffix in ("同薬をその量で服用しました。配達時間を変更しました",
+                   "同薬をその量で内服しています。訪問時間を変更しました",
+                   "この薬をその量で服用しました", "本人はその量で服用しました"):
+        reported = _dose(4, "10mg", "服用しないといけません。" + suffix)
+        original = deepcopy(reported)
+        for other in (actual, denial):
+            for order in permutations([other, reported]):
+                assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order], suffix
+        for order in permutations([same, reported]):
+            assert state.project(order)["groups"]["current"] == [f["id"] for f in order], suffix
+        assert reported == original
+    not_taken = _dose(6, "10mg", "服用しないといけません。同薬をその量で服用していません")
+    for order in permutations([same, not_taken]):
+        assert state.project(order)["groups"]["conflict"] == [f["id"] for f in order]
+    for order in permutations([denial, not_taken]):
+        assert state.project(order)["groups"]["current"] == [f["id"] for f in order]
+    for suffix in ("家族は同薬をその量で服用しました", "別の薬をその量で服用しました",
+                   "同薬をその量で服用したいです", "同薬をその量で服用した場合は連絡",
+                   "同薬をその量で服用してください", "同薬をその量で服用しましたか"):
+        requested = _dose(5, "10mg", "服用しないといけません。" + suffix + "。配達時間を変更しました")
+        for order in permutations([actual, requested]):
+            groups = state.project(order)["groups"]
+            assert groups["current"] == [actual["id"]] and not groups["conflict"], suffix
+            assert groups["unknown"] == [requested["id"]]
+
+
 def test_completed_dose_still_disputes_current_dose_with_a_following_clause():
     actual = _dose(1, "5mg", "服用中です")
     for predicate in ("服用しました", "服用した後に眠気があります", "内服したので残薬は3錠です",

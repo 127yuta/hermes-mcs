@@ -655,6 +655,24 @@ def _service_actions_only(sentence):
     return not actions or actions == {match.end() for match in _SERVICE_ACTION.finditer(sentence)}
 
 
+def _following_dose_report(fact):
+    """Only an adjacent, explicit report about the same dose can supply polarity."""
+    from clinical_scope import MEDICATION_REFERENCE
+
+    if (fact.get("open_medication_quote") or fact.get("reported_subject") in ("family", "other")
+            or fact["temporal"].get("subject") != "patient"):
+        return None
+    name = next(d["value"] for d in fact["details"] if d["key"] == "drug_name")
+    tail = fact["evidence"].partition(name)[2]
+    report = re.match(
+        rf"[^。．！!?？;；\n]*[。．！!;；\n]\s*(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
+        r"(?:その(?:用)?量|同量)で(?P<use>(?:服用|内服|使用|投与)(?:しました|した|しています|している|中(?:です)?|していません|していない))"
+        r"[ \t　]*(?:[。．！!;；\n]|$)", tail)
+    if not report:
+        return None
+    return source_polarity(tail, 0, report.end("use"), target_end=report.start("use"), medication=True)
+
+
 def _unconfirmed_use(fact):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
     from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
@@ -883,10 +901,14 @@ def project(facts, *, dependency_losses=()):
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
         if fact["category"] == "medications":
-            # A wish provides no actual regimen, even when it reports a dose.
+            # Compare a separate actual report, never the polarity of a request
+            # or an unrelated service action. Keep the stored source untouched.
             if _unconfirmed_use(fact):
-                buckets[fact["id"]] = "unknown"
-                continue
+                polarity = _following_dose_report(fact)
+                if polarity is None:
+                    buckets[fact["id"]] = "unknown"
+                    continue
+                fact = {**fact, "temporal": {**fact["temporal"], "action": None, "negated": polarity}}
             t = fact["temporal"]
             if (buckets[fact["id"]] == "current" and not fact.get("open_medication_quote")
                     and not t.get("action") and type(t.get("negated")) is bool):
