@@ -13,6 +13,7 @@ import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
+import patient_context_refresh_unit as unit
 from test_context_first_publication import OCR, _pending_attachment
 from test_patient_context_refresh import (
     CFG, _mark_latest_scan_dropped, _scan_body, document, runtime as runtime, seed, stamp, step,
@@ -26,7 +27,8 @@ def _slots(led):
 
 def _partial(runtime, *, pending=False):
     led, _, _ = runtime
-    seed(led)
+    if not document(led):
+        seed(led)
     seed(led, 2, body='生活環境: 合成の再試行対象。')
     if pending:
         seed(led, 3, proof=False)
@@ -39,8 +41,8 @@ def _partial(runtime, *, pending=False):
 
     with patch.object(refresh.local_llm, 'admitted_chat', fail_second):
         for _ in range(8):
-            step(runtime)
-            if document(led):
+            result = step(runtime)
+            if result.get('lane') == 'A' and result['status'] == 'progressed':
                 break
     _, meta = state._latest(led.db, state.KIND, 1)
     assert meta['source_scope'] == [1, 2]
@@ -96,6 +98,75 @@ def test_scan_gap_and_pending_extraction_are_counted_separately(runtime):
     seed(led, 3)
     assert _settle(runtime)['status'] == 'complete'
     assert len(_slots(led)) == 2
+
+
+@pytest.mark.parametrize('change', ['arrival', 'acquisition'])
+def test_first_full_rechecks_coverage_under_reservation_lock(runtime, change):
+    led, clock, calls = runtime
+    start = clock.wall
+    _partial(runtime)
+    first, = _slots(led)
+    clock.wall = start + 610
+    begin = unit._Unit.begin_generation
+    capture = readiness._capture_readiness
+    changed = False
+
+    def capture_then_change(*args, **kwargs):
+        nonlocal changed
+        observed = capture(*args, **kwargs)
+        if not changed:
+            assert observed[0] and observed[1] is not None
+            with closing(Ledger(led.db.execute('PRAGMA database_list').fetchone()[2])) as writer:
+                if change == 'arrival':
+                    seed(writer, 3, body='生活環境: 合成の新着。')
+                else:
+                    with writer.db:
+                        writer.db.execute("UPDATE patients SET fetch_state='incomplete',history_floor=NULL")
+            changed = True
+        return observed
+
+    def race(overview, **kwargs):
+        assert overview.generation_plan['catchup']
+        with patch.object(readiness, '_capture_readiness', capture_then_change):
+            return begin(overview, **kwargs)
+
+    with patch.object(unit._Unit, 'begin_generation', race):
+        for _ in range(5):
+            step(runtime)
+            if changed:
+                break
+    assert changed and _slots(led) == [first]
+    assert sum('reports' in call for call in calls) == 1
+    progress = document(led, state.PROGRESS)
+    assert 'catchup_generation' not in progress
+    if change == 'acquisition':
+        with led.db:
+            led.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1")
+    clock.wall = max(clock.wall, progress.get('next_try', 0))
+    assert _settle(runtime)['status'] == 'complete'
+    _, full = _slots(led)
+    assert full['reserved_at'] - first['reserved_at'] < quota.INTERVAL
+    assert document(led, state.PROGRESS)['catchup_generation'] == full['input_key']
+    assert not readiness.context_view_input(led.db, 1, cfg=CFG)['coverage']['partial']
+
+
+def test_later_scan_failure_does_not_reopen_first_full_exemption(runtime):
+    led, clock, _ = runtime
+    seed(led)
+    assert _settle(runtime)['status'] == 'complete'
+    assert not readiness.context_view_input(led.db, 1, cfg=CFG)['coverage']['partial']
+    clock.wall += quota.INTERVAL
+    _partial(runtime)
+    first, partial = _slots(led)
+    clock.wall += 610
+    result = _settle(runtime)
+    assert result.get('generation_reason') == 'patient_context_generation_interval'
+    assert _slots(led) == [first, partial]
+    assert 'catchup_generation' not in document(led, state.PROGRESS)
+    clock.wall = partial['reserved_at'] + quota.INTERVAL
+    assert _settle(runtime)['status'] == 'complete'
+    assert len(_slots(led)) == 3
+    assert not readiness.context_view_input(led.db, 1, cfg=CFG)['coverage']['partial']
 
 
 @pytest.mark.parametrize('condition', ['legacy', 'taken', 'acquisition', 'attachment', 'dependency', 'quality'])

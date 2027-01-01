@@ -170,6 +170,21 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             db.rollback()
 
 
+def _full_coverage(snapshot):
+    """Coverage outside the scan rows, including changes a scoped signature deliberately omits."""
+    return (snapshot['acquisition']['complete'] and not snapshot.get('source_coverage', {}).get('unreflected')
+            and snapshot['dependencies']['complete'] and snapshot['attachment_coverage']['complete'])
+
+
+def _partial_overview(meta):
+    """Whether the saved scope or its scans prove this overview was partial."""
+    coverage = meta.get('source_coverage')
+    if coverage is not None and not isinstance(coverage, dict):
+        raise ValueError('patient_context_generation_unverified')
+    return bool(coverage and (coverage.get('unreflected') or coverage.get('acquisition_complete') is False
+                              or meta.get('all_scans_usable') is False))
+
+
 def _on_provider(snapshot, provider):
     """Re-sign the same source rows under the provider of the original request."""
     scan, source = _signatures(snapshot, provider)

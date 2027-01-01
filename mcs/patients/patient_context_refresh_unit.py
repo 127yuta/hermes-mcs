@@ -322,7 +322,7 @@ class _Unit:
             patient_context_refresh_state._cloud_scan_binding(
                 source_sig, latest["contract"], latest["route"]["provider"], occurrence)}
 
-    def current(self, *, after_commit=False):
+    def current(self, *, after_commit=False, require_full=False):
         """Whether this pass may still send and save. ``readiness_state`` names a refusal:
         ``changed`` when the unit's own input changed (its paid answers are stale), ``moved``
         when only something else of the patient did, ``unknown`` when neither is proven."""
@@ -350,6 +350,11 @@ class _Unit:
                 self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
                 return False
             if ready != "verified" or latest is None:
+                return False
+            # A new source or a change in acquisition need not invalidate a scoped summary.
+            # They do invalidate its first-full exemption before the generation is reserved.
+            if require_full and not patient_context_refresh_sources._full_coverage(latest):
+                self.readiness_state = 'moved'
                 return False
             key = context_plan.source_key(self.selected_source) if self.selected_source is not None else None
             cached = (write_state is not None and latest is observed and write_state['cloud'] == (self.cloud_input is not None)
@@ -396,7 +401,9 @@ class _Unit:
         with patient_context_refresh_sources._scan_writer_wait(ledger.db, self.deadline):
             try:
                 ledger.db.execute('BEGIN IMMEDIATE')
-                if not extract_llm._writer_current(full=True) or not self.current(after_commit=after_commit):
+                first_full = generation_plan['catchup'] and not generation_plan['rebuilt']
+                if not extract_llm._writer_current(full=True) or not self.current(
+                        after_commit=after_commit, require_full=first_full):
                     raise patient_context_refresh_state.Deferred('patient_context_readiness_unverified')
                 stamp = patient_context_refresh_state.time.time()
                 remaining = self.deadline - patient_context_refresh_state.time.monotonic()

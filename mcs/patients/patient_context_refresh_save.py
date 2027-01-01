@@ -680,6 +680,9 @@ def _save_overview(u):
         "scan_sig": u.frozen_scan_sig,
         # Scoped coverage counts omitted sources only. A failed scan can be inside the published scope.
         "all_scans_usable": all(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows),
+        # Carry the earlier publication forward even when this overview is itself partial or private.
+        "prior_full_publication": bool(prior_meta.get("prior_full_publication")
+            or prior_meta.get("published") is True and not patient_context_refresh_sources._partial_overview(prior_meta)),
         "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
         "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
         "published": published},

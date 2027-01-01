@@ -150,17 +150,9 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
                     db.rollback()
     quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
     key = _generation_input(hydrated, facts)
-    prior_coverage = meta.get('source_coverage')
-    if prior_coverage is not None and not isinstance(prior_coverage, dict):
-        raise ValueError('patient_context_generation_unverified')
-    prior_coverage = prior_coverage or {}
-    partial = bool(prior_coverage and (prior_coverage.get('unreflected')
-        or prior_coverage.get('acquisition_complete') is False or meta.get('all_scans_usable') is False))
-    coverage = snapshot.get('source_coverage') or {}
-    full = (snapshot['acquisition']['complete'] and not coverage.get('unreflected')
-        and snapshot['dependencies']['complete'] and snapshot['attachment_coverage']['complete'])
+    partial = patient_context_refresh_sources._partial_overview(meta)
     catchup = False
-    if partial and full:
+    if partial and not meta.get('prior_full_publication') and patient_context_refresh_sources._full_coverage(snapshot):
         scans = patient_context_refresh_sources._current_scans(
             db, pid, snapshot['sources'], snapshot['route'], cfg=cfg)
         full = all(patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))
