@@ -243,6 +243,48 @@ class NextRegularOutlookTest(unittest.TestCase):
                 self.assertEqual(res["summary"]["packaging_plan"]["action"], "unset")
                 self.assertTrue(all(it["axes"]["packaging"]["action"] != "restore" and not it["axes"]["packaging"]["reverts_to_previous"] for it in res["items"]))
 
+    def test_zero_dispense_refs_follow_source_identity_across_reordered_sheets(self):
+        a = regular_line("合成薬A錠1mg", "690000001", day="2026-01-01", one_pack=True)
+        b = regular_line("合成薬B錠1mg", "690000002", day="2026-01-01")
+        c = regular_line("合成薬C錠1mg", "690000003", day="2026-01-01", one_pack=True)
+        source = rx_course(10, "2026-01-01", [a, b, c])
+        previous = rx_course(11, "2026-02-01", [b])
+        current = rx_course(13, "2026-03-01", [
+            regular_line("合成薬B錠1mg", "690000002", day="2026-03-01"),
+            regular_line("合成薬A錠1mg", "690000001", day="2026-03-01", one_pack=True)])
+        def adjustment(position, ident):
+            return dict(ACCESS, source_prescription_id=10, source_prescription_version=1, source_position=position,
+                        prescription_id=11, prescription_version=1, adjustment_id=ident, version=1,
+                        category="residual", outcome="not_dispensed", role="continue", scope="linked",
+                        cancelled_at=None)
+
+        def decision(position, source_position, prescription):
+            return dict(ACCESS, source_prescription_id=10, source_prescription_version=1, source_position=source_position,
+                        prescription_id=prescription, prescription_version=1, position=position,
+                        confirmation="confirmed", scope="linked", relation="resume")
+        separate = rx_course(12, "2026-03-01", [
+            regular_line("合成薬C錠1mg", "690000003", day="2026-03-01"),
+            regular_line("合成薬B錠1mg", "690000002", day="2026-03-01")])
+
+        for same_day_separate in (None, separate):
+            with self.subTest(same_day_separate=bool(same_day_separate)):
+                prescriptions = [source, previous, current]
+                decisions = [decision(2, 1, 13)]
+                if same_day_separate:
+                    prescriptions.append(same_day_separate)
+                    decisions.append(decision(1, 3, 12))
+                zero = dict(prescriptions=prescriptions, adjustments=[adjustment(1, 4), adjustment(3, 5)],
+                            decisions=decisions, confirmations=[], inquiries=[])
+                result = self.run_eval(current, previous=previous, zero_dispense_inputs=zero)
+                b_item, a_item = [item for item in result["items"] if item["source"] == "draft_line"]
+                self.assertEqual((b_item["drug_name"], a_item["drug_name"]), (b["drug_name"], a["drug_name"]))
+                self.assertIsNone(b_item["basis"]["zero_dispense_ref"])
+                ref = a_item["basis"]["zero_dispense_ref"]
+                self.assertEqual((ref["source_prescription_id"], ref["source_position"], ref["position"]),
+                                 (10, 1, 2))
+                self.assertFalse(any(item["source"] == "draft_line" and item["drug_name"] == c["drug_name"]
+                                     for item in result["items"]))
+
     def test_mixed_a_b_c_d_f_scenario(self):
         la, lb = regular_line("合成薬A錠", "690000001", rp_no=1, day="2026-04-01", days=21, one_pack=True), regular_line("合成薬B錠", "690000002", rp_no=2, day="2026-04-01", days=28)
         lc, ld = regular_line("合成薬C錠", "690000003", rp_no=3, day="2026-04-01", days=5, role="temporary"), regular_line("合成薬D錠", "690000004", rp_no=4, day=None, days=28)
