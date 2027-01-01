@@ -3,5 +3,6 @@
   "title": "連日の服用が不明な残薬の日数換算を保留し、数え直した現物も交付量と照合",
   "summary": "用法が「不定期」などで連日服用と確認できないときは、残薬の活用候補、下書き、試算、登録で日数に換算しません。薬と単位を確認して数量を記録することはできます。予約した残薬を数え直してから使った場合も、同じ現物への使用と確認できれば交付量の過不足を表示します。",
   "upgrade": "追加操作は不要です。既存の使用記録や処方は変更しません。",
+  "details": ["期間を決めるときと日数から数量を求めるときに、用法と備考を同じ条件で確認します。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_residual_regimen.py", "mcs/homecare/pharmacy/pharmacy_residual_reconciliation.py", "tests/homecare/test_pharmacy_residual_usage.py", "tests/homecare/test_pharmacy_residual_reservations.py"]
 }
