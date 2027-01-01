@@ -398,8 +398,9 @@ def test_partial_take_back_leaves_only_the_unreturned_quantity_available(world, 
     assert (reviewed["available_quantity"], reviewed["related_taken_quantity"]) == (10, 4)
 
     if succeeds:
-        used = use(db, actor, newer, record, used_quantity=used_quantity, used_at="2026-12-10T10:00")["record"]
-        assert used["remaining"] == 4
+        use(db, actor, newer, record, used_quantity=used_quantity, used_at="2026-12-10T10:00")
+        after, = pharmacy_api.read(db, "residuals", {"patient": older["patient_id"], "id": newer["item_key"]})["items"]
+        assert after["available_quantity"] == 0
     else:
         with pytest.raises(ValueError, match="invalid_fields"):
             use(db, actor, newer, record, used_quantity=used_quantity, used_at="2026-12-10T10:00")
