@@ -944,6 +944,16 @@ def _overview_waits(db, pid, cfg, snapshot, left):
         patient_context_refresh_state._cloud_wait_scope(cfg, snapshot), _overview_wait_unit(snapshot, scan_sig)) in left
 
 
+def _audit_due(snapshot, key, scan, now, cfg):
+    """Lane C uses the pass's judge availability and the latest scan's holds and receipts."""
+    if not scan.get("complete") or not _ready(scan, now, cfg):
+        return False
+    recheck = snapshot["_source_recheck"]
+    if patient_context_refresh_sources._scan_ready(scan):
+        return recheck and bool(scan.get("_audit_skipped"))
+    return recheck or key not in snapshot["_source_reasks"]
+
+
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
              observed_out=None, read=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
@@ -1007,9 +1017,12 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             prior_source_failure = patient_context_quality_receipts._has_prior_quality_failure(
                 db, pid, purpose='source')
         return prior_source_failure
-    reask_due = any(_needs_source_reask(scan) for scan in scans)
+    # An estimate reads no key and counts a due question as work. Carry only scheduling
+    # evidence to the worker; every actual send still checks its live scope and budget.
+    snapshot["_source_reasks"] = frozenset(
+        key for key, scan in zip(required_keys, scans) if not estimate and _needs_source_reask(scan))
     recheck = {"summary": False, "source": False}
-    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
+    if not estimate and (quality_required and (summary_skipped or source_skipped) or snapshot["_source_reasks"]):
         try:
             from types import SimpleNamespace
             import semantic_jev
@@ -1033,6 +1046,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             recheck = {purpose: bool(available and _jev_share_left(scfg, purpose, used)) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
+    snapshot["_source_recheck"] = recheck["source"]
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
     quality_changed = False
     if quality_required and meta.get("quality_audit_key"):
@@ -1081,12 +1095,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                and not _overview_waits(db, pid, cfg, snapshot, other_waits),
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
                         for key, scan in zip(required_keys, required_scans)),
-               "C": any(scan.get("complete") and _ready(scan, now, cfg)
-                        and (not patient_context_refresh_sources._scan_ready(scan)
-                             # An estimate reads no key and asks nothing: a due question counts as work.
-                             and (recheck["source"] or estimate or not _needs_source_reask(scan))
-                             or recheck["source"] and scan.get("_audit_skipped"))
-                        for scan in scans)}
+               "C": any(_audit_due(snapshot, key, scan, now, cfg) for key, scan in zip(required_keys, scans))}
     if not estimate:
         snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
             db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)

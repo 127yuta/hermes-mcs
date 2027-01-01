@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの品質確認が先頭の資料で止まる問題を修正",
+  "summary": "品質確認を省略済みの資料や再質問を待つ資料があっても、同じ患者のほかの資料の確認や再走査を進めます。再確認の条件が整うと、待っていた資料も再び対象になります。",
+  "upgrade": "追加の操作は不要です。送信先、対象範囲、予算、公開条件は変わりません。",
+  "details": [
+    "確認の予定を立てるときと実行する資料を選ぶときに同じ条件を使い、実行時には最新の保留状態と確認記録を照合します。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_work.py"
+  ]
+}
