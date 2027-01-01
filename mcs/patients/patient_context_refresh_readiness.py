@@ -25,7 +25,21 @@ def inference_coverage(db, pid, cfg):
     Always computed from the sources: no publish step or derived table carries this proof."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False)
-        return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
+        coverage = _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
+        return _with_edit_wait(db, pid, cfg, coverage)
+
+
+def _with_edit_wait(db, pid, cfg, coverage):
+    """Add scheduling detail only to the live room. Never change historical proof or eligibility."""
+    if coverage["status"] == "summary_pending":
+        import patient_context_refresh_selection as selection
+        try:
+            wait = selection.edit_wait_for_patient(db, pid, cfg, now=patient_context_refresh_state.time.time())
+        except (ValueError, sqlite3.Error, TypeError, KeyError, OverflowError):
+            wait = None
+        if wait:
+            return {**coverage, "edit_wait": wait}
+    return coverage
 
 
 def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route, *, read_proof=None, cutoff=None):
@@ -629,7 +643,7 @@ def context_view_read(db, pid, *, cfg=None):
         current = patient_context_refresh_sources._snapshot(db, pid, settings, hydrate=False, read=read)
         coverage = _inference_coverage(db, pid, settings, current, read=read,
                                        read_proof=proof_for(current, settings), proof_for=proof_for)
-        return context, coverage
+        return context, _with_edit_wait(db, pid, settings, coverage)
 
 
 def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):

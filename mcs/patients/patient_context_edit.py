@@ -2,13 +2,10 @@
 import json
 
 from mcs_values import valid_hash
-import patient_context_plan as plan
 import patient_context_quota as quota
-import patient_context_refresh_sources as sources
-import patient_context_refresh_state as state
 
 
-def corrections(db, pid, snapshot, overview, *, now, keys=None):
+def corrections(db, pid, current, overview, *, now):
     """Require the current occurrence, its predecessor and the body at publication.
 
     A covered post need not have supplied a quotation. When it did, the
@@ -21,22 +18,15 @@ def corrections(db, pid, snapshot, overview, *, now, keys=None):
             or not valid_hash(meta.get("source_sig")) or doc.get("source_sig") != meta["source_sig"]
             or not quota._time(at) or at > now):
         return {}
-    covered = set(sources._source_scope(meta.get("source_scope")) or ())
-    if keys is not None:
-        covered.intersection_update(keys)
-    current = {}
-    for source in snapshot["sources"]:
-        sources._scan_check(db)
-        mid = plan.source_key(source)
-        if (mid in covered and source.get("project_id") == pid and source.get("source") == "chat"
-                and source.get("message_id") == mid and plan.source_usable(source)
-                and valid_hash(source.get("content_hash"))):
-            current[mid] = source["content_hash"]
+    if not isinstance(doc.get("facts"), list):
+        return {}
     if not current:
         return {}
     quoted = {}
-    for fact in doc.get("facts", ()):
-        mid = fact.get("source_key")
+    for fact in doc["facts"]:
+        if not isinstance(fact, dict) or type(fact.get("source_key")) not in (str, int):
+            return {}
+        mid = fact["source_key"]
         if mid in current:
             digest = fact.get("content_hash")
             if (fact.get("project_id") != pid or fact.get("message_id") != mid
@@ -66,21 +56,10 @@ def corrections(db, pid, snapshot, overview, *, now, keys=None):
     return edited
 
 
-def review_time(db, pid, snapshot, overview, *, now):
-    """Bound the local wait by the earlier of the quiet period and the end-of-day cutoff."""
-    if snapshot["route"]["provider"] or snapshot.get("_cloud_scan"):
-        return None
-    cutoff = state.workday_window(now)[1] - 120
-    if now >= cutoff:
-        return None
-    latest = max(corrections(db, pid, snapshot, overview, now=now).values(), default=None)
-    if latest is None or now >= latest + 60:
+def review_time(changed, *, now, day_end):
+    """Finish waiting after 60 quiet seconds or 120 seconds before local midnight."""
+    latest = max(changed.values(), default=None)
+    cutoff = day_end - 120
+    if latest is None or now >= cutoff or now >= latest + 60:
         return None
     return {"last_edit_at": latest, "edit_review_at": min(latest + 60, cutoff)}
-
-
-def edit_wait(db, pid, snapshot, overview, *, now, used):
-    """Only for an otherwise eligible, new local generation."""
-    if used == quota.DAILY_LIMIT - 1:
-        return review_time(db, pid, snapshot, overview, now=now)
-    return None

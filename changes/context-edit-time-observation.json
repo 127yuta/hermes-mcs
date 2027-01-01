@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "訂正後に最後の生成枠を使う時刻を患者ごとに表示",
+  "summary": "ローカルで同じ投稿の訂正が続くときは、最後の訂正から60秒後と日付変更の120秒前のうち、早い方を再確認時刻として示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "自動設定でクラウド送信を許可していない場合も、実際の処理と同じ条件で時刻を求めます。",
+    "既に上限に達した場合や処理を停止している場合、古い記録の確認が取れない場合は、この時刻を表示しません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_edit.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_status.py",
+    "tests/patients/test_context_edit_status_recovery.py"
+  ]
+}

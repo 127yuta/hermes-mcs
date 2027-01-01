@@ -606,7 +606,13 @@ def freshness(db, pid, ev, *, now):
     publication = "unknown"
     if isinstance(summary, dict) and summary.get("current") is True and type(summary.get("published")) is bool:
         publication = "published" if summary["published"] else "unpublished"
-    return {"analysis": status, "publication": publication, "next_generation": upcoming, "records_known": times is not None,
+    wait = inference.get("edit_wait")
+    detail = {}
+    if (status == "summary_pending" and upcoming["state"] == "open" and isinstance(wait, dict)
+            and _stored_time(wait.get("last_edit_at")) and _stored_time(wait.get("edit_review_at"))
+            and wait["last_edit_at"] <= now < wait["edit_review_at"] <= wait["last_edit_at"] + 60):
+        detail["edit_wait"] = {key: wait[key] for key in ("last_edit_at", "edit_review_at")}
+    return {**detail, "analysis": status, "publication": publication, "next_generation": upcoming, "records_known": times is not None,
             "new_input": after, **{key: (times or {}).get(key) for key in ("ingested", "generated", "published")}}
 
 

@@ -650,6 +650,32 @@ def _summary_keys(snapshot, observed):
     return keys
 
 
+def _corrections(db, pid, snapshot, shown, *, now, keys=None):
+    """Pass only usable chat originals covered by this publication to the revision ledger."""
+    try:
+        covered = set(patient_context_refresh_sources._source_scope(shown[1].get("source_scope")) or ())
+    except ValueError:
+        return {}
+    if keys is not None:
+        covered.intersection_update(keys)
+    current = {}
+    for source in snapshot["sources"]:
+        patient_context_refresh_sources._scan_check(db)
+        mid = context_plan.source_key(source)
+        if (mid in covered and source.get("project_id") == pid and source.get("source") == "chat"
+                and source.get("message_id") == mid and context_plan.source_usable(source)
+                and valid_hash(source.get("content_hash"))):
+            current[mid] = source["content_hash"]
+    return edit.corrections(db, pid, current, shown, now=now)
+
+
+def _review_time(db, pid, snapshot, shown, *, now):
+    if snapshot["route"]["provider"] or snapshot.get("_cloud_scan"):
+        return None
+    return edit.review_time(_corrections(db, pid, snapshot, shown, now=now), now=now,
+                            day_end=patient_context_refresh_state.workday_window(now)[1])
+
+
 def _mark_ready_edit(sel, db, pid, snapshot, scans, shown):
     """Withdraw only A from this offer. Patient preference and lane rotation stay independent."""
     candidate = sel.best["A"][0]
@@ -672,7 +698,9 @@ def _mark_ready_edit(sel, db, pid, snapshot, scans, shown):
             or not patient_context_refresh_sources._full_coverage(candidate)
             or candidate.get("source_failures") or candidate.get("_source_recheck")):
         return
-    wait = edit.edit_wait(db, pid, candidate, shown, now=sel.now, used=quota.get("used"))
+    if quota.get("used") != context_quota.DAILY_LIMIT - 1:
+        return
+    wait = _review_time(db, pid, candidate, shown, now=sel.now)
     if wait:
         del sel.best["A"]
         if sel.observed_out is not None:
@@ -698,17 +726,16 @@ def _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
         if ("B" in sel.best and not scan or "C" in sel.best
                 and patient_context_refresh_readiness._audit_due(snapshot, key, scan, sel.now, sel.cfg)):
             ready.add(key)
-    return bool(ready and edit.corrections(db, pid, snapshot, shown, now=sel.now, keys=ready))
+    return bool(ready and _corrections(db, pid, snapshot, shown, now=sel.now, keys=ready))
 
 
 def edit_wait_for_patient(db, pid, cfg, *, now):
     """Read the local wait only if the overview is otherwise ready. Never claim a unit."""
-    import cloud_policy
+    from types import SimpleNamespace
     from patient_read_scope import read_snapshot
 
-    settings, errors = cloud_policy.cloud_config(cfg, key_present=True)
-    if (not all(patient_context_refresh_state.options(cfg).values()) or errors
-            or settings["mode"] == "on" and cloud_policy.eligible(settings, "patient_context", pid)):
+    if (not all(patient_context_refresh_state.options(cfg).values())
+            or patient_context_refresh_readiness._cloud_scan_for(SimpleNamespace(db=db), cfg)(pid)):
         return None
     with read_snapshot(db, "context_edit_wait", "patient_context_source_changed"):
         return _local_edit_wait(db, pid, cfg, now)
@@ -727,7 +754,7 @@ def _local_edit_wait(db, pid, cfg, now):
     if (not patient_context_refresh_sources._full_coverage(whole)
             or patient_context_refresh_state._out_of_scope(whole)):
         return None
-    wait = edit.review_time(db, pid, whole, shown, now=now)
+    wait = _review_time(db, pid, whole, shown, now=now)
     if not wait:
         return None
     keys = list(patient_context_refresh_readiness._eligible_source_keys(
