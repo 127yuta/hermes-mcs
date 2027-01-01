@@ -285,6 +285,9 @@ def record_status(ledger, cfg, *, deadline, child_alive=False):
         return "waiting"
     wall_now = clock.time()
     stored_at = patient_context_status.recorded_work_counts_stored_at(db, wall_now)
+    if stored_at is not None and not patient_context_status.valid_work_count_time(stored_at, wall_now):
+        # A clock rollback must not make a future write suppress every slice.
+        stored_at = None
     if "started" not in count:
         if stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S:
             return "fresh"
@@ -292,10 +295,10 @@ def record_status(ledger, cfg, *, deadline, child_alive=False):
         age = recorded["age_s"]
         if age is not None and age < STATUS_RECORD_INTERVAL_S:
             return "fresh"
-        # A live child need not be index 0. Give it at most one extra interval to
-        # refresh a usable count, leaving an hour before doctor marks it stale.
+        # A live child need not be index 0. Give it at most one extra interval
+        # after the usual wait from storage, only while the oldest read is fresh.
         if (child_alive and stored_at is not None and recorded["state"] == "fresh"
-                and age < 2 * STATUS_RECORD_INTERVAL_S):
+                and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S):
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)

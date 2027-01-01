@@ -43,12 +43,13 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.read.assert_not_called()
         self.clock.monotonic.return_value = refresh.STATUS_RECORD_INTERVAL_S
 
-    def seed(self, age=1800):
+    def seed(self, age=1800, *, stored_age=None):
+        stored_at = self.now - (age if stored_age is None else stored_age)
         counts, archived = readiness.empty_status_counts()
         with self.db:
             state._replace(self.log, state.WORK_COUNTS, 0, {
                 "computed_at": self.now - age, "counts": counts, "archived": archived, "patients": 0}, {})
-            self.db.execute("UPDATE artifacts SET created_at=? WHERE kind=?", (self.now - age, state.WORK_COUNTS))
+            self.db.execute("UPDATE artifacts SET created_at=? WHERE kind=?", (stored_at, state.WORK_COUNTS))
 
     def step(self, alive, *, child=False, enabled=True):
         with patch.object(cloud_backlog, "role_alive", return_value=alive):
@@ -72,8 +73,15 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.step(True, child=True)
         self.check_saved()
 
-    def test_local_rescue_before_staleness_even_if_another_child_still_holds_the_role(self):
-        self.seed(3599)
+    def test_a_long_count_also_gives_the_child_a_turn_after_storage(self):
+        self.seed(40 * 60 + 1800, stored_age=1800)
+        self.step(True)
+        self.read.assert_not_called()
+        self.step(True, child=True)
+        self.check_saved()
+
+    def test_local_rescue_one_hour_after_storage_even_if_another_child_still_holds_the_role(self):
+        self.seed(55 * 60 + 3599, stored_age=3599)
         self.step(True)
         self.read.assert_not_called()
         self.now += 1
@@ -101,7 +109,25 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.check_saved()
 
     def test_stale_count(self):
-        self.seed(status.WORK_COUNTS_STALE_S + 1)
+        self.seed(status.WORK_COUNTS_STALE_S + 1, stored_age=1800)
+        self.step(True)
+        self.check_saved()
+
+    def test_storage_before_start_does_not_extend_the_wait(self):
+        self.seed(1800, stored_age=1900)
+        self.step(True)
+        self.check_saved()
+
+    def test_future_storage_after_clock_rollback_does_not_block_resumption(self):
+        self.seed(4200, stored_age=-3600)
+        self.read.side_effect = self.slow_read
+        self.step(True)
+        self.assertEqual(self.read.call_count, 1)
+        self.step(True)
+        self.check_saved()
+
+    def test_missing_storage_time_does_not_extend_the_wait(self):
+        self.seed(4200, stored_age=self.now)
         self.step(True)
         self.check_saved()
 
@@ -112,14 +138,13 @@ class StatusWorkerSharingTests(unittest.TestCase):
         self.step(True)
         self.check_saved()
 
+    def slow_read(self, *args):
+        self.clock.monotonic.return_value += refresh.STATUS_RECORD_SLICE_S
+        return {"complete": 1}
+
     def test_child_return_does_not_interrupt_a_slice_or_a_pending_write(self):
         self.seed()
-
-        def slow_read(*args):
-            self.clock.monotonic.return_value += refresh.STATUS_RECORD_SLICE_S
-            return {"complete": 1}
-
-        self.read.side_effect = slow_read
+        self.read.side_effect = self.slow_read
         self.step(False)
         self.assertEqual(self.read.call_count, 1)
         busy = sqlite3.OperationalError()
