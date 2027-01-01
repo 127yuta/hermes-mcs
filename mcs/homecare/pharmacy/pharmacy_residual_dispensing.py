@@ -1,5 +1,6 @@
 """残薬調整の入力、照会後の処方、交付案、自局の調剤記録、明示した交付実績を分けて読む。"""
 from contextlib import nullcontext
+from decimal import Decimal
 
 from homecare_records import InvalidFields, require_actor, require_same_version
 from homecare_store import read_snapshot
@@ -62,10 +63,10 @@ def same_daily_record(line, record, version):
     source = record["source"]
     if (not source or source["unknown_reasons"] or record["state"] != "linked" or record["recheck_required"]
             or record["prescription_version"] != version or record["linked_version"] != record["version"]
-            or source["amount_basis"] != "daily" or source["form"] != "1" or source["usage"] != line["usage"]):
+            or source["amount_basis"] != "daily" or source["form"] != "1" or source["usage"] != line.get("usage")):
         return False
     products, _, _ = matching._facts([source], include_schedule=False)
-    if products[0] != (line["code_system"], line["drug_code"]):
+    if products[0] != (line.get("code_system"), line.get("drug_code")):
         return False
     fields = record["fields"]
     if any(fields[key]["status"] != "same" for key in ("unit", "amount_basis")):
@@ -107,10 +108,105 @@ def _records(db, patient, pid, targets):
             item.update(position=pos, line_key=target["line_key"] if target else None)
             if target and original:
                 item["fields"] = comparison.recorded_dose_fields(prescribed[pos], dispensed[src], original)
-            elif target and reason == "missing" and not stale:
-                item["not_dispensed"] = True
+                item["same_daily_dose"] = same_daily_record(rx["lines"][target["ordinal"] - 1], item, rx["version"])
+            # 対応行の欠落は資料の状態に限る。非交付・中止の明示記録にはしない。
             records.append(item)
     return records, stale_unmatched
+
+
+def _reported_quantity(delivery, eff, unit, reasons):
+    """交付日数と回数は有効な指示の1日量・1回量でだけ数量へ直す。"""
+    if "amount" in delivery and dosage._unit(delivery["unit"]) != unit:
+        reasons.add("delivery_unit_mismatch")
+        return None
+    quantities = set()
+    if "amount" in delivery:
+        quantities.add(Decimal(dosage._number(delivery["amount"]) or "0"))
+    for field in ("days", "times"):
+        if field not in delivery:
+            continue
+        if delivery[field] == 0:
+            quantities.add(Decimal(0))
+        elif positive(eff[field]) and eff["total_quantity"]:
+            quantities.add(Decimal(eff["total_quantity"]) * delivery[field] / eff[field])
+        else:
+            reasons.add("delivery_incomparable")
+    if len(quantities) > 1:
+        reasons.add("delivery_inconsistent")
+    elif quantities:
+        return quantities.pop()
+    return None
+
+
+def _book_quantity(books, unit, reasons):
+    """同日・同一内容の再読は足さない。別日の資料や分割の対象範囲が不明なら合算しない。"""
+    quantities, dates, documents, written = set(), set(), set(), set()
+    for book in books:
+        if book["recheck_required"]:
+            reasons.add("delivery_stale")
+            continue
+        if not (source := book["source"]):
+            reason = book.get("unmatched_reason")
+            reasons.add({"missing": "delivery_missing", "partial": "delivery_incomplete"}.get(reason, "delivery_incomparable"))
+            continue
+        dates.add(book.get("dispensed_on"))
+        if book.get("read_source_id") in documents or len(dates) > 1:
+            reasons.add("delivery_incomplete")
+        documents.add(book.get("read_source_id"))
+        amount = dosage._number(source.get("amount"))
+        if positive(book.get("days")):
+            written.add((book["days"], amount, dosage._unit(source.get("unit"))))
+        if source.get("unit") and dosage._unit(source["unit"]) != unit:
+            reasons.add("delivery_unit_mismatch")
+        elif amount and book.get("same_daily_dose") and positive(book.get("days")):
+            quantities.add(Decimal(amount) * book["days"])
+        else:
+            reasons.add("delivery_incomparable")
+    if "delivery_incomplete" in reasons:
+        return None
+    if len(written) > 1 or len(quantities) > 1:
+        reasons.add("delivery_inconsistent")
+    elif quantities:
+        return quantities.pop()
+    return None
+
+
+def delivery_balance(eff, use, delivery, books, *, required, unit, full, explicit_zero, comparable):
+    """手持ちの充当、明示した交付、資料の記録を照合する。未保存の値を資料に加えない。"""
+    reasons = set()
+    reported = _reported_quantity(delivery, eff, unit, reasons)
+    recorded = _book_quantity(books, unit, reasons)
+    has_record = any(b["source"] and not b["recheck_required"] for b in books)
+    supplied = bool(delivery and not explicit_zero or has_record)
+    if explicit_zero and has_record:
+        reasons.add("zero_and_delivery")
+    elif full and supplied:
+        reasons.add("full_stock_and_delivery")
+    elif (reported is not None and recorded is not None and reported != recorded
+          or positive(delivery.get("days")) and any(b.get("days") and b["days"] != delivery["days"]
+              for b in books if not b["recheck_required"]) and "delivery_incomplete" not in reasons):
+        reasons.add("delivery_inconsistent")
+    elif supplied and comparable and required is not None and "delivery_incomplete" not in reasons:
+        quantity = reported if reported is not None else recorded
+        if quantity is not None:
+            balance = quantity + (Decimal(str(use["used_quantity"])) if use else 0) - required
+            if balance:
+                reasons.add("delivery_excess" if balance > 0 else "delivery_shortage")
+    conflict = bool(reasons.intersection({"zero_and_delivery", "full_stock_and_delivery", "delivery_inconsistent",
+                                          "delivery_excess", "delivery_shortage"}))
+    if has_record:
+        state = "recorded"
+    elif "delivery_missing" in reasons:
+        state = "missing"
+    elif books:
+        state = "unverified"
+    else:
+        state = "unlinked"
+    return {"delivery_state": state, "delivery_conflict": conflict, "delivery_reasons": sorted(reasons),
+            "delivery_preview": bool(delivery or use and use["state"] == "draft"),
+            "recorded_quantity": str(recorded) if recorded is not None else None,
+            "reported_quantity": str(reported) if reported is not None else None,
+            "delivery_unit": unit, "full_stock": full}
 
 
 def read_basis(db, patient_id, prescription_id, *, actor, allowed, expected_version=None,

@@ -58,38 +58,44 @@ def _reduced(original, effective, delivered):
 
 
 def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item, uncertain, pending_answer,
-              registered_guard=False, historical_match=False):
+              registered_guard=False, historical_match=False, effective_unit=None, choice=None):
     original = Decimal(eff["original_total_quantity"]) if eff["original_total_quantity"] else None
     total = Decimal(eff["total_quantity"]) if eff["total_quantity"] else None
-    use = active or draft
+    use = draft or active
+    effective_unit = effective_unit or line["unit"]
     # A reduction for this very item already counts it towards the original
     # course. A changed dose, in contrast, defines a new quantity to cover.
     reduced_supply = (not eff["regimen_changed"] and original is not None
                       and total is not None and total < original)
     matched_item = use and use["item_key"] == supply_item
+    if choice and choice.get("status") == "selected":
+        reduced_supply = choice["action"] == "residual_first"
+        matched_item = use and choice["item_key"] == use["item_key"]
     required = original if reduced_supply and matched_item else total
-    comparable = use and not eff["conflict"] and not eff["regimen_unconfirmed"] and "medication_change" not in reasons
-    full = bool(comparable and required is not None and use["unit"] == line["unit"] and Decimal(str(use["used_quantity"])) >= required)
+    comparable = (not eff["conflict"] and not eff["regimen_unconfirmed"]
+                  and not {"medication_change", "check_unit"}.intersection(reasons)
+                  and (not use or use["unit"] == effective_unit))
     # A smaller supply alone cannot prove which stock was already counted.
     if (pending_answer or registered_guard and (uncertain or reduced_supply and not historical_match)
-            or comparable and (uncertain or reduced_supply and not matched_item)):
+            or use and comparable and (uncertain or reduced_supply and not matched_item)):
         reasons.append("residual_item_unconfirmed")
-        full = False
+        comparable = False
+    full = bool(use and comparable and required is not None and Decimal(str(use["used_quantity"])) >= required)
     disp_days = delivery.get("days")
     # The caller has already separated validated positive quantities and explicit zeroes.
     disp_amount = Decimal(dosage._number(delivery["amount"]) or "0") if "amount" in delivery else None
     explicit_zero = disp_days == 0 or disp_amount == 0
-    missing = any(b["not_dispensed"] for b in books)
-    recorded = any(b["source"] for b in books)
-    conflict = (missing and (recorded or bool(delivery) and not explicit_zero)) or (recorded and explicit_zero)
-    zero = full or explicit_zero or (missing and not conflict)
+    balance = dispensing.delivery_balance(eff, use, delivery, books, required=required, unit=effective_unit,
+                                          full=full, explicit_zero=explicit_zero, comparable=comparable)
+    reasons.extend(balance["delivery_reasons"])
+    conflict = balance["delivery_conflict"]
+    zero = (explicit_zero or full) and not conflict
     reduced = (_reduced(eff["original_days"], eff["days"], disp_days)
                or _reduced(eff["original_times"], eff["times"], delivery.get("times"))
                or _reduced(original, total, disp_amount if dosage._unit(delivery.get("unit")) == line["unit"] else None))
     return {"disp_days": disp_days, "double_reduction_guard": bool(active) or registered_guard or zero or conflict or reduced
-            or "residual_item_unconfirmed" in reasons,
-            "zero_delivery_check": zero, "not_dispensed": explicit_zero or (missing and not conflict),
-            "delivery_conflict": conflict}
+            or "residual_item_unconfirmed" in reasons or bool(balance["delivery_reasons"] and use),
+            "zero_delivery_check": zero, "not_dispensed": explicit_zero and not conflict, **balance}
 
 
 def _line_product(line):
@@ -182,8 +188,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     deliveries.update(none)
     records = defaultdict(list)
     for book in basis["dispensing_records"]:
-        if not book["recheck_required"]:
-            records[book["line_key"]].append(book)
+        records[book["line_key"]].append(book)
     refs = followup.references(db, rx, basis, by_item, active.values())
     supplies, candidates = _historical_reductions(rx, original, courses, guards, active, refs)
     historical = allocation.historical_targets(db, rx, original, origins, candidates)
@@ -199,7 +204,7 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
             reasons.insert(0, "name_only")
         reasons += assessment.reasons
         course = _course(raw, eff, use, assessment, reasons)
-        item = by_item[(use or draft)["item_key"]] if use or draft else None
+        item = by_item[(draft or use)["item_key"]] if use or draft else None
         supply = supplies[key]
         supply_item = supply and supply["residual_item_key"]
         inquiry = supply if (supply and supply["kind"] == "inquiry" and supply["inquiry_id"] == eff["applied_inquiry_id"]
@@ -211,11 +216,15 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
         matched = prior is not None
         if matched:
             prior["resolved_line_key"] = key
+        actual = assessment.lines[-1]
+        unit = (actual.get("dosage") or {}).get("unit") or actual.get("quantity_unit") or actual.get("total_unit")
         comparison = _delivery(line, eff, use, draft, delivery, records[key],
+                               effective_unit=unit, choice=assessment.course_decision,
                                reasons=reasons, supply_item=supply_item, uncertain=uncertain,
                                pending_answer=pending_answer, registered_guard=bool(guarded), historical_match=matched)
         review = followup.review(refs, basis["original_instructions"]["status"], eff, inquiry=inquiry, item=item,
-                                 delivery=delivery, checked=checked, books=records[key], comparison=comparison,
+                                 delivery=delivery, checked=checked, books=[b for b in records[key] if not b["recheck_required"]],
+                                 comparison=comparison,
                                  registered=bool(use), reasons=reasons)
         lines.append({**course, **comparison, **review})
     uncertain = [row["item_key"] for row in items if row["quantity"] is not None and row["remaining"] is None]
