@@ -966,6 +966,7 @@ def test_static_asset_layout_has_explicit_owners_and_preserves_pharmacy_position
     assert len(scripts) == len(set(scripts)) and len(styles) == len(set(styles))
     assert len(scripts) > len(core.scripts) and len(styles) > len(core.styles)
     assert layout.owners["pharmacy_interventions.js"] == "pharmacy"
+    assert layout.owners["pharmacy_prescription.css"] == "pharmacy"
     assert layout.owners["contact_topics.css"] == "core"
     assert scripts.index("pharmacy_interventions.js") == scripts.index("statistics.js") - 1
     assert scripts.index("pharmacy_parts.js") == scripts.index("patient_evidence_search.js") + 1
@@ -974,6 +975,32 @@ def test_static_asset_layout_has_explicit_owners_and_preserves_pharmacy_position
     assert styles.index("pharmacy_state.css") == styles.index("contact_topics.css") - 1
     assert layout.owners["change_worklist.css"] == "pharmacy"
     assert styles.index("change_worklist.css") == styles.index("visit_map.css") - 1
+
+
+def test_pharmacy_presentation_assets_are_module_owned():
+    """Core styles and the shared review kit do not carry prescription, dispensing or pharmacy presentation."""
+    occupation = {"rx", "pharmacy", "prescription", "prescriptions", "dispensing"}
+    for name in ("homecare.css", "patient_profile.css", "style.css"):
+        css = (chat.ASSETS / name).read_text()
+        classes = set(re.findall(r"\.(-?[_a-zA-Z][_a-zA-Z0-9-]*)", css))
+        owned = [item for item in classes
+                 if occupation & set(re.split(r"[-_]+", item.lower()))]
+        assert owned == [], f"{name}: pharmacy-owned selectors remained in core CSS: {owned[:8]}"
+        css_without_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        assert not re.search(r"rx|pharmacy|prescription|dispensing|薬局|処方|調剤", css_without_comments, re.I), (
+            f"{name}: pharmacy-owned attribute, container or word remained in core CSS"
+        )
+    pharmacy_css = (chat.ASSETS / "pharmacy_prescription.css").read_text()
+    for selector in (".rx-record", ".pharmacy-entry-head", ".dispensing-board", ".visit-run-pharmacy",
+                     ".record-checklist", ".visit-report-form", ".residual-counter", ".dt-grid"):
+        assert selector in pharmacy_css
+    assert ".copy-output .copy-selectable" in (chat.ASSETS / "homecare.css").read_text()
+    kit = (chat.ASSETS / "ui_kit.js").read_text()
+    assert "fitPrescriptionReview" not in kit and not re.search(r"rx-|pharmacy|prescription|処方|調剤", kit)
+    editor = (chat.ASSETS / "pharmacy_editor.js").read_text()
+    assert "fitPrescriptionReview" in editor and "reviewPager: fitPrescriptionReview" in editor
+    pharmacy = (chat.ASSETS / "pharmacy.js").read_text()
+    assert 'afterReturnChecks: () => ["持参薬", "処方の変更"]' in pharmacy
 
 
 def test_static_asset_layout_can_exclude_pharmacy_without_using_filename_prefixes():

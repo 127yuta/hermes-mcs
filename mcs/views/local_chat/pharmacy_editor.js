@@ -22,6 +22,226 @@ const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。" +
   " 登録後は「薬ごとの変更と服用時点を照合」で旧包の予定と現物を見比べ、「影響一覧へ」から元の時点に戻れます。";
+// Keep the original table, fields and controls. A page break can fall inside a prescription,
+// but never between a drug and its dose, an item and its value, or a warning and its text.
+function prescriptionReviewItems(content) {
+  const blocks = [], items = [];
+  let heading = null;
+  for (const node of content.children) {
+    if (node.hidden) continue;
+    if (node.matches("h3") && node.nextElementSibling) {heading = node; continue;}
+    const table = node.matches(".rx-table"), differences = node.matches(".rx-differences");
+    const list = table ? node.querySelector("tbody") : node.matches(".kv") || differences ? node : null;
+    const title = table ? "薬剤" : heading || differences ? "前回との違い" :
+      node.matches(".kv") ? "処方情報" : node.querySelector('[name="prep_reason"]') ? "調剤方法" : "確認事項";
+    const start = items.length;
+    let rp;
+    for (const [index, row] of [...(list?.children.length ? list.children : [node])].entries()) {
+      let lead;
+      if (table) {
+        const cell = row.firstElementChild;
+        if (!cell.matches(".hc-none")) rp = cell.textContent;
+        else if (rp) {
+          // The normal table suppresses a repeated RP and its shared instruction.
+          // At the top of a new page the preceding row is no longer visible.
+          const text = cell.textContent, number = rp, repeated = [...row.querySelectorAll(".rx-rp-repeat")];
+          lead = first => {
+            cell.textContent = first ? number : text;
+            cell.classList.toggle("hc-none", !first);
+            for (const td of repeated) td.classList.toggle("rx-rp-repeat", !first);
+          };
+        }
+      }
+      const corrections = row.querySelectorAll(".rx-review-jump").length;
+      items.push({row, title, number: table || differences ? index + 1 : null, lead, table, corrections});
+    }
+    blocks.push({node, heading, start, end: items.length});
+    heading = null;
+  }
+  let leading;
+  const display = (first, end) => {
+    if (leading !== items[first]?.lead) {
+      leading?.(false);
+      leading = items[first]?.lead;
+      leading?.(true);
+    }
+    for (const block of blocks) {
+      const hidden = block.start >= end || block.end <= first;
+      if (block.node.hidden !== hidden) block.node.hidden = hidden;
+      if (block.heading && block.heading.hidden !== hidden) block.heading.hidden = hidden;
+      if (hidden) continue;
+      for (let i = block.start; i < block.end; i++) {
+        const away = i < first || i >= end;
+        if (items[i].row.hidden !== away) items[i].row.hidden = away;
+      }
+    }
+  };
+  return {items, display};
+}
+
+function prescriptionReviewLabel(items) {
+  const titles = new Map();
+  for (const {title, number} of items) {
+    if (!titles.has(title)) titles.set(title, []);
+    if (number) titles.get(title).push(number);
+  }
+  return [...titles].map(([title, numbers]) => {
+    if (!numbers.length) return title;
+    const range = numbers.length === 1 ? numbers[0] : numbers[0] + "〜" + numbers.at(-1);
+    return title + " " + range;
+  }).join("・");
+}
+
+function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
+  // All error links remain available, including those pointing to another page.
+  details.insertBefore(summary, content);
+  const {items, display} = prescriptionReviewItems(content);
+  const nav = el("div", null, "review-pages", {hidden: true});
+  const back = el("button", "前へ", "button", {type: "button"});
+  const next = el("button", "次へ", "button", {type: "button"});
+  const position = el("span", null, "sr-only", {role: "status"});
+  content.id = "review-content-" + seq;
+  details.insertBefore(nav, content);
+  // Keep the item across intermediate layouts, even when everything fits on one page.
+  let pages = [], current = 0, anchor = 0, strip;
+  function select(index, item = pages[index]?.first) {
+    const page = pages[index];
+    if (!page) return;
+    current = index;
+    anchor = item;
+    display(page.first, page.end);
+    for (const [i, tab] of [...strip.children].entries()) {
+      tab.setAttribute("aria-selected", String(i === current));
+      tab.tabIndex = i === current ? 0 : -1;
+    }
+    const tab = strip.children[index];
+    content.setAttribute("aria-labelledby", tab.id);
+    position.textContent = (index + 1) + " / " + pages.length + "ページ　" + page.label;
+    const active = document.activeElement;
+    back.disabled = index === 0;
+    next.disabled = index === pages.length - 1;
+    if ((active === back || active === next) && active.disabled) tab.focus({preventScroll: true});
+    details.scrollTop = 0;
+    tab.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  back.onclick = () => select(current - 1);
+  next.onclick = () => select(current + 1);
+  for (const [i, {row}] of items.entries()) {
+    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i), i);
+  }
+  // Bound the number of visible correction actions even on a tall display.
+  // Keep a drug and its instructions together when the page changes.
+  const pageLimit = first => {
+    let count = 0;
+    for (let i = first; i < items.length; i++) {
+      count += items[i].corrections;
+      if (count > RX_REVIEW_PAGE_ACTIONS && i > first) return i;
+    }
+    return items.length;
+  };
+  const fits = () => details.scrollHeight <= details.clientHeight;
+  const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
+  let measured;
+  function fit() {
+    if (!dialog.open || !details.clientHeight) return;
+    // The observer also fires for the size we just measured when opening the dialog.
+    if (measured === geometry()) return;
+    const active = document.activeElement, onPager = nav.contains(active);
+    const field = items.findIndex(item => item.row.contains(active));
+    if (field >= 0) anchor = field;
+    const previous = pages[current], scroll = details.scrollTop;
+    pages = [];
+    display(0, items.length);
+    nav.hidden = true;
+    dialog.classList.remove("review-paged");
+    content.removeAttribute("role");
+    content.removeAttribute("tabindex");
+    content.removeAttribute("aria-labelledby");
+    if ((fits() && pageLimit(0) === items.length) || items.length < 2) {
+      measured = geometry();
+      if (onPager || active === content) details.focus({preventScroll: true});
+      return;
+    }
+    dialog.classList.add("review-paged");
+    nav.hidden = false;
+    nav.replaceChildren(back, next, position);
+    // On a short screen just one drug may fill a page. Measure the visible
+    // table once instead of repeatedly laying out the rest of a long prescription.
+    const room = details.clientHeight - header.offsetHeight - nav.offsetHeight;
+    const heights = items.map(item => item.table ? item.row.offsetHeight : 0);
+    // Measure the real rows with the current font, wrapping and viewport. Keep a single
+    // over-height item scrollable rather than clipping a long warning or direction.
+    for (let first = 0; first < items.length;) {
+      let end = first + 1, limit = pageLimit(first);
+      if (heights[first]) {
+        let used = heights[first];
+        for (let i = end; i < limit && heights[i]; i++) {
+          used += heights[i];
+          if (used > room) {limit = i; break;}
+        }
+      }
+      while (end < limit) {
+        const middle = Math.ceil((end + limit) / 2);
+        display(first, middle);
+        if (fits()) end = middle;
+        else limit = middle - 1;
+      }
+      // Start a new RP on the next page whenever the first rows would otherwise
+      // be separated. A group that fills a whole page can continue on the next.
+      if (items[end]?.lead) {
+        let start = end;
+        while (start > first && items[start].lead) start--;
+        if (start > first) end = start;
+      }
+      pages.push({first, end, label: prescriptionReviewLabel(items.slice(first, end))});
+      first = end;
+    }
+    current = pages.findIndex(page => page.end > anchor);
+    strip = tabs(pages.map((page, i) => [i, (i + 1) + "　" + page.label]), current, select,
+      {label: "処方の確認ページ", controls: content.id});
+    [...strip.children].forEach((tab, i) => {tab.id = content.id + "-tab-" + i;});
+    nav.replaceChildren(back, strip, next, position);
+    // At a narrow width a partially visible drug range can look like a different number.
+    if ([...strip.children].some(tab => tab.offsetWidth >= strip.clientWidth || tab.scrollWidth > tab.clientWidth)) {
+      strip.classList.add("review-compact-tabs");
+      [...strip.children].forEach((tab, i) => {
+        tab.textContent = (i + 1) + " / " + pages.length + "頁";
+        tab.title = pages[i].label;
+        tab.setAttribute("aria-label", tab.textContent + "　" + pages[i].label);
+      });
+    }
+    content.setAttribute("role", "tabpanel");
+    content.tabIndex = 0;
+    select(current, anchor);
+    measured = geometry();
+    // A single tall item may have been scrolled while Next still has focus.
+    if (previous?.first === pages[current].first) details.scrollTop = scroll;
+    if (onPager) {
+      const keep = (active === back || active === next) && !active.disabled;
+      const target = keep ? active : strip.children[current];
+      // Space must not activate a page control hidden behind the sticky header.
+      const box = target.getBoundingClientRect();
+      const visible = box.top >= header.getBoundingClientRect().bottom && box.bottom <= details.getBoundingClientRect().bottom;
+      (visible ? target : details).focus({preventScroll: true});
+    } else if (field >= 0 || active === content) active.focus({preventScroll: true});
+  }
+  // Removing the pager can shrink the observed details. Wait until delivery is
+  // complete and measure the latest layout once, before the next paint.
+  let pending = false;
+  const observer = new ResizeObserver(() => {
+    if (pending || measured === geometry()) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      fit();
+    });
+  });
+  for (const node of [details, header, summary]) observer.observe(node);
+  fit();
+  return observer;
+}
+
+
 // Do not attach a new version to the old name on the chart.
 function rxPatientMatches(selected, patient) {
   const id = selected?.patient_id;
@@ -712,7 +932,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       notice.append(el("p", null, "", el("strong", drug), el("br"), started_on + (ended_on ? "〜" + ended_on : "から")));
     }
     const box = el("input", null, "", {type: "checkbox", name: "review_carryover", required: true});
-    notice.append(el("label", null, "rx-confirm-periods", box, el("span", "薬と日付を再確認しました")));
+    notice.append(el("label", null, "rx-confirm-periods review-field-block", box, el("span", "薬と日付を再確認しました")));
     return {notice, box, digest};
   }
   const editionConflict = code => ["version_conflict", "prescription_voided"].includes(code);
@@ -4623,7 +4843,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         const reminder = el("section", null, "hc-caution",
           el("p", "交付後に電子お薬手帳QRから登録した処方があります。同じ処方なら登録を中止し、処方履歴から訂正してください。"),
           ...later.map(match => rxMatchSummary(match, true)),
-          el("label", null, "rx-confirm-periods", separate, el("span", "原本で別の処方と確認しました")));
+          el("label", null, "rx-confirm-periods review-field-block", separate, el("span", "原本で別の処方と確認しました")));
         controls.unshift(reminder);
       }
       if (box) {
@@ -4637,7 +4857,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       details.push(...changes.fields);
       const carry = changes.needsCarry ? el("input", null, "", {type: "checkbox", name: "carry_prep", required: true}) : null;
       if (carry) {
-        controls.unshift(el("label", null, "rx-confirm-periods", carry, el("span", "変更後の薬にも適用する")));
+        controls.unshift(el("label", null, "rx-confirm-periods review-field-block", carry, el("span", "変更後の薬にも適用する")));
       }
       const release = plan.changes.size ? el("input", null, "", {type: "checkbox", name: "release_mixes", required: true}) : null;
       if (release) {
@@ -4646,7 +4866,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           details.push([`元の混合${mix.mix_no}`, `${reason}${instruction}`]);
         }
         controls.unshift(el("p", `混合を続けるには「${decision?.cancel || "戻る"}」を押し、元の混合を開いてください。対象の薬・分量・服用時点と比率を原本と照合してください。`),
-          el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
+          el("label", null, "rx-confirm-periods review-field-block", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
       if (mixReview) controls.unshift(...mixReview.controls);
@@ -4666,7 +4886,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         () => reviewCurrent() && canSendChoice(box?.checked, true), recheck, rxEqual, defaults?.conflict);
       activeReview = joined || (current && {invalidate: () => inspection.closest("dialog")?.close()});
       choice = await approval.review({
-        prescriptionPages: true,
+        reviewPager: fitPrescriptionReview,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
         accept: accept(), acceptSize: box ? accept(true) : null, decision: joined || decision,
         collect: problems => {

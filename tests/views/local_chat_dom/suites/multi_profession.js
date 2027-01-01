@@ -4,7 +4,7 @@
 // homecare, patient_sheet, visit_run, document_review, document_editor, patient_profile,
 // statistics, staff) operate without pharmacy JS loaded and without editing core files.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, document, sandbox, content, button, tick, settle, reply} = require("../runtime");
+const {Element, StubEvent, document, sandbox, content, button, tick, settle, reply, pharmacyLoaded} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 
 async function withSyntheticNursing(body) {
@@ -915,6 +915,42 @@ async function checkVisitTaskSwitch() {
   });
 }
 
+async function checkAfterReturnGuidance() {
+  await withSyntheticNursing(async ({hc, run, pharmacy}) => {
+    assert.equal(run('typeof fitPrescriptionReview'), pharmacyLoaded ? "function" : "undefined",
+      "the common-only page does not carry the prescription pager");
+    assert.equal(run('afterReturnMessage({event: "absence.end", kind: "hospital", patient_id: 701})'),
+      "確かめること：次の訪問の予定。");
+    hc.registerModule("nursing", {
+      afterReturnChecks(context) {
+        assert.equal(context.event, "absence.end");
+        return ["バイタル確認", "バイタル確認", 7, ""];
+      },
+    });
+    assert.equal(run('afterReturnMessage({event: "absence.end", kind: "hospital", patient_id: 701})'),
+      "確かめること：バイタル確認、次の訪問の予定。");
+    if (pharmacy) {
+      hc.modules.pharmacy = pharmacy;
+      hc.meta.modules.push({name: "pharmacy", label: "薬局"});
+      assert.equal(run('afterReturnMessage({event: "absence.end", kind: "hospital", patient_id: 701})'),
+        "確かめること：バイタル確認、持参薬、処方の変更、次の訪問の予定。",
+        "combined professions concatenate declarations without editing core");
+      delete hc.modules.pharmacy;
+      hc.meta.modules.pop();
+    }
+    const nursing = hc.modules.nursing;
+    nursing.afterReturnChecks = () => {throw new Error("synthetic module failure");};
+    assert.equal(run('afterReturnMessage({event: "absence.end", kind: "hospital", patient_id: 701})'),
+      "確かめること：次の訪問の予定。", "a failing module does not break the shared guidance");
+    nursing.afterReturnChecks = "バイタル確認";
+    assert.equal(run('afterReturnMessage({event: "absence.end", kind: "hospital", patient_id: 701})'),
+      "確かめること：次の訪問の予定。", "a non-array contribution is ignored");
+    if (pharmacy) {
+      assert.equal(pharmacy.afterReturnChecks({event: "absence.end"}).join("、"), "持参薬、処方の変更");
+    }
+  });
+}
+
 module.exports = [
   collected("today and schedule read work only from enabled modules", checkWorklistHooks),
   collected("active chart tabs, contact actions and late search declarations", checkActiveEntries),
@@ -923,6 +959,7 @@ module.exports = [
   whenPharmacy(collected("scheduled visit drafts survive the dynamic completion lock", checkVisitDraftWithRestrictedStatus)),
   whenPharmacy(collected("a new visit cannot carry a different profession's tasks", checkVisitTaskSwitch)),
   collected("multi_profession registry and audit hooks", checkRegistryAndAuditHooks),
+  collected("return guidance is core plus enabled-module declarations", checkAfterReturnGuidance),
   collected("multi_profession patient_sheet and previsit hooks", checkPatientSheetAndPrevisitHooks),
   collected("multi_profession visit_run dynamic resolution", checkVisitRunDynamicResolution),
   collected("multi_profession document_review and editor hooks", checkDocumentReviewAndEditorHooks),

@@ -180,7 +180,7 @@ MODULE_ASSETS = {
     "pharmacy": ModuleAssets(
         scripts=(AssetGroup(("pharmacy_interventions.js",), "statistics.js"),
                  AssetGroup(_PHARMACY_MAIN_SCRIPTS, "search_all.js")),
-        styles=(AssetGroup(("pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css"),
+        styles=(AssetGroup(("pharmacy_prescription.css", "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css"),
                            "contact_topics.css"),
                 AssetGroup(("pharmacy_life.css", "pharmacy_interventions.css", "pharmacy_onsite.css",
                             "change_worklist.css"), "visit_map.css")),

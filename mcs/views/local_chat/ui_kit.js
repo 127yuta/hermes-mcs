@@ -251,7 +251,7 @@ function fitReview(details, header, content) {
     // Scrolling the panel itself then moves the label out from under the pointer.
     if (!target || target === content || !content.contains(target) || target.closest("dialog") !== details.closest("dialog")) return;
     // A centered checkbox can be visible while the last line of its label is still below the actions.
-    const label = target.closest(".rx-confirm-periods");
+    const label = target.closest(".review-field-block");
     const field = label && label.offsetHeight <= available ? label : target;
     field.scrollIntoView({block: "nearest", inline: "nearest"});
   }
@@ -377,230 +377,11 @@ function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、�
     if (notice && !closingSession && hc.page?.isConnected) showNotice(notice);
   });
 }
-const RX_REVIEW_PAGE_ACTIONS = 10;
-// Keep the original table, fields and controls. A page break can fall inside a prescription,
-// but never between a drug and its dose, an item and its value, or a warning and its text.
-function prescriptionReviewItems(content) {
-  const blocks = [], items = [];
-  let heading = null;
-  for (const node of content.children) {
-    if (node.hidden) continue;
-    if (node.matches("h3") && node.nextElementSibling) {heading = node; continue;}
-    const table = node.matches(".rx-table"), differences = node.matches(".rx-differences");
-    const list = table ? node.querySelector("tbody") : node.matches(".kv") || differences ? node : null;
-    const title = table ? "薬剤" : heading || differences ? "前回との違い" :
-      node.matches(".kv") ? "処方情報" : node.querySelector('[name="prep_reason"]') ? "調剤方法" : "確認事項";
-    const start = items.length;
-    let rp;
-    for (const [index, row] of [...(list?.children.length ? list.children : [node])].entries()) {
-      let lead;
-      if (table) {
-        const cell = row.firstElementChild;
-        if (!cell.matches(".hc-none")) rp = cell.textContent;
-        else if (rp) {
-          // The normal table suppresses a repeated RP and its shared instruction.
-          // At the top of a new page the preceding row is no longer visible.
-          const text = cell.textContent, number = rp, repeated = [...row.querySelectorAll(".rx-rp-repeat")];
-          lead = first => {
-            cell.textContent = first ? number : text;
-            cell.classList.toggle("hc-none", !first);
-            for (const td of repeated) td.classList.toggle("rx-rp-repeat", !first);
-          };
-        }
-      }
-      const corrections = row.querySelectorAll(".rx-review-jump").length;
-      items.push({row, title, number: table || differences ? index + 1 : null, lead, table, corrections});
-    }
-    blocks.push({node, heading, start, end: items.length});
-    heading = null;
-  }
-  let leading;
-  const display = (first, end) => {
-    if (leading !== items[first]?.lead) {
-      leading?.(false);
-      leading = items[first]?.lead;
-      leading?.(true);
-    }
-    for (const block of blocks) {
-      const hidden = block.start >= end || block.end <= first;
-      if (block.node.hidden !== hidden) block.node.hidden = hidden;
-      if (block.heading && block.heading.hidden !== hidden) block.heading.hidden = hidden;
-      if (hidden) continue;
-      for (let i = block.start; i < block.end; i++) {
-        const away = i < first || i >= end;
-        if (items[i].row.hidden !== away) items[i].row.hidden = away;
-      }
-    }
-  };
-  return {items, display};
-}
-
-function prescriptionReviewLabel(items) {
-  const titles = new Map();
-  for (const {title, number} of items) {
-    if (!titles.has(title)) titles.set(title, []);
-    if (number) titles.get(title).push(number);
-  }
-  return [...titles].map(([title, numbers]) => {
-    if (!numbers.length) return title;
-    const range = numbers.length === 1 ? numbers[0] : numbers[0] + "〜" + numbers.at(-1);
-    return title + " " + range;
-  }).join("・");
-}
-
-function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
-  // All error links remain available, including those pointing to another page.
-  details.insertBefore(summary, content);
-  const {items, display} = prescriptionReviewItems(content);
-  const nav = el("div", null, "review-pages", {hidden: true});
-  const back = el("button", "前へ", "button", {type: "button"});
-  const next = el("button", "次へ", "button", {type: "button"});
-  const position = el("span", null, "sr-only", {role: "status"});
-  content.id = "review-content-" + seq;
-  details.insertBefore(nav, content);
-  // Keep the item across intermediate layouts, even when everything fits on one page.
-  let pages = [], current = 0, anchor = 0, strip;
-  function select(index, item = pages[index]?.first) {
-    const page = pages[index];
-    if (!page) return;
-    current = index;
-    anchor = item;
-    display(page.first, page.end);
-    for (const [i, tab] of [...strip.children].entries()) {
-      tab.setAttribute("aria-selected", String(i === current));
-      tab.tabIndex = i === current ? 0 : -1;
-    }
-    const tab = strip.children[index];
-    content.setAttribute("aria-labelledby", tab.id);
-    position.textContent = (index + 1) + " / " + pages.length + "ページ　" + page.label;
-    const active = document.activeElement;
-    back.disabled = index === 0;
-    next.disabled = index === pages.length - 1;
-    if ((active === back || active === next) && active.disabled) tab.focus({preventScroll: true});
-    details.scrollTop = 0;
-    tab.scrollIntoView({block: "nearest", inline: "nearest"});
-  }
-  back.onclick = () => select(current - 1);
-  next.onclick = () => select(current + 1);
-  for (const [i, {row}] of items.entries()) {
-    if (row.querySelector("input, textarea, select, .rx-review-jump")) row.revealField = () => select(pages.findIndex(p => p.end > i), i);
-  }
-  // Bound the number of visible correction actions even on a tall display.
-  // Keep a drug and its instructions together when the page changes.
-  const pageLimit = first => {
-    let count = 0;
-    for (let i = first; i < items.length; i++) {
-      count += items[i].corrections;
-      if (count > RX_REVIEW_PAGE_ACTIONS && i > first) return i;
-    }
-    return items.length;
-  };
-  const fits = () => details.scrollHeight <= details.clientHeight;
-  const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
-  let measured;
-  function fit() {
-    if (!dialog.open || !details.clientHeight) return;
-    // The observer also fires for the size we just measured when opening the dialog.
-    if (measured === geometry()) return;
-    const active = document.activeElement, onPager = nav.contains(active);
-    const field = items.findIndex(item => item.row.contains(active));
-    if (field >= 0) anchor = field;
-    const previous = pages[current], scroll = details.scrollTop;
-    pages = [];
-    display(0, items.length);
-    nav.hidden = true;
-    dialog.classList.remove("review-paged");
-    content.removeAttribute("role");
-    content.removeAttribute("tabindex");
-    content.removeAttribute("aria-labelledby");
-    if ((fits() && pageLimit(0) === items.length) || items.length < 2) {
-      measured = geometry();
-      if (onPager || active === content) details.focus({preventScroll: true});
-      return;
-    }
-    dialog.classList.add("review-paged");
-    nav.hidden = false;
-    nav.replaceChildren(back, next, position);
-    // On a short screen just one drug may fill a page. Measure the visible
-    // table once instead of repeatedly laying out the rest of a long prescription.
-    const room = details.clientHeight - header.offsetHeight - nav.offsetHeight;
-    const heights = items.map(item => item.table ? item.row.offsetHeight : 0);
-    // Measure the real rows with the current font, wrapping and viewport. Keep a single
-    // over-height item scrollable rather than clipping a long warning or direction.
-    for (let first = 0; first < items.length;) {
-      let end = first + 1, limit = pageLimit(first);
-      if (heights[first]) {
-        let used = heights[first];
-        for (let i = end; i < limit && heights[i]; i++) {
-          used += heights[i];
-          if (used > room) {limit = i; break;}
-        }
-      }
-      while (end < limit) {
-        const middle = Math.ceil((end + limit) / 2);
-        display(first, middle);
-        if (fits()) end = middle;
-        else limit = middle - 1;
-      }
-      // Start a new RP on the next page whenever the first rows would otherwise
-      // be separated. A group that fills a whole page can continue on the next.
-      if (items[end]?.lead) {
-        let start = end;
-        while (start > first && items[start].lead) start--;
-        if (start > first) end = start;
-      }
-      pages.push({first, end, label: prescriptionReviewLabel(items.slice(first, end))});
-      first = end;
-    }
-    current = pages.findIndex(page => page.end > anchor);
-    strip = tabs(pages.map((page, i) => [i, (i + 1) + "　" + page.label]), current, select,
-      {label: "処方の確認ページ", controls: content.id});
-    [...strip.children].forEach((tab, i) => {tab.id = content.id + "-tab-" + i;});
-    nav.replaceChildren(back, strip, next, position);
-    // At a narrow width a partially visible drug range can look like a different number.
-    if ([...strip.children].some(tab => tab.offsetWidth >= strip.clientWidth || tab.scrollWidth > tab.clientWidth)) {
-      strip.classList.add("review-compact-tabs");
-      [...strip.children].forEach((tab, i) => {
-        tab.textContent = (i + 1) + " / " + pages.length + "頁";
-        tab.title = pages[i].label;
-        tab.setAttribute("aria-label", tab.textContent + "　" + pages[i].label);
-      });
-    }
-    content.setAttribute("role", "tabpanel");
-    content.tabIndex = 0;
-    select(current, anchor);
-    measured = geometry();
-    // A single tall item may have been scrolled while Next still has focus.
-    if (previous?.first === pages[current].first) details.scrollTop = scroll;
-    if (onPager) {
-      const keep = (active === back || active === next) && !active.disabled;
-      const target = keep ? active : strip.children[current];
-      // Space must not activate a page control hidden behind the sticky header.
-      const box = target.getBoundingClientRect();
-      const visible = box.top >= header.getBoundingClientRect().bottom && box.bottom <= details.getBoundingClientRect().bottom;
-      (visible ? target : details).focus({preventScroll: true});
-    } else if (field >= 0 || active === content) active.focus({preventScroll: true});
-  }
-  // Removing the pager can shrink the observed details. Wait until delivery is
-  // complete and measure the latest layout once, before the next paint.
-  let pending = false;
-  const observer = new ResizeObserver(() => {
-    if (pending || measured === geometry()) return;
-    pending = true;
-    requestAnimationFrame(() => {
-      pending = false;
-      fit();
-    });
-  });
-  for (const node of [details, header, summary]) observer.observe(node);
-  fit();
-  return observer;
-}
-
 function reviewAction({title, fields, description = "", estimate = "", accept, acceptSize = null, reason = null, controls = [], collect = null,
-  owner = reviewOwner(), prescriptionPages = false, decision = null, signal = null}) {
+  owner = reviewOwner(), reviewPager = null, decision = null, signal = null}) {
   if (signal?.aborted) return Promise.resolve(null);
   const seq = ++reviewSequence;
+  const paged = typeof reviewPager === "function";
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
   form.noValidate = true;
@@ -612,7 +393,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, a
   const header = el("div", null, "review-header", heading);
   const patient = fields[0]?.[0] === "患者" && fields[0][1];
   const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
-  if (typeof patient === "string" && patient && (patient.length <= 48 || prescriptionPages)) {
+  if (typeof patient === "string" && patient && (patient.length <= 48 || paged)) {
     const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
     const identity = el("p", subject, "review-subject", {id: `action-review-subject-${seq}`});
     header.append(identity);
@@ -624,7 +405,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, a
   details.append(evidence);
   if (decision) evidence.append(...decision.evidence);
   if (estimate) evidence.append(estimate);
-  if (fields.length) evidence.append(kv(prescriptionPages ? fields.map(([label, value, render]) =>
+  if (fields.length) evidence.append(kv(paged ? fields.map(([label, value, render]) =>
     [label, typeof render === "function" ? render() : value]) : fields));
   if (description) evidence.append(el("p", description));
   evidence.append(problems.summary, ...controls);
@@ -654,8 +435,8 @@ function reviewAction({title, fields, description = "", estimate = "", accept, a
     let choice = null;
     dialog.onkeydown = event => {
       if (event.key === "Escape") event.stopPropagation();
-      // Holding the shortcut that opened a prescription review cannot accept it.
-      if (prescriptionPages && event.key === "Enter" && (event.repeat || event.ctrlKey || event.metaKey) &&
+      // Holding the shortcut that opened a paged review cannot accept it.
+      if (paged && event.key === "Enter" && (event.repeat || event.ctrlKey || event.metaKey) &&
           !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) event.preventDefault();
     };
     form.onsubmit = event => {
@@ -667,7 +448,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, a
         .filter(control => !control.disabled && control.checkValidity?.() === false)
         .filter((control, index, all) => control.type !== "radio" || all.findIndex(other => other.name === control.name) === index);
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
-      if (prescriptionPages && refused.length) revealEditorField(refused[0]);
+      if (paged && refused.length) revealEditorField(refused[0]);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
       // A rule that depends on several fields can use the same summary as a single refused control.
@@ -677,9 +458,9 @@ function reviewAction({title, fields, description = "", estimate = "", accept, a
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
-    const pages = prescriptionPages && fitPrescriptionReview(dialog, details, header, evidence, problems.summary, seq);
+    const pages = paged && reviewPager(dialog, details, header, evidence, problems.summary, seq);
     const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
-    const returning = prescriptionPages && evidence.querySelector('[data-review-return="true"]');
+    const returning = paged && evidence.querySelector('[data-review-return="true"]');
     if (returning) {
       revealEditorField(returning);
       returning.focus({preventScroll: true});

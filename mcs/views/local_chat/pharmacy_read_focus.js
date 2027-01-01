@@ -1,5 +1,7 @@
 "use strict";
 
+const RX_REVIEW_PAGE_ACTIONS = 10;
+
 // single_conflicts checks the recorded unit first. A suffix alone is ambiguous
 // (g vs mg), and a package size starting with a digit needs a separating space.
 function rxDirectSupplement(text, unit) {

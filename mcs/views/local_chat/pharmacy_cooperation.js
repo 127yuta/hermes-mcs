@@ -256,7 +256,7 @@ async function copyCoopTemplate(button, area, params, label) {
   } finally {button.disabled = false;}
 }
 function coopTemplateButton(label, params) {
-  const box = el("span", null, "coop-copy actor-restricted"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output");
+  const box = el("span", null, "coop-copy actor-restricted"), button = el("button", label, "text-button"), area = el("div", null, "rx-output coop-copy-output copy-output");
   box.refreshActor = () => {++coopCopyTurn; area.replaceChildren(); button.textContent = label;};
   button.type = "button";
   button.onclick = () => copyCoopTemplate(button, area, params, label);

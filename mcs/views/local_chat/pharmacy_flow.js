@@ -221,7 +221,7 @@ function pharmacyPreparation(row, origin) {
 function pharmacyDayFlow(row, origin) {
   if (!pharmacyWorkVisit(row)) return null;
   const current = careRangeGuard();
-  const details = el("details", null, "pharmacy-day-flow",
+  const details = el("details", null, "pharmacy-day-flow details-disclosure",
     el("summary", "薬局業務", "", {"aria-label": visitActionLabel("薬局業務", row)}));
   details.preparation = pharmacyPreparation(row, origin);
   details.ontoggle = () => {

@@ -196,7 +196,7 @@ function rxRegistrationReview(patientId, checked, current, {sourceVersions, pati
     const box = pharmacist && complete ? el("input", null, "", {type: "checkbox", name: "confirm_periods"}) : null;
     const summary = el("p", "", "hc-quiet rx-period-summary", {role: "status"});
     const node = el("div", null, "", summary);
-    const label = box && el("label", null, "rx-confirm-periods", box, el("span", "服用期間も確定する（薬剤師）"));
+    const label = box && el("label", null, "rx-confirm-periods review-field-block", box, el("span", "服用期間も確定する（薬剤師）"));
     if (label) node.append(label);
     let shown;
     function apply(review) {
@@ -401,7 +401,7 @@ function rxDispensingChoice(patientId, draft, reads, issued, changed) {
     const input = el("input", null, "", {type: "checkbox", name});
     input.onchange = () => changed();
     checks.set(name, input);
-    confirmations.append(el("label", null, "rx-confirm-periods", input, el("span", `原本でこの患者の${source}と確認しました`)));
+    confirmations.append(el("label", null, "rx-confirm-periods review-field-block", input, el("span", `原本でこの患者の${source}と確認しました`)));
   }
   if (book) {
     if (draft.patient === "unknown") identify("patient_confirmed", "電子お薬手帳QR");

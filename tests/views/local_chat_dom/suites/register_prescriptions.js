@@ -792,10 +792,12 @@ async function checkRxMobileGate() {
 
     // The gate itself: hidden on phones only, at the existing phone boundary (not the 760px layout boundary).
     const path = require("node:path");
-    const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
-    assert.match(css, /\.hc-phone-only, \.rx-mobile-note \{ display: none; \}/, "the explanation is hidden by default");
-    const phones = css.slice(css.indexOf("@media (max-width: 699px) {\n  .hc-phone-only"));
-    const block = phones.slice(0, phones.indexOf("\n}\n"));
+    const assets = path.dirname(process.argv[2]);
+    const coreCss = fs.readFileSync(path.join(assets, "homecare.css"), "utf8");
+    const css = fs.readFileSync(path.join(assets, "pharmacy_prescription.css"), "utf8");
+    assert.doesNotMatch(coreCss, /\.rx-mobile-note/, "the phone gate is not in core CSS");
+    assert.match(css, /\.rx-mobile-note \{ display: none; \}/, "the explanation is hidden by default");
+    const block = css.match(/@media \(max-width: 699px\) \{\s*\.rx-create-entry[\s\S]*?\}\s*\}/)?.[0] || "";
     assert.match(block, /\.rx-create-entry \{ display: none; \}/, "phones hide the create entries");
     assert.match(block, /\.rx-mobile-note \{ display: block; \}/, "phones show the explanation");
   } finally {h.restore();}

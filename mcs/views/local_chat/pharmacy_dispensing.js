@@ -297,7 +297,7 @@ function showDispensingBoard(options = {}) {
       !scopeAllowsPatient(target.patient) || (options.workTarget && !options.workTarget.current()) ||
       (byVisit && (!Number.isSafeInteger(options.visit) || options.visit < 1 || target.visit !== options.visit)))) {
     shell.heading("調剤ボード");
-    return hcMain(el("div", null, "dispensing-board", el("p", "訪問と患者の表示範囲を確認してください。", "state-note"),
+    return hcMain(el("div", null, "dispensing-board board-screen", el("p", "訪問と患者の表示範囲を確認してください。", "state-note"),
       button("絞り込み解除", clear)));
   }
   // Keep other work reachable while a filtered list is loading or unavailable.
@@ -1320,10 +1320,10 @@ function showDispensingBoard(options = {}) {
   const refreshList = button("一覧を更新", () => leave(reset));
   refreshList.setAttribute("aria-label", "調剤指図の一覧を更新");
   refreshList.title = "調剤指図の一覧を更新";
-  const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline dispensing-toolbar", ...tools, refreshList);
+  const toolbar = el("div", null, byVisit ? "hc-inline dispensing-visit-tools" : "hc-inline dispensing-toolbar patient-layout-toolbar", ...tools, refreshList);
   shell.heading("調剤ボード", "", [], pageTools ? [toolbar] : []);
   if (byPatient) $("patient-name").replaceChildren("調剤", el("span", "ボード", "dispensing-title-tail"));
-  hcMain(el("div", null, "dispensing-board", menu, releasePatient, pageTools ? null : toolbar, status, el("div", null, "dispensing-layout", list, detail)));
+  hcMain(el("div", null, "dispensing-board board-screen", menu, releasePatient, pageTools ? null : toolbar, status, el("div", null, "dispensing-layout", list, detail)));
   const focus = !byVisit && options.patient && options.prescription ? options : null;
   const resume = focus && target?.prescription === focus.prescription && target.order;
   const registered = focus && target?.registeredOrder === focus.prescription && target.prescription === focus.prescription;

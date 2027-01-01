@@ -2,7 +2,7 @@
 // Coordination, organizations, absences, facility candidates and participation, and the reads of these and the
 // neighbouring office screens that answer out of order.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, StubEvent, listeners, document, sandbox, content, find, button, tick, reply} = require("../runtime");
+const {Element, StubEvent, listeners, document, sandbox, content, find, button, tick, reply, pharmacyLoaded} = require("../runtime");
 const {direct} = require("../registry");
 
 async function checkPatientOrganizations() {
@@ -600,7 +600,7 @@ async function checkStaySuggestions() {
   const draw = item => run("suggestionRow")(item, {}, () => true, () => {}, (...answer) => decided.push(answer[3]));
   const adopt = async row => {button(row, "変更内容を確認").onclick(); await tick(); await tick();};
   try {
-    home.enabled = true; home.actor = 1; home.csrf = "synthetic"; home.scope = "all"; home.meta = {qualifications: {}, roles: {}, visit_kinds: {}};
+    home.enabled = true; home.actor = 1; home.csrf = "synthetic"; home.scope = "all"; home.meta = {modules: [{name: "pharmacy", label: "薬局"}], qualifications: {}, roles: {}, visit_kinds: {}};
     sandbox.readablePost = async () => run("el")("p", "合成の投稿");
     sandbox.reviewAction = async review => {question = review; fill(review); return review.collect();};
     sandbox.fetch = async (url, options) => {posted.push([url, JSON.parse(options.body)]); return reply({record: {}, result: {}});};
@@ -618,7 +618,11 @@ async function checkStaySuggestions() {
     fill = review => {assert.equal(control(review, "input").value, "2026-12-09"); assert.equal(control(review, "input").min, "2026-12-01");};
     await adopt(draw(end));
     assert.deepEqual(posted[1][1].overrides, {ended_on: "2026-12-09"});
-    assert.match(decided[1], /確かめること：持参薬、処方の変更、次の訪問の予定/);
+    if (pharmacyLoaded) assert.match(decided[1], /確かめること：持参薬、処方の変更、次の訪問の予定/);
+    else {
+      assert.match(decided[1], /確かめること：次の訪問の予定。/);
+      assert.doesNotMatch(decided[1], /持参薬|処方の変更/);
+    }
     assert.doesNotMatch(decided[0], /確かめること/);
     for (const [item, why] of [[plan, "a plan"], [{...end, absence: {...absence, version: 5}}, "a corrected period"],
       [{...end, absence: undefined}, "a missing period"], [{...start, source_current: false}, "an unlinked room"],

@@ -71,7 +71,6 @@
    "provides": [
     "$",
     "BLOCKED_EL_PROPS",
-    "RX_REVIEW_PAGE_ACTIONS",
     "actionHelp",
     "activeDialogs",
     "afterReconnect",
@@ -102,7 +101,6 @@
     "el",
     "fail",
     "fileSize",
-    "fitPrescriptionReview",
     "fitReview",
     "fitReviewViewport",
     "fmt",
@@ -123,8 +121,6 @@
     "pollUntil",
     "postDay",
     "postTime",
-    "prescriptionReviewItems",
-    "prescriptionReviewLabel",
     "printReturn",
     "reachServer",
     "readProblem",
@@ -2007,12 +2003,12 @@
    "name": "absences.js",
    "provides": [
     "ABSENCE_FIELDS",
-    "AFTER_RETURN",
     "BATCH_SKIPS",
     "absenceBatch",
     "absenceDetails",
     "absenceEntry",
     "absenceForm",
+    "afterReturnMessage",
     "batchHistory",
     "cancelAbsenceVisits",
     "changedPeriod",
@@ -2039,6 +2035,7 @@
      "careRangeGuard",
      "careScopeGuard",
      "dayLabel",
+     "hc",
      "patientRef",
      "recordActions",
      "siteToday",
@@ -3048,7 +3045,7 @@
      "hasEditors"
     ],
     "absences.js": [
-     "AFTER_RETURN"
+     "afterReturnMessage"
     ],
     "schedule.js": [
      "absentLabel",
@@ -3604,7 +3601,7 @@
      "staffLabel"
     ],
     "absences.js": [
-     "AFTER_RETURN",
+     "afterReturnMessage",
      "periodLabel"
     ],
     "state_actions.js": [
@@ -8527,6 +8524,7 @@
   {
    "name": "pharmacy_read_focus.js",
    "provides": [
+    "RX_REVIEW_PAGE_ACTIONS",
     "rxChangeNavigation",
     "rxDirectSupplement",
     "rxEntryChanges",
@@ -8549,7 +8547,6 @@
    ],
    "needs": {
     "ui_kit.js": [
-     "RX_REVIEW_PAGE_ACTIONS",
      "el"
     ],
     "homecare_registry.js": [
@@ -8662,6 +8659,9 @@
     "RX_KINDS",
     "RX_METHODS",
     "RX_PATIENT_CHANGED",
+    "fitPrescriptionReview",
+    "prescriptionReviewItems",
+    "prescriptionReviewLabel",
     "rxCarryDay",
     "rxConfirmation",
     "rxDoLabel",
@@ -8719,6 +8719,7 @@
      "reviewAction",
      "reviewField",
      "tabbedPanels",
+     "tabs",
      "watchActionFocus"
     ],
     "homecare_registry.js": [
@@ -8876,6 +8877,7 @@
      "rxThreeLayerView"
     ],
     "pharmacy_read_focus.js": [
+     "RX_REVIEW_PAGE_ACTIONS",
      "rxEntryInstruction",
      "rxEntryMarkMatches",
      "rxEntryPositions",
