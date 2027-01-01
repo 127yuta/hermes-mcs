@@ -28,7 +28,9 @@ _ENTRIES = {"mcs/ops/mcs_update.py", "mcs_standalone/__main__.py", "mcs/core/mcs
 _PATH_TEST = "tests/ops/test_supported_update_paths.py"
 _HOME_TEST = "tests/homecare/test_homecare_schema_contract.py"
 _HOME = "tests/fixtures/homecare_released_migrations.json"
-_MODULES = ("core", "pharmacy")
+_SHIPPED_DECL = "mcs/homecare/homecare_shipped.py"
+# 同梱職種の宣言が無かった版（v1.5.x まで）の固定した履歴。新しい版は宣言ファイルだけを見る。
+_LEGACY_MODULES = ("core", "pharmacy")
 _TESTS = {
     "tests/core/test_supported_schema_upgrade.py": "test_the_latest_release_upgrades_to_the_fresh_ledger_schema",
     "tests/ops/test_release_origin_tick.py": "test_origin_migration_tick_extract_snapshot_view",
@@ -220,11 +222,30 @@ def _tests(repo, sha, target, origins):
              == {row["release"] for row in origins["releases"]})
 
 
+def _declared_modules(repo, sha):
+    """その版が同梱すると宣言した職種の並び。宣言の無い古い版だけ固定の履歴へたどる。
+
+    SQL ファイルの有無から職種を推測しない。宣言は文字列の組だけを持つ純粋な資料で、
+    実行時の職種 API をこちらへ import しない。"""
+    if _SHIPPED_DECL not in git.tree(repo, sha):
+        return _LEGACY_MODULES
+    raw, = git.blobs(repo, sha, [_SHIPPED_DECL]).values()
+    value = _assignment(ast.parse(raw.decode("utf-8")).body, "SHIPPED")
+    _require(isinstance(value, ast.Tuple) and value.elts)
+    names = tuple(_constant(item) for item in value.elts)
+    _require(all(type(name) is str and re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in names)
+             and len(set(names)) == len(names) and "core" not in names)
+    return ("core", *names)
+
+
 def _shipped(repo, sha):
+    """その版の宣言どおりの同梱集合と移行順。未登録・欠番・宣言外の SQL はここで拒否する。"""
+    declared = _declared_modules(repo, sha)
     paths = [p for p in git.tree(repo, sha) if p.startswith("mcs/homecare/") and "/migrations/" in p]
     migrations = shipped_migrations(git.blobs(repo, sha, paths).items())
-    _require(set(migrations) == set(_MODULES) and sum(map(len, migrations.values())) == len(paths))
-    return {name: {file: digest for _, file, digest in entries} for name, entries in migrations.items()}
+    _require(set(migrations) == set(declared) and sum(map(len, migrations.values())) == len(paths))
+    files = {name: {file: digest for _, file, digest in entries} for name, entries in migrations.items()}
+    return declared, files
 
 
 def _counts(tree, legacy=False):
@@ -240,15 +261,24 @@ def _counts(tree, legacy=False):
 
 
 def _homecare(repo, previous_sha, candidate_sha, previous_tag, released, candidate):
+    """前版と対象版それぞれの同梱集合で照合する。継続は追加のみ、新規は比較なし、無効化は履歴に残す。"""
+    released_declared, released = released
+    candidate_declared, candidate = candidate
     old = git.blobs(repo, previous_sha, [_HOME, _HOME_TEST])
     new = git.blobs(repo, candidate_sha, [_HOME, _HOME_TEST])
     prior = _json(old[_HOME])
+    # 無効化された職種を含め、前版の同梱集合はそっくり資料へ写す。復旧時の台帳照合がこの記録を使う。
     _require(_json(new[_HOME]) == {"release": previous_tag, "modules": released})
-    _require(set(prior["modules"]) == set(_MODULES))
-    for module in _MODULES:
-        old_files = prior["modules"][module]
-        _require(old_files and old_files == dict(list(released[module].items())[:len(old_files)]))
-        _require(released[module].items() <= candidate[module].items())
+    # 同梱集合は版をまたいで増えるだけなので、前々版の記録は前版の部分集合でなければならない。
+    _require("core" in prior["modules"] and set(prior["modules"]) <= set(released_declared))
+    for module, old_files in prior["modules"].items():
+        if module in released:
+            # 継続: 前版は前々版の記録を末尾へ足すだけで、既存の移行は一字も変わらない。
+            _require(old_files and old_files == dict(list(released[module].items())[:len(old_files)]))
+    for module in released:
+        if module in candidate_declared:
+            # 継続: 候補は前版の移行をそのまま引き継ぐ。無効化された職種には何も求めない。
+            _require(released[module].items() <= candidate[module].items())
     old_counts = _counts(ast.parse(old[_HOME_TEST].decode("utf-8")), legacy=previous_tag == "v1.5.1")
     tree = ast.parse(new[_HOME_TEST].decode("utf-8"))
     counts = _counts(tree)
@@ -256,14 +286,21 @@ def _homecare(repo, previous_sha, candidate_sha, previous_tag, released, candida
     _require(all(counts[key] == value for key, value in old_counts.items()))
     _require(counts[prior["release"]] == {name: len(files) for name, files in prior["modules"].items()})
     _require(counts[previous_tag] == {name: len(files) for name, files in released.items()})
+    ever = set(released)
+    preceding = {}
     for label, row in counts.items():
         _require(isinstance(label, str))
         tags = label.split("–")
         _require(len(tags) <= 2 and all(tag.startswith("v") and git.VERSION.fullmatch(tag[1:]) for tag in tags))
         versions = [tuple(map(int, tag[1:].split("."))) for tag in tags]
         _require(versions[0] <= versions[-1] <= tuple(map(int, previous_tag[1:].split("."))))
-        _require(set(row) == set(_MODULES)
-                 and all(type(row[key]) is int and 0 < row[key] <= len(released[key]) for key in _MODULES))
+        # 各行はその時代に同梱した職種だけを数える。新しい職種を古い版へ遡って数えない。
+        _require("core" in row and set(row) <= ever
+                 and all(type(row[key]) is int and 0 < row[key] <= len(released[key]) for key in row))
+        # 版が進むほど同梱集合と件数は増えるだけで、過去の行は書き換わらない。
+        _require(set(preceding) <= set(row)
+                 and all(row[key] >= preceding[key] for key in preceding))
+        preceding = row
     test = _test(tree, "test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all")
     _require(any(ast.unparse(d) == "pytest.mark.parametrize('release', RELEASED_COUNTS)"
                  for d in test.decorator_list))
@@ -275,8 +312,7 @@ def check_migrations(repo: Path, previous_tag: str, previous_sha: str, version: 
                      *, extraction=None) -> dict:
     """直近の正式版を更新元として固定し、合成検証の入力と期待値を静的に照合する。"""
     blockers = []
-    result = {"ok": False, "blockers": blockers, "released_counts": dict.fromkeys(_MODULES, 0),
-              "candidate_counts": dict.fromkeys(_MODULES, 0)}
+    result = {"ok": False, "blockers": blockers, "released_counts": {}, "candidate_counts": {}}
     with _check(blockers, "migration_reference_invalid"):
         _require(isinstance(previous_tag, str) and previous_tag.startswith("v")
                  and git.VERSION.fullmatch(previous_tag[1:]) and git.VERSION.fullmatch(version)
@@ -289,7 +325,7 @@ def check_migrations(repo: Path, previous_tag: str, previous_sha: str, version: 
     for label, sha in (("released", previous_sha), ("candidate", candidate_sha)):
         with _check(blockers, f"migration_{label}_files_invalid"):
             modules[label] = _shipped(repo, sha)
-            result[label + "_counts"] = {k: len(v) for k, v in modules[label].items()}
+            result[label + "_counts"] = {k: len(v) for k, v in modules[label][1].items()}
     if len(modules) == 2:
         with _check(blockers, "migration_homecare_history_invalid"):
             _homecare(repo, previous_sha, candidate_sha, previous_tag, **modules)

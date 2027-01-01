@@ -120,7 +120,8 @@ def test_a_released_ledger_upgrades_to_the_fresh_schema_or_not_at_all(tmp_path, 
         fresh_shape = contract.schema_dump(fresh)
     finally:
         fresh.close()
-    released = [_partial_module(module, RELEASED_COUNTS[release][module.name], tmp_path / f"released-{module.name}")[0]
+    # その時代に同梱しなかった職種は件数を持たず、移行なしの状態から今回の版で新規に入る。
+    released = [_partial_module(module, RELEASED_COUNTS[release].get(module.name, 0), tmp_path / f"released-{module.name}")[0]
                 for module in REGISTRY.modules]
     path = tmp_path / "upgraded.db"
     db = homecare_store.connect(path, released)

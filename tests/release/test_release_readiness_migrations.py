@@ -33,20 +33,31 @@ def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def migration_files(core, pharmacy):
+DECL = "mcs/homecare/homecare_shipped.py"
+
+
+def shipped_decl(modules):
+    return ("SHIPPED = (" + "".join(f'"{name}", ' for name in modules) + ")\n").encode()
+
+
+def migration_files(counts):
     return {f"mcs/homecare/{module}/migrations/{n:04d}_change.sql": f"SELECT {n};\n".encode()
-            for module, count in (("core", core), ("pharmacy", pharmacy)) for n in range(1, count + 1)}
+            for module, count in counts.items() for n in range(1, count + 1)}
 
 
-def homecare(release, core, pharmacy):
-    modules = {"core": {}, "pharmacy": {}}
-    for path, content in migration_files(core, pharmacy).items():
+def homecare(release, counts):
+    modules = {module: {} for module in counts}
+    for path, content in migration_files(counts).items():
         modules[path.split("/")[2]][Path(path).name] = sha(content)
     return encoded({"release": release, "modules": modules})
 
 
-def snapshot(candidate):
-    files = migration_files(3, 2) if candidate else migration_files(2, 1)
+def snapshot(candidate, occupation=("pharmacy",)):
+    counts = dict.fromkeys(("core", *occupation), 0)
+    counts.update({"core": 3 if candidate else 2,
+                   **{name: (2 if candidate else 1) for name in occupation}})
+    files = migration_files(counts)
+    files[DECL] = shipped_decl(occupation)
     for name in ("mcs/ops/mcs_update.py", "mcs_standalone/__main__.py", "mcs/core/mcs_runtime.py"):
         files[name] = b"raise AssertionError('historical code ran')\n"
     files[LEDGER] = b"SCHEMA_VERSION = 13\nraise AssertionError('historical ledger ran')\n"
@@ -72,8 +83,8 @@ def snapshot(candidate):
             {"source": tag, "runtime": "hermes", "entry": "target_bootstrap", "external_plan": None},
             {"source": tag, "runtime": "standalone", "entry": "host", "external_plan": "standalone_external_apply"},
         ])
-        counts[tag] = {"core": index, "pharmacy": 1}
-        files[HOME] = homecare(tag, index, 1)
+        counts[tag] = {"core": index, **{name: 1 for name in occupation}}
+        files[HOME] = homecare(tag, counts[tag])
     files[ORIGINS], files[PATHS] = encoded(origins), encoded(paths)
     files[HOME_TEST] = (f"RELEASED_COUNTS = {counts!r}\n"
                         "@pytest.mark.parametrize('release', RELEASED_COUNTS)\n"
@@ -223,8 +234,8 @@ class MigrationCheckTest(unittest.TestCase):
     def test_homecare_rejects_stale_manifest_changed_files_missing_numbers_and_bad_counts(self):
         for path, raw, blocker in (
             (HOME, self.old[HOME], "migration_homecare_history_invalid"),
-            (HOME, homecare("v1.5.2", 1, 1), "migration_homecare_history_invalid"),
-            (HOME, homecare("v1.5.2", 3, 2), "migration_homecare_history_invalid"),
+            (HOME, homecare("v1.5.2", {"core": 1, "pharmacy": 1}), "migration_homecare_history_invalid"),
+            (HOME, homecare("v1.5.2", {"core": 3, "pharmacy": 2}), "migration_homecare_history_invalid"),
             (CORE + "0001_change.sql", b"SELECT 4;", "migration_homecare_history_invalid"),
             (CORE + "0002_change.sql", None, "migration_candidate_files_invalid"),
             (CORE + "0003_extra.sql", b"SELECT 1;", "migration_candidate_files_invalid"),
@@ -239,3 +250,69 @@ class MigrationCheckTest(unittest.TestCase):
                 else:
                     self.new[path] = raw
                 self.rejected(blocker)
+
+    def test_a_third_occupation_is_added_without_editing_the_checker(self):
+        """2種の版から3種の版へ: 新規の職種は比較なしで数え、継続の2種は従来どおり伸びるだけ。"""
+        # 前版の記録・件数表は薬局だけのまま、候補の宣言と移行ファイルにだけ clinic が現れる。
+        self.new["mcs/homecare/clinic/migrations/0001_change.sql"] = b"SELECT 1;\n"
+        self.new["mcs/homecare/clinic/migrations/0002_change.sql"] = b"SELECT 2;\n"
+        self.new[DECL] = shipped_decl(("pharmacy", "clinic"))
+        report = self.check()
+        self.assertEqual(report, {"ok": True, "blockers": [],
+                                  "released_counts": {"core": 2, "pharmacy": 1},
+                                  "candidate_counts": {"core": 3, "pharmacy": 2, "clinic": 2}})
+
+    def test_clinic_alone_from_the_start_never_assumes_pharmacy(self):
+        """薬局を持たない系譜: 初回から clinic だけを同梱する2版どうしも固定の期待値なしで照合できる。"""
+        self.old = snapshot(False, occupation=("clinic",))
+        self.new = snapshot(True, occupation=("clinic",))
+        report = self.check()
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["released_counts"], {"core": 2, "clinic": 1})
+
+    def test_a_disabled_occupation_stays_in_the_history_but_leaves_the_candidate(self):
+        """無効化: 前版の記録と件数表は職種を残したまま、候補の同梱集合と移行ファイルからだけ外れる。"""
+        self.old = snapshot(False, occupation=("pharmacy", "clinic"))
+        self.new = snapshot(True, occupation=("pharmacy", "clinic"))
+        # 前版は pharmacy+clinic、候補は clinic を外す。宣言とファイルの両方を消さない限り拒否される。
+        for path in list(self.new):
+            if "/clinic/" in path:
+                del self.new[path]
+        self.new[DECL] = shipped_decl(("pharmacy",))
+        report = self.check()
+        self.assertTrue(report["ok"], report)
+        self.assertNotIn("clinic", report["candidate_counts"])
+        self.assertEqual(report["released_counts"], {"core": 2, "pharmacy": 1, "clinic": 1})
+
+    def test_rechecking_the_same_version_is_repeatable(self):
+        first = self.check()
+        self.assertEqual(first, self.check())
+        self.assertTrue(first["ok"])
+
+    def test_sql_files_without_a_declaration_are_never_adopted(self):
+        """宣言外SQL: ファイルを足すだけでは職種は増えず、未登録のまま拒否する。"""
+        self.new["mcs/homecare/clinic/migrations/0001_change.sql"] = b"SELECT 1;\n"
+        self.rejected("migration_candidate_files_invalid")
+        # 宣言に足してもファイルを欠けば同じく拒否する。
+        self.new = snapshot(True)
+        self.new[DECL] = shipped_decl(("pharmacy", "clinic"))
+        self.rejected("migration_candidate_files_invalid")
+
+    def test_counts_may_not_exceed_the_released_files_or_reach_the_future(self):
+        contract = self.new[HOME_TEST]
+        self.new[HOME_TEST] = contract.replace(b"'pharmacy': 1}", b"'pharmacy': 2}", 1)
+        self.rejected("migration_homecare_history_invalid")
+        self.new = snapshot(True)
+        contract = self.new[HOME_TEST]
+        self.new[HOME_TEST] = contract.replace(b"= {'v1.5.1'", b"= {'v1.9.9': {'core': 1, 'pharmacy': 1}, 'v1.5.1'", 1)
+        self.rejected("migration_homecare_history_invalid")
+
+    def test_rows_may_not_shrink_or_reorder_the_history(self):
+        """件数は版が進むほど増えるだけで、過去の行の職種を減らしたり並べ替えたりできない。"""
+        contract = self.new[HOME_TEST]
+        self.new[HOME_TEST] = contract.replace(b"'core': 1, 'pharmacy': 1", b"'core': 2, 'pharmacy': 1", 1)
+        self.rejected("migration_homecare_history_invalid")
+        self.new = snapshot(True)
+        contract = self.new[HOME_TEST]
+        self.new[HOME_TEST] = contract.replace(b"'core': 1, 'pharmacy': 1", b"'core': 1", 1)
+        self.rejected("migration_homecare_history_invalid")
