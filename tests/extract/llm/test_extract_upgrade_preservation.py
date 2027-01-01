@@ -578,6 +578,57 @@ def test_karte_provenance_keeps_the_frozen_input_and_protected_hold(tmp_path):
         led.close()
 
 
+def test_karte_commit_rolls_back_prewrite_and_preserves_protected_prior_and_checkpoint(tmp_path):
+    from unittest.mock import patch
+
+    import extraction_context as frames
+
+    led, prior_id, row = seed(tmp_path)
+    try:
+        led.ensure_patient(1)
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
+        led.karte_summary_store(1, 10, {"comment": "合成同文", "updated_at": row["posted_at"]})
+        text = llm._thread_context(led.db, row)
+        model = "synthetic-model"
+        frame = frames.prepare(led, row, model=model, contract=llm._context_contract(), attempt={},
+                               enabled=False, base_context=text, version=llm.EXTRACT_VERSION)
+        prior = dict(llm._prior_extract(led.db, row))
+        assert prior["artifact_id"] == prior_id
+        row.update(_target=("", model), _frame=frame, _input_context=text, _context=text,
+                   _protected_prior=prior, _expected_prior=llm._prior_identity(prior),
+                   _protected_prior_ref=extract_llm_qc._protected_prior_reference(prior, row["_source_binding"]))
+        candidate = {"summary": "合成の候補"}
+
+        def switch_in_prewrite():
+            assert led.db.in_transaction
+            led.db.execute("UPDATE patients SET karte_id=20 WHERE project_id=1")
+            led.db.execute("INSERT INTO artifacts(kind,project_id,content,meta) "
+                           "SELECT kind,project_id,content,json_set(meta,'$.karte_id',20) "
+                           "FROM artifacts WHERE kind='karte_summary' AND project_id=1")
+            assert llm._thread_context(led.db, row) == text
+
+        def artifacts():
+            return [tuple(a) for a in led.db.execute("SELECT * FROM artifacts ORDER BY artifact_id")]
+
+        with patch.object(extract_llm_source_contract, "_writer_current", return_value=True):
+            lease = llm._claim(led, row)
+            assert lease is not None
+            llm._capture_checkpoint_state(led.db, row, text)
+            assert llm._persist_chunks(led, row, {0: candidate}, text, chunk_size=row["_chunk_size"],
+                                       lease=lease, guard=row["_checkpoint_guard"])
+            assert llm._pending_context_frame(led.db, row, attempt={}, enabled=False) == frame
+            before = artifacts()
+            outcome = llm._commit_extraction_atomic(led, row, json.dumps(candidate), text, None, None, None,
+                (0,), check_current=True, before_replace_tx=switch_in_prewrite)
+        assert outcome == "rejected" and row["_commit_reject_reason"] == "commit_context"
+        assert not led.db.in_transaction and led.karte_id(1) == 10
+        assert artifacts() == before
+        assert llm._pending_context_frame(led.db, row, attempt={}, enabled=False) == frame
+    finally:
+        led.close()
+
+
 def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):
     import extract_llm_historical
     import extract_llm_prompts
