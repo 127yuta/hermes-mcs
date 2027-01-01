@@ -2731,6 +2731,7 @@
    "provides": [
     "carryoverActions",
     "carryoverSummary",
+    "coreVisitCauseChoices",
     "nextCarryoverForm",
     "nextVisitLine",
     "patientVisitForm",
@@ -2739,8 +2740,11 @@
     "patientVisits",
     "previousCarryovers",
     "reviewPatientVisit",
+    "visitCauseContextDefault",
     "visitCauseLabel",
     "visitCausePicker",
+    "visitCauseRecordParts",
+    "visitCauseTargetMeta",
     "visitDescription",
     "visitHistoryFilter",
     "visitHistoryMarks",
@@ -2866,7 +2870,11 @@
      "visitQuickTaskButton"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "homecare_registry.js": [
+     "hc"
+    ]
+   }
   },
   {
    "name": "visit_run.js",
@@ -12490,6 +12498,7 @@
     "pharmacyFollowupCards",
     "pharmacyHolidayPeriod",
     "pharmacyPatientCell",
+    "pharmacyVisitCausePrescriptions",
     "rxEntryStatsCard",
     "showPharmacyOfficeScreen",
     "uncomputableList",

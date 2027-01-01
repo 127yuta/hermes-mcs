@@ -35,6 +35,22 @@ STAFF_VISITS = (f"(SELECT {','.join(_ATTENDED)},staff_id,0 AS companion FROM vis
                 f"SELECT {','.join('own.' + column for column in _ATTENDED)},c.staff_id,1 "
                 "FROM visit_staff c JOIN visits own USING(visit_id))")
 COMPANION_FIELDS = ("staff_id", "role")
+_RECORD_CAUSE_REF = re.compile(
+    r"record:([a-z][a-z0-9]{1,30})/([a-z][a-z0-9_]{0,31})/([1-9][0-9]{0,18})/([1-9][0-9]{0,18})")
+
+
+def cause_target_reference(owner, kind, target_id, version):
+    """The unambiguous reference a visit stores for a ledger record of one occupation and kind."""
+    return f"record:{owner}/{kind}/{target_id}/{version}"
+
+
+def parse_cause_target_reference(ref):
+    """The owner, kind, ID and version of a new-form cause reference, or None for every legacy or malformed value."""
+    match = isinstance(ref, str) and _RECORD_CAUSE_REF.fullmatch(ref)
+    if not match:
+        return None
+    owner, kind, target_id, version = match.groups()
+    return {"owner": owner, "kind": kind, "id": int(target_id), "version": int(version)}
 
 
 def is_errand(kind):
@@ -214,23 +230,43 @@ def purpose_labels(registry, purposes):
     return [registry.purpose_labels.get(code, code) for code in codes]
 
 
+def _validated_cause_target(target, db, patient_id, target_id, version, self_id):
+    """One module's answer, fail-closed: a defect in that module never makes another module's record acceptable."""
+    try:
+        return bool(target.validate(db, patient_id, target_id, version, self_id=self_id))
+    except Exception:  # the validation belongs to the module; no exception list covers its future code
+        return False
+
+
 def _cause_target(db, registry, ref, row, before, check_post):
     if isinstance(ref, str) and ref.startswith("mcs:"):
         post = re.fullmatch(r"mcs:([1-9][0-9]{0,18}):([1-9][0-9]{0,18})", ref)
         return bool(post and row["cause"] == "core.cause.mcs_post" and positive(row["patient_id"])
                     and max(int(post[1]), int(post[2])) <= 2**63 - 1 and check_post
                     and check_post(row["patient_id"], int(post[1]), int(post[2])))
-    match = isinstance(ref, str) and re.fullmatch(r"(visit|prescription):([1-9][0-9]{0,18})", ref)
-    if not match or int(match[2]) > 2**63 - 1 or not positive(row["patient_id"]):
+    if not positive(row["patient_id"]):
         return False
-    target = int(match[2])
+    parsed = parse_cause_target_reference(ref)
+    if parsed is not None:
+        if max(parsed["id"], parsed["version"]) > 2**63 - 1:
+            return False
+        target = registry.visit_cause_targets.get(f"{parsed['owner']}/{parsed['kind']}")
+        return (target is not None and row["cause"] in target.causes
+                and _validated_cause_target(target, db, row["patient_id"], parsed["id"], parsed["version"],
+                                            before.get("visit_id")))
+    match = isinstance(ref, str) and re.fullmatch(r"(visit|prescription):([1-9][0-9]{0,18})", ref)
+    if not match or int(match[2]) > 2**63 - 1:
+        return False
+    target_id = int(match[2])
     if match[1] == "visit":
-        return target != before.get("visit_id") and db.execute(
-            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=?", (target, row["patient_id"])).fetchone()
+        # The legacy form had no version. Keep accepting it exactly as older clients wrote it.
+        return target_id != before.get("visit_id") and db.execute(
+            "SELECT 1 FROM visits WHERE visit_id=? AND patient_id=?", (target_id, row["patient_id"])).fetchone() is not None
     if row["cause"] != "core.cause.rx_change":
         return False
-    return any(check(db, row["patient_id"], target) for module in registry.modules
-               if (check := getattr(module.api, "visit_prescription_exists", None)))
+    # The legacy form names a kind but no owner. Every enabled owner of that kind answers for its own ledger.
+    return any(_validated_cause_target(target, db, row["patient_id"], target_id, None, before.get("visit_id"))
+               for target in registry.visit_cause_targets.values() if target.kind == "prescription")
 
 
 def _details(db, registry, row, values, requested, before, bad, check_post):

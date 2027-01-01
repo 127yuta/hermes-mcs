@@ -1114,6 +1114,7 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .sheet-posts { margin-bottom: var(--space-8); }
 .sheet-posts > summary { min-height: var(--control); align-content: center; color: var(--accent-ink); font-size: var(--fs-sm); font-weight: 600; }
 .sheet-post { display: block; width: 100%; padding: var(--space-8) 0; border-top: 1px solid var(--line); text-align: start; }
+.sheet-post.cause-record-choice { min-height: var(--control); align-content: center; }
 .sheet-post:hover .post-body { text-decoration: underline; text-underline-offset: .2em; }
 .sheet-post .post-body { display: -webkit-box; margin: var(--space-2) 0 0; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 

@@ -512,6 +512,20 @@ hcScreens.register("pharmacy.office", {
   listKind: "none", show: options => showPharmacyOfficeScreen(options)
 });
 
+// The records the common visit editor can offer as the cause of a prescription-change visit.
+async function pharmacyVisitCausePrescriptions(patient, offset = 0) {
+  const data = await api("hc/pharmacy/prescriptions", scopeParams({patient, offset, part: "cause-targets"}));
+  if (!Array.isArray(data?.items)) throw new Error();
+  const items = data.items.map(row => {
+    const drug = row.drug_name;
+    const where = [row.issued_on ? `${dayLabel(row.issued_on)}交付` : null, row.institution || null, drug]
+      .filter(Boolean).join("　");
+    return {id: row.prescription_id, version: row.version,
+      label: `${where || "処方"}　処方 ${row.prescription_id}（版 ${row.version}）`};
+  });
+  return {items, more: data.more, nextOffset: offset + data.items.length};
+}
+
 hc.registerModule("pharmacy", {
   lookupOps: ["pharmacy/adopted-drug.preview", "pharmacy/usage-preset.preview", "pharmacy/residual.preview"],
   datedOps: ["pharmacy/care-plan-document.issue"],
@@ -610,6 +624,13 @@ hc.registerModule("pharmacy", {
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
+  causeTargets: {prescription: {
+    choices: pharmacyVisitCausePrescriptions,
+    fromWorkTarget: (patient, target) => target?.patient === patient &&
+      Number.isSafeInteger(target.prescription) && target.prescription > 0 &&
+      Number.isSafeInteger(target.prescriptionVersion) && target.prescriptionVersion > 0 ?
+      {id: target.prescription, version: target.prescriptionVersion, cause: "core.cause.rx_change"} : null,
+  }},
   canReadChangeWork: rxProfession,
   todayChangeWork, appendScheduleWork,
   dayActions: ({patient, day, current, changed}) => supplyDayActions(patient, day, current, changed),

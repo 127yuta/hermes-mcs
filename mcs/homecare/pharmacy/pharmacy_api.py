@@ -134,12 +134,6 @@ def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=Non
         pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
-def visit_prescription_exists(db, patient_id, prescription_id):
-    """Only link a visit to a prescription owned by that patient."""
-    return db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",
-                      (patient_id, prescription_id)).fetchone() is not None
-
-
 def _optional_id(value):
     return None if value in (None, "") else _id(value)
 
@@ -839,6 +833,15 @@ def _read_prescriptions(db, params, ctx):
     if params.get("part") == "source-comparison":
         return pharmacy_source_comparison_loader.read(db, params, ctx)
     patient_id = _id(params.get("patient"))
+    if params.get("part") == "cause-targets":
+        # The visit editor's chooser needs only effective headers and the version the operator saw.
+        result = page(lambda limit, offset: prescriptions.effective_for_patient(
+            db, patient_id, limit=limit, offset=offset), params, size=20)
+        return {"items": [{"prescription_id": row["prescription_id"], "version": row["version"],
+                           "issued_on": row["issued_on"], "institution": row["institution"],
+                           "drug_name": next((line.get("drug_name") for line in row["lines"] if line.get("drug_name")), "")}
+                          for row in result["items"]],
+                "more": result["more"]}
     if params.get("part") in ("medication-changes", "previous-regular"):
         if "actor" in params:
             # 常駐時に HTTP 層が追加した職員だけを、薬の照合条件から外す。
