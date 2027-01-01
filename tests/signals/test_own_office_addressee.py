@@ -65,6 +65,46 @@ def test_nurse_profession_selects_nurse_words():
     assert not target_text_matches("薬剤師", words)
 
 
+def test_explicit_config_professions_never_inherit_pharmacist_words():
+    """#1193: an operator's explicit composition is authoritative, even empty or unknown."""
+    clinic = own_target_words({"self_professions": ["医師"]}, None)
+    assert clinic.role_words == ("医師", "先生", "クリニック")
+    assert not target_text_matches("薬剤師", clinic) and not target_text_matches("薬局", clinic)
+    # explicit empty list: the office stated 'no self profession' — no substitution at all
+    empty = own_target_words({"self_professions": []}, None)
+    assert empty.role_words == ()
+    assert not target_text_matches("薬剤師", empty)
+    # explicit unknown profession: nothing matches the table, still no pharmacist words
+    caremanager = own_target_words({"self_professions": ["ケアマネジャー"]}, None)
+    assert caremanager.role_words == ()
+    assert not target_text_matches("薬局", caremanager)
+
+
+def test_unset_and_profile_professions_keep_pharmacist_fallback():
+    """#1193 compat: nothing stated, or a fetched profile with specialist names."""
+    unset = own_target_words({}, None)
+    assert unset.role_words == ("薬剤師", "薬局", "調剤")
+
+
+def test_self_profession_resolution_distinguishes_the_four_cases(led):  # noqa: F811
+    """#1193: config / profile / fallback are different answers, not one default."""
+    from self_identity import self_profession_resolution
+    # 1. explicit config — authoritative even when empty or unknown
+    assert self_profession_resolution({"self_professions": ["ケアマネジャー"]}, None) == (["ケアマネジャー"], "config")
+    assert self_profession_resolution({"self_professions": []}, None) == ([], "config")
+    # 2. fetched profile — authoritative even when its specialist list is empty
+    with led.db:
+        self_identity.record_self_profile(led.db, {
+            "sender_id": SELF, "name": "synthetic", "professions": ["医師"],
+            "organizations": [], "stations": []})
+    assert self_profession_resolution({}, led.db) == (["医師"], "profile")
+    # explicit config wins over the fetched profile
+    assert self_profession_resolution({"self_professions": ["看護師"]}, led.db) == (["看護師"], "config")
+    # 3. nothing configured and nothing fetched — the legacy fallback, visibly so
+    assert self_profession_resolution({}, None)[1] == "fallback"
+    assert self_profession_resolution({}, None)[0] == ["薬剤師"]
+
+
 def test_target_sql_is_literal_and_case_sensitive():
     """Words never act as LIKE wildcards; SQL and Python agree on case."""
     words = TargetWords(("a_b", "50%", "Dr"), ("x' OR 1=1 --",))

@@ -528,7 +528,10 @@ _REVIEWED_NOT_DECIDING = frozenset({
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
     "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry",
     "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries", "mcs_config", "homecare_module_config",
-    "patient_state_configuration", "patient_state_contract"})
+    "patient_state_configuration", "patient_state_contract", "request_vocabulary"})
+# request_vocabulary never reinterprets a stored frame: its output-shaping values are pinned
+# exactly in test_attachment_contract_generation (PINNED_VALUES), and the prompt they build is
+# verified byte-identical, so a vocabulary edit cannot pass review silently.
 
 
 def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):

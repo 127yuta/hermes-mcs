@@ -3,16 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import request_vocabulary
 import self_identity
 from message_observations import get_message_metadata
 from self_identity import self_sets
 
 
-PROFESSION_TARGET_WORDS = {
-    "薬剤師": ("薬剤師", "薬局", "調剤"),
-    "看護師": ("看護師", "訪問看護", "ステーション"),
-    "医師": ("医師", "先生", "クリニック"),
-}
+# Own-office target words live in the shared request-addressee vocabulary (#1193);
+# the table reproduces this mapping exactly, including key order.
+PROFESSION_TARGET_WORDS = request_vocabulary.target_word_table()
 DEFAULT_PROFESSION = "薬剤師"
 
 
@@ -38,13 +37,24 @@ def own_target_words(sig_cfg, db) -> TargetWords:
     ``signals.request_targets`` keeps its existing exact-match meaning;
     profession words keep the existing substring-match meaning. A profession
     selects the words of every table key it contains (管理薬剤師 → 薬剤師).
-    Professions outside the table add nothing, and when none is in the table
-    the pharmacist words stay the default, so a pharmacy keeps the former
-    PHARM_TARGET_SQL whatever specialist names its fetched profile lists.
+    Professions outside the table add nothing. When none is in the table the
+    pharmacist words stay the default unless the operator configured
+    ``signals.self_professions`` explicitly — so a pharmacy keeps the former
+    PHARM_TARGET_SQL whatever specialist names its fetched profile lists, while
+    an explicit clinic or care-manager composition never inherits them.
     """
     _orgs, professions, exact = self_sets(sig_cfg, db)
     keys = [key for key in PROFESSION_TARGET_WORDS
-            if any(key in profession for profession in professions)] or [DEFAULT_PROFESSION]
+            if any(key in profession for profession in professions)]
+    if not keys:
+        # The pharmacist default belongs to a pharmacy that never stated its professions.
+        # An operator's explicit list — even empty or unknown to the table — is a deliberate
+        # composition statement: a clinic or care-manager office must not silently inherit the
+        # pharmacist words. A fetched profile keeps the historical substitution, so a pharmacy
+        # whose specialist names match nothing in the table keeps its former target SQL.
+        explicit = isinstance(sig_cfg, dict) and isinstance(sig_cfg.get("self_professions"), list)
+        if not explicit:
+            keys = [DEFAULT_PROFESSION]
     role = []
     for key in keys:
         for word in PROFESSION_TARGET_WORDS[key]:
