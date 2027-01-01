@@ -462,20 +462,22 @@ def provider_switches():
     }
 
 
-def _send_setting(lines, name):
+def _send_setting(lines, name, *, require_explicit=False):
     """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
     # A BOM is not whitespace to Python. Detect a prefixed assignment as
     # damaged, not an absent opt-out, including when a second line says on.
     assignment = re.compile(r"^[\s\ufeff]*(?:export[\s\ufeff]+)?" + re.escape(name) + r"\b")
     entries = [line for line in lines if assignment.match(line)]
-    if not entries or entries == [name + "=on"]:
+    if not entries:
+        return not require_explicit
+    if entries == [name + "=on"]:
         return True
     if entries == [name + "=off"]:
         return False
     return None
 
 
-def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
+def _private_env_lookup(key: str, root=None, *, stored=False, require_explicit=False) -> tuple:
     """(value, None) or (None, fixed reason code); the code never carries file content."""
     from safe_io import fdopen_owned
     try:
@@ -507,15 +509,17 @@ def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
     # Inspect the switch and its credential in the same read, including for long-running workers.
     switches = provider_switches()
     if key in switches.values():
-        enabled = _send_setting(lines, key)
+        enabled = _send_setting(lines, key, require_explicit=require_explicit)
         if enabled is None:
             return None, "provider_switch_invalid"
         return ("on" if enabled else "off"), None
+    if require_explicit and (stored or key not in switches):
+        return None, "provider_switch_invalid"
     if not stored and key in switches:
-        enabled = _send_setting(lines, switches[key])
+        enabled = _send_setting(lines, switches[key], require_explicit=require_explicit)
         if enabled is None:
             return None, "provider_switch_invalid"
-        if not enabled:
+        if not enabled and not require_explicit:
             return None, "provider_disabled"
     matches = [line.split("=", 1)[1] for line in lines if line.startswith(key + "=")]
     if not matches:
@@ -533,6 +537,10 @@ def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
         return None, "key_empty"
     if any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value):
         return None, "key_whitespace_or_control"
+    # Preserve key-loss diagnostics for an absent credential. A registered
+    # key needs a positive grant in this very same snapshot for patient work.
+    if require_explicit and not enabled:
+        return None, "provider_disabled"
     return value, None
 
 
@@ -551,21 +559,21 @@ def until_epoch(value) -> float:
     return parsed.timestamp()
 
 
-def private_env_value(key: str, root=None) -> str | None:
+def private_env_value(key: str, root=None, *, require_explicit=False) -> str | None:
     """Read a provider key from an owner-only regular MCS dotenv, never the environment."""
-    return _private_env_lookup(key, root)[0]
+    return _private_env_lookup(key, root, require_explicit=require_explicit)[0]
 
 
-def private_env_problem(key: str, root=None, *, stored=False) -> str | None:
+def private_env_problem(key: str, root=None, *, stored=False, require_explicit=False) -> str | None:
     """Return a fixed problem code. Setup can inspect registration independently of dispatch."""
-    return _private_env_lookup(key, root, stored=stored)[1]
+    return _private_env_lookup(key, root, stored=stored, require_explicit=require_explicit)[1]
 
 
-def provider_enabled(key: str, root=None) -> bool | None:
+def provider_enabled(key: str, root=None, *, require_explicit=False) -> bool | None:
     """The local send switch, independent of key presence, facility approval and spending limits."""
-    value, problem = _private_env_lookup(provider_switches()[key], root)
+    value, problem = _private_env_lookup(provider_switches()[key], root, require_explicit=require_explicit)
     if problem == "env_file_missing":
-        return True
+        return not require_explicit
     return None if problem else value == "on"
 
 
