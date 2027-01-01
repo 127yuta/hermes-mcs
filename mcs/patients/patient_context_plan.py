@@ -131,6 +131,12 @@ def scan_units(chunk):
     return out
 
 
+def _scan_starts(count, split):
+    """Sentence offsets in one original chunk. Each level halves the group width."""
+    width = max(1, (1 << (count - 1).bit_length()) >> split)
+    return range(0, count, width)
+
+
 def scan_chunks(body, split=0):
     """The scan plan at ``split``: the SCAN_CHUNK plan, each chunk cut into calls of
     at most ``2**k >> split`` sentences (``2**k`` covering the chunk), so every level
@@ -141,8 +147,8 @@ def scan_chunks(body, split=0):
     out = []
     for chunk in chunks:
         units = scan_units(chunk)
-        size = max(1, (1 << (len(units) - 1).bit_length()) >> split)
-        out.extend("".join(units[i:i + size]) for i in range(0, len(units), size))
+        starts = _scan_starts(len(units), split)
+        out.extend("".join(units[i:i + starts.step]) for i in starts)
     return out
 
 
@@ -297,7 +303,8 @@ def scan_plan(source, saved):
     if type(cursor) is not int or not 0 <= cursor < len(chunks):
         # a reset restarts the whole plan: a finer split must not outlive its cursor
         cursor, saved = 0, {}
-        chunks = scan_chunks(source["body_text"])
+        if split:
+            chunks = scan_chunks(source["body_text"])
     # Resolve a seed once against the entire source. A different chunk may contain
     # a width or whitespace variant that would match only in isolation.
     items = context_items({"patient_context": source["items"]}, source["body_text"])
@@ -313,17 +320,26 @@ def split_scan(source, saved, cursor):
 
     None once the stopped chunk is a single sentence: the caller records it."""
     split = saved.get("split", 0)
-    body = source["body_text"]
-    coarse = scan_chunks(body, split)
-    offset = sum(map(len, coarse[:cursor]))
-    for level in range(split + 1, MAX_SCAN_SPLIT + 1):
-        finer = scan_chunks(body, level)
-        starts = list(accumulate(map(len, finer), initial=0))[:len(finer)]
-        # the chunks partition the body, so some finer chunk starts at or before it
-        resume = max(i for i, start in enumerate(starts) if start <= offset)
-        # a re-plan that leaves the stopped text whole would only repeat the stop
-        if len(finer[resume]) < len(coarse[cursor]):
-            return {"cursor": resume, "chunks": len(finer), "split": level}
+    if split >= MAX_SCAN_SPLIT:
+        return None
+    # Every level partitions the same original sentences. Locate the stopped group
+    # once; a short tail may stay whole through several halvings of the width.
+    counts = [len(scan_units(chunk)) for chunk in plan_chunks(source["body_text"], SCAN_CHUNK)]
+    for index, count in enumerate(counts):
+        starts = _scan_starts(count, split)
+        if cursor >= len(starts):
+            cursor -= len(starts)
+            continue
+        first = starts[cursor]
+        stopped = min(starts.step, count - first)
+        if stopped == 1:
+            return None
+        for level in range(split + 1, MAX_SCAN_SPLIT + 1):
+            width = _scan_starts(count, level).step
+            if width < stopped:
+                sizes = [len(_scan_starts(n, level)) for n in counts]
+                return {"cursor": sum(sizes[:index]) + first // width, "chunks": sum(sizes), "split": level}
+        break
     return None
 
 
