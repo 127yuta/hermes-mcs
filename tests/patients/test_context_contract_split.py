@@ -87,10 +87,10 @@ REVIEWED = {
     # Clinical corrections and medication comparisons do not apply to overview
     # categories. The overview keeps its original target order and selection.
     # Only clinical medications enter _unconfirmed_use, including its checks
-    # for requests and conditions attached to a denial. None of the 26
+    # for conditions and direct requests such as 服用しないでほしい. None of the 26
     # overview categories take this path, including medication_management.
     # Summary selection, saved facts and their temporal view remain unchanged.
-    'summary': {1: 'a71bd5b891b5d1f7d50fa06ebb48fd93e2c55c3bd8e9172afffa03a40559b5c1'},
+    'summary': {1: '3f9cd95833f2776fbbb45dae3c78ef483802decc015b7655cfbd008eb8b13a6e'},
 }
 
 

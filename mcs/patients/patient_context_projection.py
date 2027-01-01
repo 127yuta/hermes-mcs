@@ -641,6 +641,7 @@ def _unconfirmed_use(fact):
     """A requested or hypothetical use establishes neither use nor a dose."""
     from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
     from extract_med_grounding import use_unconfirmed
+    from extract_request_cues import _REQUEST_END
     from extract_schema import RX_DOSE, RX_PARTICLE
 
     t = fact["temporal"]
@@ -666,6 +667,12 @@ def _unconfirmed_use(fact):
             return True
     if denial:
         end = denial.end()
+        # Bind the request directly to nonuse, never to a later action (連絡してほしい).
+        request = re.match(rf"[ \t　]*(?:で|ように?)[ \t　]*({_REQUEST_END})", predicate[end:])
+        if request:
+            # しないでいただけです reports nonuse. しないでいただけますか asks for it.
+            return (request[1] not in ("いただけ", "頂け")
+                    or predicate.startswith(("ますか", "ませんか", "ると"), end + request.end()))
     elif verb and (form := re.match(r"する|した|している", predicate[verb.end():])):
         end = verb.end() + form.end()
     else:

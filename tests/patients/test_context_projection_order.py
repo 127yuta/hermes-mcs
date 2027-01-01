@@ -165,7 +165,10 @@ def test_request_or_condition_does_not_establish_either_polarity():
                  "の使用をすることを希望します", "を服用しない場合、連絡してください",
                  "の服用をしない場合、連絡してください", "を投与していないとき、連絡してください",
                  "を服用している場合、連絡してください", "の服用はしたくない",
-                 "を飲まない場合、連絡してください", "を使わないことを希望します"):
+                 "を飲まない場合、連絡してください", "を使わないことを希望します",
+                 "を服用しないでほしい", "を内服しないでください", "の投与はしないで下さい",
+                 "を飲まないで欲しい", "を使用しないようにお願いします",
+                 "を内服しないでいただきたい", "を使わないでいただけませんか"):
         uncertain = _med(3, f"本人は本日合成薬A{tail}。")
         assert state.project([uncertain])["groups"]["unknown"] == [uncertain["id"]], tail
         for actual in (taken, denial):
@@ -178,6 +181,11 @@ def test_request_or_condition_does_not_establish_either_polarity():
 def test_later_wish_does_not_cancel_a_direct_report():
     for tail, other in (("服用していませんが、明日は服用することを希望します", _med(1)),
                         ("服用しない。明日の往診を希望します", _med(1)),
+                        ("投与していないので連絡してほしい", _med(1)),
+                        ("内服していません。確認してください", _med(1)),
+                        ("服用しないで過ごしました。連絡をお願いします", _med(1)),
+                        ("服用しないでいただけです", _med(1)),
+                        ("服用しました。連絡してください", _med(1, _DENIAL)),
                         ("服用しましたが、明日は服用しないことを希望します", _med(1, _DENIAL))):
         report = _med(2, f"本人は本日合成薬Aを{tail}。")
         for order in permutations([report, other]):
@@ -206,7 +214,8 @@ def test_unconfirmed_dose_is_preserved_without_disputing_an_actual_dose():
                       "内服したいと希望しています", "使用した場合", "投与したとき",
                       "服用したかった", "服用したつもり", "服用したことはありません",
                       "服用しないことを希望します", "内服することを希望しています",
-                      "の服用はしないことを希望します", "服用しない場合、連絡してください"):
+                      "の服用はしないことを希望します", "服用しない場合、連絡してください",
+                      "服用しないでほしい", "内服しないでください"):
         unconfirmed = _dose(2, "10mg", predicate)
         assert ("actual_dose", "10mg") in state.dependency_values(unconfirmed)
         for order in permutations([actual, unconfirmed]):
