@@ -432,15 +432,26 @@ function opsRequestsAllCard(current, returnTarget = null) {
       const added = appendPage(data, currentList);
       if (!returnRestore) return added[0]?.node;
     } while (nextCursor && pagesLoaded < returnRestore.wantedPages);
-    return finishReturn();
+    return finishReturn(currentList);
   }
-  function finishReturn() {
+  async function finishReturn(currentList) {
     const target = returnRestore?.target;
     if (!target) return;
     returnRestore = null;
-    const matched = rows.find(row => row.item.request_id === target.requestId && row.item.project_id === target.projectId);
-    const active = ["open", "in_progress"];
-    const completed = Boolean(matched && active.includes(target.status) && !active.includes(matched.item.status));
+    const same = item => item.request_id === target.requestId && item.project_id === target.projectId;
+    const matched = rows.find(row => same(row.item));
+    let state = matched?.item.status, failed = false;
+    // A completed request has already disappeared from an active-only list. Read only its original room and ID.
+    if (!matched && target.status && scopeAllowsProject(target.projectId)) {
+      const pages = pagesLoaded;
+      try {
+        const params = new URLSearchParams({project: target.projectId, request_id: target.requestId});
+        const result = await operationsGet("api/requests?" + params);
+        state = result.items.find(same)?.status;
+      } catch {failed = true;}
+      if (!currentList() || pages !== pagesLoaded || !scopeAllowsProject(target.projectId) || !opsSameOperator(target)) return;
+    }
+    const completed = ["open", "in_progress"].includes(target.status) && ["done", "cancelled"].includes(state);
     let focusTarget = null;
     if (matched && !completed) {
       matched.node.classList.add("register-search-hit");
@@ -451,10 +462,11 @@ function opsRequestsAllCard(current, returnTarget = null) {
       matched.node.setAttribute("aria-label", `元の依頼、${matched.node.getAttribute("aria-label")}`);
       focusTarget = matched.node;
     } else {
-      const missing = el("p", completed
-        ? "元の依頼は完了または対象外の状態に変わっています。"
-        : "元の依頼は現在の条件の取得済み範囲に見つかりませんでした。状態や期限が変わった可能性があります。",
-        "state-note", {role: "status"});
+      const message = completed ? "元の依頼は「" + requestStatusLabel(state) + "」に変わりました。" :
+        failed ? "元の依頼の状態を確認できませんでした。もう一度一覧を読み込んでください。" :
+        state ? "元の依頼は「" + requestStatusLabel(state) + "」です。現在の条件で読み込んだ範囲にはありません。" :
+        "元の依頼は現在の条件の取得済み範囲に見つかりませんでした。状態や期限が変わった可能性があります。";
+      const missing = el("p", message, "state-note", {role: "status"});
       const at = Number.isSafeInteger(target.requestIndex) ? Math.max(0, Math.min(target.requestIndex, rows.length)) : rows.length;
       if (!rows.length) list.replaceChildren(missing);
       else if (rows[at]) rows[at].node.before(missing);
@@ -493,7 +505,7 @@ function opsRequestsAllCard(current, returnTarget = null) {
     appendPage(data, currentList);
     if (!target) return list.firstElementChild;
     returnRestore = {target, wantedPages: Math.max(1, target.pagesLoaded || 1), restarted};
-    return nextCursor && returnRestore.wantedPages > 1 ? loadMore(currentList) : finishReturn();
+    return nextCursor && returnRestore.wantedPages > 1 ? loadMore(currentList) : finishReturn(currentList);
   }
   function start() {
     const target = returnTarget?.requestId != null ? returnTarget : null;

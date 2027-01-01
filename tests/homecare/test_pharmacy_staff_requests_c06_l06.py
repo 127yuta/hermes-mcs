@@ -1,7 +1,7 @@
 """#1735 C06/L06 を、常駐画面の薬剤師と事務の職員セッションから公開の要求経路で通す。すべて合成の一時DB。
 
 通信ソケットを開かず、常駐画面の HTTP 処理にセッション Cookie と CSRF を渡す。画面の操作と認証基盤は確かめない。
-C06 の処方は内部 API で用意する(準備)。応答の消失は、受け取った応答を使わないことで表す。"""
+C06 の処方は内部 API で用意する(準備)。L06 では登録後の応答本文の送信時に切断する。"""
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -132,12 +132,13 @@ class StaffRequestsC06L06(TestCase):
 
     # ---- L06 ----
     def test_l06_resend_after_a_pharmacist_confirms_the_periods_conflicts_and_writes_nothing(self):
+        self.enterContext(patch("time.time", return_value=1799024400.0))  # 2027-01-04 10:00 JST
         self.prepare("L06")
         values = self.w.values("2027-01-04", self.lines(started_on="2027-01-04"))
         preview = self.call("事務", "prescription.preview", {"values": values})
         request = {"values": values, "expected_digest": preview["digest"],
                    "request_key": f"{int(time.time() * 1000)}-synthetic-staff-l06"}
-        self.call("事務", "prescription.create", request)  # 応答は受け取れなかったものとして使わない
+        self.screens["事務"].request("prescription.create", request, drop_response=True)
 
         def saved(role):
             record, = self.unchanged(role, f"prescriptions?patient={self.w.pid}")["items"]
@@ -145,6 +146,10 @@ class StaffRequestsC06L06(TestCase):
 
         registered = saved("薬剤師")
         self.assertIsNone(registered["period_confirmed_at"])
+        before = self.ledger()
+        replay = self.call("事務", "prescription.create", request)["record"]
+        self.assertEqual(replay["prescription_id"], registered["prescription_id"])
+        self.assertEqual(self.ledger(), before)
         confirmed = self.call("薬剤師", "prescription.confirm-periods", {
             "id": registered["prescription_id"], "expected_version": registered["version"]})["record"]
         self.assertEqual((confirmed["period_confirmed_by"], confirmed["version"]),

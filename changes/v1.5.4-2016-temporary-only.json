@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "訪問前の処方比較で臨時の処方だけがある場合を区別",
+  "summary": "指定した訪問日までの有効な処方が臨時だけの場合は、そのことと比較できない理由を表示します。後日の処方は比較に含めません。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_previsit.py", "mcs/views/local_chat/pharmacy_previsit.js"]
+}

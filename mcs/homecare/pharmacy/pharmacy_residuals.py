@@ -229,12 +229,12 @@ def write_tx(db, op, body, *, actor):
     return after
 
 
-def _attach_reservations(db, patient, rows):
-    """当該処方の選択前は、全予約を除いた数量を別の値で示す。"""
+def attach_reservations(db, patient, rows, *, exclude=None):
+    """一覧では全予約を、処方の照合では他の処方の予約を除いた数量を別の値で示す。"""
     if not rows:
         return
     unconfirmed = set()
-    reserved = reservations.reserved_quantities(db, patient, rows, unconfirmed=unconfirmed)
+    reserved = reservations.reserved_quantities(db, patient, rows, exclude=exclude, unconfirmed=unconfirmed)
     for row in rows:
         amount = reserved.get(row["item_key"], Decimal(0))
         row["reserved_quantity"] = float(amount)
@@ -265,7 +265,7 @@ def _previsit(db, patient, params):
                 continue
             represented.add(key)
         entries[key] = dict(row, **result)
-    _attach_reservations(db, patient, list(entries.values()))
+    attach_reservations(db, patient, list(entries.values()))
     # The UI compares a positive safe integer across page requests, including a separate count request.
     edition = [(key, r["version"], r["count_revision"], r["reserved_quantity"]) for key, r in entries.items()]
     revision = int(payload_hash(edition)[:13], 16) + 1
@@ -319,7 +319,7 @@ def listing(db, patient, visit, params):
 
     result = page(fetch, params, size=50)
     _attach_uses(db, result["items"])
-    _attach_reservations(db, patient, result["items"])
+    attach_reservations(db, patient, result["items"])
     dispensing.attach_removals(db, patient, result["items"], "item_key")
     if visit is not None:
         result["check"] = check(db, patient, visit)

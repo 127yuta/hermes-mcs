@@ -2,7 +2,7 @@
 
 二つの経路は別物で、片方の結果をもう片方の実測にしない。
 - 純粋判定 `pharmacy_zero_dispense_followups.evaluate`: 合成の調整記録を辞書で渡すだけ。
-- 製品のAPI: 調整記録なしで、次回見通し・保存・再読・前回Doを通す。
+- 製品のAPI: 調整記録なしの次回見通し・保存・再読・前回Doと、記録追加前後の候補を調べる。
 
 次の三つは現在できないことで、正しい動作として固定しない。
 - 調整記録がない製品の経路は欠落理由を示せない。L02は直前版にAがないため、欠落自体も出ない。
@@ -26,6 +26,8 @@ from rx_separate_testkit import separate_decision
 from rx_testkit import line
 from rx_timeline_cases import replay
 from test_pharmacy_medication_changes import _copy, _drug, _world
+from test_pharmacy_regular_history import _Routes
+from test_pharmacy_zero_dispense_adjustments import _World as ZeroWorld
 
 CODES = {"test-A-1": "690000101", "test-Z-1": "690000791"}
 SOURCE_DAY = "2026-11-09"  # L02の継続指示の日。C05では補った元処方の日。
@@ -146,7 +148,7 @@ class OmissionFollowupPureRule(TestCase):
 
 
 class OmissionWithoutRecordProductRoute(TestCase):
-    """調整の明示記録がないときの製品の経路。"""
+    """調整の明示記録がないときと、後から記録が加わったときの製品の経路。"""
 
     def setUp(self):
         self.enterContext(patch("mcs_util.load_config", return_value={}))
@@ -240,6 +242,33 @@ class OmissionWithoutRecordProductRoute(TestCase):
     def void(self, rx):
         self.w.write("prescription.void", {"id": rx["prescription_id"], "expected_version": rx["version"],
                                            "kind": "entry_error", "note": "合成"})
+
+    def check_late_record(self, case, outcome):
+        source = self.create_previous(case, SOURCE_DAY, {"started_on": SOURCE_DAY, "ended_on": "2026-12-06"})
+        period = self.previous_period(case)
+        previous = self.create_previous(case, case["previous"]["issued_on"], period)
+        if outcome == "removed":
+            previous = self.w.update(previous, lines=_drugs(case, "Z", period=period),
+                                     prep_groups=_groups(case, "Z"), mixes=[])
+        current = self.save_and_reread(case, {"values": self.current_values(case)})
+        screen = _Routes(self.db, self.w.actor, self.w.pid)
+        path = (f"zero-dispense-followups?patient={self.w.pid}&prescription={current['prescription_id']}"
+                f"&version={current['version']}")
+        self.assertEqual(screen.request(path)["candidates"], [])
+        zero = ZeroWorld(self.db).save_zero(previous, source, outcome=outcome)["record"]
+        item, = screen.request(path)["candidates"]
+        self.assertEqual((item["state"], item["source_info"]["drug_name"], item["source_prescription_id"]),
+                         ("pending", case["lines"]["A"]["name"], source["prescription_id"]))
+        evidence, = item["evidence"]
+        self.assertEqual((evidence["adjustment_id"], evidence["prescription_version"], evidence["outcome"]),
+                         (zero["adjustment_id"], previous["version"], outcome))
+        self.assert_only_z(case, self.w.saved_course(current)["lines"])
+
+    def test_c05_listed_but_not_dispensed_after_registration(self):
+        self.check_late_record(replay("C05"), "not_dispensed")
+
+    def test_l02_removed_in_the_second_edition_after_registration(self):
+        self.check_late_record(replay("L02"), "removed")
 
     def test_c05_previous_listing_shows_only_the_missing_drug_and_never_revives_it(self):
         case = replay("C05")

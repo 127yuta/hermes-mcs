@@ -751,6 +751,7 @@ function residualCorrection(row) {
       input.setAttribute("aria-invalid", String(invalid));
       error.textContent = invalid ? "交付日数は0〜999の整数で入力してください。" : "";
       if (plan?.input !== input) return;
+      grid.residualEdited();
       note.hidden = !value;
       input.setAttribute("aria-describedby", value ? result.id + " " + note.id : result.id);
       plan.update?.(invalid || event.isComposing ? undefined : value === "" ? null : Number(value));
@@ -773,6 +774,7 @@ function residualCorrection(row) {
   const report = el("div", null, "rx-trial-report", button, result);
   const area = el("div", null, "actor-restricted", report, trial, split);
   // The last column is the right side on desktop and the only column on a narrow screen.
+  area.dataset.noDraft = "true";
   area.style.gridColumn = "-2 / -1";
   row.moreBox.append(area);
   const compare = !legacy && grid.savedComparison?.record() === rx && grid.savedComparison.bind(row, matches, button);
@@ -790,13 +792,24 @@ function residualCorrection(row) {
   };
   const clear = () => {
     retire();
+    const edited = plan?.input.value;
     if (plan) plan.input.value = "";
     plan = null;
     trial.replaceChildren();
+    if (edited) grid.residualEdited();
     button.textContent = "残薬調整を確認";
     labelButton();
   };
   const manual = () => plan?.basis && plan.input.value.trim() && plan.owns();
+  row.residualReview = () => {
+    const items = split?.reviewEntries?.() || [];
+    if (manual()) {
+      const input = plan.input;
+      items.push({type: "交付試算", label: "交付試算", detail: row.drugLabel + " " + saved.drug_name,
+        residual: true, target: () => plan?.input === input && manual() ? input : null});
+    }
+    return items;
+  };
   const patientEdition = () => JSON.stringify(form.reviewPatient());
   // Keep the submitted row that passed the server's line_digest check. A stock
   // read only describes the saved prescription, not the dose in the editor.
@@ -1402,9 +1415,10 @@ function residualCourseControl(rx, position, current, answer, invalidate, eviden
       }
       display(offer, request, live);
       for (const item of counts) {
-        if (!item.candidate_lines.includes(position) || !item.reuse || item.removed || item.taken_at ||
-            item.recounted_on || item.visit_status === "cancelled" || !(item.remaining > 0)) continue;
-        const select = el("button", residualCountText(item) + "　" + item.remaining + item.unit + "で試算",
+        const available = residualAvailable(item);
+        if (!item.candidate_lines.includes(position) || item.visit_status === "cancelled" ||
+            !(item.remaining > 0) || !(available > 0)) continue;
+        const select = el("button", residualCountText(item) + "　" + available + item.unit + "で試算",
           "text-button", {type: "button", onclick: () => {if (live() && report.contains(select)) return read(item);}});
         report.append(select);
       }
@@ -1424,20 +1438,29 @@ function residualSplit(row, grid, rx, eligible) {
   const panel = el("div"), status = el("p", "", "hc-quiet", {role: "status"});
   const box = el("div", null, "", load, status, panel);
   box.style.overflowWrap = "anywhere";
-  let turn = 0, sameScope, pauseFields;
+  let turn = 0, sameScope, pauseFields, paused = false;
+  const editedDays = () => [...panel.querySelectorAll("input")].filter(input => input.reviewDays && input.value.trim());
+  const canReview = () => sameScope?.() && eligible() && !box.hidden;
+  box.reviewEntries = () => canReview() ? editedDays().map(input => ({
+    type: "照会後の日数案", label: "照会後の日数案", detail: input.reviewDays, residual: true,
+    target: () => canReview() && panel.contains(input) && input.value.trim() ? input : null,
+  })) : [];
   const reset = () => {
     pauseFields = null;
     sameScope = null;
     turn++;
+    paused = false;
+    const edited = editedDays().length;
     panel.replaceChildren();
+    if (edited) grid.residualEdited();
     status.textContent = "";
   };
   const active = () => eligible() && hc.resident && rxShown(load) && !grid.rpSplit;
   box.pause = () => {
-    if (!sameScope) return;
+    if (!sameScope || paused) return;
     turn++;
-    sameScope = null;
     if (!pauseFields) return reset();
+    paused = true;
     // Keep the typed days, but retire the answer, every offer and the comparison together.
     pauseFields();
     pauseFields = null;
@@ -1522,6 +1545,7 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
   };
   const fields = sources.map(({line, position}) => {
     const input = el("input", null, "", {type: "text", inputMode: "numeric", autocomplete: "off"});
+    input.reviewDays = position + "行目 " + line.drug_name;
     const days = () => /^[1-9]\d{0,2}$/.test(input.value.trim()) && Number(input.value) < line.days ? Number(input.value) : null;
     const offer = item.category === "residual" && residualCourseControl(rx, position,
       () => current() && grid.canSplit() && !form.rxComposing,
@@ -1531,6 +1555,7 @@ function residualSplitFields({row, grid, rx, sources, item, title, current, pane
       event.stopPropagation?.();
       if (offer) offer.clear();
       else invalidate();
+      grid.residualEdited();
     });
     input.addEventListener("keydown", event => {
       if (event.key !== "Enter" || rxEditingKey(event)) return;
@@ -1771,7 +1796,12 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const canEstimate = !conflict && !contradictory && !zero && !effective.regimen_changed && !effective.regimen_unconfirmed &&
     !hasUse && !check.prior_inquiry_id && !check.double_reduction_guard && !check.course_decision && !delivery &&
     plan.days === line.days && (clear || beforeInquiry || beforeReport);
-  if (canEstimate && clear && !check.follow_up)
+  const movements = (data.counts || []).filter(item => (item.taken_at || item.reserved_quantity > 0) &&
+    item.candidate_lines?.length === 1 && item.candidate_lines[0] === line.ordinal &&
+    item.drug_code && item.drug_code === line.drug_code && item.code_system === line.code_system &&
+    item.unit && item.unit === line.unit && !item.recounted_on && item.visit_status !== "cancelled" &&
+    !item.reasons?.some(reason => ["removed", "recounted", "visit_cancelled"].includes(reason)));
+  if (canEstimate && clear && !check.follow_up && !movements.length)
     return {items: [el("p", "この薬に対応する残薬調整の記録は見つかりません。", "hc-quiet")], canEstimate};
   const record = linked[0];
   const items = record ? data.counts.filter(c => c.item_key === record.item_key) : [];
@@ -1846,6 +1876,15 @@ function residualCorrectionFacts(data, line, previous, reference) {
       facts.push(el("details", null, "rx-estimate-source", el("summary", label + (book.recheck_required ? "（要再確認）" : "")),
         el("p", [book.dispensed_on, book.source_position && book.source_position + "行目", detail].filter(Boolean).join("　"))));
     }
+  }
+  for (const entry of movements) {
+    const state = entry.taken_at ? "持ち帰り済み " + amount(entry.taken_quantity, entry.unit) :
+      "他の処方で予定 " + amount(entry.reserved_quantity, entry.unit);
+    const available = entry.remaining == null ? null : residualAvailable(entry);
+    const balance = available == null ? "" : " ・ 今回使える量 " + amount(available, entry.unit);
+    facts.push(el("p", state + balance, "hc-caution"), el("details", null, "rx-estimate-source",
+      el("summary", "残薬の記録元"), el("p", [entry.visit_date, "明細 " + entry.item_key, "第" + entry.version + "版",
+        entry.storage].filter(Boolean).join(" ・ "))));
   }
   const usageStart = facts.length;
   if (byName) add("使用量", amount(record.used_quantity, record.unit), "服用日数未確認", "使用記録" + record.use_id);

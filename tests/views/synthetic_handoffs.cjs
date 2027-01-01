@@ -55,10 +55,22 @@ function stock(rx, index, {used = 14, id = 31, cancelled = false, conflict = fal
       reasons: conflict && l === target ? ["delivery_conflict"] : []}))}};
 }
 
+function unavailableStock(rx, index, reason) {
+  const data = stock(rx, index, {cancelled: true});
+  const line = rx.lines[index];
+  data.reconciliation.uses = [];
+  data.counts = [{item_key: 41, version: 2, visit_id: visit, visit_date: "2027-01-09",
+    candidate_lines: [index + 1], drug_name: line.drug_name, drug_code: line.drug_code, code_system: line.code_system,
+    quantity: 14, unit: "錠", reuse: true, available_after_reservations: 0,
+    ...(reason === "taken" ? {remaining: 0, taken_at: "2027-01-09T10:00", taken_quantity: 14, reasons: ["taken_back"]} :
+      {remaining: 14, reserved_quantity: 14, reasons: []})}];
+  return data;
+}
+
 function report(document_id, visit_id, organization) {
-  return {document_id, visit_id, patient_id: 1, kind: "pharmacy.report", status: "confirmed", current: true,
-    version: 5, confirmed_version: 2, digest: "synthetic-" + document_id, form: [], values: {visit_date: "2027-01-09"},
+  return {document_id, visit_id, patient_id: 1, kind: "pharmacy.visit_report", status: "confirmed", current: true,
+    version: 5, confirmed_version: 2, digest: "synthetic-" + document_id, form: [], values: {visit_date: "2027-01-09", leftover: "残薬なし"},
     header: {patient: {name: "合成 花子"}, recipient: {organization}}};
 }
 
-module.exports = {paper, stock, report, visit};
+module.exports = {paper, stock, unavailableStock, report, visit};

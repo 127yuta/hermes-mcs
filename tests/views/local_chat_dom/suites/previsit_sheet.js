@@ -1164,6 +1164,14 @@ const checkPrevisitVisitSwitching = () => withCheck(async ({hc, calls, show, ans
   assert.doesNotMatch(returned, /合成B院/);
   assert.deepEqual(calls.filter(([kind]) => kind === primary).map(([, params]) => [params.visit, params.visit_version]),
     [[9, 1], [10, 2], [9, 1]]);
+  const before = calls.length;
+  answers[primary] = () => ({sheet: {patient_id: 7, comparison_visit: echo(visitA), current_comparison_basis: currentBasis,
+    prescription_diff: {state: "temporary_only", items: [], evidence: [], unchosen: null},
+    carryover: {items: [], evidence: []}}});
+  const temporary = content(await show({visit: {...visitA}}));
+  assert.match(temporary, /有効な処方は臨時のみ/);
+  assert.doesNotMatch(temporary, /発行された処方はありません|合成A院|合成B院/);
+  assert.equal(calls.slice(before).filter(([kind]) => kind === primary).length, 1);
 });
 
 function checkPrevisitContactSource() {

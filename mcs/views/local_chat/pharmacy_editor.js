@@ -2126,6 +2126,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const now = outsideDraft();
     const items = [];
     items.push(...grid.onetime?.reviewEntries?.() || []);
+    for (const row of grid.rows()) items.push(...row.residualReview?.() || []);
     if (defaults?.hasApplied()) {
       items.push({type: "いつもの調剤方法", label: "いつもの調剤方法の反映分",
         detail: defaults.review || "患者既定の調剤方法", target: () => defaults.undoTarget?.()});
@@ -2153,7 +2154,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return items.map((item, index) => ({...item, type: item.type || item.label, reviewIndex: index}));
   };
   const outsideSummary = items => {
-    const priority = ["追加指示", "薬ごとの変更", "「今回だけ」", "いつもの調剤方法", "前回からの調剤方法", "調剤資料"];
+    const priority = ["追加指示", "薬ごとの変更", "「今回だけ」", "いつもの調剤方法", "前回からの調剤方法", "調剤資料", "交付試算", "照会後の日数案"];
     const types = [...new Set(items.map(item => item.type))].sort((a, b) => priority.indexOf(a) - priority.indexOf(b));
     return types.length === 1 ? types[0] + items.length + "項目" : types[0] + "など" + items.length + "項目";
   };
@@ -2169,6 +2170,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         navigation.move({item: item.instruction, kind: "instructions"})) return true;
     const target = item.target?.();
     if (!target?.isConnected || target.disabled) return false;
+    if (item.residual) return navigation.move({input: target});
     if (item.openTarget) {
       target.click();
       if (!grid.medication.editing) return false;
@@ -2557,6 +2559,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     trackEditor(form, true, label);
     form.dataset.unsaved = "true";
     showState();
+  };
+  // Trial inputs never change the prescription or trigger a draft write.
+  grid.residualEdited = () => {
+    if (!ready || !form.isConnected || pending || entryPhase === "saving") return;
+    reset.compare();
+    markUnsaved();
   };
   const saved = () => {draft = false; reset(); baseline = snapshot(); showState();};
   for (const type of ["input", "change"]) form.addEventListener(type, event => {

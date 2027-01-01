@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const {createRequire} = require("node:module");
 const {join} = require("node:path");
 const {mkdirSync, writeFileSync} = require("node:fs");
-const {paper, stock} = require("./synthetic_handoffs.cjs");
+const {paper, stock, unavailableStock} = require("./synthetic_handoffs.cjs");
 const {rxChecked} = require("./local_chat_dom/rx_support");
 const repo = join(__dirname, "../..");
 const {chromium} = createRequire(join(repo, "scripts/development/careboard_demo/package.json"))("playwright-core");
@@ -65,6 +65,32 @@ async function keyboardRoundTrip(page, form, out, file) {
   return steps;
 }
 
+async function repeatSearchAndEdit(form, dialog, press) {
+  const amounts = () => form.locator(".rx-drug").evaluateAll(rows => rows.slice(0, 60).map(row =>
+    row.querySelector('[name="amount"]').value));
+  const original = await amounts(), expected = [...original];
+  for (let i = 0; i < 10; i++) {
+    for (const number of [11, 60]) {
+      await press(form.locator(".rx-page-find"));
+      await dialog.getByRole("searchbox").fill("合成薬" + number);
+      await press(dialog.getByRole("button", {name: "移動", exact: true}));
+      const row = form.locator(".rx-drug").nth(number - 1);
+      assert(await row.locator('[name="drug_name"]').evaluate(input => document.activeElement === input));
+      const amount = row.locator('[name="amount"]');
+      assert.equal(await amount.inputValue(), expected[number - 1]);
+      expected[number - 1] = i % 2 ? original[number - 1] : "2";
+      await amount.fill(expected[number - 1]);
+    }
+    const view = key => form.locator('[data-rx-view="' + key + '"]:visible').first();
+    await press(view(i % 2 ? "dose" : "prep"));
+    await press(view("order"));
+    const focused = form.locator(".rx-drug").nth(59).locator('[name="amount"]');
+    assert(await focused.evaluate(field => field === document.activeElement));
+    assert.deepEqual(await amounts(), expected);
+  }
+  assert.deepEqual(await amounts(), original);
+}
+
 async function check(browser, files, out, width, zoom) {
   const viewport = {width, height: width === 1440 ? 900 : width === 820 ? 1180 : 844};
   const context = await browser.newContext({viewport, hasTouch: width < 900, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"});
@@ -81,6 +107,7 @@ async function check(browser, files, out, width, zoom) {
     // Mount after DOMContentLoaded, so normal startup never reads a session, database or network.
     await page.addScriptTag({content: files.script});
     const rx = paper(60);
+    let reason;
     await page.exposeFunction("syntheticRead", (path, params) => {
       reads.push(path);
       if (path === "hc/patient") return {patient: {patient_id: 1, name: "合成 花子", version: 2,
@@ -92,7 +119,7 @@ async function check(browser, files, out, width, zoom) {
       }
       if (path === "hc/pharmacy/prescriptions") return {items: [rx], previous: [], more: false};
       if (path === "hc/pharmacy/residuals" && params.patient === 1 && params.prescription === 9)
-        return stock(rx, 59, {conflict: true});
+        return reason ? unavailableStock(rx, 59, reason) : stock(rx, 59, {conflict: true});
       errors.push(path);
       throw new Error("unexpected read");
     });
@@ -154,12 +181,25 @@ async function check(browser, files, out, width, zoom) {
       return {overflow: document.documentElement.scrollWidth - innerWidth, top: box.top, bottom: box.bottom,
         visible: node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))};
     });
+    const repeated = width === 1440 || width === 390 && zoom === 100;
+    if (repeated) {
+      for (const [state, message] of [["reserved", "他の処方で予定 14錠"], ["taken", "持ち帰り済み 14錠"]]) {
+        reason = state;
+        await press(form.getByRole("button", {name: /合成薬60の残薬調整を再読み込み/}));
+        const note = form.locator(".rx-trial-report .hc-caution").filter({hasText: message});
+        await note.waitFor();
+        await page.screenshot({path: join(out, state + "-" + file), animations: "disabled"});
+        assert.equal(await note.count(), 1);
+        assert.match(await note.locator("..").innerText(), /60行目 合成薬60/);
+      }
+    }
     const keys = width >= 900 ? await keyboardRoundTrip(page, form, out, file) : [];
+    if (repeated) await repeatSearchAndEdit(form, dialog, press);
     assert.deepEqual(errors, []);
     assert.equal(layout.overflow, 0);
     assert(layout.visible, "warning still obscured after scrolling");
-    assert.equal(reads.filter(path => path === "hc/pharmacy/residuals").length, 1);
-    return {file, initial, ...layout, keys, reads: reads.length, previews: posts.length, writes: 0};
+    assert.equal(reads.filter(path => path === "hc/pharmacy/residuals").length, repeated ? 3 : 1);
+    return {file, initial, ...layout, keys, editRoundTrips: repeated ? 10 : 0, reads: reads.length, previews: posts.length, writes: 0};
   } finally {
     await context.close();
   }

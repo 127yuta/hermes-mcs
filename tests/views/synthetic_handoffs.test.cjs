@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 
-const {paper, stock, report, visit} = require("./synthetic_handoffs.cjs");
+const {paper, stock, unavailableStock, report, visit} = require("./synthetic_handoffs.cjs");
 const {button, content, document, sandbox, settle, storageUses} = require("./local_chat_dom/runtime");
 const {rxWorkspaceHarness, rxChecked} = require("./local_chat_dom/rx_support");
 const route = "hc/pharmacy/residuals";
@@ -121,6 +121,43 @@ test("S09 #1966 事務は手持ちの使用を判断せず、薬剤師は同じ�
   assert.equal(h.reviews.length, 0);
 });
 
+test("S09 #1989 交付試算だけでも離脱を止め、元の薬の入力欄へ戻る", async t => {
+  const h = workspace(t), rx = paper(20);
+  const {form, row} = await open(h, rx, 0);
+  h.answers[route] = stock(rx, 0);
+  await read(row).onclick();
+  await flush(h);
+  const field = trial(row), editing = () => h.run("hasEditors")(form);
+  const before = JSON.stringify(form.grid.collect());
+  assert.equal(editing(), false);
+  assert.equal(form.leaveReview(), null);
+  const enter = async value => {
+    field.value = value;
+    field.dispatchEvent({type: "input", bubbles: true});
+    await flush(h);
+  };
+  h.review(() => false);
+  for (const value of ["21", "0", "21.5"]) {
+    await enter(value);
+    assert(editing());
+    assert.match(content(form.draftSavedNote), /一時保存の対象外.*交付試算1項目/);
+    assert.equal(JSON.stringify(form.grid.collect()), before);
+    button(form, "受付・処方元").click();
+    await h.run("leaveEditors")(form, () => assert.fail("試算を破棄"));
+    assert.match(content(h.reviews.at(-1).controls[1]), /交付試算.*合成薬A/s);
+    assert.equal(document.activeElement === field, true);
+    assert.equal(field.value, value);
+    await enter("");
+    assert.equal(form.leaveReview(), null);
+    assert.equal(editing(), false);
+  }
+  await enter("21");
+  row.parts.detail.click();
+  assert.equal(form.leaveReview(), null);
+  assert.equal(editing(), false);
+  assert.equal(h.reviews.length, 3);
+});
+
 test("S09 #1968 #1735 職員交代で試算を消し、失効前の応答を採用しない", async t => {
   const h = workspace(t), rx = paper(20);
   const {form, row} = await open(h, rx, 0);
@@ -182,6 +219,15 @@ test("S09 #1734 60薬30剤の末尾、非交付と交付の矛盾を10往復し�
     assert.equal(requests(), turn);
     assert.equal(JSON.stringify(form.grid.collect()), source);
   }
+  for (const [state, text] of [["reserved", /他の処方で予定 14錠.*今回使える量 0錠/s], ["taken", /持ち帰り済み 14錠/]]) {
+    h.answers[route] = unavailableStock(rx, 59, state);
+    await read(row).onclick();
+    assert.match(content(row.moreBox), text);
+    assert.match(content(row.moreBox), /残薬の記録元.*2027-01-09.*明細 41.*第2版/s);
+    assert.doesNotMatch(content(row.moreBox), /交付と非交付|使用記録あり/);
+    assert.equal(trial(row), undefined);
+    assert.equal(JSON.stringify(form.grid.collect()), source);
+  }
   assert.equal(h.reviews.length, 0);
 });
 
@@ -236,6 +282,12 @@ async function checkDeliveryHandoff(t, when) {
   assert.match(content(rows(doctor)[0]), /日付の確認が必要.*打ち消し済み/s);
   assert.equal(rows(care).length, 0);
   assert.equal(rows(other).length, 1);
+  const unfinished = care.querySelector("form");
+  const draft = name => unfinished.querySelector('[name="' + name + '"]');
+  draft("method").value = "fax";
+  draft("provided_on").value = "2027-01-08";
+  draft("note").value = "合成居宅用の下書き";
+  draft("note").dispatchEvent(new sandbox.Event("input", {bubbles: true}));
   const form = doctor.querySelector("form");
   form.querySelector('[name="method"]').value = "fax";
   form.querySelector('[name="note"]').value = "合成控え";
@@ -258,6 +310,20 @@ async function checkDeliveryHandoff(t, when) {
   assert.equal(rows(other).length, 1);
   assert.equal(posts.length, 1);
   assert.equal(h.reviews.length, 1);
+  // 別の職員が主治医分だけを打ち消し、訂正版を確定した後に再読する。
+  history.get(12)[2].reversed = true;
+  history.get(12).push(entry(docs[0], 5, "2027-01-09", {reverses: 4}));
+  docs[0] = {...docs[0], version: 7, confirmed_version: 3, digest: "synthetic-correction"};
+  await doctor.refresh();
+  await care.refresh();
+  assert.match(content(rows(doctor)[2]), /打ち消し済み/);
+  assert.match(content(doctor), /確定 第3版.*合成主治医/s);
+  assert.match(content(doctor), /文書の確定版が変わりました/);
+  assert.equal(care.querySelector("form"), unfinished);
+  assert.deepEqual(["method", "provided_on", "note"].map(name => draft(name).value),
+    ["fax", "2027-01-08", "合成居宅用の下書き"]);
+  assert.equal(rows(care).length, 0);
+  assert.equal(rows(other).length, 1);
   if (when === "提供後") await reread();
   assert.equal(h.reads.filter(([path]) => path === route).length, 2);
   assert.equal(otherAmount.value, "2");
