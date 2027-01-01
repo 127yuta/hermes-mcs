@@ -7,6 +7,7 @@ import homecare_scope
 import homecare_write_requests
 from homecare_store import transaction
 
+import clinic_notices
 import clinic_orders
 import clinic_requests
 import clinic_monthly
@@ -103,6 +104,81 @@ def _version_of(body):
         raise records.InvalidFields(["version_no"]) from None
 
 
+def _read_notices(db, params, ctx):
+    patient = params.get("patient")
+    patient_id = None
+    if patient:
+        try:
+            patient_id = int(patient)
+        except (TypeError, ValueError):
+            raise records.InvalidFields(["patient"]) from None
+        homecare_links.require_patient_scope(db, patient_id, ctx.allowed)
+    series = params.get("series")
+    series_id = None
+    if series:
+        try:
+            series_id = int(series)
+        except (TypeError, ValueError):
+            raise records.InvalidFields(["series"]) from None
+    rows = clinic_notices.list_notices(db, patient_id=patient_id, series_id=series_id,
+                                       open_only=params.get("open") == "1")
+    scoped = homecare_links.in_scope_patient_ids(db, ctx.allowed)
+    if scoped is not None:
+        rows = [row for row in rows if row["patient_id"] in scoped]
+    return {"items": rows}
+
+
+def _read_notice(db, params, ctx):
+    try:
+        notice_id = int(params.get("id", ""))
+    except (TypeError, ValueError):
+        raise records.InvalidFields(["id"]) from None
+    row = clinic_notices.detail(db, notice_id)
+    homecare_links.require_patient_scope(db, row["patient_id"], ctx.allowed)
+    return {"item": row}
+
+
+def _write_notice_create(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return homecare_write_requests.once(
+            db, "clinic/" + op, {**body, "actor": actor},
+            lambda clean: {"record": clinic_notices.create_tx(db, ctx.registry, clean.get("values"), actor=actor)},
+            staff_id=actor, allowed=ctx.allowed, registry=ctx.registry)
+
+
+def _write_notice_record(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_notices.record_tx(db, ctx.registry, _id_of(body), body.get("values") or {},
+                                                   expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_notice_carry(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_notices.carry_tx(db, ctx.registry, _id_of(body), body.get("values") or {},
+                                                  expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_notice_withdraw(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_notices.withdraw_tx(db, ctx.registry, _id_of(body), body.get("withdrawn_reason"),
+                                                     expected_version=body.get("expected_version"), actor=actor)}
+
+
+def _write_notice_reassign(db, body, op, ctx):
+    actor = body.get("actor")
+    with transaction(db):
+        return {"record": clinic_notices.reassign_tx(db, ctx.registry, _id_of(body), body.get("values") or {},
+                                                     expected_version=body.get("expected_version"), actor=actor)}
+
+
+def communication_subjects(db, kind, patient_ids):
+    return clinic_orders.communication_subjects(db, kind, patient_ids)
+
+
 def _read_requests(db, params, ctx):
     patient = params.get("patient")
     patient_id = None
@@ -188,6 +264,9 @@ READS = {
     "orders": homecare_registry.read(_read_orders, subject="office"),
     "order": homecare_registry.read(_read_order, subject="office",
         row_refs=(("series", "clinic_instructions", "series_id", False),)),
+    "notices": homecare_registry.read(_read_notices, subject="office"),
+    "notice": homecare_registry.read(_read_notice, subject="office",
+        row_refs=(("id", "clinic_order_notices", "notice_id", False),)),
 }
 _REQUEST_ROW = (("id", "clinic_requests", "request_id", False),)
 WRITES = {
@@ -205,6 +284,16 @@ WRITES = {
                                               dated_request_key=True),
     "order.confirm": homecare_registry.write(_write_order_confirm, level="clinical_confirm"),
     "order.cancel": homecare_registry.write(_write_order_cancel, level="clinical_confirm"),
+    "notice.create": homecare_registry.write(_write_notice_create, level="clinical_draft",
+                                             dated_request_key=True),
+    "notice.record": homecare_registry.write(_write_notice_record, level="clinical_draft",
+                                             row_refs=(("id", "clinic_order_notices", "notice_id", False),)),
+    "notice.carry": homecare_registry.write(_write_notice_carry, level="clinical_draft",
+                                            row_refs=(("id", "clinic_order_notices", "notice_id", False),)),
+    "notice.withdraw": homecare_registry.write(_write_notice_withdraw, level="clinical_draft",
+                                               row_refs=(("id", "clinic_order_notices", "notice_id", False),)),
+    "notice.reassign": homecare_registry.write(_write_notice_reassign, level="clinical_draft",
+                                               row_refs=(("id", "clinic_order_notices", "notice_id", False),)),
 }
 ROUTES = homecare_registry.ModuleRoutes(READS, WRITES)
 
