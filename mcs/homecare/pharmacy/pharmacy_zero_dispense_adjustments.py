@@ -1,18 +1,22 @@
 """残薬のため交付しなかった薬の明示記録を、調整した処方と元の処方行へ結び付けて保存する。"""
 from __future__ import annotations
 
+from collections import defaultdict
 import sqlite3
 import time
 
 import homecare_links
 from homecare_records import InvalidFields, get as records_get, page, require_same_version, text_field, unknown_fields
-from homecare_store import Conflict, audit
-from mcs_util import positive
+from homecare_store import Conflict, audit, in_values
+from mcs_util import positive, search_fold
 import pharmacy_dispensing_sources as dispensing_sources
 import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_adjustments as residual_adjustments
 import pharmacy_sources as sources
+import pharmacy_read_matches as matches
+from pharmacy_zero_dispense_followups import original_read
 from pharmacy_change_impact import archived_course, audited_prescriptions
+from pharmacy_rx_products import product_key
 from pharmacy_staff import require_pharmacist
 
 OUTCOMES = ("not_dispensed", "removed")
@@ -44,7 +48,7 @@ def _active_prescription(db, patient, ident, field):
 
 
 def _series(db, rx):
-    return sources.group_key(sources.key_of(db, rx), rx.get("institution"), rx.get("department"))
+    return sources.key_of(db, rx), search_fold(rx.get("department") or "")
 
 
 def _audited_line(db, rx, version, position):
@@ -105,6 +109,45 @@ def _inquiry(db, patient, values, target, bad):
             "_row": row}
 
 
+def delivery_history(db, patient, ids):
+    """実際に対応付けた交付明細だけを読む。再照合や取消後も以前の確認を復活させない。"""
+    deliveries = defaultdict(list)
+    marks, args = in_values(sorted(ids))
+    for r in db.execute(f"""
+        SELECT v.prescription_id,d.read_source_id,d.version,d.state,v.version AS linked_version,
+               e.prescription_line_digest,l.position,l.code_type,l.drug_code,l.drug_name,l.line_digest
+        FROM pharmacy_dispensing_sources d
+        JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id AND v.state='linked'
+        JOIN pharmacy_dispensing_source_pairs e ON e.read_source_id=v.read_source_id AND e.version=v.version
+        JOIN pharmacy_dispensing_source_lines l ON l.read_source_id=e.read_source_id AND l.position=e.source_position
+        WHERE d.patient_id=? AND v.prescription_id IN ({marks})
+        ORDER BY v.prescription_id,d.read_source_id,v.version,l.position,e.prescription_position""", (patient, *args)):
+        deliveries[r["prescription_id"]].append(dict(r))
+    return deliveries
+
+
+def delivery_status(entries, product, name, target):
+    """手帳の行欠落を非交付の根拠にせず、逆向きの記録は照合へ戻す。"""
+    if not entries:
+        return None, []
+    versions, issue = [], None
+    # 別製品で交付しても、薬剤師がこの処方行に対応付けた明細を見落とさない。
+    paired = {dispensing_sources.line_digest({k: v for k, v in line.items() if k != "position"})
+              for line in target["lines"] if (line.get("code_system"), line.get("drug_code")) == product}
+    for entry in entries:
+        code = matches._DRUG_CODES.get(entry["code_type"]), entry["drug_code"]
+        linked = entry["prescription_line_digest"] in paired
+        if not linked and product != code and name != search_fold(entry["drug_name"]):
+            continue
+        versions.append([entry[k] for k in ("read_source_id", "version", "linked_version",
+                                             "position", "line_digest", "prescription_line_digest")])
+        if entry["state"] == "linked" and entry["version"] == entry["linked_version"]:
+            issue = "delivery_conflict" if linked or code == product else "product_unknown"
+        elif entry["state"] == "stale" and entry["version"] == entry["linked_version"] + 1:
+            issue = "delivery_changed"
+    return issue, versions
+
+
 def _row(db, adjustment_id):
     row = db.execute("SELECT * FROM pharmacy_zero_dispense_adjustments WHERE adjustment_id=?",
                      (adjustment_id,)).fetchone()
@@ -138,9 +181,15 @@ def save_tx(db, values, *, actor, registry, allowed=None):
     source = _active_prescription(db, patient, source_id, "source_prescription_id")
     require_same_version(target, target_version)
     require_same_version(source, source_version)
-    if source_id == target_id or not source["issued_on"] < target["issued_on"] or _series(db, source) != _series(db, target):
+    if not original_read(source) or not original_read(target):
         raise InvalidFields(["source_prescription_id"])
-    course, _, digest = _audited_line(db, source, source_version, position)
+    series = _series(db, source)
+    if (source_id == target_id or not source["issued_on"] < target["issued_on"]
+            or not series[0] or series != _series(db, target)):
+        raise InvalidFields(["source_prescription_id"])
+    course, line, digest = _audited_line(db, source, source_version, position)
+    if position > len(source["lines"]) or digest != dispensing_sources.line_digest(source["lines"][position - 1]):
+        raise Conflict("version_conflict")
     if values.get("source_digest") not in (None, "", digest):
         raise InvalidFields(["source_digest"])
 
@@ -152,15 +201,27 @@ def save_tx(db, values, *, actor, registry, allowed=None):
                                   ("scope", scope, SCOPES), ("role", role, ROLES)):
         if value not in choices:
             bad.append(field)
+    product = product_key(line.get("code_system"), line.get("drug_code"))
+    listed = [other for other in target["lines"]
+              if product and product_key(other.get("code_system"), other.get("drug_code")) == product]
+    if (not product or (outcome == "removed" and listed) or (outcome == "not_dispensed" and
+            (len(listed) != 1 or search_fold(listed[0]["drug_name"]) != search_fold(line["drug_name"])))):
+        bad.append("outcome")
     reason = text_field(values, bad, "reason", 200, required=True)
     inquiry = _inquiry(db, patient, values, target, bad)
     inquiry_row = inquiry.pop("_row", None)
     if bad:
         raise InvalidFields(bad)
     if inquiry_row is not None and (
-            inquiry_row["prescription_id"] not in (None, source_id)
+            inquiry_row["prescription_id"] != source_id or inquiry_row["sent_prescription_version"] != source_version
+            or not inquiry_row["answered_at"]
             or not _within_inquiry_scope(db, source, course, position, inquiry_row)):
         raise InvalidFields(["inquiry_id"])
+
+    delivery, _ = delivery_status(delivery_history(db, patient, {target_id})[target_id], product,
+                                  search_fold(line["drug_name"]), target)
+    if delivery:
+        raise Conflict("residual_conflict")
 
     now = time.time()
     row = (patient, category, target_id, target_version, source_id, source_version, position, digest,
@@ -226,22 +287,31 @@ def save_many_tx(db, items, *, patient_id, prescription, actor, registry, allowe
 
 def listing(db, patient, params):
     """保存済みの明示記録を取消履歴ごと返す。権限範囲の絞り込みは呼び出し元で済んでいる。"""
-    where, args = "a.patient_id=?", [patient]
+    where = "a.patient_id=? AND p.void_kind IS NOT 'wrong_patient' AND s.void_kind IS NOT 'wrong_patient'"
+    args = [patient]
     if "id" in params:
         where += " AND a.adjustment_id=?"
         args.append(params["id"])
     if "prescription" in params:
         rx = params["prescription"]
-        where += (" AND (a.prescription_id=? OR a.source_prescription_id=? OR EXISTS ("
-                  "SELECT 1 FROM pharmacy_inquiries i WHERE i.inquiry_id=a.inquiry_id "
-                  "AND (i.prescription_id=? OR i.reflected_prescription_id=?)))")
+        where += " AND (a.prescription_id=? OR a.source_prescription_id=? OR i.prescription_id=? OR i.reflected_prescription_id=?)"
         args.extend((rx, rx, rx, rx))
-    def fetch(limit, offset):
-        return [dict(row) for row in db.execute(
-            "SELECT a.* FROM pharmacy_zero_dispense_adjustments a "
-            f"WHERE {where} ORDER BY a.adjustment_id DESC LIMIT ? OFFSET ?", (*args, limit, offset))]
 
-    return page(fetch, params, size=50)
+    def fetch(limit, offset):
+        return [dict(row, valid=bool(row["valid"])) for row in db.execute(f"""
+            SELECT a.*, a.cancelled_at IS NULL AND p.version=a.prescription_version AND p.voided_at IS NULL
+                   AND s.version=a.source_prescription_version AND s.voided_at IS NULL
+                   AND (a.inquiry_id IS NULL OR (i.version=a.inquiry_version AND i.status IN ('reflected','partial')
+                       AND i.prescription_id=s.prescription_id AND i.sent_prescription_version=s.version
+                       AND i.reflected_prescription_id=p.prescription_id AND i.reflected_version=p.version
+                       AND i.reflected_scope=a.inquiry_scope)) AS valid
+            FROM pharmacy_zero_dispense_adjustments a
+            JOIN pharmacy_prescriptions p USING(patient_id,prescription_id)
+            JOIN pharmacy_prescriptions s ON s.patient_id=a.patient_id AND s.prescription_id=a.source_prescription_id
+            LEFT JOIN pharmacy_inquiries i ON i.patient_id=a.patient_id AND i.inquiry_id=a.inquiry_id
+            WHERE {where} ORDER BY a.adjustment_id DESC LIMIT ? OFFSET ?""", (*args, limit, offset))]
+
+    return dict(page(fetch, params, size=50), patient_id=patient)
 
 
 def evaluation_input(row):
