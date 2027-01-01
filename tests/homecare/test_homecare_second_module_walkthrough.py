@@ -95,8 +95,22 @@ def _write(db, op, body, *, actor, registry, staff_id, allowed, care_events):
             audit(db, actor, "nursing.visit_note.create", note_id, None, {"visit_id": visit["visit_id"]})
         return {"record": {"note_id": note_id}}
 
+    def correct_note(clean):
+        with transaction(db):
+            row = db.execute("SELECT * FROM nursing_visit_notes WHERE note_id=?", (clean["note_id"],)).fetchone()
+            if row is None or row["version"] != clean["expected_version"]:
+                raise ValueError("stale note")
+            now = time.time()
+            db.execute("UPDATE nursing_visit_notes SET note=?,version=version+1,updated_at=? WHERE note_id=?",
+                       (clean["note"], now, clean["note_id"]))
+            audit(db, actor, "nursing.visit_note.correct", clean["note_id"], None, {"reason": clean["reason"]})
+        return {"record": {"note_id": clean["note_id"], "version": row["version"] + 1}}
+
     if op == "note.create":
         return homecare_write_requests.once(db, "nursing/" + op, body, create_note, staff_id=staff_id, allowed=allowed,
+                                            registry=registry)
+    if op == "note.correct":
+        return homecare_write_requests.once(db, "nursing/" + op, body, correct_note, staff_id=staff_id, allowed=allowed,
                                             registry=registry)
     with transaction(db):
         if op == "order.record":  # 受領・指示した医師・職種の項目を1つの取引で書く
@@ -158,6 +172,24 @@ def _count_notes(db):
     return len(_notes(db, [row[0] for row in db.execute("SELECT patient_id FROM patients")]))
 
 
+def _notices(db, today):
+    """Patients with recent regular nursing visits but no order of the module's kind in force: the order was never
+    received, which the core's expiry notices cannot say — those only speak of a receipt that exists."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='nursing_visit_notes'").fetchone():
+        return []
+    patients = [row[0] for row in db.execute(
+        "SELECT DISTINCT patient_id FROM visits WHERE kind='nursing.regular' AND status='done' AND "
+        "visit_date >= date(?, '-60 days')", (today,))]
+    if not patients:
+        return []
+    in_force = {row["patient_id"] for row in received.current_order_periods(db, ("nursing.order",), patients)
+                if (row["valid_until"] or "9999-12-31") >= today}
+    ever = {row[0] for row in db.execute("SELECT DISTINCT patient_id FROM received_documents WHERE kind='nursing.order'")}
+    return [{"rule": "nursing.order_missing", "patient_id": patient, "key": f"order-missing:{patient}",
+             "detail": "合成の指示書の受領がありません"}
+            for patient in patients if patient not in in_force and patient not in ever]
+
+
 STATISTICS = SimpleNamespace(
     LABELS={"nursing_notes": "合成の訪問記録"},
     office_counts=lambda db: {"nursing_notes_total": _count_notes(db)},
@@ -185,9 +217,11 @@ def nursing_module(folder):
     write = homecare_registry.write
     api = SimpleNamespace(
         write=_write, WRITES={"note.create": write(_write, level="clinical_draft", dated_request_key=True),
+                              "note.correct": write(_write, level="clinical_draft", dated_request_key=True),
                               "order.record": write(_write, level="nonclinical_write"),
                               "report.open": write(_write, level="clinical_draft")},
         communication_subjects=_subjects, facility_sheet=_facility_sheet, run_importer=_run_importer,
+        notices=_notices,
         DRAFTERS={MONTHLY.kind: drafter},
         REPORTS={"nursing.visit_list": Report(
             label="合成の訪問一覧", formats=("print", "csv"), fieldsets={"standard": ("患者", "種類")},
@@ -219,6 +253,7 @@ def nursing_module(folder):
             due={"draft": DueRule(days=3)}, warn_days=5, requires={"consent": ("core.nurse",)})},
         received_kinds={"nursing.order": ReceivedKind("合成の指示書", order=True, max_months=6,
                                                       warn_days="nursing.order_warn_days")},
+        notices={"nursing.order_missing": {"label": "合成の指示書の受領がない", "priority": "high"}},
         communication_subjects={"nursing.visit_note": "合成の訪問記録"},
         contact_purposes={"nursing.absence": ContactPurpose("合成の不在の連絡")},
         meeting_kinds={"nursing.service_meeting": "合成の会議"},
@@ -332,16 +367,31 @@ def walk_visits(office, ids):
 
 
 def walk_records(office, ids, visit):
-    """訪問記録（日付つきの受付番号）・保存期間・施設の1枚・伝達と確認・連絡。"""
+    """訪問記録（日付つきの受付番号）・訂正・保存期間・施設の1枚・伝達と確認・連絡。観察→訂正→受領確認の順。"""
     key = f"{int(time.time() * 1000)}-synthetic-request-key"
     note = office.saved("nursing/note.create", visit=visit["visit_id"], note="合成の様子", request_key=key)
     assert office.saved("nursing/note.create", visit=visit["visit_id"], note="合成の様子", request_key=key) == note
+
+    correction = {"note_id": note["note_id"], "expected_version": 1, "note": "合成の様子（訂正）", "reason": "合成の書き損じ"}
+    ckey = f"{int(time.time() * 1000)}-synthetic-correction-key"
+    fixed = office.saved("nursing/note.correct", request_key=ckey, **correction)
+    assert fixed["version"] == 2
+    assert office.saved("nursing/note.correct", request_key=ckey, **correction) == fixed  # 同じ要求の再送で二重に訂正しない
+    try:
+        office.post("nursing/note.correct", request_key=ckey + "x", **{**correction, "note": "合成の別文"})
+    except ValueError:
+        pass  # 版の合わない訂正は拒否
+    else:
+        raise AssertionError("stale correction was not refused")
+    row = office.db.execute("SELECT note,version FROM nursing_visit_notes WHERE note_id=?", (note["note_id"],)).fetchone()
+    assert (row["note"], row["version"]) == ("合成の様子（訂正）", 2)
+
     kept, = office.read("record-retention", patient=ids.patient)["items"]
     assert (kept["label"], kept["until"], kept["past"]) == ("合成の訪問記録", "2028-06-08", False)
     sheet = office.read("facility-sheet", facility=ids.facility, day=TODAY)
-    assert sheet["unavailable"] == [] and sheet["items"][0]["modules"]["nursing"][0]["value"] == "合成の様子"
+    assert sheet["unavailable"] == [] and sheet["items"][0]["modules"]["nursing"][0]["value"] == "合成の様子（訂正）"
 
-    version = {"version": 1, "digest": hashlib.sha256("合成の様子".encode()).hexdigest()}
+    version = {"version": 2, "digest": hashlib.sha256("合成の様子（訂正）".encode()).hexdigest()}
     told = office.saved("communication.record", expected=version, values={
         "patient_id": ids.patient, "recipient_type": "facility", "recipient_id": ids.facility,
         "subject_kind": "nursing.visit_note", "subject_id": note["note_id"], "method": "phone", "told_on": TODAY,
@@ -355,6 +405,19 @@ def walk_records(office, ids, visit):
         "direction": "out", "result": "absent", "contacted_at": "2026-06-09T09:00"})
     contact, = office.read("patient-contacts", patient=ids.patient)["items"]
     assert contact["rows"][0]["purpose_label"] == "合成の不在の連絡"
+    return note, key
+
+
+def walk_restart(office, ids, note, key):
+    """閉じて開き直しても同じ台帳で続けられる。保管した要求キーの再送は保存済みの答えを返し、記録を増やさない。"""
+    office.db.close()
+    office.db = homecare_store.connect(office.path, office.registry.modules)
+    count = office.db.execute("SELECT count(*) FROM nursing_visit_notes").fetchone()[0]
+    visit_id = office.db.execute("SELECT visit_id FROM nursing_visit_notes WHERE note_id=?", (note["note_id"],)).fetchone()[0]
+    again = office.post("nursing/note.create", visit=visit_id, note="合成の様子", request_key=key)
+    assert again["record"]["note_id"] == note["note_id"]
+    assert office.db.execute("SELECT count(*) FROM nursing_visit_notes").fetchone()[0] == count
+    return office
 
 
 def walk_received_order_and_plan(office, ids):
@@ -373,12 +436,57 @@ def walk_received_order_and_plan(office, ids):
     assert {"core.workflow_soon", "core.received_soon"} <= rules, rules
     dates, unavailable = homecare_outlook.for_patients(office.db, office.registry, [ids.patient], TODAY)
     assert unavailable == [] and {"kind": "core.received_until", "date": "2026-06-15"} in dates[ids.patient]["outlook"]
+    actor = office.actor
+    office.actor = ids.clerk
+    office.refused("not_qualified", "workflow.advance", id=plan["workflow_id"], expected_version=plan["version"],
+                   values={"state": "consent"})
+    office.actor = actor
     office.post("workflow.advance", id=plan["workflow_id"], expected_version=plan["version"], values={"state": "consent"})
 
     meeting = office.saved("meeting.create", patient=ids.patient, values={
         "kind": "nursing.service_meeting", "meeting_date": "2026-06-20", "module_values": {"reply": "attend"}})
     assert meeting["module_part"] == {"reply": "attend"}
     return plan
+
+
+def walk_order_interruption(office, ids):
+    """月をまたぐ中断と復帰: 5月いっぱいの指示書・6月の失効・更新による復帰。一度も受領していない患者との区別。"""
+    second = office.saved("patient.create", values={"name": "合成 次郎", "phone": "0"})["patient_id"]
+    third = office.saved("patient.create", values={"name": "合成 三郎", "phone": "0"})["patient_id"]
+    office.post("patient-organization.link", values={"patient_id": second, "organization_id": ids.office,
+                                                     "relation": "physician", "started_on": "2026-01-01"})
+    may_order = {"patient_id": second, "kind": "nursing.order", "received_on": "2026-05-06",
+                 "organization_id": ids.office, "physician_name": "合成 医師", "issued_on": "2026-05-01",
+                 "valid_from": "2026-05-01", "valid_until": "2026-05-31"}
+    office.post("nursing/order.record", devices="合成の機器", values=may_order)
+    for patient in (second, third):
+        office.saved("visit.create", values={"patient_id": patient, "staff_id": ids.nurse, "kind": "nursing.regular",
+                                             "visit_date": "2026-05-20", "start_time": "10:00", "status": "done"})
+    found = office.read("notices")["items"]
+
+    def of(patient):
+        return {(row["rule"], row["patient_id"]) for row in found if row["patient_id"] == patient}
+    # 期限を過ぎた指示書は core の失効のお知らせ。一度も受領のない患者はモジュールの宣言した受領なしのお知らせ。
+    assert ("core.received_expired", second) in of(second)
+    assert ("nursing.order_missing", second) not in of(second)
+    assert ("nursing.order_missing", third) in of(third)
+    assert ("core.received_expired", third) not in of(third)
+    expired, = [row for row in found if row["rule"] == "core.received_expired" and row["patient_id"] == second]
+    assert "新しい版の記録が見つかりません" in expired["detail"]
+
+    # 期限の改訂（前の版を引き継ぐ新しい指示書の受領）で失効のお知らせは消え、6月の訪問を再開できる。
+    old_receipt, = [row for row in office.read("received-documents", patient=second)["items"]
+                    if row["valid_until"] == "2026-05-31"]
+    renewal = {"patient_id": second, "kind": "nursing.order", "received_on": TODAY,
+               "organization_id": ids.office, "physician_name": "合成 医師", "issued_on": "2026-06-10",
+               "valid_from": "2026-06-01", "valid_until": "2026-11-30", "supersedes": old_receipt["receipt_id"]}
+    office.post("nursing/order.record", devices="合成の機器", values=renewal)
+    found = office.read("notices")["items"]
+    assert not [row for row in found if row["rule"] == "core.received_expired" and row["patient_id"] == second]
+    resumed = office.saved("visit.create", values={"patient_id": second, "staff_id": ids.nurse, "kind": "nursing.regular",
+                                                   "visit_date": TODAY, "start_time": "11:00", "status": "done"})
+    assert resumed["visit_id"]
+    return second, third
 
 
 def walk_document_and_report(office, ids):
@@ -444,7 +552,7 @@ def walk_statistics(office):
     today = NOW.date()
     done = office_report_homecare.visits(report, office.db, today=today)
     counted = {row[0]: row[1] for row in report.sections["訪問日別の実績"]}
-    assert (counted["実施"], counted["定期訪問"], counted["緊急訪問・緊急共同指導"]) == (3, 2, 1)
+    assert (counted["実施"], counted["定期訪問"], counted["緊急訪問・緊急共同指導"]) == (4, 3, 1)
     for name, section, args in (
             ("処方箋", office_report_homecare.prescriptions, ()), ("記録・報告書", office_report_homecare.documents, (done,)),
             ("職員別負荷", office_report_homecare.staff_period_load, ()),
@@ -453,7 +561,7 @@ def walk_statistics(office):
             ("予定・処方", office_report_homecare.forecast, (today,))):
         report.collect(name, section, office.db, *args)
     assert report.missing == []
-    assert report.sections["合成の訪問記録"] == (("記録が必要な訪問", 2), ("記録", 1))
+    assert report.sections["合成の訪問記録"] == (("記録が必要な訪問", 3), ("記録", 1))
     assert ("医療保険", 1, "人") in report.sections["利用中の患者・現在"]  # core の表なので、薬局の表がなくても数える
     # 薬局の表がない台帳では、薬局の節を0件として出さない
     pharmacy = {"処方箋・発行日基準", "薬局の訪問記録・配薬のみを除く", "報告書・訪問日基準", "協力薬局・現在", "記録・報告書の残り・現在"}
@@ -468,8 +576,9 @@ def audit_labels(office):
     return {kind: shown[kind] for kind in kinds}
 
 
-AUDITED = {"nursing.visit_note.create": "合成の訪問記録の登録", "nursing.order.sign": "合成の指示書の登録",
-           "nursing.meeting_reply.create": "合成の会議の回答の登録", "nursing.post.import": "合成の投稿の取込"}
+AUDITED = {"nursing.visit_note.create": "合成の訪問記録の登録", "nursing.visit_note.correct": "合成の訪問記録の訂正",
+           "nursing.order.sign": "合成の指示書の登録", "nursing.meeting_reply.create": "合成の会議の回答の登録",
+           "nursing.post.import": "合成の投稿の取込"}
 
 
 def walk_backup(office, folder):
@@ -485,7 +594,7 @@ def walk_backup(office, folder):
     assert found["counts"]["nursing_visit_notes"] == found["counts"]["visit_staff"] == 1
     assert backup_evidence.homecare_inventory_matches(copy, found)
     with closing(homecare_store.connect(copy, office.registry.modules)) as restored:
-        assert [row["note"] for row in restored.execute("SELECT note FROM nursing_visit_notes")] == ["合成の様子"]
+        assert [row["note"] for row in restored.execute("SELECT note FROM nursing_visit_notes")] == ["合成の様子（訂正）"]
 
 
 def walk(root, names, folder, source):
@@ -493,10 +602,15 @@ def walk(root, names, folder, source):
     office = Office(root, names)
     ids = register(office)
     assert contract.lint_tables(office.db, office.registry.modules) == []
+    if "pharmacy" not in names:
+        assert not office.db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'pharmacy_%'").fetchone()
+        assert not office.db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'prescription%'").fetchone()
     walk_settings(office)
     visit = walk_visits(office, ids)
-    walk_records(office, ids, visit)
+    note, key = walk_records(office, ids, visit)
+    office = walk_restart(office, ids, note, key)
     plan = walk_received_order_and_plan(office, ids)
+    walk_order_interruption(office, ids)
     final = walk_document_and_report(office, ids)
     walk_import(office, source)
     walk_statistics(office)
@@ -511,7 +625,7 @@ def assert_visits_keep_their_names(office, ids):
     printed = office.post("output", report="daily-visits", format="print", scope={"date": "2026-06-08"})["rows"]
     assert [row[2] for row in printed] == [regular, emergency]
     review = office.read("monthly-review", month=month)["review"]
-    assert review["tallies"]["by_kind"] == {regular: 2, emergency: 1}
+    assert review["tallies"]["by_kind"] == {regular: 3, emergency: 1}
     assert {regular, emergency} <= {visit["kind"] for row in review["patients"] for visit in row["visits"]}
     marks = office.read("marks", patient=ids.patient, **{"from": JUNE[0], "to": JUNE[1]})["marks"]
     assert {f"10:00 {regular}", f"15:00 {emergency}"} <= {row["detail"] for row in marks}
