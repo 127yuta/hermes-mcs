@@ -156,6 +156,11 @@ class ResidualReservations(TestCase):
             shown = self.course()
             self.assertEqual((shown["reserved_elsewhere"], shown["used_quantity"], shown["available_quantity"]),
                              (14 - used, used, 1))
+            path = f"residuals?patient={self.pid}&actor={self.pharmacist}&part=evidence&prescription={b[0]['prescription_id']}"
+            counts = self.reading("薬剤師", path)["counts"]
+            item = next(row for row in counts if row["item_key"] == self.stock["item_key"])
+            self.assertEqual(item["other_plans"], dict(reserved_elsewhere=14 - used, used_quantity=used,
+                                                       available_quantity=1))
             self.stock = self.ok("薬剤師", "residual.cancel-use", {
                 "item_key": record["item_key"], "expected_version": record["version"],
                 "prescription": saved["prescription_id"], "reason": "合成の訂正"})["record"]

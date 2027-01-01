@@ -1401,6 +1401,59 @@ async function checkTrialBatchEdits() {
   }
 }
 
+async function checkOpenedStockOnResume() {
+  const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
+  const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("read only"));
+  try {
+    document.body.append(form);
+    await settle();
+    button(form, "処方内容").click();
+    const [a, b] = form.grid.rows(), data = h.answers[route] = evidence(rx);
+    const rec = data.reconciliation, line = rec.lines[0], count = data.counts[0];
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    rec.uses = [];
+    Object.assign(line, {use_id: null, double_reduction_guard: false});
+    Object.assign(count, {quantity: 15, remaining: 15, used_quantity: 0, reasons: []});
+    for (const row of [a, b]) {
+      row.openMore();
+      await button(row.moreBox, "残薬調整を確認").onclick();
+    }
+    const before = JSON.stringify(form.grid.collect());
+    const resume = async (expected, absent) => {
+      const reads = () => h.reads.filter(([path]) => path === route).length;
+      const n = reads();
+      form.entryVisibility(true);
+      await form.entryVisibility(false);
+      await settle();
+      assert.equal(reads(), n + 1);
+      assert.match(content(a.moreBox), expected);
+      assert.doesNotMatch(content(a.moreBox), absent);
+      assert.doesNotMatch(content(b.moreBox), /中断中に変更|14錠|手帳に明細なし/);
+      assert.equal(JSON.stringify(form.grid.collect()), before);
+      assert.ok(!h.posts.some(([, body]) => body.schedule_preview));
+    };
+    count.other_plans = {reserved_elsewhere: 14, used_quantity: 0, available_quantity: 1};
+    await resume(/中断中に変更.*使用予定.*実測15錠.*ほかの処方で14錠を予定・今回使えるのは1錠/s, /活用済み/);
+    count.used_quantity = 14;
+    count.other_plans = {reserved_elsewhere: 0, used_quantity: 14, available_quantity: 1};
+    await resume(/中断中に変更.*使用記録.*活用済み14錠・残り1錠/s, /ほかの処方で/);
+    count.used_quantity = 0;
+    delete count.other_plans;
+    await resume(/中断中に変更.*使用記録/s, /活用済み/);
+    count.quantity = 12;
+    await resume(/中断中に変更.*実測/s, /活用済み/);
+    rec.basis.dispensing_records.push({line_key: line.line_key, position: line.position,
+      read_source_id: 44, version: 1, unmatched_reason: "missing"});
+    line.delivery_reasons = ["delivery_missing"];
+    await resume(/中断中に変更.*交付資料.*手帳に明細なし/s, /非交付の記録/);
+    await resume(/手帳に明細なし/, /中断中に変更/);
+  } finally {
+    form.remove();
+    document.activeElement = prior;
+    h.restore();
+  }
+}
+
 async function checkManualStockOnResume() {
   const h = rxWorkspaceHarness({pharmacist: true}), prior = document.activeElement;
   const rx = rxPreviousRecord(), form = h.run("rxForm")(1, rx, () => assert.fail("trials do not save"));
@@ -2319,6 +2372,7 @@ module.exports = [whenPharmacy(collected("1783 残薬の使用・交付案と照
   whenPharmacy(collected("1880 服用期間の確定で内訳を新版に結び直し、確定前の遅延応答を破棄", checkEvidenceAfterPeriod)),
   whenPharmacy(collected("1880 訂正保存後は新版の残薬を照合し、旧版の操作と剤分離を使わない", checkEvidenceAfterCorrection)),
   whenPharmacy(collected("採用した回答だけを復帰時と保存直前に照合し、古い応答を使わない", checkResumeEvidence)),
+  whenPharmacy(collected("1790 開いた内訳は復帰時に一括照合し、予定・活用・取消・実測・手帳の変化を該当薬だけに示す", checkOpenedStockOnResume)),
   whenPharmacy(collected("1790 中断時に手入力の交付試算だけを残し、復帰ごとに同じ残薬を一度照合", checkManualStockOnResume)),
   whenPharmacy(collected("1790 一括変更や行の挿入で該当する試算だけを未確認にする", checkTrialBatchEdits)),
   whenPharmacy(collected("表示しただけの残薬は再採用せず、別の薬の未反映の粉砕と文字変換を残す", checkPassiveStockOnResume)),

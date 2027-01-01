@@ -9366,6 +9366,7 @@
     "residualForm",
     "residualHeld",
     "residualLatestRx",
+    "residualLineEvidence",
     "residualLineLabel",
     "residualMayMatch",
     "residualOfferMatches",

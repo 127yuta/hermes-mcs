@@ -1,6 +1,7 @@
 """処方の再照合用に、数えた現物、申告、既に使った数量、処方元の見込みを別々に読む。"""
 from collections import defaultdict
 from contextlib import nullcontext
+from decimal import Decimal
 import hashlib
 import json
 
@@ -14,6 +15,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_residual_allocation as allocation
 import pharmacy_residual_counts as counts_reader
 import pharmacy_residual_reconciliation as reconciliation
+import pharmacy_residual_reservations as reservations
 import pharmacy_residuals as residuals
 import pharmacy_sources as sources
 
@@ -93,6 +95,22 @@ def _count(row, rx, source, origins):
                    "available_quantity", "used_quantity")
     return dict(item, remaining=balance, candidate_lines=list(matches), reasons=reasons,
                 uses=uses, removals=row.get("removals", []))
+
+
+def _other_plans(db, patient, prescription, counts):
+    """同じ処方の予定を再度引かず、開いている行の再照合にも使える現物別の量を返す。"""
+    items = [r for r in counts if r["available_quantity"] is not None and r["drug_code"]]
+    uncertain = set()
+    reserved = reservations.reserved_quantities(db, patient, items, exclude=prescription, unconfirmed=uncertain)
+    for row in items:
+        key = row["item_key"]
+        if key in uncertain:
+            row["other_plans"] = dict(reason="residual_allocation_unconfirmed")
+        elif reserved[key] or row["used_quantity"] or row["related_used_quantity"]:
+            available = max(Decimal(0), Decimal(str(row["available_quantity"])) - reserved[key])
+            used = Decimal(str(row["used_quantity"])) + Decimal(str(row["related_used_quantity"]))
+            row["other_plans"] = dict(reserved_elsewhere=float(reserved[key]), available_quantity=float(available),
+                                      used_quantity=float(used))
 
 
 def _places(db, patient, prescription, keys):
@@ -217,5 +235,7 @@ def _read(db, patient, prescription, actor, allowed, for_continuation):
     if actor is not None and (not for_continuation or any(
             u["scope"] == "selected" and not u["cancelled_at"] for item in counts for u in item["uses"])):
         data["reconciliation"] = reconciliation.for_evidence(db, rx, items, actor=actor, allowed=allowed)
+        if not for_continuation and not data["reconciliation"].get("unavailable"):
+            _other_plans(db, patient, prescription, counts)
     data["revision"] = hashlib.sha256(json.dumps(data, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return data
