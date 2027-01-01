@@ -38,21 +38,25 @@ def own_target_words(sig_cfg, db) -> TargetWords:
     profession words keep the existing substring-match meaning. A profession
     selects the words of every table key it contains (管理薬剤師 → 薬剤師).
     Professions outside the table add nothing. When none is in the table the
-    pharmacist words stay the default unless the operator configured
-    ``signals.self_professions`` explicitly — so a pharmacy keeps the former
-    PHARM_TARGET_SQL whatever specialist names its fetched profile lists, while
-    an explicit clinic or care-manager composition never inherits them.
+    pharmacist words stay the default unless the operator configured a non-empty
+    ``signals.self_professions`` — so a pharmacy keeps the former PHARM_TARGET_SQL
+    whatever specialist names its fetched profile lists or whether the list is empty
+    or unset, while an explicit clinic or care-manager composition never inherits them.
     """
     _orgs, professions, exact = self_sets(sig_cfg, db)
     keys = [key for key in PROFESSION_TARGET_WORDS
             if any(key in profession for profession in professions)]
     if not keys:
-        # The pharmacist default belongs to a pharmacy that never stated its professions.
-        # An operator's explicit list — even empty or unknown to the table — is a deliberate
-        # composition statement: a clinic or care-manager office must not silently inherit the
-        # pharmacist words. A fetched profile keeps the historical substitution, so a pharmacy
-        # whose specialist names match nothing in the table keeps its former target SQL.
-        explicit = isinstance(sig_cfg, dict) and isinstance(sig_cfg.get("self_professions"), list)
+        # The pharmacist default belongs to a pharmacy that never stated a composition.
+        # An operator's explicit NON-EMPTY list unknown to the table is a deliberate
+        # composition statement: a clinic or care-manager office must not silently inherit
+        # the pharmacist words. An explicit EMPTY list states no self profession, which is
+        # indistinguishable from unstated for target matching — the office has no profession
+        # whose words could apply — so it keeps the historical substitution exactly like an
+        # unset or unfetched one, and existing pharmacy candidates do not change. A fetched
+        # profile keeps the substitution for the same reason.
+        explicit = (isinstance(sig_cfg, dict) and isinstance(sig_cfg.get("self_professions"), list)
+                    and any(isinstance(x, str) and x for x in sig_cfg["self_professions"]))
         if not explicit:
             keys = [DEFAULT_PROFESSION]
     role = []
