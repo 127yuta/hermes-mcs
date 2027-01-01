@@ -4,7 +4,7 @@ import json
 import math
 import re
 
-from patient_context import CATEGORIES
+from patient_context_categories import CATEGORIES
 from site_time import JST as _JST
 
 MAX_FACTS = 256

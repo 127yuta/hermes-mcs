@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "患者概要に載せる項目の選択と本文からの抽出で区分の定義を共有",
+  "summary": "患者概要に載せる項目を選ぶ際に、本文から項目を抽出する処理を読み込まずに区分を参照できるようにしました。区分名や見出しの判定、項目を選ぶ順序は変わりません。",
+  "upgrade": "追加の操作は不要です。保存済みの患者概要を引き続き使えます。",
+  "details": [],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/patient_context_categories.py", "mcs/patients/patient_context.py", "mcs/patients/patient_context_selection.py"]
+}
