@@ -239,15 +239,17 @@ def _receipt_batch(con, rows, cutoff):
     remaining, pairs = set(), []
     # The predicate of the partial reservation index is needed for a keyed
     # lookup. Aggregate first so duplicate receipts cannot expand the batch.
-    for key, latest, count, reserve, result in con.execute(
-            f"SELECT {CLOUD_USAGE_RESERVATION_SQL},MAX(created_at),COUNT(*),"
+    # Count proven expirations: MAX(created_at) would silently skip a missing timestamp.
+    for key, expired, count, reserve, result in con.execute(
+            f"SELECT {CLOUD_USAGE_RESERVATION_SQL},"
+            "COUNT(*) FILTER (WHERE typeof(created_at) IN ('integer','real') AND created_at<?),COUNT(*),"
             "MAX(artifact_id) FILTER (WHERE kind='cloud_usage_reserve'),"
             "MAX(artifact_id) FILTER (WHERE kind='cloud_usage_result') "
             f"FROM artifacts WHERE kind IN {CLOUD_USAGE_KINDS_SQL} "
             "AND kind IN ('cloud_usage_reserve','cloud_usage_result') "
             f"AND {CLOUD_USAGE_RESERVATION_SQL} IN (SELECT value FROM json_each(?)) GROUP BY 1",
-            (json.dumps(sorted(keys)),)):
-        if not isinstance(latest, (int, float)) or latest >= cutoff:
+            (cutoff, json.dumps(sorted(keys)))):
+        if expired != count:
             remaining.add(key)
         elif count == 2 and reserve is not None and result is not None:
             pairs.append((reserve, result))

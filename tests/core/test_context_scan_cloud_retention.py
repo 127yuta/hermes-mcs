@@ -207,6 +207,25 @@ def test_retention_waits_for_the_result_to_expire_without_skipping_other_rows(tm
         db.close()
 
 
+@pytest.mark.parametrize('undated', ['reserve', 'result'])
+def test_missing_timestamp_keeps_both_receipts_until_expiration_is_known(tmp_path, monkeypatch, undated):
+    db = _ledger(tmp_path)
+    try:
+        now = time.time()
+        unknown = _repair_accounting(db, 1, 'a', header=False, slot=False)
+        expired = _repair_accounting(db, 1, 'b', header=False, slot=False)
+        _expire_repair_accounting(db, now)
+        with db.db:
+            db.db.execute("UPDATE artifacts SET created_at=NULL WHERE artifact_id=?", (unknown[undated],))
+        monkeypatch.setattr(history_retention, 'RETENTION_BATCH', 1)
+        history_retention._prune_cloud_usage(db.db, now - history_retention.CLOUD_USAGE_KEEP_S)
+        remaining = {row[0] for row in db.db.execute('SELECT artifact_id FROM artifacts')}
+        assert _kept(unknown) <= remaining
+        assert not set(expired.values()).intersection(remaining)
+    finally:
+        db.close()
+
+
 def test_expired_reservation_and_result_are_pruned_in_the_same_transaction(tmp_path, monkeypatch):
     db = _ledger(tmp_path)
     try:
