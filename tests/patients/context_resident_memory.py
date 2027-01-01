@@ -391,7 +391,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=(*BATCH, "carry", "caches"))
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--batches", type=int, default=5,
+                        help="Run more batches on the same connection after the standard warm-up.")
     args = parser.parse_args()
+    if args.batches < 1 or (args.mode in ("carry", "caches") and args.batches != 5):
+        parser.error("Choose a positive batch count for one of the repeatable workloads.")
     isolate()
     series = Series()
     from ledger import Ledger
@@ -425,7 +429,7 @@ def main():
             tracemalloc.start()
         fixed = sample(series, led, "warm", 0, baseline)
         n = 0
-        for _ in range(5):
+        for _ in range(args.batches):
             wall, cpu = time.perf_counter(), time.process_time()
             for _ in range(BATCH[args.mode]):
                 series.cycle(led, args.mode)
