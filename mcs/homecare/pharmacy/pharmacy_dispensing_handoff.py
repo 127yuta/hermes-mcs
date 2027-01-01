@@ -148,7 +148,7 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
         version = version if bound and _positive(version) else None
         dated = ref.get("dated_on") if calendar_date(ref.get("dated_on")) else None
         key, line = ref.get("target_key"), None
-        if line_allowed and not other and version is not None and version == prescription.get("version") \
+        if kind not in ("same_pack", "not_dispensed") and line_allowed and not other and version is not None and version == prescription.get("version") \
                 and instruction_version is not UNKNOWN and "instruction_version" in ref \
                 and type(ref["instruction_version"]) is type(instruction_version) \
                 and ref["instruction_version"] == instruction_version:
@@ -160,6 +160,8 @@ def _links(order, prescription, diff, evidence, instruction_version, restricted)
             "kind": kind, "destination": "line" if line else _DESTINATIONS[kind], "line": line, "target": target,
             "inquiry_id": inquiry_id, "dated_on": dated,
             "target_key": key if isinstance(key, str) and key in shown else None})
+        if kind == "same_pack" and isinstance(ref.get("packet"), dict):
+            links[-1]["packet"] = diff_view._strip_forbidden(ref["packet"])
         if kind == "on_hand" and _positive(ref.get("use_id")) and ref["use_id"] in use_ids:
             links[-1]["use_id"] = ref["use_id"]
     return links, "verified" if complete else "partial_unavailable"

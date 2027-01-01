@@ -115,10 +115,15 @@ class HandoffHttp(TestCase):
         self.assertTrue(any(p["day"] == "2026-12-11" for p in target["old_pack_scope"]["pending"]))
         self.assertEqual({r["kind"] for r in detail["links"]}, {"change_first", "same_pack"})
         for link in detail["links"]:
-            self.assertEqual((link["destination"], link["line"], link["target"]["prescription"]),
-                             ("line", 1, current["prescription_id"]))
+            self.assertEqual(link["target"]["prescription"], current["prescription_id"])
             if link["kind"] == "change_first":
-                self.assertEqual(link["dated_on"], "2026-12-08")
+                self.assertEqual((link["destination"], link["line"], link["dated_on"]), ("line", 1, "2026-12-08"))
+            else:
+                self.assertEqual((link["destination"], link["line"]), ("pack_review", None))
+                self.assertEqual(link["dated_on"], link["packet"]["day"])
+                self.assertEqual(link["packet"]["target"], confirmed["target"])
+        one, = [r["packet"] for r in detail["links"] if r.get("packet", {}).get("state") == "confirmed"]
+        self.assertEqual((one["day"], one["timing"], one["place_kind"]), ("2026-12-08", "morning", "calendar"))
 
     def test_confirmed_stop_points_same_pack_to_the_change_target(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
@@ -139,7 +144,8 @@ class HandoffHttp(TestCase):
                          if row["evidence"]["state"] == "confirmed")
         self.assertEqual((confirmed["day"], confirmed["target"]["prescription_id"]), ("2026-12-08", old["prescription_id"]))
         same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
-        self.assertEqual(len(same_pack), 1)
+        self.assertEqual(sum(r["packet"]["state"] == "confirmed" for r in same_pack), 1)
+        self.assertTrue(all(r["destination"] == "pack_review" and r["line"] is None for r in same_pack))
         self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"], same_pack[0]["target_key"]),
                          ("pack_review", None, "change:1"))
 
@@ -175,8 +181,10 @@ class HandoffHttp(TestCase):
         slot = next(row for row in target["old_pack_scope"]["slots"] if row["day"] == "2026-12-08")
         self.assertEqual((slot["target"]["position"], slot["evidence"]["state"]), (3, "confirmed"))
         same_pack = [link for link in detail["links"] if link["kind"] == "same_pack"]
-        self.assertEqual(len(same_pack), 1)
-        self.assertEqual((same_pack[0]["destination"], same_pack[0]["line"]), ("line", 3))
+        self.assertEqual(sum(r["packet"]["state"] == "confirmed" for r in same_pack), 1)
+        self.assertTrue(all(r["destination"] == "pack_review" and r["line"] is None for r in same_pack))
+        self.assertEqual({r["target_key"] for r in same_pack}, {"line:3"})
+        self.assertEqual({r["packet"]["target"]["position"] for r in same_pack}, {3})
 
     def test_no_mixed_revisions_or_scope(self):
         for route, query in (("prescriptions", self.lookup), ("dispensing.order", self.detail)):
