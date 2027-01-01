@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,8 @@ from homecare_store import Conflict, transaction
 import homecare_visits
 import homecare_write_requests
 import homecare_testkit as kit
+from homecare_contact_texts import ContactPurpose
+from homecare_modules import Module, Registry
 
 
 @pytest.fixture
@@ -95,6 +98,55 @@ def test_inquiry_and_corresponding_contact_are_one_read_only_topic(calls):
     assert c.read()["items"] == []
     with pytest.raises(Conflict):
         c.read(thread=item["thread_id"], after=item["after"])
+
+
+def test_same_numbered_inquiries_are_read_from_their_owning_modules(calls):
+    c = calls
+    sent = c.inquiry()
+    ident = sent["inquiry_id"]
+    c.db.execute("CREATE TABLE nursing_inquiries (inquiry_id INTEGER PRIMARY KEY, patient_id INTEGER, kind TEXT,"
+                 "version INTEGER, subject TEXT, content TEXT)")
+    c.db.execute("INSERT INTO nursing_inquiries VALUES(?,?,?,?,?,?)",
+                 (ident, c.patient, "instruction", 4, "合成の看護対象", "合成の看護照会"))
+    state = {"fail": False}
+
+    def nursing_inquiries(db, patient_id, refs):
+        if state["fail"]:
+            raise RuntimeError("合成の読取失敗")
+        wanted = {ref["id"] for ref in refs}
+        return {(row["kind"], row["inquiry_id"]):
+                {**dict(row), "fields": [["照会内容", row["content"]]]}
+                for row in db.execute(
+            "SELECT * FROM nursing_inquiries WHERE patient_id=? AND inquiry_id IN (SELECT value FROM json_each(?))",
+            (patient_id, json.dumps(sorted(wanted))))}
+
+    nursing = Module("nursing", "合成看護", api=SimpleNamespace(inquiries_for_contacts=nursing_inquiries),
+                     contact_purposes={"nursing.inquiry": ContactPurpose("合成の看護照会")})
+    registry = Registry([kit.REGISTRY.modules[1], nursing])
+    c.registry = registry
+    inquiry = homecare_contacts.inquiry_reference("nursing", "instruction", ident, 4)
+    with transaction(c.db):
+        nursing_contact = homecare_contacts.record_tx(c.db, registry, c.patient, {
+            "purpose": "nursing.inquiry", "recipient_kind": "organization", "recipient_id": c.office,
+            "channel": "phone", "direction": "out", "result": "waiting", "contacted_at": "2026-12-22T09:20"},
+            inquiry=inquiry, actor=c.actor)
+    threads = dict(c.db.execute("SELECT inquiry_module,thread_id FROM contact_logs WHERE inquiry_id=?", (ident,)))
+    pharmacy_thread, nursing_thread = threads["pharmacy"], threads["nursing"]
+    assert pharmacy_thread != nursing_thread
+
+    listing = c.read()
+    assert listing["state"] == "ok"
+    items = {row["thread_id"]: row for row in listing["items"]}
+    assert items[pharmacy_thread]["subject"] == "合成薬A"
+    assert items[nursing_thread]["subject"] == "合成の看護対象"
+    detail = c.read(thread=nursing_thread, after=nursing_contact["contact_id"])
+    assert detail["inquiry"]["kind"] == "instruction"
+    assert detail["inquiry"]["content"] == "合成の看護照会"
+
+    state["fail"] = True
+    failed = c.read()
+    found = {row["thread_id"] for row in failed["items"]}
+    assert failed["state"] == "partial" and pharmacy_thread in found and nursing_thread not in found
 
 
 REPLY = {"result": "replied", "answer_kind": "direct", "memo": "発送したと回答"}

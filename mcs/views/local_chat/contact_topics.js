@@ -178,8 +178,8 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
           const handoffGuard = () => guard() && opened && root.isConnected && hc.patient === id;
           const handoffs = topicHandoffButtons({patient, recipient: person, recipientVersion: answer.recipient_version,
             inquiry, guard: handoffGuard, place: "evidence"});
-          original.append(kv([["照会先", inquiry.to_whom], ["対象薬", inquiry.target_drug],
-            ["照会内容", inquiry.content], ["根拠", inquiry.rationale]]),
+          const shown = Array.isArray(inquiry.fields) ? inquiry.fields.filter(([_label, value]) => value) : [];
+          original.append(shown.length ? kv(shown) : null,
           note("回答や採否の確定は専用画面で、対象と版を再照合して記録します。"),
           handoffs.length ? el("div", null, "card-actions", ...handoffs) : null);
         }

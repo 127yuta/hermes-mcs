@@ -1999,13 +1999,22 @@ def _write_inquiry(db, body, op, ctx):
                 homecare_contacts.record_tx(db, ctx.registry, record["patient_id"], {
                     **contact, "purpose": "pharmacy.proposal", "channel": record["channel"], "direction": "out",
                     "result": "waiting", "contacted_at": record["sent_at"], "visit_id": record["visit_id"]},
-                    inquiry_id=record["inquiry_id"], actor=ctx.actor)
+                    inquiry=homecare_contacts.inquiry_reference(
+                        "pharmacy", record["kind"], record["inquiry_id"], record["version"]), actor=ctx.actor)
             except InvalidFields as exc:  # 連絡した日時は、照会の入力欄では実施日時
                 raise InvalidFields(["sent_at" if name == "contacted_at" else name for name in exc.fields]) from exc
         elif op == "inquiry.answer":
-            homecare_contacts.record_reply_tx(db, record["inquiry_id"], record["answered_at"], actor=ctx.actor)
+            homecare_contacts.record_reply_tx(
+                db, record["patient_id"],
+                homecare_contacts.inquiry_reference("pharmacy", record["kind"], record["inquiry_id"],
+                                                    fields["expected_version"]),
+                record["answered_at"], actor=ctx.actor)
         elif op == "inquiry.withdraw":
-            homecare_contacts.end_inquiry_tx(db, record["inquiry_id"], actor=ctx.actor)
+            homecare_contacts.end_inquiry_tx(
+                db, record["patient_id"],
+                homecare_contacts.inquiry_reference("pharmacy", record["kind"], record["inquiry_id"],
+                                                    fields["expected_version"]),
+                actor=ctx.actor)
         return {"record": record}
 
 

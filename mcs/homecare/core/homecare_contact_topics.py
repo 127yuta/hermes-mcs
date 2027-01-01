@@ -61,14 +61,43 @@ def _carryovers(db, patient):
         "AND COALESCE(m.action,'') NOT IN ('checked','withdrawn') ORDER BY c.carryover_id", (patient,))}
 
 
-def _inquiries(db, registry, patient, ids):
-    if not ids:
-        return {}
-    for module in registry.modules:
-        hook = getattr(module.api, "inquiries_for_contacts", None)
-        if hook is not None:
-            return read_hook(hook, db, patient, ids)
-    return None
+def _inquiries(db, registry, patient, rows):
+    """Current inquiry rows keyed by their owning module, never first-match by number alone.
+
+    Returns ``(found, unavailable)``. A contact whose owner is unknown, disabled, or whose owning hook fails is
+    confirmation-pending: it must not fall through to another module's inquiry with the same number."""
+    wanted = {}
+    unknown = False
+    for row in rows:
+        if not row["inquiry_id"]:
+            continue
+        owner = row["inquiry_module"]
+        if owner:
+            key = (row["inquiry_kind"], row["inquiry_id"])
+            wanted.setdefault(owner, {}).setdefault(
+                key, {"kind": row["inquiry_kind"] or None, "id": row["inquiry_id"],
+                      "version": row["inquiry_version"]})
+        else:
+            unknown = True
+    if not wanted:
+        return {}, unknown
+    found, unavailable = {}, unknown
+    modules = {module.name: module for module in registry.modules}
+    for owner, refs in wanted.items():
+        module = modules.get(owner)
+        hook = getattr(module.api, "inquiries_for_contacts", None) if module is not None else None
+        result = read_hook(hook, db, patient, list(refs.values())) if hook is not None else None
+        if result is None:
+            unavailable = True
+            continue
+        for key, inquiry in result.items():
+            if (isinstance(key, tuple) and len(key) == 2 and isinstance(key[0], str)
+                    and type(key[1]) is int):
+                found[(owner, *key)] = dict(inquiry)
+            elif type(key) is int and isinstance(inquiry, dict) and isinstance(inquiry.get("kind"), str):
+                # Older module hooks keyed their answer by ID alone. The row's kind still decides the match.
+                found[(owner, inquiry["kind"], key)] = dict(inquiry)
+    return found, unavailable
 
 
 def _notices(db, registry, patient, rows, today):
@@ -126,14 +155,19 @@ def _candidates(db, registry, patient, person, today, *, waiting=None):
     waiting = contacts._waiting(db, {patient}) if waiting is None else waiting
     eligible = [row for row in waiting if row["recipient_kind"] == person["kind"] and row["recipient_id"] == person["id"]
                 and row["purpose"] != "core.previsit" and row["purpose"] in registry.contact_purposes]
-    inquiries = _inquiries(db, registry, patient, {row["inquiry_id"] for row in eligible if row["inquiry_id"]})
+    inquiries, inquiries_unavailable = _inquiries(db, registry, patient, eligible)
     live, settled, unavailable = _notices(db, registry, patient, eligible, today)
     partial = False
     epochs = dict(db.execute("SELECT thread_id,MAX(contact_id) FROM contact_logs WHERE patient_id=? GROUP BY thread_id",
                              (patient,)))
     items = {}
     for row in eligible:
-        inquiry = (inquiries or {}).get(row["inquiry_id"])
+        if row["inquiry_kind"]:
+            inquiry = inquiries.get((row["inquiry_module"], row["inquiry_kind"], row["inquiry_id"]))
+        else:
+            matches = [inquiry for (owner, _kind, ident), inquiry in inquiries.items()
+                       if (owner, ident) == (row["inquiry_module"], row["inquiry_id"])]
+            inquiry = matches[0] if len(matches) == 1 else None
         notice = live.get(row["notice_key"])
         if row["thread_id"] in settled:
             continue
@@ -142,10 +176,10 @@ def _candidates(db, registry, patient, person, today, *, waiting=None):
             continue
         # The epoch includes a reversal, even if it restores the previously shown tail.
         row["source_stamp"] = _stamp(epochs[row["thread_id"]], row["notice_key"], notice, inquiry)
-        row["inquiry"] = inquiry
+        row["inquiry"] = {**inquiry, "module": row["inquiry_module"]} if inquiry else None
         row["notice"] = notice
         items[row["thread_id"]] = row
-    return items, partial or inquiries is None
+    return items, partial or inquiries_unavailable
 
 
 def _summary(row, registry, today, names):
@@ -155,7 +189,7 @@ def _summary(row, registry, today, names):
             "next_staff_id": row["next_staff_id"], "next_staff_name": names.get(row["next_staff_id"], ""),
             "state": "undated" if not row["due_date"] else "due" if row["due_date"] <= today else "waiting",
             "notice_unlisted": bool(row["notice_key"] and not row["notice"]),
-            "subject": (row["inquiry"] or {}).get("target_drug") or (row["notice"] or {}).get("label") or row["memo"][:60]}
+            "subject": (row["inquiry"] or {}).get("subject") or (row["notice"] or {}).get("label") or row["memo"][:60]}
 
 
 def require_operator(db, actor_context, claimed, registry):
