@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -33,6 +34,62 @@ ROUTES = ("patient_context", "reextract")
 class ExplicitContextSend(unittest.TestCase):
     def setUp(self):
         self.run_cloud = settlement.CloudSwitchSettlement()
+
+    def test_a_control_character_cannot_end_an_explicit_grant(self):
+        case = self.run_cloud
+        inputs = (('"synthetic"', "on\vINVALID", 0), ("synthetic\vINVALID", "on", 0),
+                  ('"synthetic', "on", 0), ('"synthetic"', "on", 1))
+        for route, (raw, setting, expected) in product(ROUTES, inputs):
+            with self.subTest(route=route, raw=raw, setting=setting), case.scenario(route):
+                key = provider_registry.PROVIDER_MODULES[case.original].KEY_ENV
+                switch = mcs_util.provider_switches()[key]
+                case.env.write_bytes(f"{key}={raw}\r\n{switch}={setting}\r\n".encode())
+                case.on_post = lambda: None
+                if expected:
+                    case.ask(case.unit())
+                else:
+                    with self.assertRaises(cloud_inference.CloudFallback):
+                        case.ask(case.unit())
+                self.assertEqual((len(case.ledger.artifacts("cloud_usage_reserve")), len(case.posts)),
+                                 (expected, expected))
+
+    def test_strict_switch_and_credential_boundaries(self):
+        with TemporaryDirectory() as root:
+            env = Path(root) / ".env"
+            env.touch(mode=0o600)
+            for key, switch in mcs_util.provider_switches().items():
+                for sep in "\v\f\r\x1c\x1d\x1e\x85\u2028\u2029":
+                    with self.subTest(key=key, sep=sep):
+                        env.write_text(f"{key}=synthetic\n{switch}=on{sep}INVALID")
+                        self.assertIsNone(mcs_util.provider_enabled(key, root, require_explicit=True))
+                        self.assertIsNone(mcs_util.private_env_value(key, root, require_explicit=True))
+                        self.assertTrue(mcs_util.provider_enabled(key, root))
+                        env.write_text(f"{switch}=on\n{key}=synthetic{sep}INVALID")
+                        self.assertIsNone(mcs_util.private_env_value(key, root, require_explicit=True))
+                        self.assertEqual(mcs_util.stored_provider_key_problem(key, root), "key_whitespace_or_control")
+                        self.assertEqual(mcs_util.private_env_value(key, root), "synthetic")
+                        env.write_text(f"{switch}=on\n{key}=synthetic\nOTHER=a{sep}{key}=extra")
+                        self.assertEqual(mcs_util.private_env_problem(key, root, require_explicit=True),
+                                         "key_duplicate")
+                        self.assertEqual(mcs_util.stored_provider_key_problem(key, root), "key_duplicate")
+                for raw in ('"synthetic', "synthetic'", "'synthetic", 'sy"nthetic', "'a'b'", '"a"b"',
+                            '"synthetic"\r', 'a\x80b', 'a\u200bb', '"a\\u000bb"', '"a\\ud800b"'):
+                    with self.subTest(key=key, raw=raw):
+                        env.write_text(f"{switch}=on\n{key}={raw}")
+                        self.assertIsNone(mcs_util.private_env_value(key, root, require_explicit=True))
+                        self.assertIn(mcs_util.stored_provider_key_problem(key, root),
+                                      ("key_quote_invalid", "key_whitespace_or_control"))
+                for raw in ('"synthetic"', "'synthetic'", "synthetic"):
+                    with self.subTest(key=key, raw=raw):
+                        env.write_bytes(f"{switch}=on\r\n{key}={raw}\r\n".encode())
+                        self.assertEqual(mcs_util.private_env_value(key, root, require_explicit=True), "synthetic")
+                env.write_text(f'{switch}=off\n{key}="a\\"b"')
+                self.assertIsNone(mcs_util.stored_provider_key_problem(key, root))
+                self.assertEqual(mcs_util.private_env_problem(key, root, require_explicit=True), "provider_disabled")
+                env.write_text(f"{switch}=on")
+                self.assertEqual(mcs_util.stored_provider_key_problem(key, root), "key_missing")
+                env.write_text(f"{key}=synthetic\n{switch}=on\n\u202e{switch}=off")
+                self.assertIsNone(mcs_util.provider_enabled(key, root, require_explicit=True))
 
     def test_mode_is_resolved_again_after_the_writer_wait_and_source_check(self):
         case = self.run_cloud
