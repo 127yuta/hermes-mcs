@@ -1,4 +1,6 @@
-"""Keep the comparison baseline and displaced extraction generations outside every live result kind."""
+"""Keep the comparison baseline and displaced results outside every live result kind."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import time
 
@@ -13,7 +15,35 @@ UPGRADE_EXTRACTION = "inference_baseline_upgrade_extract_v1"
 OVERVIEW = "inference_baseline_overview_v1"
 SCAN = "inference_baseline_scan_v1"
 CHUNK = "inference_baseline_chunk_v1"
-KINDS = (EXTRACTION, UPGRADE_EXTRACTION, OVERVIEW, SCAN, CHUNK)
+HISTORY_EXTRACTION = "inference_history_extract_v1"
+HISTORY_OVERVIEW = "inference_history_overview_v1"
+HISTORY_SCAN = "inference_history_scan_v1"
+HISTORY_CHUNK = "inference_history_chunk_v1"
+CONTEXT_HISTORY = (HISTORY_OVERVIEW, HISTORY_SCAN, HISTORY_CHUNK)
+KINDS = (EXTRACTION, UPGRADE_EXTRACTION, OVERVIEW, SCAN, CHUNK, HISTORY_EXTRACTION, *CONTEXT_HISTORY)
+
+
+_displacements = ContextVar("inference_displacements", default=None)
+
+
+@contextmanager
+def verify_displacements(db):
+    """Recheck every retained row after the writer's remaining steps, before commit.
+
+    A later progress or accounting write can affect a copy already checked by
+    the individual replacement. A refused step rolls the transaction back.
+    """
+    if not db.in_transaction:
+        raise RuntimeError("inference_baseline_scope")
+    witnesses = []
+    token = _displacements.set((db, witnesses))
+    try:
+        yield
+        if db.in_transaction:
+            for witness in witnesses:
+                verify_tx(db, witness)
+    finally:
+        _displacements.reset(token)
 
 
 def scan_completed(doc):
@@ -21,7 +51,7 @@ def scan_completed(doc):
     return doc.get("complete") is True and not doc.get("failure") and not doc.get("held")
 
 
-def retain_context_tx(db, kind, pid, rows, *, rewritten=None):
+def retain_context_tx(db, kind, pid, rows, *, rewritten=None, changed=True):
     """Keep completed source results per source and backend, and the published overview only.
 
     ``rewritten`` says whether the scan that would be kept is only being written again in
@@ -31,18 +61,19 @@ def retain_context_tx(db, kind, pid, rows, *, rewritten=None):
         if meta.get("invalidated"):
             continue
         if kind == OVERVIEW and meta.get("published") is True:
-            return retain_tx(db, OVERVIEW, pid, row)
+            history = HISTORY_OVERVIEW if changed else None
+            return _retain_displaced_tx(db, OVERVIEW, history, pid, [row], slot="")
         if kind == SCAN:
             saved = loads_dict(row["content"]) or {}
             if scan_completed(saved):
-                if rewritten is not None and rewritten(saved):
-                    return None
+                if rewritten is not None and rewritten(saved, meta):
+                    return []
                 slot = payload_hash([meta.get("source_key"), meta.get("backend_slot")])
-                return retain_tx(db, SCAN, pid, row, slot=slot)
-    return None
+                return _retain_displaced_tx(db, SCAN, HISTORY_SCAN, pid, [row], slot=slot)
+    return []
 
 
-def retain_chunks_tx(db, pid, rows):
+def retain_chunks_tx(db, pid, rows, *, changed=True):
     """Save all parts of a displaced source unit, including facts beyond the scan's preview."""
     grouped = {}
     for row in rows:
@@ -51,8 +82,9 @@ def retain_chunks_tx(db, pid, rows):
             continue
         slot = payload_hash([meta.get("source_key"), meta.get("unit_key") or meta.get("chunk_key")])
         grouped.setdefault((row["message_id"], slot), []).append(row)
+    history = HISTORY_CHUNK if changed else None
     return [witness for (_, slot), group in grouped.items()
-            for witness in retain_group_tx(db, CHUNK, pid, group, slot=slot)]
+            for witness in _retain_displaced_tx(db, CHUNK, history, pid, group, slot=slot)]
 
 
 def retain_source_tx(db, pid, rows):
@@ -60,8 +92,7 @@ def retain_source_tx(db, pid, rows):
     witnesses = retain_chunks_tx(db, pid, rows)
     for row in rows:
         if row["kind"] == context_artifacts.SCAN_KIND:
-            if witness := retain_context_tx(db, SCAN, pid, [row]):
-                witnesses.append(witness)
+            witnesses.extend(retain_context_tx(db, SCAN, pid, [row]))
     return witnesses
 
 
@@ -85,27 +116,45 @@ def current_extraction(db, pid, mid):
         + " ORDER BY a.artifact_id DESC LIMIT 1", (mid, pid)).fetchone()
 
 
-def retain_extraction_tx(db, pid, original):
-    """Protect the original comparison and the live result at a generation boundary.
+def retain_extraction_tx(db, pid, original, *, changed=True):
+    """Keep the existing generation-boundary archive distinct from same-generation replacements."""
+    generation = (loads_dict(original["meta"]) or {}).get("extract_version")
+    history = UPGRADE_EXTRACTION
+    if generation == LLM_EXTRACT_VERSION:
+        history = HISTORY_EXTRACTION if changed else None
+    return _retain_displaced_tx(db, EXTRACTION, history, pid, [original], slot="")
 
-    A backend switch may already have filled the comparison slot. In that case the
-    old generation's last successful result needs its own copy. It cannot join the
-    comparison kind, where two rows for one message would be ambiguous.
+
+def _retain_displaced_tx(db, kind, history, pid, originals, *, slot):
+    """Preserve the first comparison group, then each later displaced row once by its original ID.
+
+    The same result can pass through retirement and replacement. An existing copy
+    must match the complete original before it can stand in for that row.
     """
-    witnesses = retain_group_tx(db, EXTRACTION, pid, [original], slot="")
-    if witnesses[0]["inserted"] or (loads_dict(original["meta"]) or {}).get("extract_version") == LLM_EXTRACT_VERSION:
+    witnesses = retain_group_tx(db, kind, pid, originals, slot=slot)
+    if witnesses[0]["inserted"] or history is None:
         return witnesses
-
-    def matches(row):
-        saved = loads_dict(row["meta"]) or {}
-        return (row["content"] == original["content"] and row["model"] == original["model"]
-                and all(saved.get(key) == original[key] for key in ("artifact_id", "project_id", "kind", "meta", "created_at")))
-
-    if not any(matches(row) for row in witnesses):
-        copies = retain_group_tx(db, UPGRADE_EXTRACTION, pid, [original], slot=str(original["artifact_id"]))
-        if len(copies) != 1 or not matches(copies[0]):
+    baseline = {}
+    for row in witnesses:
+        original_id = (loads_dict(row["meta"]) or {}).get("artifact_id")
+        if type(original_id) is not int or original_id in baseline:
             raise RuntimeError("inference_baseline_unverified")
-        witnesses.extend(copies)
+        baseline[original_id] = row
+    for original in originals:
+        key = original["artifact_id"]
+        if key in baseline:
+            copy = baseline[key]
+        else:
+            copies = retain_group_tx(db, history, pid, [original], slot=str(key))
+            if len(copies) != 1:
+                raise RuntimeError("inference_baseline_unverified")
+            copy = copies[0]
+            witnesses.append(copy)
+        saved = loads_dict(copy["meta"]) or {}
+        if (copy["content"] != original["content"] or copy["model"] != original["model"]
+                or any(field not in saved or saved[field] != original[field]
+                       for field in ("artifact_id", "project_id", "kind", "meta", "created_at"))):
+            raise RuntimeError("inference_baseline_unverified")
     return witnesses
 
 
@@ -131,8 +180,13 @@ def retain_group_tx(db, kind, pid, originals, *, slot):
         "SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id IS ? "
         "AND json_extract(meta,'$.slot')=?", (kind, pid, mid, slot)).fetchall()
     if previous:
-        return [dict(row, inserted=False) for row in previous]
-    return [_copy_tx(db, kind, pid, mid, row, slot) for row in originals]
+        witnesses = [dict(row, inserted=False) for row in previous]
+    else:
+        witnesses = [_copy_tx(db, kind, pid, mid, row, slot) for row in originals]
+    pending = _displacements.get()
+    if pending is not None and pending[0] is db:
+        pending[1].extend(witnesses)
+    return witnesses
 
 
 def _copy_tx(db, kind, pid, mid, original, slot):

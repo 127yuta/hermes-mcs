@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "患者の概況や抽出結果を更新しても、置き換え前の確定版と根拠を保持",
+  "summary": "公開済みの概況、投稿の抽出結果、完了した原典の走査結果と各区間の根拠を更新するとき、比較用の初版に加えて、置き換えた確定版も履歴に残します。履歴は現在の表示や次の推論には使いません。",
+  "upgrade": "追加操作は不要です。更新後の置き換えから適用し、すでに失われた結果は復元しません。履歴の分だけ台帳とバックアップの容量が増えます。患者コンテキストを初期化する場合は、更新後に対象のプレビューを取り直してください。",
+  "details": [
+    "同じ結果の書き直しや未公開の概況は履歴に加えません。履歴を正しく保存できなければ、結果の置き換えも取り消します。",
+    "承認を受けて患者コンテキストを初期化すると、概況と原典の走査結果、各区間の履歴も消去します。投稿の抽出結果の履歴は残ります。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/core/ledger/inference_baseline.py",
+    "mcs/extract/llm/extract_llm_store.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "mcs/patients/patient_context_reset.py"
+  ]
+}

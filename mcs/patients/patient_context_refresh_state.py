@@ -420,8 +420,8 @@ def _drop_kept_tx(db, pid):
     prior = db.execute("DELETE FROM artifacts WHERE artifact_id=? RETURNING *", (rows[1][0],)).fetchone()
     if prior is None:
         raise RuntimeError("patient_context_write_unverified")
-    witness = inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, prior)
-    inference_baseline.verify_tx(db, witness)
+    for witness in inference_baseline.retain_context_tx(db, inference_baseline.OVERVIEW, pid, [prior]):
+        inference_baseline.verify_tx(db, witness)
     return True
 
 
@@ -479,6 +479,12 @@ def _same_scan(saved, content):
         saved.get(key) == content.get(key) for key in (saved.keys() | content.keys()) - _scan_audit_fields)
 
 
+def _same_result(row, content, meta):
+    """Only an exact rewrite leaves all of the existing evidence in place."""
+    return (row["model"] == meta.get("model", "") and row["meta"] == json.dumps(meta, ensure_ascii=False)
+            and row["content"] == json.dumps(content, ensure_ascii=False))
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -492,22 +498,32 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.backend_slot') END=?" if kind == SCAN else "")
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else "")
-                      + (" RETURNING *" if kind in (KIND, SCAN) else ""),
+                      + (" RETURNING *" if kind in (KIND, SCAN, CHUNK) else ""),
                       (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
-    witness = None
-    if kind in (KIND, SCAN):
-        archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
-        witness = inference_baseline.retain_context_tx(
-            ledger.db, archive, pid, deleted.fetchall(),
-            rewritten=None if kind == KIND else lambda saved: _same_scan(saved, content))
+    witnesses = []
+    if kind == SCAN:
+        witnesses = inference_baseline.retain_context_tx(
+            ledger.db, inference_baseline.SCAN, pid, deleted.fetchall(),
+            rewritten=lambda saved, prior: prior.get("source_sig") == meta.get("source_sig") and _same_scan(saved, content))
+    elif kind in (KIND, CHUNK):
+        displaced = deleted.fetchall()
+        if kind == KIND:
+            changed = meta.get("published") is not True or not any(
+                row["kind"] == kind and _same_result(row, content, meta) for row in displaced)
+            witnesses = inference_baseline.retain_context_tx(
+                ledger.db, inference_baseline.OVERVIEW, pid, displaced, changed=changed)
+        elif displaced:
+            # Older parts without a unit key are displaced only by this per-part delete.
+            witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
-    inference_baseline.verify_tx(ledger.db, witness)
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     if write_count is not None:
         if deleted.rowcount < 0:
             raise ValueError("patient_context_source_adoption_changed")
-        write_count[0] += deleted.rowcount + 1 + int(witness is not None and witness["inserted"])
+        write_count[0] += deleted.rowcount + 1 + sum(row["inserted"] for row in witnesses)
     elif not _adoption_artifact_matches(ledger.db, artifact_id, kind, pid, mid, content, meta):
         raise RuntimeError("patient_context_write_unverified")
     return artifact_id
@@ -569,13 +585,17 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? RETURNING *",
         (CHUNK, pid, unit_key)).fetchall()
-    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
-    replacement_ids = []
-    for part in range(parts):
-        replacement_ids.append(_replace(ledger, CHUNK, pid,
-            {"chunk_span": chunk_span, "part": part, "parts": parts,
-             "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]},
-            {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])}, mid))
+    shards = [
+        ({"chunk_span": chunk_span, "part": part, "parts": parts,
+          "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]},
+         {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])})
+        for part in range(parts)]
+    # A unit is one result. Even a change confined to the last part displaces the entire set.
+    rewritten = len(displaced) == parts and all(
+        row["message_id"] == (mid or None) and _same_result(row, body, _artifact_meta(CHUNK, info, mid))
+        for row, (body, info) in zip(sorted(displaced, key=lambda r: r["artifact_id"]), shards))
+    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced, changed=not rewritten)
+    replacement_ids = [_replace(ledger, CHUNK, pid, body, info, mid) for body, info in shards]
     if loss_snapshot is not None:
         dependency_loss.record_tx(ledger.db, loss_snapshot, replacement_ids=replacement_ids)
     for witness in witnesses:

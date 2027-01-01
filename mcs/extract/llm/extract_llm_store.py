@@ -642,7 +642,8 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
         witnesses = [_artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)]
         _verify_atomic_witness(ledger.db, r, witnesses)
         if previous is not None:
-            witnesses.extend(inference_baseline.retain_extraction_tx(ledger.db, r["project_id"], previous))
+            witnesses.extend(inference_baseline.retain_extraction_tx(
+                ledger.db, r["project_id"], previous, changed=changed))
         import inference_dependency_loss as dependency_loss
         replaced_ids = [row[0] for row in ledger.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? "
