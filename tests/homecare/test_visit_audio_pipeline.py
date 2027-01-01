@@ -617,6 +617,34 @@ def test_orphan_running_recovered_safely_and_next_job_claimed(env):
     assert (a1_j["stage"], a1_j["failure_count"]) == ("failed", 1)
 
 
+def test_v2_waits_for_live_v1_then_recovers_its_orphan_and_runs(env):
+    db, actor, root = env["db"], env["actor"], env["root"]
+    visit = _new_visit(db, actor, env["patient"])
+    old = _record_audio(db, actor, visit)
+    new = _record_audio(db, actor, visit, now=NOW_BASE + 20)
+    db.execute(
+        "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,created_at,updated_at) "
+        "SELECT audio_id,version,?,'running',created_at,updated_at FROM visit_audio WHERE audio_id=?",
+        ("a" * 64, old),
+    )
+    opts = dict(root=root, criteria_path=env["criteria_path"])
+    assert pipeline.enqueue_v2(db, new, now=NOW_BASE + 25, **opts)
+    assert pipeline.has_runnable_v2(db, now=NOW_BASE + 30)
+
+    def work():
+        return pipeline.run_one_v2(db, **opts, stage_runner=_standard_stage_runner(), now_fn=lambda: NOW_BASE + 30)
+
+    lock = audio.root_for(db).parent / "homecare_transcription.lock"
+    with lock.open("a+b") as worker:
+        import fcntl
+        fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert work() is None
+        assert db.execute("SELECT state FROM visit_transcripts WHERE audio_id=?", (old,)).fetchone()[0] == "running"
+    assert work()["status"] == "ready"
+    assert dict(db.execute("SELECT audio_id,state FROM visit_transcripts")) == {old: "failed", new: "ready"}
+    assert db.execute("SELECT 1 FROM visit_transcript_jobs WHERE audio_id=?", (old,)).fetchone() is None
+
+
 def test_config_switch_after_enqueue_keeps_pinned_config(env):
     db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
     visit_id = _new_visit(db, actor, patient)

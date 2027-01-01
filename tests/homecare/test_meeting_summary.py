@@ -669,10 +669,13 @@ def test_one_finished_transcript_is_enough_to_start_for_the_whole_meeting(meetin
 def test_summary_waits_for_a_transcript_under_the_current_consent(meeting, monkeypatch):
     m = meeting
     monkeypatch.setattr(manager, "_summary_readiness", lambda *args: "ready")
+    _persist(m)
+    assert _detail(m, m.admin)["stale"] is False
     previous = consent.recording_consent(m.db, m.patient)
     with audio.consent_change(m.db, m.reg):
         consent.record_tx(m.db, m.patient, {"explained_on": previous["explained_on"], "recipient": "family",
                                            "recording": "agreed"}, expected_version=previous["version"], actor=m.admin)
+    assert _detail(m, m.admin)["stale"] is True
     [waiting] = _waiting_clips(m, 1)
     shown = _detail(m, m.admin, clip=waiting)
     assert (shown["can_start"], shown["blocked_reason"]) == (False, "transcript_not_ready")
@@ -685,6 +688,10 @@ def test_summary_waits_for_a_transcript_under_the_current_consent(meeting, monke
     assert [turn["audio_id"] for turn in json.loads(prepared["material"]["turns"])] == [waiting]
     old = _detail(m, m.admin, clip=m.audio)
     assert (old["can_start"], old["blocked_reason"]) == (False, "audio_not_allowed")
+    _persist(m)
+    with transaction(m.db):
+        m.db.execute("UPDATE visit_transcripts SET version=version+1 WHERE audio_id=?", (m.audio,))
+    assert _detail(m, m.admin, clip=waiting)["stale"] is False
 
 
 @pytest.mark.parametrize("readiness,blocked,reason", [

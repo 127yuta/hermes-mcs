@@ -180,20 +180,22 @@ def _current(db, job, root):
     return None
 
 
+def recover_v1_orphan_tx(db):
+    """両世代で共用の台帳ロックを得た呼出元が、実行者を失った v1 のみを回収する。"""
+    if _has_jobs_table(db):
+        orphan = db.execute(
+            "SELECT t.* FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
+            "WHERE t.state='running' AND j.audio_id IS NULL"
+        ).fetchone()
+    else:
+        orphan = db.execute("SELECT * FROM visit_transcripts WHERE state='running'").fetchone()
+    return orphan is not None and _state(db, orphan, "failed")
+
+
 def _claim(db, root):
-    # 呼出元が台帳ごとの排他ロックを保持する。前回の running は既に実行者を失っている。
-    # v2 が所有するジョブ行（visit_transcript_jobs）は v1 では取得も回収もしない。
     has_v2 = _has_jobs_table(db)
     with store.transaction(db):
-        if has_v2:
-            orphan = db.execute(
-                "SELECT t.* FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
-                "WHERE t.state='running' AND j.audio_id IS NULL"
-            ).fetchone()
-        else:
-            orphan = db.execute("SELECT * FROM visit_transcripts WHERE state='running'").fetchone()
-        if orphan:
-            _state(db, orphan, "failed")
+        recover_v1_orphan_tx(db)
         if has_v2:
             job = db.execute(
                 "SELECT t.* FROM visit_transcripts t LEFT JOIN visit_transcript_jobs j USING(audio_id) "
@@ -247,7 +249,7 @@ def run_one(db, *, root=HOME, stopped=lambda: False):
     if _pipeline_v2().has_runnable_v2(db):
         _pipeline_v2().run_one_v2(db, root=root, stopped=stopped)
         return
-    path = audio.root_for(db).parent / "homecare_transcription.lock"
+    path = audio.root_for(db).parent / _pipeline_v2().V2_LEDGER_LOCK_NAME
     with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
