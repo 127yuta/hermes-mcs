@@ -149,6 +149,29 @@ def test_enabled_policy_without_a_rejection_keeps_the_acknowledged_input_gap(cas
     assert stale['state'] == 'unknown' and stale.get('alert_required') is not False
 
 
+@pytest.mark.parametrize('previous', ['degraded', 'ok'])
+def test_quiet_gap_reclassification_does_not_realert_another_fault(tmp_path, previous):
+    old = 'attachment_ocr_policy_excluded'
+    gap = 'attachment_ocr_acknowledged_gap'
+    other = 'semantic_jev_payment_required'
+
+    def verdict(*, reason=gap, required=False, extra=(), elapsed=1):
+        prior = [other, old]
+        state = {'last': {'status': previous}, 'alerted_reasons': prior, 'detected_at': 1000,
+                 'alerted_episode': {'status': 'degraded', 'reasons': prior}}
+        obs = {'status': 'degraded', 'state_reasons': [other, reason, *extra],
+               'attachment_ocr': {'reason': reason, 'alert_required': required}}
+        return health_watch._episode_news(obs, state, 1000 + elapsed, {}, str(tmp_path),
+                                          scope_changed=False, previous_delivery=None)
+
+    quiet = verdict()
+    assert not quiet.alert and quiet.reasons == [other, gap]
+    assert verdict(required=None).alert
+    assert verdict(reason='attachment_ocr_processing_failed', required=True).alert
+    assert verdict(extra=['run_lock_starved']).alert
+    assert verdict(elapsed=health_watch.REALERT_S).alert
+
+
 def test_policy_quiet_requires_live_settings_and_current_bounded_proof(case, monkeypatch):
     bind(case)
     cfg = configured()

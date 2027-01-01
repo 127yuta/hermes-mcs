@@ -929,6 +929,7 @@ def _errors_login_only(obs: dict) -> bool:
 
 
 _OCR_STATUS_MISSING = "attachment_ocr_status_missing"
+_QUIET_OCR_REASONS = ("attachment_ocr_acknowledged_gap", "attachment_ocr_policy_excluded")
 
 
 def _ocr_status_absent(home: str) -> bool:
@@ -1261,9 +1262,20 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
                 and all(isinstance(r, str) for r in seen) else set())
     if scope_changed:
         seen.difference_update(_DELIVERY_UNRESOLVED)
+    ocr_detail = obs.get('attachment_ocr') or {}
+    quiet_ocr = (ocr_detail.get('reason') in _QUIET_OCR_REASONS
+                 and ocr_detail.get('alert_required') is False)
+
+    def unseen(previous):
+        # Relabelling an already quiet gap must not re-alert an unrelated ongoing fault.
+        added = set(reasons) - previous
+        if quiet_ocr and not previous.isdisjoint(_QUIET_OCR_REASONS):
+            added.discard(ocr_detail['reason'])
+        return added
+
     # a stale file's own codes are not current, but the standalone
     # host's evidence merged into it is (a host that died mid-episode)
-    gained = set(reasons) - seen
+    gained = unseen(seen)
     new_reason = bool(prior_known and not transition and gained
                   and obs["status"] != "ok"
                   and (obs["status"] != "stale"
@@ -1271,7 +1283,6 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
                               or r == "run_lock_starved" or r in _DELIVERY_CURRENT.values()
                               for r in gained))) or recorded_new
     from mcs_util import valid_hash
-    ocr_detail = obs.get('attachment_ocr') or {}
     cohort = ocr_detail.get('failure_cohort')
     if valid_hash(cohort) and ocr_detail.get('queue_status') == 'known':
         if (ocr_detail.get('reason') == 'attachment_ocr_processing_failed'
@@ -1299,13 +1310,11 @@ def _episode_news(obs: dict, state: dict, now: float, cfg: dict, home: str, *,
     reflap = (transition and obs["status"] == "degraded"
               and episode.get("status") == "degraded" and not realert
               and not (scope_changed and set(reasons) & _DELIVERY_UNRESOLVED)
-              and episode_reasons is not None and set(reasons) <= episode_reasons)
+              and episode_reasons is not None and not unseen(episode_reasons))
     if reflap:
         seen = set(episode_reasons)
-    acknowledged_ocr_only = (obs['status'] == 'degraded'
-        and ocr_detail.get('reason') in ('attachment_ocr_acknowledged_gap', 'attachment_ocr_policy_excluded')
-        and obs.get('state_reasons') == [ocr_detail['reason']]
-        and ocr_detail.get('alert_required') is False)
+    acknowledged_ocr_only = (obs['status'] == 'degraded' and quiet_ocr
+                             and obs.get('state_reasons') == [ocr_detail['reason']])
     alert = not acknowledged_ocr_only and obs["status"] != "ok" and (
         (transition and not reflap) or realert or new_reason)
     return _Episode(key=key, transition=transition, recorded=recorded, recorded_seen=recorded_seen,
