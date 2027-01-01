@@ -308,12 +308,20 @@ def build_pharmacist_diff_view(
             "unresolved_inquiries": [i for i in inquiries if i["unresolved"] and tkey is not None and type(i["target_key"]) is type(tkey) and i["target_key"] == tkey],
             "old_pack_scope": _strip_forbidden(row.get("old_pack_scope")), "recheck_points": _strip_forbidden(row.get("recheck_points") or []) or [],
             "allowed_references": refs, "basis_state": "partial_unavailable" if row_unavail else (BASIS_UNRECORDED if unrec else "confirmed")})
+    unrestricted = v_origins is None and allowed_origins is None
+    followups = [clean for group in ("followups", "confirmed_followups") for row in _ev_seq(ev, group)
+                 if unrestricted and _in_scope(row, order) and _same_id(row.get("prescription_id"), order["prescription_id"])
+                 and _same_id(row.get("prescription_version"), cur_ver) and (clean := _strip_forbidden(row))]
+    pending = [row for row in followups if row.get("state") in ("pending", "inquiring", "answered")]
+    done = [row for row in followups if row.get("state") == "confirmed"]
     blocked = copy.deepcopy(order.get("blocked_reasons") or [])
-    needs_review = bool(flags or state["changed"] or blocked or any(i["unresolved"] for i in inquiries) or any(u["needs_recheck"] for u in residuals)
+    needs_review = bool(pending or flags or state["changed"] or blocked or any(i["unresolved"] for i in inquiries) or any(u["needs_recheck"] for u in residuals)
                         or any(t["non_dispensed"] or t["old_pack_scope"] or t["recheck_points"] or t["basis_state"] == BASIS_UNRECORDED or t["original_diff"] for t in targets))
     return {"order_id": order["order_id"], "order_version": order["version"], "patient_id": order["patient_id"], "prescription_id": order["prescription_id"],
             "step": _text(order["step"]), "status": _text(order["status"]), **state, "status_flags": sorted(flags), "unavailable_sources": sorted(unavail),
             "review_status": "partial_unavailable" if unavail else ("review_required" if needs_review else "no_review_needed"), "targets": targets,
+            "followup_state": ev.get("followup_state", "unavailable") if unrestricted else "unavailable",
+            "followups": pending, "confirmed_followups": done,
             "residual_uses": residuals, "inquiries": inquiries, "deduplicated_inquiry_ids": sorted(dedup_inqs),
             "blocked_reasons": blocked, "required_detail_sections": copy.deepcopy(order.get("required_detail_sections") or [])}
 

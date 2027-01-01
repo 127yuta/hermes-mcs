@@ -80,3 +80,67 @@ class BatchReading(TestCase):
             self.assertEqual([t["delivery"]["state"] for t in diff["targets"]], ["unlinked"] * size)
             counts.append(len(trace))
         self.assertEqual(counts[0], counts[1])
+
+
+class SharedRecords(TestCase):
+    def test_both_orders_open_one_use_until_cancellation(self):
+        import test_pharmacy_residual_reconciliation as cases
+
+        case = cases.ResidualReconciliation()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        source = case.issue()
+        other = case.issue(cases.drug(days=21, ended_on="2027-01-24"), institution="合成反映先")
+        item = case.count(14)
+        case.resolve(source, other, residual_item_key=item["item_key"])
+        with transaction(case.db):
+            orders = [dispensing.from_registration_tx(case.db, rx, case.actor) for rx in (source, other)]
+
+        def links():
+            before = case.db.total_changes
+            seen = []
+            for order in orders:
+                params = dict(id=order["order_id"], patient=case.patient, prescription=order["prescription_id"],
+                              prescription_version=1, part="handoff", version=order["version"])
+                view = homecare_api.read(case.db, "pharmacy/dispensing.order", params, registry=kit.REGISTRY,
+                                         allowed={11}, actor_context=case.ctx)["handoff"]
+                for row in view["links"]:
+                    if row["kind"] == "on_hand":
+                        self.assertEqual(view["diff"]["targets"][0]["delivery"]["use_id"], row["use_id"])
+                        seen.append((row["use_id"], row["target"]["prescription"], row["line"]))
+            self.assertEqual(before, case.db.total_changes)
+            return seen
+
+        self.assertEqual(links(), [])
+        used = case.use(source, item, used_quantity=7)
+        ident = used["uses"][0]["use_id"]
+        self.assertEqual(links(), [(ident, source["prescription_id"], 1), (ident, source["prescription_id"], None)])
+        case.use(source, used, reason="合成取消")
+        self.assertEqual(links(), [])
+
+    def test_instruction_dates_cover_the_entire_course(self):
+        import test_pharmacy_residual_course_session as cases
+
+        for action, periods in cases.PERIODS.items():
+            with self.subTest(action=action):
+                case = cases.ResidualCourseSession()
+                self.addCleanup(case.doCleanups)
+                case.setUp()
+                case.register()
+                case.answer_21_days()
+                spec = case.split_body(action, case.course()["revision"])
+                rx = case.ok("薬剤師", "prescription.update", spec)["record"]
+                order = case.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                                        (rx["prescription_id"],)).fetchone()[0]
+                session = dict(staff_id=case.pharmacist, auth_method="session", resident=True)
+                before = case.db.total_changes
+                data = homecare_api.read(case.db, "pharmacy/dispensing.order", dict(id=order, part="pharmacist-diff"),
+                                         registry=kit.REGISTRY, allowed={11}, actor_context=session)
+                self.assertEqual(before, case.db.total_changes)
+                a, b = data["record"]["pharmacist_diff"]["targets"]
+                self.assertEqual({k: a["effective_instruction"][k] for k in periods["course"]}, periods["course"])
+                self.assertEqual(a["delivery"]["course"]["supply"], periods["supply"])
+                self.assertNotIn("course", b["delivery"])
+                if action == "residual_first":
+                    self.assertIn("residual_planned", a["recheck_points"])
+                    self.assertEqual(a["delivery"]["allocation"]["outstanding_quantity"], 14)

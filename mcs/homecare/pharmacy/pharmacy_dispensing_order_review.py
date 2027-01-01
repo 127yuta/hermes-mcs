@@ -15,6 +15,7 @@ import pharmacy_order_recheck as order_recheck
 import pharmacy_period_confirmation_guard as period_guard
 import pharmacy_residual_adjustments as adjustments
 import pharmacy_rp as rp
+import pharmacy_zero_dispense_review as zero_review
 import pharmacy_packet_evidence as packets
 import pharmacy_packet_impact as packet_impact
 from pharmacy_medication_changes import SLOTS
@@ -330,6 +331,44 @@ def _inquiry_rows(db, patient, prescription):
     return rows
 
 
+def _followup(order, item):
+    """元の版と位置を残す。調整の自由記載、確認者、個人用の下書きは渡さない。"""
+    row = {k: item[k] for k in ("source_prescription_id", "source_prescription_version", "source_position",
+                                "revision", "state")}
+    source = item["source_info"]
+    row.update(patient_id=order["patient_id"], prescription_id=order["prescription_id"],
+               prescription_version=order["current_version"],
+               source_info={k: source[k] for k in ("drug_name", "strength", "issued_on")},
+               evidence=[{k: ref[k] for k in ("adjustment_id", "version", "prescription_id", "prescription_version",
+                                             "issued_on", "outcome", "inquiry_id", "inquiry_version") if k in ref}
+                         for ref in item["evidence"]])
+    if inquiry := item["inquiry"]:
+        row["inquiry"] = {k: inquiry[k] for k in ("inquiry_id", "version", "status", "answered_at") if k in inquiry}
+    return row
+
+
+def _attach_followups(db, order, evidence, ctx):
+    patient, pid, version = order["patient_id"], order["prescription_id"], order["current_version"]
+    try:
+        result = zero_review.read(db, patient, pid, version=version, allowed=ctx.allowed)
+        if result["status"] != "ok":
+            evidence["followup_state"] = result["status"]
+            return
+        if (result["current_id"] != pid or [pid, version] not in result["issue_versions"]
+                or result["display_context"]["patient_id"] != patient):
+            evidence["followup_state"] = "expired"
+            return
+        pending = [_followup(order, row) for row in result["candidates"]]
+        done = [_followup(order, row) for row in result["confirmed"]]
+    except (sqlite3.Error, KeyError, IndexError, TypeError, ValueError):
+        evidence["followup_state"] = "failed"
+        return
+    evidence.update(followups=pending, confirmed_followups=done,
+                    followup_state="partial_unavailable" if result["unresolved"] else "ok")
+    if not result["unresolved"]:
+        evidence["unavailable_sources"].remove("zero_dispense_confirmations")
+
+
 def _safe_line(line):
     return {key: line[key] for key in _LINE_FIELDS if key in line}
 
@@ -391,6 +430,7 @@ def _assemble_evidence_with_proofs(db, order, rx, *, ctx):
     valid = order_recheck.attach(db, order, rx, evidence)
     if valid:
         order_delivery.attach(db, order, evidence, ctx=ctx)
+        _attach_followups(db, order, evidence, ctx)
         try:
             if order_recheck.recheck_origins(db, rx, targets[:len(lines)], periods, actor=ctx.actor_context["staff_id"]):
                 evidence["unavailable_sources"].remove("evidence_recheck")

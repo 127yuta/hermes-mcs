@@ -85,6 +85,44 @@ class HandoffHttp(TestCase):
         self.assertFalse(any(r["kind"] == "not_dispensed" for r in view["links"]))
         self.assertNotIn("links", self.read("dispensing.order", self.detail, staff=self.clerk)["handoff"])
 
+    def test_followup_is_separate_from_the_current_line_even_at_the_same_position(self):
+        from test_pharmacy_zero_dispense_adjustments import _world
+
+        def detail():
+            return self.read("dispensing.order", self.detail)["handoff"]
+
+        with _world(self.db) as w:
+            source = w.create("2026-10-01", [_drug("C"), _drug("A", 2)])
+            prior = w.create("2026-11-01", [_drug("A")])
+            empty = detail()["diff"]
+            self.assertEqual((empty["followup_state"], empty["followups"]), ("ok", []))
+            self.assertNotIn("zero_dispense_confirmations", empty["unavailable_sources"])
+            record = w.save_zero(prior, source, reason="合成の非表示理由")["record"]
+            first = detail()
+            self.assertEqual(first, detail())
+            item, = first["diff"]["followups"]
+            link, = [r for r in first["links"] if r["kind"] == "not_dispensed"]
+            self.assertEqual((link["destination"], link["line"], link["target_key"]), ("followup", None, None))
+            self.assertEqual((link["target"]["prescription"], link["target"]["prescriptionVersion"], link["source_position"]),
+                             (source["prescription_id"], source["version"], 1))
+            self.assertEqual((link["state"], link["revision"]), ("pending", item["revision"]))
+            self.assertEqual(link["evidence"][0]["adjustment_id"], record["adjustment_id"])
+            self.assertNotIn("合成の非表示理由", str(first))
+            self.assertFalse(any(t["non_dispensed"] for t in first["diff"]["targets"]))
+            self.assertNotIn("diff", self.read("dispensing.order", self.detail, staff=self.clerk)["handoff"])
+            values = {k: item[k] for k in ("source_prescription_id", "source_prescription_version", "source_position", "revision")}
+            values.update(patient_id=w.pid, prescription_id=self.detail["prescription"], prescription_version=1,
+                          action="confirm", reason="合成の確認")
+            w.write("zero-dispense.review", dict(values=values, request_key=w.key()))
+            confirmed = detail()
+            self.assertEqual(confirmed["diff"]["followups"], [])
+            self.assertEqual(confirmed["diff"]["confirmed_followups"][0]["state"], "confirmed")
+            self.assertFalse(any(row["kind"] == "not_dispensed" for row in confirmed["links"]))
+            w.write("zero-dispense.cancel", dict(id=record["adjustment_id"], expected_version=record["version"],
+                                                 reason="合成の訂正", request_key=w.key()))
+            cancelled = detail()["diff"]
+            self.assertEqual((cancelled["followups"], cancelled["confirmed_followups"]), ([], []))
+
     def test_change_and_observed_packet_point_to_the_same_current_target(self):
         group = {"group_no": 1, "kind": "one_pack", "positions": [1, 2], "timings": ["morning"]}
         drugs = [_drug(k, days=14, started_on="2026-12-02", ended_on="2026-12-15") for k in ("C", "D")]

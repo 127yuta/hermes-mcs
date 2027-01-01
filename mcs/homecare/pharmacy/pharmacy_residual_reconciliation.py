@@ -16,6 +16,10 @@ import pharmacy_residual_regimen as regimen
 from pharmacy_staff import require_pharmacist
 
 
+_ALLOCATION_BLOCKERS = frozenset({"residual_overallocated", "residual_duplicate", "residual_allocation_unconfirmed",
+                                  "residual_reserved"})
+
+
 def _bound(rows, targets, field):
     """Resolve the same saved line identifiers as read_basis, including non-contiguous positions."""
     by_key = {r["line_key"]: r for r in targets}
@@ -73,6 +77,7 @@ def _delivery(line, eff, active, draft, delivery, books, *, reasons, supply_item
         matched_item = use and choice["item_key"] == use["item_key"]
     required = original if reduced_supply and matched_item else total
     comparable = (not eff["conflict"] and not eff["regimen_unconfirmed"]
+                  and not _ALLOCATION_BLOCKERS.intersection(reasons)
                   and not {"medication_change", "check_unit"}.intersection(reasons)
                   and (not use or use["unit"] == effective_unit))
     # A smaller supply alone cannot prove which stock was already counted.
@@ -131,11 +136,13 @@ def _course(raw, eff, active, assessment, reasons):
                  or Decimal(str(raw["daily_quantity"])) * days != Decimal(str(active["used_quantity"]))):
         days = None
     planned, start, end = assessment.planned_period()
+    if _ALLOCATION_BLOCKERS.intersection(reasons):
+        planned, start, end = None, None, None
     return {"line_key": eff["line_key"], "position": eff["position"], "original_days": eff["original_days"],
             "effective_days": eff["days"], "active_days": days,
             "use_id": active and active["use_id"], "planned_days": planned, "started_on": start, "ended_on": end,
             **({"course_decision": assessment.course_decision} if assessment.course_decision else {}),
-            "allocation": None}
+            "allocation": assessment.effective.get("residual_allocation")}
 
 
 def _historical_reductions(rx, original, courses, guards, active, refs):
@@ -171,9 +178,9 @@ def _reconcile(db, rx, items, basis, courses, *, draft_uses=(), checks=(), non_d
     confirmed = _bound(checks, original["lines"], "checks")
     regimen.check_regimen(courses, original["lines"], entered=entered, checks=confirmed)
     regimen.check_holds(db, rx["patient_id"], courses)
-    registered, origins = allocation.registered(db, rx, original, items)
-    by_item = {row["item_key"]: row for row in items}
     drafts = allocation.drafts(db, rx, original, items, draft_uses, courses=courses)
+    registered, origins = allocation.registered(db, rx, original, items, courses=courses)
+    by_item = {row["item_key"]: row for row in items}
     active = {u["line_key"]: u for u in registered if u["state"] == "active"}
     pending = {u["line_key"]: u for u in drafts if u["state"] == "draft"}
     guards = _recheck_guards(registered, original["lines"])

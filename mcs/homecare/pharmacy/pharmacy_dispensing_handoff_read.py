@@ -153,9 +153,15 @@ def _inquiry_reference(order, inquiry, *, current_version, current_instruction_v
 
 
 def _references(order, evidence, *, current_version, current_instruction_version, changes=None, packet_proofs=None):
-    """#1881 の references へ、根拠行の患者・処方・版を移す。F（前回非交付）はここでは結ばない。"""
+    """#1881 の references へ、根拠行の患者・処方・版を移す。前回非交付は元処方を指し、今回の行番号を使わない。"""
     refs = []
     current = {"current_version": current_version, "current_instruction_version": current_instruction_version}
+    for item in evidence.get("followups") or ():
+        if not _same_prescription(item, order) or not _same_id(item.get("prescription_version"), current_version):
+            continue
+        ref = _base_reference(order, item, "not_dispensed", None, item["source_info"]["issued_on"], **current)
+        ref.update({k: item[k] for k in ("source_prescription_id", "source_prescription_version", "source_position", "revision")})
+        refs.append(ref)
     for use in evidence.get("residual_uses") or ():
         if ref := _residual_reference(order, use, **current):
             refs.append(ref)

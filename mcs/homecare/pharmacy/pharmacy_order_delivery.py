@@ -21,7 +21,8 @@ def _delivery(line, effective, records):
                                         "use_id", "full_stock", "recorded_quantity", "delivery_unit")}
     result.update(state=line["delivery_state"], records=records, reasons=line["delivery_reasons"],
                   conflict=line["delivery_conflict"], inquiry_id=effective["applied_inquiry_id"],
-                  effective_prescription_id=effective["effective_prescription_id"])
+                  effective_prescription_id=effective["effective_prescription_id"],
+                  allocation_reasons=sorted(reconciliation._ALLOCATION_BLOCKERS.intersection(line["reasons"])))
     if choice := line.get("course_decision"):
         result["course"] = {key: choice[key] for key in ("status", "action", "course", "supply")}
     if allocation := line.get("allocation"):
@@ -32,12 +33,12 @@ def _delivery(line, effective, records):
     return result
 
 
-def _attach_use(evidence, target, use, effective):
+def _attach_use(evidence, target, use):
     """照会をまたぐ使用も、残薬照合が有効と判定した同じ使用IDを一度だけ載せる。"""
     found = next((r for r in evidence["residual_uses"] if r["use_id"] == use["use_id"]), None)
     if found is None:
         found = dict(patient_id=target["patient_id"], prescription_id=target["prescription_id"],
-                     use_id=use["use_id"], item_key=use["item_key"], removed=0, inquiry_id=effective["applied_inquiry_id"])
+                     use_id=use["use_id"], item_key=use["item_key"], removed=0, inquiry_id=use.get("inquiry_id"))
         evidence["residual_uses"].append(found)
     found.update(line_no=target["line_no"], unavailable=False, prescription_version=target["prescription_version"],
                  source_prescription_id=use["prescription_id"], source_prescription_version=use["prescription_version"])
@@ -54,8 +55,8 @@ def _project(order, targets, review):
         if book["line_key"] is not None:
             books[book["line_key"]].append(_record(book))
     active = {row["use_id"]: row for row in review["uses"] if row["state"] == "active"}
-    for target, raw, line, effective in zip(targets, original["lines"], review["lines"],
-                                             basis["effective_after_inquiry"]["lines"], strict=True):
+    effective_lines = basis["effective_after_inquiry"]["lines"]
+    for target, raw, line, effective in zip(targets, original["lines"], review["lines"], effective_lines, strict=True):
         key = raw["line_key"]
         if (target["line_no"] != raw["ordinal"] or key != line["line_key"] or effective["line_key"] != key
                 or line["delivery_preview"]):
@@ -86,7 +87,7 @@ def attach(db, order, evidence, *, ctx):
         target["delivery"] = delivery
         points = target["recheck_points"]
         if use:
-            _attach_use(evidence, target, use, effective)
+            _attach_use(evidence, target, use)
         if delivery["state"] in ("unverified", "unlinked"):
             if "dispensing_records" not in unavailable:
                 unavailable.append("dispensing_records")
@@ -94,8 +95,10 @@ def attach(db, order, evidence, *, ctx):
             points.append("delivery_conflict")
         elif delivery["reasons"]:
             points.extend(delivery["reasons"])
-        if reason := (delivery.get("allocation") or {}).get("reason"):
-            points.append(reason)
+        points.extend(delivery["allocation_reasons"])
+        if allocation := delivery.get("allocation"):
+            if not allocation.get("reason") and allocation.get("outstanding_quantity"):
+                points.append("residual_partial" if allocation["used_quantity"] else "residual_planned")
         if (delivery.get("course") or {}).get("status") == "review":
             points.append("course_unverified")
         elif delivery["planned_days"] and (delivery.get("course") or delivery["inquiry_id"]):
