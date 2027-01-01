@@ -802,7 +802,10 @@ function dayOutputForm(date, selectAll = null) {
   const fieldset = el("select"), encoding = el("select");
   // The visit list is the core's. A module's own reports are chosen beside it, and only where one is declared.
   const reports = {"daily-visits": {label: "訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS,
-    expects_visits: true}, ...hc.meta?.reports};
+    expects_visits: true},
+    "weekly-visits": {label: "週の訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS},
+    "monthly-visits": {label: "月の訪問一覧", formats: ["print", "csv"], fieldsets: OUTPUT_FIELDSETS},
+    ...hc.meta?.reports};
   const contributed = Object.keys(reports).length > 1;
   const report = el("select"), own = () => !contributed || report.value === "daily-visits";
   for (const [value, {label}] of Object.entries(reports)) report.append(new Option(label, value));
@@ -837,7 +840,7 @@ function dayOutputForm(date, selectAll = null) {
     if (staff.key === "none") {message.textContent = none; return;}
     const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
     const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
-    const visits = own(), code = visits ? "daily-visits" : report.value;
+    const visits = own(), code = report.value;
     const baseBody = {report: code, format, fieldset: fieldset.value, ...(reports[code].expects_visits ? {expected_visits: selected.visits} : {}),
       scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
     const body = checkPayload ? {...baseBody, expected_check: checkPayload.expected_check, checked: checkPayload.checked} : baseBody;
