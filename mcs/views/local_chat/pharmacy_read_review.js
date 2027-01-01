@@ -641,8 +641,8 @@ function rxUnlistedReview(data, plan = null) {
 
 function rxUnlistedStatus({status, items, held, confirmed}, showEmpty = false) {
   if (status !== "ok") {
-    const reason = {failed: "取得失敗", stale: "未取得（版が変わりました）", expired: "版が失効しました",
-      not_requested: "未照合", denied: "閲覧できません"}[status] || "未取得";
+    const reason = {failed: acquisitionLabel("fetch_failed"), stale: acquisitionLabel("not_fetched") + "（版が変わりました）", expired: "版が失効しました",
+      not_requested: "未照合", denied: "閲覧できません"}[status] || acquisitionLabel("not_fetched");
     return "今回記載のない薬　" + reason;
   }
   const parts = [items.length && "未確認 " + items.length + "薬", held.length && "照合保留 " + held.length + "件",

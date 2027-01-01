@@ -28,6 +28,9 @@ WITHHELD = frozenset({
     "invalid_packaging",
     # Evidence recheck catches these as incomparable results; the server suppresses details on incomparable snapshots.
     "invalid_evidence", "ambiguous_source", "inquiry_conflict",
+    # Order-review delivery/registration reads and zero-dispense collection catch these and mark the source
+    # unavailable or incomplete; the code itself never reaches the browser.
+    "ambiguous_registration", "unverified_line", "unverified_use", "missing_inquiry",
     # Onetime/next-regular history cannot identify the earlier rows; recovery holds the affected proposals.
     "unreadable_lines", "bad_previous", "bad_previous_position",
     # Old packet projection converts this to incomplete evidence, never a separate browser error.
