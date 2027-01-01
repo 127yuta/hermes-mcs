@@ -325,8 +325,9 @@ def collect_llm(data_dir, facts, *, now=None):
                 section['down_for_seconds'] = age
     if isinstance(facts, dict):
         probed = facts.get('llm_health')
-        if isinstance(probed, str) and _TOKEN.fullmatch(probed):
-            section['health'] = probed
+        # The adapter accepts injected facts independently of the host probe.
+        if probed == 'ok':
+            section['health'] = 'ok'
         for source, target in (('llm_slots_total', 'slots_total'), ('llm_slots_busy', 'slots_busy')):
             value = _finite_int(facts.get(source))
             if value is not None:

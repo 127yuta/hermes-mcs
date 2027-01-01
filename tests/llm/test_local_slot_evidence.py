@@ -85,6 +85,13 @@ class LocalSlotEvidence(unittest.TestCase):
                          {"health": "ok", "slots_total": 3, "slots_busy": 0})
         self.assertFalse(local_llm._slots_idle(local_llm.ENDPOINT, None, request))
 
+    def test_unknown_health_code_keeps_only_independent_slot_counts(self):
+        for status in ("synthetic_status", "OK", None, 1, ["ok"]):
+            with self.subTest(status=status):
+                request = Mock(side_effect=[reply({"status": status}), reply([{"is_processing": False}])])
+                self.assertEqual(local_llm.probe_status(local_llm.ENDPOINT, request=request),
+                                 {"slots_total": 1, "slots_busy": 0})
+
     def test_one_serial_slot_requires_the_active_profile_and_fresh_server(self):
         broker = SimpleNamespace(fenced_until=lambda: 10)
         models = {"data": [{"id": "synthetic-I"}]}

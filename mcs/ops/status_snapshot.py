@@ -33,7 +33,7 @@ _STATUS_CODES = {
     # health_report.patient_context_health and carried_measurement
     "patient_context_status": ("recorded", "stale_measurement", "unknown"),
     # Only the recognized llama-server /health success is shared. Other replies are unavailable.
-    "llm_health": ("ok",),
+    "llm_health": local_llm.REPORTED_HEALTH_CODES,
 }
 
 
