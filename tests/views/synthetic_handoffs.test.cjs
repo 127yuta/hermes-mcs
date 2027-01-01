@@ -238,3 +238,63 @@ test("S09 #1967 同日2訪問・2宛先、医師分の応答消失後は再読�
   assert.equal(posts.length, 1);
   assert.equal(h.reviews.length, 1);
 });
+
+test("S09 #1965 同名2室の投稿51、先に開いた部屋の遅着と投稿の更新で依頼先を変えない", async t => {
+  const {a1Post} = require("./local_chat_dom/chat_support");
+  const {requestForm} = require("./local_chat_dom/resident_support");
+  const h = workspace(t, false), state = h.run("state");
+  const panel = document.getElementById("panel-view"), user = h.model.user, page = h.model.page;
+  const previous = {project: state.project, openPatient: state.openPatient, panel: state.panel};
+  const linked = sandbox.openLinkedPatient, pending = deferred();
+  t.after(() => {
+    panel.replaceChildren();
+    Object.assign(state, previous);
+    Object.assign(h.model, {user, page});
+    sandbox.openLinkedPatient = linked;
+  });
+  Object.assign(h.model, {mode: "chats", user: {staff_id: 1, name: "合成 事務"}});
+  Object.assign(state, {project: null, openPatient: null, panel: ""});
+  const rooms = [], requests = [], reviews = [];
+  sandbox.openLinkedPatient = async project => {
+    const turn = ++state.patientRequest;
+    rooms.push(project);
+    if (project === 101) await pending.promise;
+    if (turn !== state.patientRequest) return;
+    h.model.mode = "patients";
+    state.project = project;
+    state.openPatient = {project_id: project, patient_name: "合成 花子"};
+  };
+  const source = "b".repeat(64);
+  const open = project => sandbox.requestCreateButton(a1Post(51, {project_id: project,
+    source_hash: project === 102 ? source : "a".repeat(64)})).onclick();
+  const late = open(101);
+  await open(102);
+  const {form, title, reason, outcome} = requestForm();
+  title.value = "合成の電話確認";
+  reason.value = "合成の照合待ち";
+  h.type(form, title.value, title);
+  pending.resolve();
+  await late;
+  assert.deepEqual(rooms, [101, 102]);
+  assert.match(content(panel), /合成 花子.*MCS ID 102.*起点の投稿 51/s);
+  const preview = {action: "create", project_id: 102, source_message_id: 51, title: title.value, reason: reason.value};
+  sandbox.reviewAction = async spec => {reviews.push(spec); return false;};
+  for (const [override, message] of [[{project_id: 101}, /確認対象が一致しません/],
+    [{source_hash: "c".repeat(64)}, /起点の投稿が変わっています/], [{}, /送信していません/]]) {
+    sandbox.csrfPost = async (path, body) => {
+      requests.push([path, structuredClone(body)]);
+      return {ok: true, data: {payload: {...preview, cmd: "request.create", source_hash: source, ...override},
+        payload_hash: "d".repeat(64)}};
+    };
+    await submit(form);
+    assert.match(outcome.textContent, message);
+    assert.equal(requestForm().form, form);
+    assert.equal(title.value, preview.title);
+    assert.equal(reason.value, preview.reason);
+    assert.equal(title.disabled, false);
+    assert.deepEqual(requests, [["api/ops/request.preview", preview]]);
+    requests.length = 0;
+    assert.equal(reviews.length, Object.keys(override).length ? 0 : 1);
+  }
+  assert.match(Object.fromEntries(reviews[0].fields)["患者"], /MCS ID 102/);
+});
