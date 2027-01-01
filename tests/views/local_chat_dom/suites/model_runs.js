@@ -711,6 +711,51 @@ async function checkJevSettings() {
   }
 }
 
+async function checkCloudSaveRefreshFocus() {
+  const hc = vm.runInContext("hc", sandbox), prior = {...hc}, active = document.activeElement;
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
+  try {
+    residentSession();
+    Object.assign(hc, {enabled: true, readOnly: false, localAI: true, tenantAdmin: true});
+    const policy = {state: "off"}, provider = "openai";
+    sandbox.reviewAction = async review => {
+      find(review.controls.at(-1), node => node.type === "checkbox").checked = true;
+      return review.collect();
+    };
+    sandbox.csrfPost = async path => ({ok: true, data: path.endsWith(".preview")
+      ? {provider, policy, ticket: "synthetic", reason: "disable", enabled: false} : {provider, state: "saved"}});
+    for (const scenario of ["failed", "saved", "moved", "left"]) {
+      let here = true, reply;
+      const report = {keys: {openai: "saved"}, enabled: {openai: true}, stops: {}, policy};
+      sandbox.api = async () => report;
+      const {box, load, update} = sandbox.llmStatusPanel(() => here);
+      await load();
+      box.querySelector("details").open = true;
+      // Native disabled buttons cannot take focus, unlike the default fake DOM.
+      const focus = update.focus.bind(update);
+      update.focus = () => {if (!update.disabled) focus();};
+      sandbox.api = () => new Promise((resolve, reject) => {reply = {resolve, reject};});
+      const saving = button(box, "送信をオフにする").onclick();
+      await settle();
+      assert.equal(update.disabled, true);
+      const outside = new Element("button");
+      box.querySelector("summary").focus();
+      if (scenario === "left") here = false;
+      if (!here || scenario === "moved") outside.focus();
+      if (scenario === "saved") reply.resolve({...report, enabled: {openai: false}});
+      else reply.reject(new Error("合成の通信断"));
+      await saving;
+      const expected = scenario === "saved" ? box.querySelector("summary") : scenario === "failed" ? update : outside;
+      assert.equal(document.activeElement === expected, true, scenario);
+      if (scenario === "failed") assert.match(content(box), /送信をオフにしました。.*稼働状況を取得できません/s);
+    }
+  } finally {
+    Object.assign(sandbox, saved);
+    Object.assign(hc, prior);
+    document.activeElement = active;
+  }
+}
+
 async function checkPatientProgress() {
   const savedAPI = sandbox.api, active = document.activeElement, hc = vm.runInContext("hc", sandbox);
   const prior = {...hc};
@@ -1049,6 +1094,7 @@ module.exports = [
   collected("LLM稼働状況: 通信と設定・集計失敗・停止を区別", checkLLMStatus),
   collected("LLM稼働状況: APIキーの登録確認と応答不明時の結果照会", checkLLMRegistration),
   collected("LLM稼働状況: Jevの初回登録・送信切替と結果確認", checkJevSettings),
+  collected("LLM稼働状況: 送信設定を保存した後の再取得とフォーカスの復帰", checkCloudSaveRefreshFocus),
   collected("ローカルAI: 患者単位の解析・公開と部屋単位の作業", checkPatientProgress),
   collected("ローカルAI: 選択から結果まで", checkChooseConfirmFollowRead),
   collected("ローカルAI: 使えない候補の理由", checkUnusableCandidates),

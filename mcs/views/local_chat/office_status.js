@@ -403,26 +403,26 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
     const onSummary = held && active === details?.querySelector("summary");
     body.replaceChildren(...render());
     if (onSummary && (document.activeElement === document.body || document.activeElement === active)) {
-      const summary = body.querySelector("summary");
-      if (summary) summary.focus({preventScroll: true});
-      else update.focus();
-    } else if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
-      active.focus({preventScroll: true});
+      return body.querySelector("summary") || update;
     }
+    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) return active;
   };
   const load = async () => {
     if (!selected()) return;
     const read = reads.begin(selected);
     body.setAttribute("aria-busy", "true");
+    let focusTarget;
     try {
       const data = await api(path, {}, {signal: read.signal || current.signal});
-      if (read.current()) replace(() => contents(data, open));
+      if (read.current()) focusTarget = replace(() => contents(data, open));
     } catch {
-      if (read.current()) replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+      if (read.current()) focusTarget = replace(() => [...(onFailure?.() || []), readProblem(failed)]);
     } finally {
       if (read.current()) {
         body.removeAttribute("aria-busy");
+        // A save keeps the update button disabled through the follow-up read.
         update.disabled = false;
+        focusTarget?.focus({preventScroll: focusTarget !== update});
       }
     }
   };
