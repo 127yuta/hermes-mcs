@@ -10,7 +10,7 @@ import pharmacy_onetime_store as onetime_store
 import pharmacy_period_confirmation_guard as period_guard
 from pharmacy_prescriptions import FIELDS, LINE_FIELDS
 from pharmacy_rx_products import product_key
-import pharmacy_next_regular_evidence as zero_dispense
+import pharmacy_entry_preview as entry_preview
 
 CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS = "candidate_if_same_composition", "ends_this_time", "needs_recheck_next", "insufficient_basis"
 CLASSIFICATIONS = (CANDIDATE, ENDS_THIS_TIME, NEEDS_RECHECK, INSUFFICIENT_BASIS)
@@ -413,11 +413,11 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
             excluded.add(pos)
         pre.append((pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, None if ends else transfer_on, move_unverified and not ends))
     pkg_plan = _eval_packaging(_without_moves(draft), _without_moves(normal), {k: _without_moves(v) for k, v in hist.items()}, eff_def, events["void_ids"], excluded, draft_stopped=draft_stopped)
-    zd_res = zero_dispense.checked(draft, zero_dispense_review, events["void_ids"])
+    zd_res = entry_preview.checked_zero_dispense(draft, zero_dispense_review, events["void_ids"])
     if zero_dispense_inputs is not None:
-        zd_res = zero_dispense.evaluate(draft, zero_dispense_inputs, void_ids=events["void_ids"]) if zd_res is None else zero_dispense.failed()
+        zd_res = entry_preview.evaluate_zero_dispense(draft, zero_dispense_inputs, void_ids=events["void_ids"]) if zd_res is None else entry_preview.zero_dispense_failed()
     zd_status = zd_res["status"] if zd_res is not None else "not_requested"
-    zd_refs = zero_dispense.reference_index(draft, zd_res)
+    zd_refs = entry_preview.reference_index(draft, zd_res)
     broken = {p for g in draft.get("prep_groups") or () if g.get("kind") == "one_pack" and set(g.get("positions") or ()) & excluded for p in g.get("positions") or ()}
     items = []
     for pos, line, orders, name, prod, ev_k, ev_rc, temp, chg_ends, chg_recheck, ends, crush, narc, bad, transfer_on, move_unverified in pre:
@@ -480,7 +480,7 @@ def evaluate(draft, *, history=(), normal=None, previous=None, period_origins=No
                 ref = {k: entry[k] for k in ("source_prescription_id", "source_prescription_version", "source_position", "revision") if k in entry}
                 src = entry.get("source_info") or {}
                 sname, sprod = (src.get("drug_name") or "").strip(), _product(src)
-                ev_k = {ev["kind"] for ev in events["targeted"] if zero_dispense.matches_event(ev, ref, sprod, sname)}
+                ev_k = {ev["kind"] for ev in events["targeted"] if entry_preview.matches_event(ev, ref, sprod, sname)}
                 blk = {k for e in entry.get("evidence") or () for k in (("inquiry_result",) if e.get("inquiry_id") else ()) + ("reduction",)}
                 items.append(_item("zero_dispense_followup", None, ref, sname, sprod, ENDS_THIS_TIME if "stop" in ev_k else dcls,
                                    [f"latest_{k}" for k in sorted(ev_k & {"stop", "strength_change"})] + [entry.get("reason", "zero_dispense_previous_not_dispensed")], {"evidence_count": len(entry.get("evidence") or ()), "timings": list(src.get("timings") or ())},

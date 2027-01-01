@@ -327,7 +327,7 @@ class L02WithIndependentDrug(_Base):
                     return dict(position=n, drug_name=names[n - 1], timing=timings[n - 1], source_ref=None, **more)
 
                 self.assertEqual(shown["next_regular_outlook"], {
-                    "status": "ready", "zero_dispense_status": "not_requested", "reason": None, "expanded": True,
+                    "status": "ready", "zero_dispense_status": "ok", "reason": None, "expanded": True,
                     "owner": "edit",
                     "current": [entry(n, text=texts[n - 1]) for n in positions],
                     "details": [entry(n, label="次回要確認", classification="needs_recheck_next",

@@ -2,7 +2,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
-import pharmacy_next_regular_evidence as evidence
+import pharmacy_entry_preview as evidence
 import pharmacy_next_regular_outlook as outlook
 from test_pharmacy_medication_changes import _item, _ref
 from test_pharmacy_zero_dispense_followups import A, ACCESS, B, REF, decision, paper
@@ -59,7 +59,7 @@ class DraftEvidence(TestCase):
                                  (3, 1, [1]))
                 self.assertIsNone(result["items"][2 - pos]["basis"]["zero_dispense_ref"])
                 if key is None:
-                    review = evidence.evaluate(draft, data)
+                    review = evidence.evaluate_zero_dispense(draft, data)
                     self.assertNotIn("current_id", review)
                     self.assertNotIn("prescription_id", ref)
                     self.assertEqual(review["issue_versions"], [])
@@ -72,7 +72,11 @@ class DraftEvidence(TestCase):
                    dict(self.inputs, prescriptions=[*self.inputs["prescriptions"], dict(self.current, lines=[A])]),
                    dict(self.inputs, prescriptions=[*self.inputs["prescriptions"], dict(self.current, version=2)])]
         for field in self.inputs:
-            changes.extend(({k: v for k, v in self.inputs.items() if k != field}, dict(self.inputs, **{field: None})))
+            omitted = {k: v for k, v in self.inputs.items() if k != field}
+            if field == "inquiries":
+                self.assertEqual(self.project(), outlook.evaluate(self.current, zero_dispense_inputs=omitted))
+                omitted["adjustments"] = [dict(self.adjustment, inquiry_id=9, inquiry_version=1)]
+            changes.extend((omitted, dict(self.inputs, **{field: None})))
         for inputs in changes:
             with self.subTest(keys=list(inputs)):
                 result = outlook.evaluate(self.current, zero_dispense_inputs=inputs)
@@ -93,7 +97,7 @@ class DraftEvidence(TestCase):
 
     def test_revisions_bind_the_draft_day_read_state_and_original_editions(self):
         def revision(draft, **changes):
-            return evidence.evaluate(draft, {**self.inputs, **changes})["revision"]
+            return evidence.evaluate_zero_dispense(draft, {**self.inputs, **changes})["revision"]
 
         initial = revision(self.current)
         self.assertEqual(initial, revision(self.current, prescriptions=list(reversed(self.inputs["prescriptions"]))))
@@ -115,7 +119,7 @@ class DraftEvidence(TestCase):
             hidden = paper(36, 25, A, **extra)
             data = dict(self.inputs, prescriptions=[*self.inputs["prescriptions"], hidden])
             self.assertEqual(self.project(**data), self.project())
-        unread = evidence.evaluate(dict(self.current, original_read=False), self.inputs)
+        unread = evidence.evaluate_zero_dispense(dict(self.current, original_read=False), self.inputs)
         self.assertFalse(unread["candidates"])
         self.assertEqual(unread["unresolved"][0]["reason"], "unreadable")
 
@@ -148,7 +152,7 @@ class DraftEvidence(TestCase):
     def test_reuse_is_limited_to_the_same_draft_and_intact_result(self):
         change = _item("resume", position=2, role="continue", previous=_ref(self.source))
         draft = paper(None, 25, B, A, medication_changes=[change])
-        review = evidence.evaluate(draft, dict(self.inputs, prescriptions=[self.source, self.previous]))
+        review = evidence.evaluate_zero_dispense(draft, dict(self.inputs, prescriptions=[self.source, self.previous]))
         result = outlook.evaluate(draft, zero_dispense_review=review)
         self.assertIsNotNone(result["items"][1]["basis"]["zero_dispense_ref"])
         for changed in (dict(draft, lines=[A, B]), dict(draft, issued_on="2026-12-26"),
@@ -157,8 +161,8 @@ class DraftEvidence(TestCase):
             self.assertEqual(failed["summary"]["zero_dispense_status"], "failed")
             self.assertFalse(any(row["basis"].get("zero_dispense_ref") for row in failed["items"]))
         review["references"][0]["position"] = 1
-        self.assertEqual(evidence.checked(draft, review)["status"], "failed")
-        pending = evidence.evaluate(self.current, self.inputs)
+        self.assertEqual(evidence.checked_zero_dispense(draft, review)["status"], "failed")
+        pending = evidence.evaluate_zero_dispense(self.current, self.inputs)
         other = outlook.evaluate(dict(self.current, patient_id=8), zero_dispense_review=pending)
         self.assertNotIn(A["drug_name"], str(other))
 
@@ -175,7 +179,7 @@ class DraftEvidence(TestCase):
             if expected == 2:
                 self.assertEqual(result["items"][1]["drug_name"], A["drug_name"])
                 self.assertTrue(result["items"][1]["confirmation_only"])
-        saved = evidence.evaluate(self.current, data)
+        saved = evidence.evaluate_zero_dispense(self.current, data)
         after = outlook.evaluate(self.current, zero_dispense_review=saved, latest_events=[cancel])
         self.assertEqual(after["summary"]["zero_dispense_status"], "failed")
         self.assertEqual(before, data)

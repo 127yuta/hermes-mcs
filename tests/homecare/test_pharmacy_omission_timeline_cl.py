@@ -2,7 +2,6 @@
 
 二つの経路は別物で、片方の結果をもう片方の実測にしない。
 - 純粋判定 `pharmacy_zero_dispense_followups.evaluate`: 合成の調整記録を辞書で渡すだけ。
-  調整記録の保存とAPI接続（#1856）は製品にない。
 - 製品のAPI: 調整記録なしで、次回見通し・保存・再読・前回Doを通す。
 
 次の三つは現在できないことで、正しい動作として固定しない。
@@ -190,8 +189,8 @@ class OmissionWithoutRecordProductRoute(TestCase):
         self.assertEqual((self.db.total_changes, values), (before, sent))
         self.assert_only_z(case, shown["lines"])
         outlook = shown["next_regular_outlook"]
-        # #1856は未接続。交付0を確かめたことにはしない。接続したらこの値は変わる。
-        self.assertEqual((outlook["status"], outlook["zero_dispense_status"]), ("ready", "not_requested"))
+        # 調整記録の取得は成功したが、記録のない欠落から非交付は推定しない。
+        self.assertEqual((outlook["status"], outlook["zero_dispense_status"]), ("ready", "ok"))
         self.assertEqual({item["drug_name"] for item in outlook["current"] + outlook["details"]},
                          {case["lines"]["Z"]["name"]})
         self.assertEqual(shown["marks"]["lines"], [])

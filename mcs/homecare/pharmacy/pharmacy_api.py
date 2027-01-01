@@ -1798,12 +1798,17 @@ def _write_prescription_preview(db, body, op, ctx):
             manual = shown["regular_starts"].get("unconfirmed")
             if not manual or not manual["eligible_rps"] or manual["reference_previous_ended_on"] != body["reference_ended_on"]:
                 raise InvalidFields(["reference_ended_on"])
-    if "next_regular_outlook" in body:
-        if body["next_regular_outlook"] is not True:
-            raise InvalidFields(["next_regular_outlook"])
-        import pharmacy_next_regular_preview
-        shown["next_regular_outlook"] = pharmacy_next_regular_preview.preview(
-            db, body, draft, shown, ctx, carryover=evidence.get("carryover"))
+    if "next_regular_outlook" in body and body["next_regular_outlook"] is not True:
+        raise InvalidFields(["next_regular_outlook"])
+    if body.get("entry_summary") is True or "next_regular_outlook" in body:
+        with nullcontext() if db.in_transaction else read_snapshot(db):
+            import pharmacy_next_regular_preview as outlook_preview
+            reviewed = outlook_preview.reviewed_draft(db, draft, values)
+            if body.get("entry_summary") is True:
+                shown["zero_dispense"] = outlook_preview.zero_dispense(db, reviewed, ctx)
+            if "next_regular_outlook" in body:
+                shown["next_regular_outlook"] = outlook_preview.preview(
+                    db, body, reviewed, shown, ctx, carryover=evidence.get("carryover"))
     shown.update(registration_evidence.proposals(db, draft))
     if "schedule_preview" in body:
         import pharmacy_schedule_proposal
@@ -1813,7 +1818,7 @@ def _write_prescription_preview(db, body, op, ctx):
             raise InvalidFields(["entry_summary"])
         unpaired = (registration_evidence.unpaired_periods(db, body, draft, read, ctx)
                     if combined is not None and digest is None else {})
-        shown["entry_summary"] = entry_preview.summarize(draft, shown, unpaired=unpaired)
+        shown["entry_summary"] = entry_preview.summarize(reviewed, shown, unpaired=unpaired)
         if body.get("packet_references"):
             import pharmacy_entry_packets
             pharmacy_entry_packets.attach(db, ctx, draft, shown["entry_summary"])

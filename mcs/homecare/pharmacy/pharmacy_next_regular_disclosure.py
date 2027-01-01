@@ -50,6 +50,8 @@ def _change_view(draft):
         return {}, draft
     current, previous, *_ = mapped
     raw = draft.get("medication_changes") or ()
+    if not raw:
+        return {}, draft
     labels, hold = {}, set()
     for pos, rows in current.items():
         targets = [change for change in (*rows, *previous[pos])

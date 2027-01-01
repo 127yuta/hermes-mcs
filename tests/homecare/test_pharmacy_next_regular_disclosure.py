@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import homecare_testkit as kit
+import pharmacy_entry_preview as entry_preview
 import pharmacy_next_regular_disclosure as disclosure
 import pharmacy_onetime_packaging as pack
 import rx_timeline_cases as catalog
@@ -196,6 +197,9 @@ class DisclosureTest(unittest.TestCase):
         self.assertEqual(ended["details"][-1]["label"], "今回で終了")
         self.assertIn("transfer", ended["details"][-1]["reasons"])
         self.assertIn("次回の追加なし", ended["current"][-1]["text"])
+        del zd["inquiries"]
+        cached = entry_preview.evaluate_zero_dispense(self.draft, zd)
+        self.assertEqual(self.opened(previous=prev, zero_dispense_review=cached), ended)
 
     def test_late_response(self):
         old = self.slot.begin()
