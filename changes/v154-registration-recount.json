@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "登録確認後に残薬を数え直したときは、開始日を手入力した薬も再確認",
+  "summary": "前回の処方と照合した薬の残数が登録確認後に変わった場合は、古い確認内容での登録を止めます。開始日を手入力した薬も対象です。入力した日付は変えません。",
+  "upgrade": "移行操作は不要です。残薬を数え直した場合は、登録前に最新の内容で確認し直してください。",
+  "details": ["開始日を手入力した行では、前回の服用期間と、その行に対応する残薬記録の版を照合します。手帳の調剤記録や包装だけの変更では登録を止めません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_regular_continuation.py", "mcs/homecare/pharmacy/pharmacy_period_origins.py", "tests/homecare/test_pharmacy_registration_after_recount.py"]
+}

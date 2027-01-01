@@ -68,7 +68,7 @@ def _origins(db, body, draft, ctx):
             raise InvalidFields(["period_origins"])
         # 手入力の参考日は残すが、採用していない薬の交付資料や包装を登録の条件にしない。
         basis = row["basis"]
-        revision = row["period_revision"] if proven else payload_hash(basis)
+        revision = row["period_revision"] if proven else row["manual_revision"]
         origins.append({"origin": origin, "previous_end": basis.get("previous_ended_on"),
                         "basis": {**basis, "revision": revision}})
     return origins
