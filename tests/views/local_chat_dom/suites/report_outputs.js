@@ -533,7 +533,17 @@ async function visitReportFollowups() {
     edit.input.value = "7";
     edit.sync();
     assert.doesNotMatch(content(edit.node), /合成薬F/);
+    h.answers[path] = {...answer, candidates: [], unresolved: [{...item, reason: "delivery_conflict"}]};
+    edit.input.value = "";
+    edit.sync();
+    await settle();
+    assert.match(content(edit.node), /元の処方との照合が必要/);
     edit.input.value = "6";
+    edit.sync();
+    await settle();
+    assert.doesNotMatch(content(edit.node), /合成薬F|元の処方との照合が必要/);
+    h.answers[path] = answer;
+    edit.input.value = "4";
     edit.sync();
     await settle();
     assert.doesNotMatch(content(edit.node), /合成薬F/);

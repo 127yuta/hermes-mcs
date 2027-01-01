@@ -43,7 +43,7 @@ class SourceComparisonLoaderTest(TestCase):
         first = self.read(pid, actor=str(self.case.actor))
         self.assertEqual(first, self.read(pid, revision=first["revision"]))
         self.assertEqual((first["patient_id"], first["prescription_id"], first["version"]), (self.case.patient, pid, 1))
-        self.assertEqual((first["unlisted_status"], first["unlisted"]), ("unfetched", []))
+        self.assertEqual((first["unlisted_status"], first["unlisted"]), ("ok", []))
         self.assertNotIn("合成の非公開備考", str(first))
         self.assertEqual(_days(first["rows"][0]), {"paper_qr": 28, "original": 28, "saved": 21, "proposal": 21})
         self.assertIn("実績記録なし", first["rows"][0]["summary"])

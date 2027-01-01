@@ -125,7 +125,7 @@ hcNav.recordActions = function(label, reload, refreshScope = null) {
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
           "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
-        message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
+        message.textContent = stale ? (typeof request.staleNotice === "function" ? request.staleNotice(error) : request.staleNotice) || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
           failure ? failure(error) : error.message;
         if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : request.unknownAction, request);
         else {

@@ -29,6 +29,11 @@ class PreviewAndReception(TestCase):
         result = self.w.write("prescription.preview", dict(body, entry_summary=True, next_regular_outlook=True))
         self.assertEqual((before, writes), (body, self.db.total_changes))
         self.assertEqual(result["next_regular_outlook"]["zero_dispense_status"], result["zero_dispense"]["status"])
+        plan = result["entry_summary"]["change_navigation"]["zero_dispense"]
+        self.assertEqual(plan["status"], result["zero_dispense"]["status"])
+        self.assertEqual(plan["targets"], [{k: entry[k] for k in ("source_prescription_id", "source_prescription_version",
+                                                                  "source_position", "revision")}
+                                            for entry in result["zero_dispense"]["candidates"]])
         return result
 
     def test_draft_registered_do_and_repeated_correction_share_the_same_reference(self):

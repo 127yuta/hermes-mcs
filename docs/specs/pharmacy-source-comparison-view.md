@@ -2,7 +2,7 @@
 
 処方の変更箇所で、原指示、今回の入力、前回の根拠、交付案、調剤実績を読み比べるためのデータを組み立てる。今回の紙に行がない薬も別の一覧で確認できる。読むだけで、保存や採用はしない。
 
-職員本人が閲覧できる患者について、`prescriptions` に `part=source-comparison`、`patient`、`id`、`version` を指定する（#1880）。`positions` は表示順に並べた保存位置で、欠番を詰めない。再読時に前回の `revision` を渡すと、根拠が変わった場合に `version_conflict` を返す。今回の紙にない薬は、非交付の記録を取得できるまで `unlisted_status=unfetched` とする。
+職員本人が閲覧できる患者について、`prescriptions` に `part=source-comparison`、`patient`、`id`、`version` を指定する（#1880）。`positions` は表示順に並べた保存位置で、欠番を詰めない。再読時に前回の `revision` を渡すと、根拠が変わった場合に `version_conflict` を返す。登録版の根拠と[前回の非交付記録](pharmacy-zero-dispense-followups.md)を同じ時点で読む。同日別紙、調整、照会や今回の確認が変わった場合も `revision` を照合する。
 
 ## 呼び出し方
 
@@ -33,7 +33,7 @@
 
 ## 今回行のない薬
 
-`unlisted` には `followups.candidates` の薬だけを、非交付を記録した処方、非交付の根拠、今回の記載なしの順で返す。`non_dispensed_prescription` は非交付を記録した処方（元の処方より後で、今回より前）の処方IDと版を指す。この処方が定期かどうかは、上流でも本モデルでも検査しない。`non_dispensed_basis` は、上流が根拠に出す項目（調整・処方・照会のIDと版、`outcome`）だけを返す。薬の行がある元の処方は `source`（処方ID、版、行番号）で示す。行は追加せず、`row_count` にも数えない。中止や再開は判断しない。`unlisted_status` は、結果がないか照合に失敗したときは `unfetched`、今回の処方IDや版が合わないときや下の失効時は `stale` とし、0件（`ok`）と区別する。`ok` のときの `unlisted_held` は照合を保留した件数で、0でなければ一覧が全件とは限らない。
+`unlisted` には `followups.candidates` の薬だけを、非交付を記録した処方、非交付の根拠、今回の記載なしの順で返す。`non_dispensed_prescription` は非交付を記録した処方（元の処方より後で、今回より前）の処方IDと版を指す。この処方が定期かどうかは、上流でも本モデルでも検査しない。`non_dispensed_basis` は調整・処方・照会のIDと版、`outcome`、根拠の照合値を返す。表示用の結果には調整先の処方日と理由も含める。元の処方は `source` に処方ID、版、行番号で示し、表示用には薬名・規格・処方日・処方元・診療科・用法を添える。行は追加せず、`row_count` にも数えない。中止や再開は判断しない。`unlisted_status` は、結果がないか照合に失敗したときは `unfetched`、今回の処方IDや版が合わないときや下の失効時は `stale` とし、0件（`ok`）と区別する。登録版のAPIは、取得失敗を `failed`、版失効を `expired` として区別する。`ok` のとき、保留の件数は `unlisted_held`、その根拠は `unlisted_holds`、確認済みの件数は `unlisted_confirmed` に返す。
 
 ## 失効と復旧
 

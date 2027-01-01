@@ -83,8 +83,11 @@ def test_one_review_per_source_and_group_even_after_reopen_and_restore(tmp_path)
         result = w.write("zero-dispense.review", body)
         assert not result["replayed"] and result["record"]["basis"]["issue_versions"] == _read(w, current)["issue_versions"]
         assert w.write("zero-dispense.review", body) == dict(result, replayed=True)
-        with pytest.raises(Conflict, match="version_conflict"):
+        with pytest.raises(Conflict, match="version_conflict") as conflict:
             w.write("zero-dispense.review", _body(w, current, item))
+        response = homecare_api.error_body(conflict.value)
+        assert response["fields"] == ["review"]
+        assert response["prior_decision"] == {k: result["record"][k] for k in ("action", "created_by", "created_at", "review_id")}
         with closing(sqlite3.connect(tmp_path / "restored.db")) as backup:
             db.backup(backup)
     with closing(kit.connect(tmp_path / "restored.db")) as db, _world(db) as w:
@@ -100,6 +103,30 @@ def test_one_review_per_source_and_group_even_after_reopen_and_restore(tmp_path)
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
             db.execute("DELETE FROM pharmacy_zero_dispense_reviews")
+
+
+def test_saved_comparison_tracks_review_and_never_creates_a_row(tmp_path):
+    with closing(kit.connect(tmp_path / "ledger.db")) as db, _world(db) as w:
+        source, previous, current = _case(w)
+        query = dict(part="source-comparison", patient=w.pid, id=current["prescription_id"], version=current["version"])
+
+        def compare(**extra):
+            return homecare_api.read(db, "pharmacy/prescriptions", {**query, **extra}, registry=kit.REGISTRY,
+                                     actor_context={"auth_method": "session", "staff_id": w.actor, "resident": True})
+
+        before = compare()
+        missing, = before["unlisted"]
+        assert missing["source"]["source_prescription_id"] == source["prescription_id"]
+        assert missing["non_dispensed_basis"][0]["prescription_id"] == previous["prescription_id"]
+        assert missing["non_dispensed_basis"][0]["reason"] == "残薬があるため交付しなかった"
+        assert before["row_count"] == 1 and missing["return_ref"] is None
+        candidate, = _read(w, current)["candidates"]
+        assert candidate["revision"] == missing["revision"]
+        w.write("zero-dispense.review", _body(w, current, candidate))
+        with pytest.raises(Conflict, match="version_conflict"):
+            compare(revision=before["revision"])
+        after = compare()
+        assert not after["unlisted"] and after["unlisted_confirmed"] == after["row_count"] == 1
 
 
 def test_link_existing_inquiry_recheck_answer_and_keep_other_drug(tmp_path):
@@ -420,6 +447,10 @@ def test_late_link_to_different_product_and_void_require_fresh_review(tmp_path, 
         _link(ledger, key, previous, [{"source_position": 1, "prescription_position": 1}])
         result = _read(w, current)
         assert not result["confirmed"] and result["unresolved"][0]["reason"] == "delivery_conflict"
+        held, = result["unresolved"]
+        assert held["evidence"][0]["adjustment_id"] == item["evidence"][0]["adjustment_id"]
+        assert held["revision"] != item["revision"]
+        assert held["source_info"]["drug_name"] == "合成薬A"
         with pytest.raises(Conflict, match="residual_conflict"):
             w.save_zero(previous, source, outcome="not_dispensed")
         _append(ledger, key, 2, "voided")

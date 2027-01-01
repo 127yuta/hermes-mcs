@@ -422,7 +422,9 @@ function rxVisitFollowups(patient, visit, sources, allowed, excluded = new Set()
         panel.onReferenceInvalid = () => {if (read.current()) clear();};
         box.append(panel);
       }
-      if (review.held.length) box.append(el("p", "今回記載のない薬のうち、元の処方との照合が必要な記録があります。", "hc-caution"));
+      if (review.held.some(item => !excluded.has(String(item.source_prescription_id)) &&
+          !item.evidence?.some(e => excluded.has(String(e.prescription_id)))))
+        box.append(el("p", "今回記載のない薬のうち、元の処方との照合が必要な記録があります。", "hc-caution"));
     }
     if (groups.includes(null)) box.append(readProblem("今回記載のない薬を照合できませんでした。", null, () => load(true)));
     if (focus && !box.children.length) box.append(el("p", "確認の記録を更新しました。", "hc-quiet", {role: "status"}));

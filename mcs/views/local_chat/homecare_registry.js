@@ -236,6 +236,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     error.fields = Array.isArray(data.fields) ? data.fields : [];
     error.status = status;
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
+    if (error.code === "version_conflict" && data.prior_decision) error.priorDecision = data.prior_decision;
     error.provisionTargetDate = typeof data.provision_target_date === "string" ? data.provision_target_date : null;
     throw error;
   }

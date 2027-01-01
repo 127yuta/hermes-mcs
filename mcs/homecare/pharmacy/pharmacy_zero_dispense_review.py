@@ -361,7 +361,17 @@ def save_tx(db, values, *, actor, registry, allowed=None):
     key = followups._key(values)
     item = next((r for r in result["candidates"] + result["confirmed"] if followups._key(r) == key), None)
     if not item or item["revision"] != values.get("revision"):
-        raise Conflict("version_conflict")
+        error = Conflict("version_conflict")
+        if item:
+            review = item["review"] if item["state"] != "pending" or (item["review"] or {}).get("action") == "withdraw" else None
+            error.fields = ["review" if review else "evidence"]
+            if review:
+                error.prior_decision = {k: review[k] for k in ("action", "created_by", "created_at", "review_id")}
+        else:
+            reason = next((r["reason"] for r in result["unresolved"] + result["excluded"]
+                           if followups._key(r) == key), None)
+            error.fields = [reason or ("prescription_version" if result["status"] == "expired" else "evidence")]
+        raise error
     inquiry = item["inquiry"]
     if action == "withdraw":
         if item["state"] == "pending":

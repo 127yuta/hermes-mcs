@@ -10,6 +10,7 @@ import pharmacy_regular_history as history
 import pharmacy_residual_reconciliation as reconciliation
 import pharmacy_source_comparison_view as comparison
 import pharmacy_sources as sources
+import pharmacy_zero_dispense_review as zero_review
 
 
 def _reference(rx, source):
@@ -142,12 +143,18 @@ def read(db, params, ctx):
         rx = prescriptions.prescription(db, pid, for_review=True)
         source = sources.key_of(db, rx)
         rows = _rows(db, rx, source, result)
-        revision = payload_hash([result["revision"], rx.get("paper_origin"), source, rows])
+        followups = zero_review.read(db, patient, pid, version=version, allowed=ctx.allowed)
+        revision = payload_hash([result["revision"], rx.get("paper_origin"), source, rows, followups])
         if "revision" in params and params["revision"] != revision:
             raise Conflict("version_conflict")
         ids = dict(patient_id=patient, prescription_id=pid, version=version)
         reflected = result["basis"]["effective_after_inquiry"]["applied_inquiry_ids"]
         context = dict(ids, allowed=True, issued_on=rx["issued_on"], source_key=source,
                        inquiry_status="reflected" if reflected else None)
-        return dict(comparison.build(context, ids, rows), **ids, positions=[row["line_no"] for row in rows],
-                    revision=revision)
+        view = comparison.build(context, ids, rows, followups=followups)
+        if view["unlisted_status"] == "ok":
+            view["unlisted_confirmed"] = len(followups["confirmed"])
+            view["unlisted_holds"] = followups["unresolved"]
+        elif followups["status"] in ("failed", "expired"):
+            view["unlisted_status"] = followups["status"]
+        return dict(view, **ids, positions=[row["line_no"] for row in rows], revision=revision)

@@ -3171,6 +3171,8 @@ def error_body(exc):
             body["fields"] = exc.fields
         if known and getattr(exc, "provision_target_date", None):
             body["provision_target_date"] = exc.provision_target_date
+        if code == "version_conflict" and getattr(exc, "prior_decision", None):
+            body["prior_decision"] = exc.prior_decision
     if getattr(exc, "batch_index", None) is not None:
         body["batch_index"] = exc.batch_index
     if getattr(exc, "request_key_unused", False):
