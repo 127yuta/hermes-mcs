@@ -3399,11 +3399,11 @@ async function checkOperationsRequestPagination() {
   });
   let waitHolds = null;
   let count = 0, items = [], failFirst = false, failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
-    completeTarget = false;
+    completeTarget = false, returnedState = "done", waitForTarget = null;
   const rebuild = () => {
     items = makeItems(count);
     if (omitTarget) items = items.map(row => row.request_id === 101 ? {...row, project_id: 999, patient_name: "合成 別患者"} : row);
-    if (completeTarget) items = items.map(row => row.request_id === 101 && row.project_id === 210 ? {...row, status: "done"} : row);
+    if (completeTarget) items = items.filter(row => row.request_id !== 101);
   };
   const fetched = [], opened = [];
   try {
@@ -3411,6 +3411,12 @@ async function checkOperationsRequestPagination() {
     sandbox.fetch = async route => {
       fetched.push(route);
       if (route === "api/ops/notification-holds" && waitHolds) await waitHolds;
+      if (route === "api/requests?project=210&request_id=101") {
+        if (waitForTarget) await waitForTarget;
+        if (returnedState === "failure") throw new Error("synthetic offline");
+        return reply({items: [{request_id: 101, project_id: returnedState === "other" ? 999 : 210,
+          status: returnedState === "other" ? "done" : returnedState}]});
+      }
       if (!route.startsWith("api/ops/requests-all")) return reply({items: [], more: false});
       const qs = new URLSearchParams(route.split("?")[1] || "");
       const cursor = qs.get("cursor");
@@ -3526,6 +3532,22 @@ async function checkOperationsRequestPagination() {
     assert.equal(document.activeElement.dataset.projectId, "210");
     assert.match(content(document.activeElement), /元の依頼/);
 
+    // 同名の患者を開いても最後の依頼を再検索せずに同じ担当・状態で復帰する。
+    const last = rows().at(-1);
+    assert.equal(last.dataset.requestId, "201");
+    await button(last, "合成 同名").onclick();
+    await tick();
+    fetched.length = 0;
+    await button(document.getElementById("heading-actions"), "MCS依頼の一覧に戻る").onclick();
+    await tick();
+    assert.deepEqual(cursors(), [null, "c2", "c3"]);
+    assert.equal(document.activeElement.dataset.requestId, "201");
+    assert.equal(document.activeElement.dataset.projectId, "101");
+    assert.ok(fetched.every(route => {
+      const query = new URLSearchParams(route.split("?")[1]);
+      return query.get("status") === "active" && query.get("assignee") === "合成 担当";
+    }));
+
     const restore = {tab: "requests", scope: "all", user: home.user, actor: home.actor,
       readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
       requestId: 150, projectId: 100, status: "in_progress", pagesLoaded: 3, requestIndex: 149};
@@ -3626,10 +3648,29 @@ async function checkOperationsRequestPagination() {
 
     // A target completed while away is explained at its old position rather than treated as the same workable request.
     omitTarget = false; completeTarget = true; rebuild();
-    await open({opsReturn: {tab: "requests", scope: "all", user: home.user, actor: home.actor,
-      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
-      requestId: 101, projectId: 210, status: "open", pagesLoaded: 3, requestIndex: 100}});
-    assert.match(content(document.activeElement), /元の依頼は完了または対象外の状態に変わっています/);
+    const missing = {...restore, user: home.user, actor: home.actor, requestId: 101, projectId: 210,
+      status: "open", requestIndex: 100};
+    for (const [value, message] of [["done", /元の依頼は「完了」/], ["cancelled", /元の依頼は「取り消し」/],
+      ["open", /「受け入れ待ち」.*範囲にはありません/], ["other", /取得済み範囲に見つかりません/],
+      ["failure", /状態を確認できません/]]) {
+      returnedState = value;
+      fetched.length = 0;
+      await open({opsReturn: missing});
+      assert.equal(fetched.at(-1), "api/requests?project=210&request_id=101");
+      assert.deepEqual(cursors(), [null, "c2", null]);
+      assert.match(content(document.activeElement), message);
+      assert.equal(document.activeElement.nextElementSibling.dataset.requestId, "102");
+      assert.equal(document.activeElement.getAttribute("role"), "status");
+    }
+    returnedState = "done";
+    waitForTarget = new Promise(resolve => {release = resolve;});
+    await open({opsReturn: missing});
+    home.actor++;
+    release();
+    await tick();
+    assert.doesNotMatch(content(home.page), /元の依頼は「完了」/);
+    home.actor--;
+    waitForTarget = null;
     completeTarget = false;
 
     // Empty results and the old truncated API do not offer a continuation that would re-add the same first page.

@@ -355,9 +355,17 @@ def test_requests_all_pages_keep_one_snapshot_query_per_page(env, tmp_path, monk
             yield view
 
     monkeypatch.setattr(chat.ChatHandler, "_view", counting_view)
+    # 旧画面が続きの位置を使わず初回だけを読んでも、取得量と順序は同じ。
+    status, legacy = _request_page(env, "status=active")
+    assert status == 200 and legacy["truncated"]
+    assert [row["request_id"] for row in legacy["items"]] == _expected_request_order(201)[:100]
+    initial, = [sql for sql in statements if "FROM requests r" in sql]
+    assert "LIMIT 101" in initial
+    statements.clear()
     _ids, lengths = _request_ids(env, "status=active")
     reads = [sql for sql in statements if "FROM requests r" in sql]
     assert len(reads) == len(lengths) == 3
+    assert reads[0] == initial and all("LIMIT 101" in sql for sql in reads)
     assert all("JOIN patients p" in sql and "LEFT JOIN messages m" in sql for sql in reads)
 
     statements.clear()
