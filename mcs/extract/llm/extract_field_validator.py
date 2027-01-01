@@ -9,6 +9,7 @@ import clinical_labs
 import clinical_medication_text
 import clinical_values
 import patient_context
+import request_vocabulary
 from extract_evidence_checks import EvidenceChecks
 from extract_med_grounding import (
     _compound_medication_action,
@@ -526,7 +527,7 @@ class Validator(EvidenceChecks):
                 if (kind == "request" or kind not in _REQ_KINDS) and _adjacent_request_cancellation(self.body, assertion):
                     item["unverified"] = True
                 lead = "" if self.published_v12 else request_lead(self.body, assertion)
-                if recipient not in (None, "", "不明"):
+                if recipient not in (None, "", request_vocabulary.UNKNOWN):
                     addressed = (re.search(re.escape(recipient) + r"(?:さん|様)?(?:へ|に|宛|まで|[、,])", quote)
                                  if self.published_v12 else request_recipient_supported(recipient, lead, quote, kind))
                     if not addressed:
@@ -537,7 +538,7 @@ class Validator(EvidenceChecks):
                         item["from"] = sender
                     else:
                         item["unverified"] = True
-                elif sender and sender != "不明":
+                elif sender and sender != request_vocabulary.UNKNOWN:
                     # A sender line names a person: by a word for one, or with さん/様 (明日から: names a day).
                     person = r"(?:さん|様)?" if re.fullmatch(
                         rf"{clinical_scope.FAMILY_PERSON}|{clinical_scope.STAFF_PERSON}|.+(?:さん|様)", sender) else r"(?:さん|様)"

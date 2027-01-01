@@ -189,7 +189,7 @@ HOMECARE_ERROR_CODES = frozenset({
     "bad_project_ids", "bad_route_data", "bad_transition", "billing_on_hold", "block_size_must_be_positive", "coverage_migration_pending", "episode_closed",
     "invalid_cooperation_history", "invalid_packaging", "invalid_period", "no_applicable_rule", "not_available", "notify_level_changed", "route_busy",
     "route_plan_expired", "route_timeout", "unknown_output_kind", "urgent_already_booked", "version_conflict", "visit_settled", "visit_warnings_changed",
-    "ambiguous_source", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
+    "ambiguous_source", "bad_inquiry", "bad_previous", "bad_previous_position", "duplicate_transfer", "inquiry_conflict",
     "invalid_evidence", "invalid_packet_target", "unreadable_lines",
 })
 UPDATE_ERROR_CODES = frozenset({
@@ -229,6 +229,7 @@ CLOUD_ACCOUNTING_ERROR_CODES = frozenset({"cloud_key_unverified", "cloud_local_r
 # Refusals when reading patient context do not change the vocabulary of generated summaries.
 PATIENT_VIEW_ERROR_CODES = frozenset({
     "bad_role", "patient_context_link_unverified", "patient_context_read_changed", "patient_context_scope_changed",
+    "patient_state_item_unknown", "patient_state_module_owner_duplicate", "patient_state_module_owner_mismatch", "patient_state_modules_invalid",
 })
 # Visit-audio isolation, host lock deferral, eval validation and operation refusal codes (v1.5.3 VA01-VA51).
 AUDIO_OPS_CODES = frozenset({

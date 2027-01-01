@@ -224,6 +224,7 @@ _LOADED_SOURCE_PATHS.update({
     "extract_llm_source_contract": str(Path(__file__).with_name("extract_llm_source_contract.py")),
     "extract_llm_store": str(Path(__file__).with_name("extract_llm_store.py")),
     "extract_validation_vocab": str(Path(__file__).with_name("extract_validation_vocab.py")),
+    "request_vocabulary": str(Path(__file__).resolve().parents[2] / "core" / "request_vocabulary.py"),
     "extract_med_grounding": str(Path(__file__).with_name("extract_med_grounding.py")),
     "extract_request_grounding": str(Path(__file__).with_name("extract_request_grounding.py")),
     "extract_evidence_checks": str(Path(__file__).with_name("extract_evidence_checks.py")),

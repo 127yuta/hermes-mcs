@@ -201,3 +201,23 @@ def self_sets(sig_cfg, db=None):
                      if isinstance(x, str) and x]
     return (orgs or [], (["薬剤師"] if profs is None else profs),
             _lst("request_targets") or [])
+
+
+def self_profession_resolution(sig_cfg, db=None):
+    """Resolved self professions plus their source, so callers can tell an operator's
+    explicit composition (``config`` — authoritative even when empty or unknown to the
+    target-word table), a fetched MCS profile (``profile`` — including an empty specialist
+    list), and the legacy fallback (``fallback`` — nothing configured or fetched, which keeps
+    the historical pharmacist default of a pharmacy installation without either) apart.
+    An explicitly configured profession list is a deliberate composition statement: it must
+    never be replaced by the pharmacist default, while a missing or unfetched one may."""
+    sc = sig_cfg if isinstance(sig_cfg, dict) else {}
+    configured = sc.get("self_professions")
+    if isinstance(configured, list):
+        return [x for x in configured if isinstance(x, str) and x], "config"
+    if db is not None:
+        art = latest_self_profile(db)
+        if art:
+            return [x for x in (art.get("professions") or [])
+                    if isinstance(x, str) and x], "profile"
+    return list(self_sets(sig_cfg, db)[1]), "fallback"

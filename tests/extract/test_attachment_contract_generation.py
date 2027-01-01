@@ -5,6 +5,8 @@ import inspect
 
 import pytest
 
+import request_vocabulary
+
 import attachment_extraction
 import extract_llm
 import extract_llm_source_contract
@@ -39,6 +41,10 @@ UNBOUND = frozenset({
     # storage, configuration, locks and collection state
     'bounded_http', 'history_walk', 'homecare_module_config', 'initial_import_state', 'mcs_config', 'mcs_queries', 'mcs_util', 'mcs_values',
     'patient_read_scope', 'patient_state_configuration', 'patient_state_contract', 'pharmacy_patient_state',
+    # request-addressee vocabulary: its prompt tokens and the unknown token reach the prompt and the
+    # validator only through values already bound into the prompt text and frame contracts, so the file
+    # is unbound like the other constant carriers; its table itself is pinned in PINNED_VALUES below.
+    'request_vocabulary',
     'safe_io', 'self_identity', 'writer_lock', 'inference_dependency_loss',
     # patient context, rollup and measurements: they read page results
     'patient_context_artifacts', 'patient_context_plan', 'patient_context_quality_controller',
@@ -148,7 +154,9 @@ REVIEWED = {
     # A quoted medication denial is checked against the original predicate ending and owner.
     # A continued condition can span the quoted measurement and contact clauses.
     # Use the same denial check after a simple statement, a dose or a schedule.
-    'extract_field_validator': '9d56859a638e20a91c7bf64c47aecb53de064f471e5ef8f44ef07e32120a2cd7',
+    # The request recipient/sender unknown test reads request_vocabulary.UNKNOWN — the same string
+    # literal as before — so validation output is unchanged.
+    'extract_field_validator': '10b8bbe79ffb92d391d781ffd79d3172d65062b91853e5c9b953072d32e9ad9f',
     # Engine and extract_quality count validation issues even without repair. Stored results and holds agree.
     # Only the order of fully cached local OCR repairs changes. Original order still determines
     # the merged result. Completed pages, paid responses and the held-post path stay current.
@@ -161,7 +169,9 @@ REVIEWED = {
     # Ask for the whole condition in a request's quote. If only descriptive attributes are lost,
     # a stored result keeps its hint coverage.
     # FEWSHOT_SELECTION_VERSION was unused. Selection and the bound prompt text are identical.
-    'extract_llm_prompts': '48c7782a8a9ee67333d047434027206c6fad2a70e8c06be29dc1bfae7e49015a',
+    # The addressee token list is interpolated from the shared request vocabulary. The built prompt
+    # head, published-v12 head and batch prompt are byte-identical (verified by hash comparison).
+    'extract_llm_prompts': '800ea939db4c5a3de21d623fe2a0c5a04cd7c4cddbb5680f491152396700baa8',
     # Generation 13: a medicine name is also placed where a note writes its usage or action right after it.
     # A count of remaining stock or a wish does not establish current use.
     'extract_med_grounding': '7732c46c993f5ad1dfa65a6e0b1dfb978f0186438d18a82325f3375865ff729a',
@@ -224,6 +234,21 @@ PINNED = {
     ('extract_llm_source_contract', '_rule_hints'): 'b54446d3f1d322a060e236f42c4918b83c58469a53b054ca5bfed82cd3ac3354',
 }
 PINNED_VALUES = {
+    # The request-addressee vocabulary: prompt tokens are the stored extraction contract, variants are
+    # the unambiguous spelling normalizations, target_words reproduce the legacy own-office matching.
+    # An edit is output-affecting and must be classified like a bound-source edit (#843 for the
+    # generation-affecting validator use).
+    ('request_vocabulary', 'PROFESSIONS'): (
+        request_vocabulary.Profession('医師', '医師', ('医師',), ('医師', '先生', 'クリニック')),
+        request_vocabulary.Profession('看護師', '看護師', ('看護師', '訪問看護師', '訪問看護', 'ステーション'), ('看護師', '訪問看護', 'ステーション')),
+        request_vocabulary.Profession('薬剤師', '薬剤師', ('薬剤師', '薬局', '調剤薬局', '調剤'), ('薬剤師', '薬局', '調剤')),
+        request_vocabulary.Profession('ケアマネジャー', 'ケアマネ', ('ケアマネ', 'ケアマネジャー', 'ケアマネージャー'), ()),
+        request_vocabulary.Profession('介護士', '介護士', ('介護士',), ()),
+        request_vocabulary.Profession('家族', '家族', ('家族',), ()),
+        request_vocabulary.Profession('本人', None, ('本人',), ()),
+        request_vocabulary.Profession('その他', None, ('その他',), ()),
+    ),
+    ('request_vocabulary', 'UNKNOWN'): '不明',
     ('extract_llm_source_contract', '_CHUNK_SIZE'): 3000,
     ('extract_llm_provider', '_NEXT_FMT'): {'schema': 'object', 'object': 'plain'},
 }

@@ -8,6 +8,7 @@ from extract_evidence_checks import LOSS_COUNTERS
 import clinical_chunking
 import rules_message
 import extraction_medications
+import request_vocabulary
 
 
 MAX_TOKENS = 1600
@@ -34,7 +35,7 @@ event_recordsの任意項目care_detailは介入イベントの詳細を{"event_
 - "meds": 薬剤名の配列 [{"name": "薬剤名", "evidence": "薬剤名を含む対象本文の完全一致引用(必須)", "status": "current|past|planned|conditional|unknown", "subject": "patient|family|other|unknown", "negated": false|true|null, "dose": "40mg"等 または null, "action": "start|stop|change|decrease|increase|none" または null, "route": "oral|topical|injection|infusion|inhalation|tube|other または省略", "freq": "服用頻度の原文表現(例:1日2回、隔日) または省略", "prn": 頓服なら true}] — 用量が不明でも薬剤名は拾う。dose・freq・route・prnは薬剤名と同じ文にある原文だけを使い、剤形や一般的な使い方から補わない。statusは服用中なら"current"、中止済み・過去は"past"、開始予定・検討中は"planned"、条件付き頓服は"conditional"。subjectは服用者（本人"patient"、家族"family"、他人"other"）。「使っていない」等はnegated:true、疑いはnull。管理ができない等の能力・実施可否はaction:"none"。在宅酸素・人工呼吸器など調剤薬局の扱わない療法・機器は除く
 - "symptoms": 症状・状態変化の配列 [{"text": "症状名", "evidence": "対象本文の完全一致引用(必須)", "negated": false|true|null, "status": "new|ongoing|resolved|past|unknown", "subject": "patient|family|other|unknown", "severity": "mild|moderate|severe(強さの記述がある場合のみ)", "onset": "発症時期の原文表現(例:昨日から) または省略", "duration": "継続期間の原文表現(例:3日間) または省略"}] — textはevidence内の原文。「〜なし」「低下なし」等はnegated:true、疑いはnull。statusは新たな症状なら"new"、継続中や現在の否定は"ongoing"、消失・治癒は"resolved"、過去は"past"。subjectは本人"patient"、家族"family"、それ以外"other"。本文に症状・状態変化もその否定もなければ必ず空配列 [] にする。測定の依頼・予定だけから症状を作らない
 - "events": 該当するもの ["visit","exam","admission","discharge","transfer","fall","eol","care","family_contact","prescription_inquiry","other"] — prescription_inquiry は処方・薬剤についての疑義照会・照会・処方提案が本文にある場合だけ（担当者会議の日程など薬剤以外の照会は含めない）。照会の実施完了や結果の確定を意味しない
-- "requests": [{"to": "引用中の宛先（医師|看護師|薬剤師|ケアマネ|介護士|家族）。なければ 不明", "from": "引用に「〜より」「〜から」等で明記された依頼者の職種・続柄。なければ null", "kind": "request|question|self_plan", "action": "引用中の行動を連続した原文のまま30字以内で。条件と「〜をお願いします」「〜してください」「〜します」「〜でしょうか」等の語尾は除く", "condition": "条件全体の原文（否定・数値を含め「〜なら」「〜の場合」等まで）。なければ null", "due": "YYYY-MM-DD形式の期限 または null", "due_text": "期限の原文表現(相対表現はそのまま) または null", "evidence": "宛先・期限・条件から依頼や問いの語尾まで含む対象本文の完全一致引用(必須)"}] — kind: 依頼（〜してください／〜していただけますか／〜をお願いできますか 等、相手に行動を求める丁寧表現を含む）は request、「〜でよろしいでしょうか」等、許可や情報など答えだけを求める問いは question、自分が行う予定は self_plan。独立した行動は別項目にする。挨拶・完了済みの報告・単なる出来事・参考コンテキストや転載中の過去の依頼は除く
+- "requests": [{"to": "引用中の宛先（__ADDRESSEE_TOKENS__）。なければ __ADDRESSEE_UNKNOWN__", "from": "引用に「〜より」「〜から」等で明記された依頼者の職種・続柄。なければ null", "kind": "request|question|self_plan", "action": "引用中の行動を連続した原文のまま30字以内で。条件と「〜をお願いします」「〜してください」「〜します」「〜でしょうか」等の語尾は除く", "condition": "条件全体の原文（否定・数値を含め「〜なら」「〜の場合」等まで）。なければ null", "due": "YYYY-MM-DD形式の期限 または null", "due_text": "期限の原文表現(相対表現はそのまま) または null", "evidence": "宛先・期限・条件から依頼や問いの語尾まで含む対象本文の完全一致引用(必須)"}] — kind: 依頼（〜してください／〜していただけますか／〜をお願いできますか 等、相手に行動を求める丁寧表現を含む）は request、「〜でよろしいでしょうか」等、許可や情報など答えだけを求める問いは question、自分が行う予定は self_plan。独立した行動は別項目にする。挨拶・完了済みの報告・単なる出来事・参考コンテキストや転載中の過去の依頼は除く
 - "vitals": 数値のみ {"bt": 体温(℃), "hr": 脈拍/心拍数(「脈」「脈拍」「HR」), "rr": 呼吸数, "sbp": 収縮期血圧(血圧の上), "dbp": 拡張期血圧(血圧の下), "spo2": 酸素飽和度(SpO2), "bs": 血糖値(「血糖」「BS」「Glu」)} — キーは本文の測定名に忠実に割り当てる。「脈」はbsではなくhrである
 - "labs": 本文に結果が明記された検査・測定値の配列 [{"name": "検査・測定項目名", "value": 数値または短い結果表現, "unit": "原文の単位 または null", "flag": "high|low(基準外と明記された場合のみ) または省略", "evidence": "対象本文の完全一致引用(必須)", "subject": "patient|family|other|unknown", "status": "current|past|planned|unknown", "measured_on": "引用にある測定/採血日時の原文 または省略", "condition": "引用にある空腹時・食後・検体などの原文 または省略"}] — 体重・身長、腎機能(Cr/eGFR/BUN)・肝機能(AST/ALT)・血糖/ HbA1cも対象。本人・家族・不明、実測・過去・予定・不明を区別する。投稿日時を測定日時として補わず、単位・検体条件・正常異常・基準値を推測しない。記載の無い測定は含めない
 - "patient_context": 患者情報の配列 [{"category": "demographics|diagnoses|history|course|services_provided|incidents|adl|living|care_level|care_services|care_team|contacts|allergies|devices|preferences|medication_management|nutrition|excretion|skin_wound|oral_health|cognition|adverse_events|observations|plan_goals|orders_documents|followup", "text": "引用に含まれる原文値", "evidence": "対象本文の一意な完全一致引用", "subject": "patient|family|other"}] — 基本情報・診断・既往/経過・実施したケアや訪問の実績・事故やヒヤリハット・ADL/リハ・生活環境/家族/制度・介護度/サービス/担当者・連絡先・アレルギー・機器/処置・意向/看取り・服薬管理・栄養・排泄・皮膚/褥瘡・口腔・認知/行動・計画/目標/会議・指示/連携文書を見出しのない文章からも抽出する。訪問や会議の日付、指示や計画の期間、部位、食形態は原文のまま残し、算定の可否や正式文書の交付・提出の成立を推測しない。textはevidenceに含まれる原文のまま、否定・過去・条件を省略して現在の状態を推測しない。参考コンテキストだけの情報は含めない。対象者を取り違えず、引用できない項目は省略する
@@ -127,7 +128,9 @@ JSON:{"symptoms":[{"text":"発赤","evidence":"仙骨部に発赤があり","neg
 
 
 _PROMPT_SPEC = _PROMPT_SPEC.replace("__SUMMARY_MAX_CHARS__", str(extract_validation_vocab.SUMMARY_MAX_CHARS)).replace(
-    "__POINT_MAX_CHARS__", str(extract_validation_vocab.POINT_MAX_CHARS))
+    "__POINT_MAX_CHARS__", str(extract_validation_vocab.POINT_MAX_CHARS)).replace(
+    "__ADDRESSEE_TOKENS__", "|".join(request_vocabulary.prompt_tokens())).replace(
+    "__ADDRESSEE_UNKNOWN__", request_vocabulary.UNKNOWN)
 
 _BASE_PROMPT_SPEC = _PROMPT_SPEC
 
