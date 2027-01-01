@@ -408,3 +408,26 @@ def test_without_saved_marks_a_surviving_run_is_not_repeated(world, job):
     host.tick(SLOT + 61)
     _end(host, job, SLOT + 90)
     assert world.started == [] and host.fired[job] == SLOT
+
+
+@pytest.mark.parametrize("clock_error", [OverflowError, OSError, ValueError])
+def test_out_of_range_saved_clock_keeps_both_jobs_runnable(world, monkeypatch, clock_error):
+    localtime = runtime.time.localtime
+
+    def bounded_clock(stamp):
+        if stamp < -1e10:
+            raise clock_error()
+        return localtime(stamp)
+
+    monkeypatch.setattr(runtime.time, "localtime", bounded_clock)
+    first = world.host()
+    first.fired = {"mcs_check": -1e20, "mcs_deep": 0}
+    first._save_fired()
+    host = world.host()
+    assert host.fired == first.fired
+    host.tick(SLOT)
+    assert world.started == ["mcs_check"]
+    host.children["mcs_check"]["process"].code = 0
+    host.tick(SLOT + 15)
+    host.tick(SLOT + 16)
+    assert world.started == ["mcs_check", "mcs_deep"]

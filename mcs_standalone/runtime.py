@@ -784,8 +784,13 @@ class Runtime(RestartCoordination):
         Read from the saved marks and the calendar, so it holds across a restart:
         the newest drain slot before the last collection's has not been fired."""
         entries = [row for row in self.schedules if row[0] == DRAIN]
-        before = latest_calendar_slots(entries, int((self.fired[COLLECTION] - 1) // 60),
-                                       CATCHUP_WINDOW_MIN, time.localtime).get(DRAIN)
+        try:
+            before = latest_calendar_slots(entries, int((self.fired[COLLECTION] - 1) // 60),
+                                           CATCHUP_WINDOW_MIN, time.localtime).get(DRAIN)
+        except (OverflowError, OSError, ValueError):
+            # A finite saved stamp can still be outside the platform clock's range.
+            # Without evidence of an overtake the normal collection goes first.
+            return False
         return before is not None and before > self.fired[DRAIN]
 
     def _due_order(self):
