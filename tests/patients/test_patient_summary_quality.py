@@ -1611,10 +1611,7 @@ def test_summary_skip_evidence_ignores_failure_from_another_input(tmp_path):
 def _overview_save_meta_for_quality_test(led, input_key, identity, *, skipped):
     from types import SimpleNamespace
     cfg = {'extract': {'patient_context': {'enabled': True, 'publication': True}}}
-    snapshot = {'source_sig': 'source-sig', 'sources': [],
-                'route': {'contract': 'scan-contract', 'provider': None, 'local_model_pinned': False},
-                'dependencies': {'complete': True}, 'acquisition': {'complete': True},
-                'attachment_coverage': {'complete': True}}
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, cfg)
     result = {'facts_sig': 'facts-sig', 'summary': [], 'temporal_view': {'groups': {}, 'relations': []}}
     unit = SimpleNamespace(ledger=led, cfg=cfg, pid=1, snapshot=snapshot, result=result, progress={},
                            frozen_scan_sig='scan-sig', meta={}, generation_plan={}, source_keys=None,
@@ -1636,6 +1633,8 @@ def test_repaired_candidate_pass_does_not_publish_the_failed_old_candidate(tmp_p
     ledger = _ledger(tmp_path)
     try:
         ledger.ensure_patient(1)
+        with ledger.db:
+            ledger.db.execute("UPDATE patients SET fetch_state='complete', history_floor=-1 WHERE project_id=1")
         input_key = 'a' * 64
         old_candidate, repaired_candidate = 'b' * 64, 'c' * 64
         base = {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'audit_key': 'd' * 64}

@@ -115,9 +115,12 @@ def test_status_reuses_availability_only_for_its_own_phase(runtime, monkeypatch)
         observed.append((pid, cloud_scan))
         return {'source_failures': 0}, {}, {'A': False, 'B': cloud_scan, 'C': False}
     monkeypatch.setattr(readiness, '_pending', pending)
-    monkeypatch.setattr(readiness, '_inference_coverage', lambda *args, **kwargs: {'complete': False})
+    monkeypatch.setattr(readiness, '_inference_coverage', lambda *args, **kwargs: {
+        'complete': False, 'publication_eligible': False, 'migration': {'state': 'unpublished'}})
     monkeypatch.setattr(readiness, 'lane_metrics', lambda db: {'lanes': {}})
-    assert readiness.status(led.db, cfg)['history_pending'] == 2
+    report = readiness.status(led.db, cfg)
+    assert report['history_pending'] == 2
+    assert report['migration']['unpublished'] == 3
     assert observed == [(1, False), (2, True), (3, True)] and checked == [2]
     changed = copy.deepcopy(cfg)
     changed['cloud_llm']['mode'] = 'off'

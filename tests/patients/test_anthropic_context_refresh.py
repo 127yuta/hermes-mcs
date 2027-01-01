@@ -466,7 +466,7 @@ def test_cloud_mode_on_to_local_mode_reuses_finished_cloud_overview(runtime, clo
 
 @pytest.mark.parametrize("start,end", [("on", "off"), ("off", "on")])
 def test_cloud_mode_config_switch_reuse_keeps_display(runtime, cloud, monkeypatch, start, end):
-    led, clock, _ = runtime
+    led, clock, local_calls = runtime
     cloud[1][0] = start
     monkeypatch.setitem(CFG, 'cloud_llm', {'mode': start, 'project_ids': [1], 'provider': 'anthropic',
                                            'routes': ['patient_context']})
@@ -479,6 +479,7 @@ def test_cloud_mode_config_switch_reuse_keeps_display(runtime, cloud, monkeypatc
     row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
                          (patient_context_refresh_state.KIND,)).fetchone()
     started_meta, started_doc = json.loads(row[0]), json.loads(row[1])
+    calls_before = len(local_calls), len(cloud[0]), len(led.synthetic_jev_requests)
     cloud[1][0] = end
     CFG['cloud_llm'] = {'mode': end, 'project_ids': [1], 'provider': 'anthropic',
                         'routes': ['patient_context']}
@@ -487,9 +488,19 @@ def test_cloud_mode_config_switch_reuse_keeps_display(runtime, cloud, monkeypatc
     clock.wall += 3 * 60 * 60
     clock.mono += 3 * 60 * 60
     _, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
-    assert pending['A']
+    if start == 'off':
+        # Enabling publication requires a pass even when generation is reusable.
+        assert pending['A']
+    else:
+        # A mode-only change keeps the verified publication immediately visible.
+        assert not pending['A']
+        assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == before
     drain(runtime)
-    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    after = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    assert after
+    if start == 'on':
+        assert after == before
+        assert (len(local_calls), len(cloud[0]), len(led.synthetic_jev_requests)) == calls_before
     row = led.db.execute("SELECT meta, content FROM artifacts WHERE kind=? AND project_id=1 ORDER BY artifact_id DESC LIMIT 1",
                          (patient_context_refresh_state.KIND,)).fetchone()
     reused_meta, reused_doc = json.loads(row[0]), json.loads(row[1])
