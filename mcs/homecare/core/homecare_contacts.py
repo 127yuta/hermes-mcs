@@ -303,7 +303,19 @@ def _open_inquiry_threads(db, patient_id, inquiry, *, versioned):
 
 def _open_inquiry_rows(db, patient_id, inquiry, *, versioned):
     threads = _open_inquiry_threads(db, patient_id, inquiry, versioned=versioned)
-    return [last for last in (_last(db, thread_id) for thread_id in threads) if last and last["result"] in OPEN]
+    rows = []
+    for thread_id in threads:
+        last = _last(db, thread_id)
+        if not last or last["result"] not in OPEN:
+            continue
+        # A live reply earlier in the same thread is the boundary of the answered matter. A later open row is a
+        # follow-up after that answer, not the inquiry waiting to be answered again by a correction.
+        answered_before = db.execute(
+            f"SELECT 1 FROM ({_LIVE}) live WHERE live.thread_id=? AND live.contact_id<? AND live.result='replied' LIMIT 1",
+            (thread_id, last["contact_id"])).fetchone()
+        if answered_before is None:
+            rows.append(last)
+    return rows
 
 
 def open_inquiry_reference(db, patient_id, inquiry):

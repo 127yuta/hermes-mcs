@@ -501,6 +501,29 @@ def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(wo
     assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
 
 
+def test_an_answer_correction_does_not_close_a_later_callback_in_the_same_thread(world):
+    db, actor, patient, _outside, _family = world
+    doctor = _office(db, actor, patient)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
+           answer="合成の回答", answer_source="合成医")
+    (thread,) = _threads(db, patient)
+    callback = _write(db, actor, "contact.record", patient=patient, after=thread["last_id"], values={
+        "recipient_kind": "organization", "recipient_id": doctor, "channel": "phone", "direction": "out",
+        "result": "callback", "contacted_at": "2026-12-21T09:50"})["record"]
+    assert _open(db) == [callback["contact_id"]]
+
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
+           answer="合成の回答の訂正", answer_source="合成医", reason="誤記")
+
+    assert _open(db) == [callback["contact_id"]]
+    (thread,) = _threads(db, patient)
+    assert thread["open"] and thread["last_id"] == callback["contact_id"]
+    assert [row["result"] for row in thread["rows"]] == ["callback", "replied", "waiting"]
+
+
 def test_a_reopened_inquiry_matter_is_closed_by_a_correction_and_ended_by_withdrawal(world):
     db, actor, patient, _outside, _family = world
     doctor = _office(db, actor, patient)
