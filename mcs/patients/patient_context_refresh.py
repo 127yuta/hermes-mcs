@@ -260,6 +260,8 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
 STATUS_RECORD_INTERVAL_S = 1800
 STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
+# The deadline belongs to the stored row, not a particular attempt to replace it.
+_STATUS_WORKER_WAIT = "_patient_context_status_worker_wait"
 
 
 def status_count_ready(ledger):
@@ -302,7 +304,7 @@ def record_status(ledger, cfg, *, deadline, role="any"):
         stored_at = None
     # Once a write was old enough for a recount, moving the wall clock back must
     # neither renew the child's turn nor discard the local rescue between slices.
-    wait = count.get("worker_wait")
+    wait = getattr(ledger, _STATUS_WORKER_WAIT, None)
     same_write = wait is not None and wait[0] == row_id
     expired = same_write and clock.monotonic() >= wait[1]
     recent = stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S
@@ -316,7 +318,7 @@ def record_status(ledger, cfg, *, deadline, role="any"):
                 and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S
                 and cloud_backlog.role_alive(HOME, cloud_backlog.status_worker_role()) is True):
             if not same_write:
-                count["worker_wait"] = (row_id, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
+                ledger.__dict__[_STATUS_WORKER_WAIT] = (row_id, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
         count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
