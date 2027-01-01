@@ -614,17 +614,19 @@ def _work_audit(u):
                 patient_context_refresh_state.time.time())[1]
         elif quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
-            # Only a request outcome that stays unknown waits for a changed input, or until a
-            # request of it left without an answer may be asked once more.
+            # A competing check already saw an unanswered request. Read its reask time once:
+            # the owner can replace the reservation at any point. Without a time, only the
+            # owner may hold indefinitely; the competitor must recheck for a late answer.
             try:
-                problem = semantic_runtime.patient_summary_request_problem(
+                unclaimed = quality_result.get("_unclaimed", False)
+                unresolved = unclaimed or semantic_runtime.patient_summary_request_problem(
                     ledger.db, pid, quality_result, quality_result["fact_ids"],
-                    purpose="source")
-                u.source_quality_unknown_held = problem is not None
+                    purpose="source") is not None
                 u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
                     ledger.db, pid, quality_result, quality_result["fact_ids"])
-                    if u.source_quality_unknown_held else None)
-                u._source_quality_transient_unknown = problem is None
+                    if unresolved else None)
+                u.source_quality_unknown_held = unresolved and (not unclaimed or u.source_quality_reask_at is not None)
+                u._source_quality_transient_unknown = not unresolved
             except (ValueError, KeyError, TypeError):
                 u.source_quality_unknown_held = False
                 u._source_quality_transient_unknown = False

@@ -1028,6 +1028,7 @@ class _QualityStep:
         self.source_rescan_key = source_rescan_key
         # Read and decided before the claim.
         self.source_keys = None
+        self.source_unknown = False
         self.key = None
         self.cloud_key_name = self.cloud_key = None
         self.scfg = None
@@ -1234,14 +1235,22 @@ class _QualityStep:
                 and semantic_runtime.circuit_open(self.ledger)):
             raise semantic_runtime.RuntimeStale(stage)
 
-    def skip_blocked_status(self):
-        """The status of a skip that an earlier quality failure blocks, by the problem of this input's request."""
+    def request_status(self):
+        """Read an unsettled request for this input, even when another worker owns the claim."""
         import semantic_runtime
 
-        _note("prior_failure_blocks_skip")
         problem = semantic_runtime.patient_summary_request_problem(
-            self.ledger.db, self.pid, self.identity, self.identity["fact_ids"], purpose=self.purpose)
-        return "held" if problem == "patient_summary_invalid_exhausted" else "unknown" if problem else "deferred"
+            self.ledger.db, self.pid, self.identity, self.identity["fact_ids"],
+            purpose=self.identity.get("purpose", "summary"))
+        if not problem:
+            return None
+        _note("request_problem")
+        return "held" if problem == "patient_summary_invalid_exhausted" else "unknown"
+
+    def skip_blocked_status(self):
+        """An earlier failure blocks a skip even if no question remains unanswered."""
+        _note("prior_failure_blocks_skip")
+        return self.request_status() or "deferred"
 
     def reserve_guard(self, stage):
         """``guard`` for the usage reservation, which also refuses within the commit margin of the deadline."""
@@ -1366,6 +1375,7 @@ def _quality_scope(st):
         if st.source_rescan_key is not None:
             scan = patient_context_refresh_sources._current_rescan(
                 ledger.db, pid, source, scan, route, signal=st.source_rescan_key) or {}
+        st.source_unknown = scan.get("quality_state") == "unknown"
         actual = scan.get('_source_meta', {})
         local_quality = bool(not actual.get('provider')
                              and (actual.get('route_provider') or not route['provider']))
@@ -1493,11 +1503,9 @@ def _quality_settled(st):
     if patient_context_quality_receipts._quality_pass_present(ledger.db, pid, identity):
         # A PASS marker cannot survive missing or altered answer evidence.
         if purpose == "source":
-            problem = semantic_runtime.patient_summary_request_problem(
-                ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
-            if problem:
-                _note("request_problem")
-                return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
+            status = st.request_status()
+            if status:
+                return status, identity
         patient_context_quality_receipts._quality_mark_pass(ledger, pid, identity, claim, selected, current, scfg["match_threshold"], deadline=deadline,
             descriptor=(semantic_runtime.patient_source_assessment_descriptor(st.assessment, scfg)
                         if purpose == "source" else None))
@@ -1509,13 +1517,12 @@ def _quality_settled(st):
         if patient_context_quality_receipts._quality_skip_blocked(
                 ledger.db, pid, identity, alternate_input_keys=alternate_keys):
             return st.skip_blocked_status(), identity
-        if purpose == "source":
-            # A question still without its answer is not skipped: the source stays out until it is answered.
-            problem = semantic_runtime.patient_summary_request_problem(
-                ledger.db, pid, identity, identity["fact_ids"], purpose=purpose)
-            if problem:
-                _note("request_problem")
-                return ("held" if problem == "patient_summary_invalid_exhausted" else "unknown"), identity
+        if purpose == "source" or st.skip_reason == "daily_budget":
+            # Spending the day's share cannot settle a question already sent.
+            # Only a source check may also record a hold here for exhausted invalid answers.
+            status = st.request_status()
+            if status == "unknown" or (purpose == "source" and status):
+                return status, identity
         patient_context_quality_receipts._quality_mark_skipped(
             ledger, pid, identity, claim, selected, current, scfg["match_threshold"], st.skip_reason,
             alternate_input_keys=alternate_keys, deadline=deadline)
@@ -1715,7 +1722,11 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     st.claim = patient_context_quality_receipts._quality_claim(ledger, pid, st.identity["input_key"], deadline, st.current)
     if st.claim is None:
         _note("claim_unavailable")
-        return "deferred", None
+        # Only the owner can clear this scan's unknown. Between sealing the old request
+        # and reserving its reask there may be no open request to observe.
+        if not st.source_unknown and st.request_status() != "unknown":
+            return "deferred", None
+        return "unknown", {**st.identity, "_unclaimed": True} if source is not None else st.identity
     try:
         for stage in (_quality_settled, _quality_bind_client, _quality_pages):
             stopped = stage(st)
