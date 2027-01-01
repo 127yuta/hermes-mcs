@@ -205,7 +205,8 @@ def line_day_reason(line, period, proposed_days=None):
     supplements = (line.get("direction") or {}).get("supplements", ())
     usage = schedule_text.compact_note(line.get("usage") or "")
     if (any(pharmacy_directions.spacing(line)) or any(item["kind"] == "1" for item in supplements)
-            or schedule_text.other_condition(usage, line.get("ended_on"))):
+            or any(schedule_text.other_condition(part, line.get("ended_on")) or schedule_text.spacing_key(part)
+                   for part in schedule_text.clauses(usage))):
         return "schedule"
     if any(item["kind"] == "5" for item in supplements):
         return "unconfirmed"

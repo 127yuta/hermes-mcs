@@ -14,7 +14,7 @@ class ResidualUsage(TestCase):
         return case
 
     def test_non_daily_text_blocks_days_but_keeps_the_measured_quantity(self):
-        for text in ("隔日朝食後", "週１回月曜日", "２日ごとに服用"):
+        for text in ("隔日朝食後", "週１回月曜日", "２日ごとに服用", "月 服用", "月 服用、金 服用"):
             with self.subTest(text=text):
                 case = self.ledger()
                 rx = case.issue(drug(usage=text))
