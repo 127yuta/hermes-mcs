@@ -136,6 +136,36 @@ def test_host_status_marks_unreachable_llm_and_unknown_values(tmp_path, monkeypa
     assert host["jobs"] is None
 
 
+@pytest.mark.parametrize("state,available", [
+    ("recorded", True), ("stale_measurement", True), ("unknown", True),
+    ("synthetic_detail", False), (["recorded"], False),
+])
+def test_context_snapshot_keeps_only_measurement_states_and_independent_counts(tmp_path, state, available):
+    spec = status_snapshot.load_fields()
+    names = {"patient_context_status", "extract_current", "extract_eligible"}
+    spec["fields"] = [field for field in spec["fields"] if field["name"] in names]
+    health = {"patient_context": {"status": state, "reason": "synthetic_detail"},
+              "extract_v2_coverage": {"current": 0, "eligible": 7}}
+    (tmp_path / "health.json").write_text(json.dumps(health))
+    result = status_snapshot.snapshot(str(tmp_path), spec)
+    expected = {"extract_current": 0, "extract_eligible": 7}
+    if available:
+        expected["patient_context_status"] = state
+    assert result["fields"] == expected
+    assert result["unavailable"] == ([] if available else ["patient_context_status"])
+    assert "synthetic_detail" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("status", ["synthetic detail", {"message": "synthetic detail"}])
+def test_host_drops_non_code_llm_status_before_sharing_slot_counts(tmp_path, monkeypatch, status):
+    monkeypatch.setattr(status_snapshot.mcs_util, "load_config", lambda: {})
+    monkeypatch.setattr(status_snapshot, "_run", lambda argv: None)
+    monkeypatch.setattr(status_snapshot, "_llm_get", lambda path, **kwargs:
+                        {"status": status} if path == "/health" else [{"is_processing": False}])
+    host = status_snapshot.host_status(str(tmp_path))
+    assert host["llm"] == {"health": None, "slots_total": 1, "slots_busy": 0}
+
+
 def test_empty_worker_directory_is_observed_zero(tmp_path):
     (tmp_path / "worker_status").mkdir()
     result = status_snapshot.snapshot(str(tmp_path), SPEC)
