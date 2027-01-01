@@ -354,6 +354,87 @@ function previsitComparisonState({state, unchosen}, fallback = "") {
   const text = states[state] || fallback;
   return text && el("p", text, "hc-quiet");
 }
+// This single disclosure belongs to the source row, including all its adjustments.
+// Only the prescription review can record a decision, after reading the same revision again.
+function rxFollowupReference(rx, item, current, onSaved) {
+  const prior = item.evidence.every(e => e.outcome === "not_dispensed") ? "前回は残薬のため交付なし" :
+    item.evidence.every(e => e.outcome === "removed") ? "前回は残薬のため処方から除外" : "前回の残薬調整";
+  const state = {inquiring: "照会中", answered: "回答あり・未確認", pending: "未確認"}[item.state];
+  if (!state || !item.source_info?.drug_name || typeof rxZeroDispenseReview !== "function")
+    return el("p", "今回記載のない薬の確認先を照合できません。", "hc-caution");
+  const panel = rxZeroDispenseReview(rx, current, {focusKey: item, onSaved: () => {
+    if (!current() || !panel.isConnected) return;
+    if (onSaved) return onSaved();
+    panel.open = false;
+    panel.querySelector("summary").textContent = item.source_info.drug_name + "　確認の記録が変わりました。指図を開き直してください。";
+    panel.querySelector("summary").focus();
+  }});
+  const title = [item.source_info.drug_name, item.source_info.strength, "今回記載なし（処方日 " + rx.issued_on + "）",
+    prior, "現在 " + state].filter(Boolean).join("　");
+  panel.classList.add("review-evidence");
+  const summary = panel.querySelector("summary");
+  summary.style.minHeight = "var(--control)";
+  summary.textContent = title;
+  return panel;
+}
+
+// Staff-only context. Never add it to a paper field or use today's newest prescription as a fallback.
+function rxVisitFollowups(patient, visit, sources, allowed, excluded = new Set()) {
+  const box = el("div", null, "actor-restricted");
+  const scope = careOperatorReadGuard(), actor = hc.actor;
+  const current = () => box.isConnected && allowed() && scope() && actor === hc.actor &&
+    hc.resident && rxProfession() && scopeAllowsPatient(patient);
+  const reads = sectionRuntime({turn: 0}, "turn");
+  const clear = () => {reads.cancel(); box.replaceChildren(); box.hidden = true;};
+  box.refreshActor = box.refreshActorRead = () => {if (!current()) clear();};
+  async function load(focus = false) {
+    clear();
+    if (!current() || !sources.length || !rxDoseValidDay(visit?.visit_date) || visit.status === "cancelled" ||
+        !Number.isSafeInteger(visit.visit_id) || visit.visit_id < 1) return;
+    const read = reads.begin(current);
+    const groups = await Promise.all(sources.map(async source => {
+      const {prescription_id: prescription, version, issued_on: day} = source;
+      if (![prescription, version].every(n => Number.isSafeInteger(n) && n > 0) ||
+          !rxDoseValidDay(day) || day > visit.visit_date) return null;
+      try {
+        const data = await api("hc/pharmacy/zero-dispense-followups", {patient, prescription, version}, {signal: read.signal});
+        if (data?.status !== "ok" || data.current_id !== prescription || data.display_context?.patient_id !== patient ||
+            data.display_context.issued_on !== day || !data.issue_versions.some(([id, v]) => id === prescription && v === version))
+          return null;
+        const review = rxUnlistedReview(data);
+        if (review.status !== "ok") return null;
+        return {rx: {...source, patient_id: patient}, review};
+      } catch (error) {
+        if (pharmacyReferenceDenied(error) && read.current()) clear();
+        return null;
+      }
+    }));
+    if (!read.current()) return;
+    const seen = new Set();
+    for (const group of groups) {
+      if (!group) continue;
+      const {rx, review} = group;
+      for (const item of review.items) {
+        if (seen.has(item.revision) || excluded.has(String(item.source_prescription_id)) ||
+            item.evidence.some(e => excluded.has(String(e.prescription_id)))) continue;
+        seen.add(item.revision);
+        box.append(rxFollowupReference(rx, item, read.current, () => load(true)));
+      }
+      if (review.held.length) box.append(el("p", "今回記載のない薬のうち、元の処方との照合が必要な記録があります。", "hc-caution"));
+    }
+    if (groups.includes(null)) box.append(readProblem("今回記載のない薬を照合できませんでした。", null, () => load(true)));
+    if (focus && !box.children.length) box.append(el("p", "確認の記録を更新しました。", "hc-quiet", {role: "status"}));
+    box.hidden = !box.children.length;
+    if (focus && document.activeElement === document.body) {
+      box.tabIndex = -1;
+      box.focus({preventScroll: true});
+    }
+  }
+  box.hidden = true;
+  Promise.resolve().then(() => load());
+  return box;
+}
+
 function previsitChange(patientId, diff, reload, target = null) {
   const heading = target ? `訪問日（${dayLabel(target.visit_date)}）時点の処方の違い` : "前回の処方との違い";
   const change = el("div", null, "previsit-change", el("h4", heading));
@@ -382,6 +463,8 @@ function previsitChange(patientId, diff, reload, target = null) {
       .filter(Boolean).join(" ・ ");
     change.append(pharmacyEvidence(label, evidenceRead(source), reload));
     if (!index && source.version) {
+      if (target && source === diff.evidence[0] && !["unreadable_targets", "unreadable_direction"].includes(diff.state))
+        change.append(rxVisitFollowups(patientId, target, [source], () => change.isConnected));
       change.append(rxChangeImpact(patientId, source.prescription_id, source.version));
       change.append(pharmacyHomeObservations(patientId, () => change.isConnected,
         {target: {prescription_id: source.prescription_id, version: source.version}}));

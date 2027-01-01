@@ -12195,10 +12195,12 @@
     "reportRef",
     "reportState",
     "reportVisitCheck",
-    "reportVisitLabel"
+    "reportVisitLabel",
+    "residualReportReferences"
    ],
    "needs": {
     "ui_kit.js": [
+     "bindDisclosureEscape",
      "card",
      "el",
      "kv",
@@ -12263,10 +12265,14 @@
      "focusRegisterSection"
     ],
     "document_paper.js": [
+     "documentPaper",
      "paperWorkspace"
     ],
     "document_editor.js": [
      "EDITABLE_DOCUMENT"
+    ],
+    "document_delivery.js": [
+     "documentVersionOf"
     ],
     "patient_documents.js": [
      "documentOpener",
@@ -12276,6 +12282,7 @@
      "isDayValue",
      "pharmacyFollowupSaved",
      "pharmacyPart",
+     "pharmacyReadPanel",
      "pharmacyReferenceDenied",
      "reportWriteDenied",
      "rxPatient",
@@ -12285,6 +12292,12 @@
      "pharmacyMatchesVisit",
      "pharmacySelectVisit",
      "pharmacyTarget"
+    ],
+    "pharmacy_lines.js": [
+     "rxEqual"
+    ],
+    "pharmacy_dose_view.js": [
+     "rxDoseValidDay"
     ],
     "pharmacy_editor.js": [
      "rxPatientHeading"
@@ -12720,6 +12733,13 @@
     "removalTargets",
     "rxInstructionLink",
     "rxInstructionSourceTarget",
+    "rxOrderDeliveryLabel",
+    "rxOrderDeliveryPanel",
+    "rxOrderOrigins",
+    "rxOrderPacket",
+    "rxOrderPacketPanel",
+    "rxOrderPositive",
+    "rxOrderReadEvidence",
     "rxOrderReview",
     "rxWorkInstructionList",
     "rxWorkInstructionNotice",
@@ -12729,6 +12749,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDisclosureEscape",
      "boardTools",
      "chip",
      "el",
@@ -12790,6 +12811,8 @@
     "pharmacy_parts.js": [
      "inquiryState",
      "pharmacyEvidence",
+     "pharmacyReadPanel",
+     "pharmacyReferenceDenied",
      "rxProfession"
     ],
     "pharmacy_flow.js": [
@@ -12809,7 +12832,8 @@
      "RX_MAX_LINES"
     ],
     "pharmacy_dose_view.js": [
-     "RX_MISSING_TARGET_NOTICE"
+     "RX_MISSING_TARGET_NOTICE",
+     "rxDoseValidDay"
     ],
     "pharmacy_read_matches.js": [
      "RX_PAPER_FIELD_NAMES"
@@ -12823,6 +12847,7 @@
      "INQUIRY_KIND"
     ],
     "pharmacy_residuals.js": [
+     "residualCorrectionFacts",
      "residualDescription"
     ],
     "pharmacy_history.js": [

@@ -24,7 +24,11 @@ function visitReportExcludedInput(entry, value, id, record, onReadError) {
     el("p", "印を付けた処方は書面に載りません。", "hc-quiet"), list, status, holder);
   const boxes = new Map(), names = new Map();
   const stored = () => holder.value.split("\n").map(line => line.trim()).filter(Boolean);
-  const write = () => {holder.value = [...boxes].filter(([, box]) => box.checked).map(([key]) => key).join("\n");};
+  let refreshReferences = () => {};
+  const write = () => {
+    holder.value = [...boxes].filter(([, box]) => box.checked).map(([key]) => key).join("\n");
+    refreshReferences();
+  };
   const add = key => {
     const box = el("input", null, "", {type: "checkbox", id: `${id}-${key}`, value: key});
     box.addEventListener("change", write);
@@ -45,6 +49,7 @@ function visitReportExcludedInput(entry, value, id, record, onReadError) {
     const chosen = new Set(stored());
     for (const key of chosen) if (!boxes.has(key)) add(key);
     for (const [key, box] of boxes) {box.checked = chosen.has(key); name(key);}
+    refreshReferences();
   };
   sync();
   const recordId = Object.values(record.evidence || {}).flat().find(ref => ref?.[0] === "pharmacy.visit_record")?.[1];
@@ -63,6 +68,21 @@ function visitReportExcludedInput(entry, value, id, record, onReadError) {
     for (const item of known) if (!boxes.has(String(item.prescription_id))) add(String(item.prescription_id));
     for (const key of boxes.keys()) name(key);
     status.textContent = known.length ? "" : "この訪問で載る処方はありません。";
+    const visit = materials.visit;
+    if (visit?.visit_id !== record.visit_id || visit?.visit_date !== record.values?.visit_date ||
+        visit?.status === "cancelled" || !["physician", "caremanager"].includes(record.recipient?.relation)) return;
+    const references = el("div");
+    node.append(references);
+    let selection;
+    refreshReferences = () => {
+      const excluded = new Set(stored());
+      const sources = known.filter(item => !excluded.has(String(item.prescription_id)));
+      const key = JSON.stringify([...excluded].sort());
+      if (selection === key) return;
+      selection = key;
+      references.replaceChildren(rxVisitFollowups(record.patient_id, visit, sources, () => permit() && selection === key, excluded));
+    };
+    refreshReferences();
   }, error => {
     if (!node.isConnected || !permit.sameScreen() || onReadError?.(error)) return;
     status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
