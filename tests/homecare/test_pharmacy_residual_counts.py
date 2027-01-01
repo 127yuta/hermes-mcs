@@ -277,3 +277,24 @@ def test_changed_basis_requires_the_same_quantity_to_be_reconfirmed(db):
     confirmed = api.write(db, "residual.save", {**body, "expected_version": edited["version"], "values": {
         "quantity": 0.5, "unit": "包", "quantity_confirmed": True}}, actor=actor)["record"]
     assert confirmed["count_revision"] != row["count_revision"] and confirmed["quantity"] == 0.5
+
+
+def test_visit_readback_has_the_visit_edition_and_autosave_does_not_edit_history(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = issue(db, actor, patient)
+    seen = visit(db, actor, patient)
+    old = count(db, actor, target, 14, visit_id=seen["visit_id"])
+    state = listing(db, patient, visit=seen["visit_id"])["check"]
+    assert state["visit_version"] == seen["version"] and state["visit_cancelled"] is False
+    count(db, actor, target, 0, counted_at="2026-01-09T09:00")
+    body = dict(item_key=old["item_key"], expected_version=old["version"],
+                expected_visit_version=seen["version"], values={"quantity": 7})
+    with pytest.raises(ValueError, match="residual_recounted"):
+        api.write(db, "residual.save", body, actor=actor)
+    cancelled = visits.update(db, kit.REGISTRY, seen["visit_id"], {"status": "cancelled"},
+                              expected_version=seen["version"], actor=actor)
+    state = listing(db, patient, visit=seen["visit_id"])["check"]
+    assert state["visit_version"] == cancelled["version"] and state["visit_cancelled"] is True
+    with pytest.raises(ValueError, match="visit_cancelled"):
+        api.write(db, "residual.save", dict(body, expected_visit_version=cancelled["version"]), actor=actor)
+    assert latest(db, old)["quantity"] == 14

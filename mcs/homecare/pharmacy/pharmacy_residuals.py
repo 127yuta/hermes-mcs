@@ -37,7 +37,8 @@ def _visit(db, patient, visit):
 
 def _declarations(db, patient, visit):
     return db.execute(
-        "SELECT c.state,coalesce(c.version,0) AS version,r.leftover_none FROM visits v "
+        "SELECT c.state,coalesce(c.version,0) AS version,r.leftover_none, "
+        "v.version AS visit_version,v.status='cancelled' AS visit_cancelled FROM visits v "
         "LEFT JOIN pharmacy_residual_checks c ON c.visit_id=v.visit_id AND c.patient_id=v.patient_id "
         "LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
         "WHERE v.visit_id=? AND v.patient_id=?", (visit, patient)).fetchone()
@@ -60,6 +61,8 @@ def check(db, patient, visit):
     present = _present(db, patient, visit)
     state = row["state"] if row and row["state"] else "none" if none else "unchecked"
     return {"visit_id": visit, "patient_id": patient, "version": row["version"] if row else 0,
+            "visit_version": row["visit_version"] if row else None,
+            "visit_cancelled": bool(row and row["visit_cancelled"]),
             "state": "present" if present else state, "declared": state,
             "conflict": bool(present and (none or state == "none") or none and state != "none")}
 
@@ -172,9 +175,10 @@ def write_tx(db, op, body, *, actor):
         if db.execute("SELECT 1 FROM pharmacy_residual_uses WHERE item_key=? AND cancelled_at IS NULL",
                       (before["item_key"],)).fetchone():
             raise Conflict("bad_transition")
-    if before and ("count_revision" in body or op == "residual.take-back"):
+    if before and ("count_revision" in body or "expected_visit_version" in body or op == "residual.take-back"):
         snapshot = counts.Counts(db, before["patient_id"])
-        if "count_revision" in body and body["count_revision"] != snapshot.review(before["item_key"])["count_revision"]:
+        review = snapshot.review(before["item_key"])
+        if "count_revision" in body and body["count_revision"] != review["count_revision"]:
             raise Conflict("version_conflict")
     extra = {}
     if op == "residual.save":
@@ -186,8 +190,14 @@ def write_tx(db, op, body, *, actor):
         if "expected_visit_version" in body:
             if visit is None:
                 raise InvalidFields(["visit_id"])
-            target = db.execute("SELECT version FROM visits WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
+            target = db.execute("SELECT version,status FROM visits WHERE visit_id=? AND patient_id=?",
+                                (visit, patient)).fetchone()
             require_same_version(target, body["expected_visit_version"])
+            if target["status"] == "cancelled":
+                raise Conflict("visit_cancelled")
+            # 訪問中の自動保存は、後続の実測がある古い行を上書きしない。履歴からの訂正は別操作。
+            if before and (review["recounted_on"] or "count_missing" in review["count_reasons"]):
+                raise Conflict("residual_recounted")
         if before is None:
             active_visit(db, patient, visit)
         fields = _clean(db, values, before, patient, visit)
