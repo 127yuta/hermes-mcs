@@ -291,13 +291,20 @@ function routeOrderEditor(plan, applied, recalculate, invalidate, draftCurrent =
     ({order, hold} = previous);
     changed(previous.index, "直前の変更を戻しました。");
   });
+  // 全復元 (#1160): every edit at once, back to the order the plan opened with.
+  const restoreAll = mapAction("すべて元に戻す", () => {
+    if (!history.length) return;
+    order = [...initial]; hold = new Set(applied.hold || []);
+    history = [];
+    changed(0, "最初の案に戻しました。");
+  });
   box.open = manual && !plan.stops.length || Boolean(applied.order) || Boolean(plan.review && jobs.size > 1);
   box.append(el("summary", manual ? "順番と区間の移動時間" : "訪問順を変更"));
   if (order.length > 1) box.append(el("p", (menus.length ? "番号を選ぶと、その位置に移せます。保留中の候補も番号に含みます。" : "") +
     "左のつまみをドラッグするか、「上へ」「下へ」で順番を変えられます。", "hc-quiet"));
   box.append(el("p", manual ? "事業所から最初の訪問先、各訪問先の間、最後の訪問先から事業所までの移動分数を入力してください。"
       : "この順で再計算すると、指定した順番を固定します。元の訪問予定は変わりません。", "hc-quiet"), action);
-  action.append(rows, state, el("div", null, "map-buttons route-order-actions", submit, undo));
+  action.append(rows, state, el("div", null, "map-buttons route-order-actions", submit, undo, restoreAll));
   function changed(index, message, focusMenu = false) {
     invalidate();
     draw();
@@ -352,7 +359,7 @@ function routeOrderEditor(plan, applied, recalculate, invalidate, draftCurrent =
           plan.review && (!job.new || job.urgent || job.locked) ? null : toggle)));
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
-    undo.disabled = !history.length; submit.disabled = hold.size === jobs.size;
+    undo.disabled = restoreAll.disabled = !history.length; submit.disabled = hold.size === jobs.size;
     // Order and holds identify each directed leg. Restoring the minutes must never change either.
     if (manual && draftCurrent) {
       bindEditorDraft(action, ["routeMinutes", plan.date, plan.staff_id, plan.version, applied.map_version,

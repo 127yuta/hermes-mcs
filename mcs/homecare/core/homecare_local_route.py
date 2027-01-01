@@ -25,7 +25,7 @@ from mcs_util import positive
 _CALCULATIONS = threading.BoundedSemaphore(1)
 _WAIT_SECONDS = 5
 _FIELDS = {"mode", "order", "version", "travel_minutes", "depart_time", "return_by", "break_start", "break_end",
-           "lunch_return", "hold", "map_version"}
+           "lunch_return", "hold", "map_version", "pins"}
 REVIEW_SECONDS = 300
 _NOON = 12 * 3600
 _LUNCH_SECONDS = 3600
@@ -211,6 +211,54 @@ def snapshot(db, registry, settings, day, actor, staff_id, patient_scope, allowe
     return data
 
 
+def _validate_pins(pins, jobs, explicit, mode):
+    """Staff and relative-order pins for one recompute (#1160). A pin names only visits of this plan,
+    the relative pins form no cycle, and an explicit order must already respect them. The staff pin is
+    declarative in the single-staff editor: every visit of the plan belongs to this staff member, so the
+    pin holds by construction; the cross-staff reassignment that consumes it is #699/#700."""
+    empty = {"order": [], "staff": set()}
+    if pins is None:
+        return empty
+    if not isinstance(pins, dict) or set(pins) - {"order", "staff"}:
+        raise ValueError("bad_request")
+    order_pins = pins.get("order", [])
+    if (not isinstance(order_pins, list) or len(order_pins) > MAX_STOPS
+            or not all(isinstance(pair, list) and len(pair) == 2 and all(type(i) is int for i in pair)
+                       and pair[0] != pair[1] for pair in order_pins)):
+        raise ValueError("bad_request")
+    if len({tuple(pair) for pair in order_pins}) != len(order_pins):
+        raise ValueError("bad_request")
+    if any(a not in jobs or b not in jobs for a, b in order_pins):
+        raise ValueError("bad_request")
+    if explicit is not None and any(explicit.index(a) > explicit.index(b) for a, b in order_pins):
+        raise ValueError("bad_request")
+    # Kahn's algorithm: a cycle leaves nodes unplaced.
+    forward = {}
+    indegree = {}
+    for a, b in order_pins:
+        forward.setdefault(a, []).append(b)
+        indegree[b] = indegree.get(b, 0) + 1
+        indegree.setdefault(a, indegree.get(a, 0))
+    queue = [node for node in indegree if not indegree[node]]
+    placed = 0
+    while queue:
+        node = queue.pop()
+        placed += 1
+        for nxt in forward.get(node, []):
+            indegree[nxt] -= 1
+            if not indegree[nxt]:
+                queue.append(nxt)
+    if placed != len(indegree):
+        raise ValueError("bad_request")
+    staff = pins.get("staff", [])
+    if not isinstance(staff, list) or len(staff) > MAX_STOPS or not all(type(i) is int for i in staff) \
+            or len(set(staff)) != len(staff) or set(staff) - jobs.keys():
+        raise ValueError("bad_request")
+    if mode == "manual" and (order_pins or staff):
+        raise ValueError("bad_request")
+    return {"order": [tuple(pair) for pair in order_pins], "staff": set(staff)}
+
+
 def controls(data, settings, options, *, confirming=False):
     if not isinstance(options, dict) or set(options) - _FIELDS:
         raise ValueError("bad_request")
@@ -262,6 +310,7 @@ def controls(data, settings, options, *, confirming=False):
         raise ValueError("bad_request")
     if set(order) != jobs.keys():
         raise ValueError("bad_request")
+    pins = _validate_pins(options.get("pins"), jobs, order if "order" in options else None, mode)
     active = [jobs[i] for i in order if i not in hold]
     minutes = options.get("travel_minutes")
     if minutes is not None:
@@ -270,7 +319,7 @@ def controls(data, settings, options, *, confirming=False):
             raise ValueError("bad_request")
     return {"mode": mode, "fixed": "order" in options or mode == "manual", "start": start, "end": close,
             "rest": rest, "lunch": lunch and bool(rest), "automatic_break": automatic,
-            "minutes": minutes, "jobs": active, "held": [jobs[i] for i in hold]}
+            "minutes": minutes, "jobs": active, "held": [jobs[i] for i in hold], "pins": pins}
 
 
 def _leave(cursor, seconds, unavailable):
@@ -1193,9 +1242,10 @@ def _fit_route(data, options, matrix, deadline, *, late, cost_mat=None, pt_to_id
                     data, options, cost_mat, base_idx, start_pt_idx, compiled_by_id,
                     _intervals_tuple(busy), late, deadline,
                 )
-                order = homecare_route_order.arrange(jobs, evaluator)
+                order = homecare_route_order.arrange(jobs, evaluator, options.get("pins", {}).get("order", ()))
             else:
-                order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]))
+                order = homecare_route_order.arrange(jobs, lambda trial: _score(drive(trial, busy), options["start"]),
+                                                        options.get("pins", {}).get("order", ()))
             chosen = {job["id"] for job in order}
             missed = {job["id"]: alone(job) for job in jobs if job["id"] not in chosen}
         trip = drive(order, busy)
@@ -1460,6 +1510,16 @@ def _report(data, options, matrix, plan, *, break_unavailable):
     if wait < 0:
         raise ValueError("route_failed")
     untimely = _LOCATION_REASONS | {"invalid_round", "manual_destination"}
+    stop_ids = [s.job["id"] for s in trip.stops]
+    positions = {job_id: i for i, job_id in enumerate(stop_ids)}
+    broken = [{"before": a, "after": b} for a, b in options.get("pins", {}).get("order", ())
+              if a in positions and b in positions and positions[a] > positions[b]]
+    if broken:
+        # A pin is a hard constraint: the solver never produces one, so this is a defect, not a plan.
+        raise ValueError("route_failed")
+    pins = options.get("pins", {})
+    dropped = [{"before": a, "after": b, "missing": b if a in positions else a}
+               for a, b in pins.get("order", ()) if (a in positions) != (b in positions)]
     return {"date": data["day"], "staff_id": data["staff"], "version": data["version"], "mode": mode,
             "ready": bool(stops) and not excluded and not break_unavailable, "break_unavailable": break_unavailable,
             "targets": data["total"], "placed": len(placed),
@@ -1469,7 +1529,10 @@ def _report(data, options, matrix, plan, *, break_unavailable):
             "unlocated": [r["visit_id"] for r in excluded if r["reason"] in _LOCATION_REASONS],
             "unscheduled": [r["visit_id"] for r in excluded if r["reason"] not in untimely],
             "invalid_round_visits": [r["visit_id"] for r in excluded if r["reason"] == "invalid_round"],
-            "excluded": excluded, "totals": {"elapsed_seconds": elapsed, "travel_seconds": driving,
+            "excluded": excluded,
+            "pins": {"order": [list(pair) for pair in pins.get("order", ())],
+                     "staff": sorted(pins.get("staff", ())), "dropped": dropped},
+            "totals": {"elapsed_seconds": elapsed, "travel_seconds": driving,
                 "walk_seconds": walking, "service_seconds": service, "wait_seconds": wait,
                 **({"buffer_seconds": reserve} if data.get("draft") else {}),
                 "break_seconds": pause, "blocked_seconds": other,
