@@ -418,6 +418,41 @@ class ChatRevisionReview(unittest.TestCase):
         self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
         self.assertFalse(loss.read(self.f.db, 1)["losses"])
 
+    def test_conditional_nonwithdrawal_does_not_release_the_original(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回しない場合は連絡します。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+
+    def test_unsettled_withdrawal_does_not_release_the_original(self):
+        self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回しないと決まったわけではありません。")
+        self.review_medication(named=False)
+        self.assertEqual(self.originals(), 1)
+        self.assertFalse(loss.read(self.f.db, 1, source_keys=(2,))["complete"])
+
+    def test_withdrawn_stop_is_not_a_witness_against_a_different_dose_report(self):
+        f = self.f
+        stop = "本人は本日、合成薬Aを中止しました。"
+        dose = "本人は本日、合成薬Aを服用しています。"
+        self.displace(f"本人は投稿#2の「{stop}」を撤回しました。")
+        f.post(2, 10902, stop)
+        source, item = self.prove_target()
+        self.review_medication(named=False)
+        self.assert_withdrawn(source, item)
+        f.post(3, 10903, dose)
+        other = dict(f.db.execute("SELECT * FROM messages WHERE message_id=3").fetchone())
+        old = projection.clinical_state_fact(source, item, "medications")
+        current = projection.clinical_state_fact(other, {**item, "evidence": dose}, "medications")
+        proof = loss.read(f.db, 1)
+        for facts in ([old, current], [current, old]):
+            with self.subTest(first=facts[0]["message_id"]):
+                before = projection.project(facts)["groups"]
+                self.assertCountEqual(before["conflict"], [old["id"], current["id"]])
+                groups = projection.project(facts, dependency_losses=proof["losses"])["groups"]
+                self.assertEqual(groups["current"], [current["id"]])
+                self.assertEqual(groups["unknown"], [old["id"]])
+                self.assertFalse(groups["conflict"])
+
     def test_declared_nonwithdrawal_does_not_require_a_new_target(self):
         self.displace("本人は投稿#2の『本人は本日、合成薬Aを服用しています。』を撤回しません。")
         self.review_medication(named=False)

@@ -428,12 +428,23 @@ def displaced_scope(body):
     return scope
 
 
+def _settled_revision_reference(body, ref):
+    """A polarity prefix alone also matches conditions, questions and double negatives."""
+    start, end = ref["span"]
+    if ref["affirmed"]:
+        ending = r"(?:した|しました|しています|している|済み(?:です)?|でした|です)"
+    elif source_polarity(body, start, len(body), target_end=end) is True:
+        ending = r"(?:しません(?:でした)?|しない|(?:し|され)て(?:いない|いません))"
+    else:
+        return False
+    return re.match(ending + r"[ \t　]*(?:[。．！!\n]|\Z)", body[end:]) is not None
+
+
 def displaced_actions_covered(body, facts, recorded):
     """Require both the quoted relation and a stored barrier for each affirmative drug stop."""
     refs, _, unmatched, stops = _displaced_mentions(body)
     relations = {tuple(ref["span"]) for fact in facts for ref in fact["temporal"].get("corrections", ())
-                 if ref["affirmed"] or source_polarity(body, ref["span"][0], len(body),
-                                                      target_end=ref["span"][1]) is True}
+                 if _settled_revision_reference(body, ref)}
     if unmatched or any(ref.span() not in relations for ref in refs):
         return False
     for fact in facts:
@@ -456,7 +467,7 @@ def displaced_actions_covered(body, facts, recorded):
 
 def _dependency_barriers(losses):
     indexed = {}
-    retracted = set()
+    retracted = {}
     for loss in losses:
         key = (loss.get('entity'), loss.get('axis'))
         origin = loss.get('origin') or {}
@@ -464,7 +475,7 @@ def _dependency_barriers(losses):
         if origin.get('kind') == chat_revision_receipts.KIND and target:
             # A signed quote withdraws just this post and body. A drug stop
             # remains an entity-wide barrier, including on the same date.
-            retracted.add((*key, target['message_id'], target['content_hash']))
+            retracted.setdefault((target['message_id'], target['content_hash']), set()).add(key)
             continue
         group = indexed.setdefault(key, {})
         origin_key = (origin.get('message_id'), origin.get('source_key', origin.get('message_id')))
@@ -481,17 +492,23 @@ def _dependency_barriers(losses):
         sum(source['unknown'] for source in sources.values())) for key, sources in indexed.items()}
 
 
+def _withdrawn(fact, retracted):
+    """Only a signed, targeted withdrawal removes a report as a witness for other facts."""
+    axes = retracted.get((fact.get("message_id"), fact.get("content_hash")))
+    if not axes:
+        return False
+    entity = dependency_entity(fact)
+    return any((entity, axis) in axes for axis in dependency_axes(fact))
+
+
 def _dependency_blocked(fact, barriers):
     entity = dependency_entity(fact)
     temporal = fact.get('temporal') or {}
     day = temporal.get('as_of_day') or temporal.get('event_day')
     origin_key = (fact.get('message_id'), fact.get('source_key', fact.get('message_id')))
     proof = fact.get('dependency_origin') or {}
-    retracted, general = barriers
     for axis in dependency_axes(fact):
-        if (entity, axis, fact.get("message_id"), fact.get("content_hash")) in retracted:
-            return True
-        barrier = general.get((entity, axis))
+        barrier = barriers.get((entity, axis))
         if barrier is None:
             continue
         sources, latest, unknown = barrier
@@ -835,6 +852,15 @@ def project(facts, *, dependency_losses=()):
     """
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
+    retracted, dependency_barriers = _dependency_barriers(dependency_losses)
+    if retracted:
+        for fid, fact in by_id.items():
+            if _withdrawn(fact, retracted):
+                buckets[fid] = "unknown"
+                relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
+        facts = [fact for fact in facts if fact["id"] not in buckets]
+    # Keep the original set for resolving references. Withdrawing one of
+    # two identical quotes cannot prove the other is the intended target.
     targets = _correction_targets(by_id.values())
     for fact in facts:
         t = fact.get("temporal") or {}
@@ -966,7 +992,6 @@ def project(facts, *, dependency_losses=()):
             for fid, day, _ in known:
                 if day != latest:
                     buckets[fid] = "history"
-    dependency_barriers = _dependency_barriers(dependency_losses)
     for fact in reports:
         fid = fact["id"]
         if fid in replaced:
