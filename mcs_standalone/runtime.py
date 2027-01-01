@@ -315,7 +315,7 @@ class Runtime(RestartCoordination):
         self.restarting = False
         self.restart_since = None
         self.marker = None
-        # job -> start of the newest calendar slot already fired (persisted)
+        # Last calendar slot per job, or one second before a pending first slot.
         self.fired, self.inflight = self._load_fired()
         self.due = {}
         self.skipped = {}
@@ -783,9 +783,14 @@ class Runtime(RestartCoordination):
 
         Read from the saved marks and the calendar, so it holds across a restart:
         the newest drain slot before the last collection's has not been fired."""
+        minute, second = divmod(self.fired[COLLECTION], 60)
+        if second:
+            # Only calendar slots start on a minute boundary. A first slot's
+            # pending mark (slot - 1) can also be restored after an interruption.
+            return False
         entries = [row for row in self.schedules if row[0] == DRAIN]
         try:
-            before = latest_calendar_slots(entries, int((self.fired[COLLECTION] - 1) // 60),
+            before = latest_calendar_slots(entries, int(minute) - 1,
                                            CATCHUP_WINDOW_MIN, time.localtime).get(DRAIN)
         except (OverflowError, OSError, ValueError):
             # A finite saved stamp can still be outside the platform clock's range.
