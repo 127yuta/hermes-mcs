@@ -1991,6 +1991,7 @@ function residualCorrectionFacts(data, line, previous, reference) {
   const warnings = [];
   for (const [key, text] of residualDeliveryWarnings) if (deliveryReasons.has(key)) warnings.push(text);
   if (contradictory) {
+    if (check.delivery_reasons == null) warnings.push(residualDeliveryWarnings.get("zero_and_delivery"));
     warnings.push("交付実績と調剤資料を確認してください。");
   } else if (explicitZero) warnings.push("非交付の記録があります。照会状況を確認してください。");
   else if (check.full_stock) warnings.push("手持ちで全量をまかなう記録があります。照会状況を確認してください。");
