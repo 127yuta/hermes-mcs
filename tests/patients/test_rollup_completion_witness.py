@@ -399,6 +399,8 @@ def test_normal_dirty_route_reaches_patients_without_messages(tmp_path, monkeypa
             with ledger.db:
                 ledger.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
         elif scope == "karte_only":
+            with ledger.db:
+                ledger.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
             ledger.karte_summary_store(1, 10, {"comment": "生活環境：完全合成の記録。"})
         assert ledger.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
         _reject(rollup_coverage.completion_coverage(ledger.db, 1, cfg))
