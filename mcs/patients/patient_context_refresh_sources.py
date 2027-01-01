@@ -87,6 +87,23 @@ def _signatures(snapshot, provider):
     return scan, patient_context_refresh_state._digest(overview)
 
 
+class _ScopedSources(list):
+    """Only selected originals may be signed or cited. Keep counts alone for omitted OCR pages."""
+
+    def __init__(self, rows, source_keys, cutoff):
+        super().__init__()
+        selected = set(source_keys) if source_keys is not None else None
+        self.omitted_pages = self.omitted_nonempty = self.omitted_pending = 0
+        for row in rows:
+            if ((selected is None or context_plan.source_key(row) in selected)
+                    and (cutoff is None or (row.get("first_seen") or 0) <= cutoff)):
+                self.append(row)
+            elif row["source"] == "attachment_ocr":
+                self.omitted_pages += 1
+                self.omitted_nonempty += int(not row.get("empty"))
+                self.omitted_pending += int(row.get("extraction_ready") is False)
+
+
 def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None):
     """Read the patient's sources and sign the selected ones with their dependencies.
 
@@ -105,11 +122,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             scope = context_queries.patient_context_scope(db, pid)
             sources = _source_rows(db, pid, cfg, hydrate=hydrate) if scope else []
         observed_count = len(sources)
-        if source_keys is not None:
-            selected = set(source_keys)
-            sources = [source for source in sources if context_plan.source_key(source) in selected]
-        if cutoff is not None:
-            sources = [source for source in sources if (source.get("first_seen") or 0) <= cutoff]
+        if source_keys is not None or cutoff is not None:
+            sources = _ScopedSources(sources, source_keys, cutoff)
         for source in sources if recorded else ():
             if context_plan.source_key(source) in recorded:
                 source["_recorded_sig"] = recorded[context_plan.source_key(source)]
@@ -912,8 +926,15 @@ def _coverage(db, pid, sources, route, facts, *, cfg=None, read_proof=None):
     records = [s for s in sources if s["source"] == "karte_summary"]
     pages = [s for s in sources if s["source"] == "attachment_ocr"]
     attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg or {})
-    page_unscanned = sum(not s.get("empty") and (not context_plan.source_usable(s)
-        or not scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages)
+    page_count = len(pages)
+    page_pending = sum(s.get("extraction_ready") is False for s in pages)
+    page_analyzed = sum(not s.get("empty") and context_plan.source_usable(s)
+                        and bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages)
+    page_unscanned = sum(not s.get("empty") for s in pages) - page_analyzed
+    if isinstance(sources, _ScopedSources):
+        page_count += sources.omitted_pages
+        page_pending += sources.omitted_pending
+        page_unscanned += sources.omitted_nonempty
     return {"fetched": len(messages), "analyzed": complete,
             "karte_records": {"stored": len(records), "historical": sum(bool(s.get("historical")) for s in records),
                 "analyzed": sum(bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in records if context_plan.source_usable(s)),
@@ -923,9 +944,8 @@ def _coverage(db, pid, sources, route, facts, *, cfg=None, read_proof=None):
             "observed_empty": sum(s.get("body_state") in (None, "full") and s.get("body_length") == 0 for s in messages),
             "incomplete": sum(s.get("body_state") not in (None, "full", "deleted") for s in messages),
             "acquisition": dict(patient) if patient else None,
-            "attachments": {"count": attachments, "pages": len(pages), "processing": attachment_coverage,
-                "analyzed": sum(context_plan.source_usable(s) and bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages),
-                "extraction_pending": sum(s.get("extraction_ready") is False for s in pages),
+            "attachments": {"count": attachments, "pages": page_count, "processing": attachment_coverage,
+                "analyzed": page_analyzed, "extraction_pending": page_pending,
                 "unscanned": page_unscanned,
                 "analysis": ("not_assessed" if attachment_coverage["mode"] == "off" else
                     "complete" if attachment_coverage["complete"] and not page_unscanned else "partial")},
