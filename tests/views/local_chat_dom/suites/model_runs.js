@@ -452,7 +452,10 @@ async function checkLLMStatus() {
       /新規送信先なし.*再開は停止.*実行中の処理に限り.*OpenAI/s);
     report = {...report, policy: all, stops: null, endpoint: {down_since: at - 100, last_success: at + 60},
       cloud: {at, counts, providers: {anthropic: counts}}};
-    await update.onclick();
+    const refreshing = update.onclick();
+    box.querySelector("summary").focus();
+    await refreshing;
+    assert.equal(document.activeElement, box.querySelector("summary"), "送信設定の見出しで操作を続けられる");
     assert.match(content(box.querySelector("summary")), /停止状況は未取得/);
     assert.doesNotMatch(content(box.querySelector("summary")), /送信対象あり/);
     assert.match(content(box.querySelector(".ai-progress-metric")), /接続障害の記録/);
@@ -755,8 +758,19 @@ async function checkPatientProgress() {
     assert.doesNotMatch(text(), /人数は.*前のデータ/);
     assert.match(text(), /未取得/);
     assert.equal(findAll(box, node => node.tagName === "progress").length, 1);
+    data = {patients, work: {...work, state: "fresh"}};
+    const openDuringRead = update.onclick();
+    box.querySelector("summary").focus();
+    await openDuringRead;
+    assert.equal(document.activeElement, box.querySelector("summary"));
+    assert.equal(box.querySelector("details").open, true);
+    assert.match(text(), /根拠の照合待ち/);
+    assert.doesNotMatch(text(), /前回の集計が古い/);
     data = new Error(MARKUP);
-    await update.onclick();
+    const failed = update.onclick();
+    box.querySelector("summary").focus();
+    await failed;
+    assert.equal(document.activeElement, update, "内訳を取得できなければ更新操作に戻る");
     assert.match(text(), /処理状況を取得できません/);
     assert.doesNotMatch(text(), /onerror|解析待ち/);
     data = {patients: {total: 0}, work: null};
@@ -875,7 +889,8 @@ async function checkModelScreenCancellation() {
 
 async function checkLocalAIEntryDistinctionAndFallbacks() {
   const hc = vm.runInContext("hc", sandbox), prior = {...hc};
-  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, setScreen: sandbox.setScreen, buildAudioOpsPanel: sandbox.buildAudioOpsPanel};
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, setScreen: sandbox.setScreen,
+    buildAudioOpsPanel: sandbox.buildAudioOpsPanel, ResizeObserver: sandbox.ResizeObserver};
   const screens = [], posts = [];
   const defer = () => {
     let resolve, reject;
@@ -916,6 +931,7 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     amPanel.dispose();
 
     // 2) 読込み順逆転（audio.status 先行・上部パネル遅延）でも録音見出しに着地維持、自動比較/切替/DLは0件
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
     const dLlm = defer(), dProg = defer(), dStat = defer(), dRuns = defer(), dAudio = defer();
     sandbox.api = route => ({
       "ops/llm.status": dLlm.promise,
@@ -929,12 +945,16 @@ async function checkLocalAIEntryDistinctionAndFallbacks() {
     await settle();
     const audioHeading = find(hc.page, n => typeof n.className === "string" && n.className.split(" ").includes("audio-ops"))?.querySelector("h3");
     assert.ok(audioHeading && document.activeElement === audioHeading, "録音パネル見出しへ直接着地");
+    let repeatedFocus = 0;
+    audioHeading.focus = () => {repeatedFocus++;};
     dLlm.resolve({at: 1800000000, local: {at: 1799999900, counts: {responded: 1, failed: 0, not_sent: 0, unknown: 0}}, cloud: {at: 1799999900, counts: {responded: 0, failed: 0, not_sent: 0, unknown: 0}, providers: {}}, keys: {}, enabled: {}, stops: {}, policy: {state: "auto"}});
     dProg.resolve({patients: {total: 0}, work: null});
     dStat.resolve({enabled: true, active: "qwen", models: {qwen: "合成Qwen"}, metrics: {disk: 1e10, models: 1e10}, job: {state: "idle"}, results: {}});
     dRuns.resolve({enabled: true, state: "idle", current: {name: "合成Qwen"}, models: [], texts: {}});
     await opening;
     assert.equal(document.activeElement, audioHeading, "上部パネル遅延完了後も着地維持");
+    assert.equal(repeatedFocus, 0, "他パネルの読込み完了ごとに同じ見出しへ移動しない");
+    sandbox.ResizeObserver = saved.ResizeObserver;
     assert.equal(posts.filter(([route, body]) => route === "api/ops/model.switch" || (route === "api/ops/model.runs" && body?.action !== "inspect")).length, 0, "自動比較・切替・DLを行わない");
 
     // 3) 汎用リンクは先頭のまま着地を奪わない

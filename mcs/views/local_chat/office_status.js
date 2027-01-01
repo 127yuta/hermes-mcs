@@ -396,11 +396,17 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   const reads = panelReads(current.signal);
   let open = false;
   const replace = render => {
-    open = body.querySelector("details")?.open ?? open;
-    // Rendering can detach and reinsert a provider's existing controls.
+    const details = body.querySelector("details");
+    open = details?.open ?? open;
+    // Provider controls are reused, but the summary a reader reached during the read is rebuilt.
     const active = document.activeElement, held = body.contains(active);
+    const onSummary = held && active === details?.querySelector("summary");
     body.replaceChildren(...render());
-    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
+    if (onSummary && (document.activeElement === document.body || document.activeElement === active)) {
+      const summary = body.querySelector("summary");
+      if (summary) summary.focus({preventScroll: true});
+      else update.focus();
+    } else if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
       active.focus({preventScroll: true});
     }
   };
@@ -754,7 +760,8 @@ async function showLocalAI(options = {}) {
     }
     const target = resolveTarget();
     if (target && target.isConnected) {
-      if (cancelled) return;
+      // Once focused, the observer follows layout changes as the other panels arrive.
+      if (cancelled || target === landed && ro) return;
       if (panel === "cloud") {
         const det = target.closest?.("details");
         if (det && !det.open) det.open = true;
