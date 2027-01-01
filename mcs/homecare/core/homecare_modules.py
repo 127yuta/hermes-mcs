@@ -189,8 +189,8 @@ class DeliveredKind:
     def __post_init__(self):
         if (not isinstance(self.label, str) or not self.label
                 or not isinstance(self.methods, tuple) or not self.methods
-                or len(set(self.methods)) != len(self.methods)
                 or any(not isinstance(method, str) or method not in DELIVERY_METHODS for method in self.methods)
+                or len(set(self.methods)) != len(self.methods)
                 or self.version_setting is not None and not isinstance(self.version_setting, str)
                 or not isinstance(self.version_triggers, tuple)
                 or any(not isinstance(key, str) or not key for key in self.version_triggers)):

@@ -150,7 +150,7 @@ def test_declared_delivery_methods_limit_choices_defaults_writes_and_history(wor
     ]
 
 
-@pytest.mark.parametrize("methods", [(), ("hand", "hand"), ("hand", "fax"), "hand", ["hand"], None])
+@pytest.mark.parametrize("methods", [(), ("hand", "hand"), ("hand", "fax"), ("hand", ["mail"]), "hand", ["hand"], None])
 def test_delivered_kind_requires_a_valid_ordered_method_declaration(methods):
     with pytest.raises(ValueError, match="malformed delivered kind"):
         DeliveredKind("合成の案内", methods=methods)
