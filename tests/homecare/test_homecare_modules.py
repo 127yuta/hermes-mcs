@@ -239,6 +239,20 @@ def test_the_server_uses_the_permitted_modules_it_was_given(monkeypatch, nursing
         server.server_close()
 
 
+def test_the_server_serves_only_the_enabled_modules_static_assets(monkeypatch, nursing, tmp_path):
+    monkeypatch.setattr(homecare_catalog, "permitted_modules", lambda: frozenset({"pharmacy", "nursing"}))
+    server = chat.ChatServer(tmp_path / "snapshot.db", None, homecare=tmp_path / "homecare.db", modules=["nursing"])
+    try:
+        assets = chat.local_chat_assets
+        html, _, _ = assets.content("", False, [], modules=server.local_chat_asset_modules)
+        assert b"pharmacy_" not in html
+        bundle, _, _ = assets.content("workspace.js", True, [], modules=server.local_chat_asset_modules)
+        core = assets.asset_layout(())
+        assert bundle == b"\n;\n".join((chat.ASSETS / name).read_bytes() for name in core.scripts)
+    finally:
+        server.server_close()
+
+
 def test_the_resident_start_names_a_bad_module_instead_of_blaming_remote_access(monkeypatch):
     cfg = {"remote_access": {"tailnet_host": HOST}, "homecare": {"modules": ["合成不明"]}}
     monkeypatch.setattr(mcs_util, "load_config_checked", lambda *a, **k: cfg)

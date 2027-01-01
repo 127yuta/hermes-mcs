@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "職種ごとの画面資産を宣言し有効な職種だけへ配信",
+  "summary": "まちそいの共通画面で使うJS・CSSの所有元と読み込み位置を明示し、有効な職種の資産だけを配信するようになりました。薬局だけを使っている事業所では、画面の構成と操作は変わりません。",
+  "upgrade": "追加操作は不要です。既存の薬局の画面は同じ順序で読み込まれます。職種構成を変えた環境では、その構成に合った画面資産だけが配信されます。",
+  "details": [
+    "共通・職種ごとのJS・CSSは、所有元と既存の読み込み位置を宣言した1つの構成からHTML・通常配信・常駐バンドル・体験版の生成・DOM検査へ反映します。同じファイルの重複、順序の循環、未宣言の位置、欠落したファイルは拒否します。",
+    "薬局を使わない合成の職種構成では、薬局専用のJS・CSSをHTMLと個別配信のどちらにも含めません。動的URLや利用者入力からコードは読み込みません。",
+    "常駐バンドルのキャッシュは職種構成と静的宣言ごとに分け、ブラウザー再検証と画面の build 識別は資産そのもののbytesから作ります。患者・職員のデータを入れません。薬局の既存の相対順とCSS優先順位は維持します。"
+  ],
+  "refs": [
+    "mcs/ops/local_chat/local_chat_assets.py",
+    "mcs/ops/mcs_local_chat.py",
+    "ci/local_chat_script_manifest.py",
+    "scripts/development/careboard_demo/ui_assets.py",
+    "docs/specs/homecare-module-contract.md"
+  ]
+}

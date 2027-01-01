@@ -15,7 +15,7 @@ KIT = 'const kit = {}, registry = [];\nfunction make(tag) {return document.creat
 VIEW = 'registry.push("view");\nfunction showView() {return make("p");}\n'
 
 
-def _tree(root, scripts, *, server=None, page=None):
+def _tree(root, scripts, *, server=None, page=None, owners=None):
     views = root / gate.VIEWS
     views.mkdir(parents=True, exist_ok=True)
     (root / "ci").mkdir(exist_ok=True)
@@ -24,11 +24,14 @@ def _tree(root, scripts, *, server=None, page=None):
     assets = root / gate.ASSETS
     assets.parent.mkdir(parents=True, exist_ok=True)
     # the real server module, so its own bundling rule judges the synthetic page
-    source, count = re.subn(r"^_SCRIPTS = \(.*?^\)", lambda _: f"_SCRIPTS = {tuple(server or scripts)!r}",
-                            (gate.ROOT / gate.ASSETS).read_text(encoding="utf-8"), flags=re.S | re.M)
+    source, count = re.subn(r"^_SCRIPTS = [^\n]*$", lambda _: f"_SCRIPTS = {tuple(server or scripts)!r}",
+                            (gate.ROOT / gate.ASSETS).read_text(encoding="utf-8"), flags=re.M)
     assert count == 1
     source, count = re.subn(r"^PAGE_SCRIPTS = \{.*?^\}", "PAGE_SCRIPTS = {}", source, flags=re.S | re.M)
     assert count == 1
+    if owners is not None:
+        source, count = re.subn(r"^_SCRIPT_OWNERS = .*$", f"_SCRIPT_OWNERS = {owners!r}", source, flags=re.M)
+        assert count == 1
     assets.write_text(source, encoding="utf-8")
     if not (root / gate.MANIFEST).exists():
         (root / gate.MANIFEST).write_text('{"environment": ["document"], "max_mutual_needs": 0, "scripts": []}', encoding="utf-8")
@@ -357,6 +360,18 @@ def test_shared_code_cannot_call_a_pharmacy_global_even_when_declared(tmp_path, 
     _tree(tmp_path, {"pharmacy_parts.js": KIT, "view.js": VIEW})
     assert gate.main(["--write"], tmp_path) == 1
     assert "view.js: use module hooks for pharmacy_parts.js: make" in capsys.readouterr().out
+
+
+def test_module_boundaries_use_declared_static_owners_not_filename_prefixes(tmp_path, capsys):
+    root = _tree(tmp_path / "owned", {"nursing_notes.js": KIT, "view.js": VIEW},
+                 owners={"nursing_notes.js": "nursing"})
+    assert gate.main(["--write"], root) == 1
+    assert "view.js: use module hooks for nursing_notes.js: make" in capsys.readouterr().out
+
+    root = _tree(tmp_path / "core-named", {"pharmacy_parts.js": KIT, "view.js": VIEW},
+                 owners={"pharmacy_parts.js": "core"})
+    assert gate.main(["--write"], root) == 0
+    assert "use module hooks" not in capsys.readouterr().out
 
 
 def test_sync_derives_tags_from_server_and_checks_before_writing(tree, capsys):

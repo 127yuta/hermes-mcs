@@ -35,7 +35,7 @@ import local_chat_search
 import local_chat_homecare as hc
 import local_chat_assets
 import local_chat_passkeys as passkeys
-from local_chat_assets import ASSETS, FILES, etag_matches
+from local_chat_assets import ASSETS, etag_matches
 import local_chat_notifications
 import local_chat_drafts
 import local_chat_files
@@ -139,11 +139,11 @@ SNAPSHOT_ROUTES = ROOM_ROUTES | {"patients", "item", "summaries", "followups", "
                                  "chats"}
 
 
-def reader_route(route, *, write):
+def reader_route(route, *, write, modules=None):
     """The resident viewer keeps all ledger, command, file and operator endpoints closed."""
     if write:
         return route in {"api/hc/enroll", "api/hc/session.signout"}
-    return route in FILES or route in local_chat_assets.BUNDLES or route in {"api/session", "enroll"} or (
+    return local_chat_assets.serves(route, modules=modules) or route in {"api/session", "enroll"} or (
         route.startswith("api/") and route[4:] in SNAPSHOT_ROUTES)
 
 
@@ -664,9 +664,9 @@ def read_subject(route, query, result=None):
     return project, [] if project is None else [project], searched
 
 
-def route_surface(route):
+def route_surface(route, modules=None):
     """``static``, ``api`` or ``page``: the kind of path a request asked for, never the path or its query."""
-    if route and (route in FILES or route in local_chat_assets.BUNDLES):   # FILES[""] is the page itself
+    if route and local_chat_assets.serves(route, modules=modules):   # an empty route is the page itself
         return "static"
     return "api" if route.startswith("api/") else "page"
 
@@ -766,8 +766,6 @@ class ChatServer(ThreadingHTTPServer):
         self.tailnet_host = tailnet_host
         # A non-secret label of the screen code. An open page compares it to see that the service was updated.
         self.build = None
-        if tailnet_host:
-            self.build = local_chat_assets.build_hash()
         self.socket_path = None if socket_path is None else Path(socket_path)
         self._socket_identity = None
         self.access_log_dir = None if access_log_dir is None else Path(access_log_dir)
@@ -803,6 +801,9 @@ class ChatServer(ThreadingHTTPServer):
         self.llm_key_reviews = local_chat_llm_keys.Reviews()
         self.homecare = None if homecare is None else Path(homecare)
         self.homecare_registry = homecare_catalog.registry(selected_modules)
+        self.local_chat_asset_modules = self.homecare_registry.modules[1:]
+        if tailnet_host:
+            self.build = local_chat_assets.build_hash(self.local_chat_asset_modules)
         self.route_settings = route_settings
         self.inference_runs = (homecare_inference_runs.Runs(self.homecare, self.homecare_registry)
                                if self.homecare is not None and not read_only else None)
@@ -1258,7 +1259,8 @@ class ChatHandler(BaseHTTPRequestHandler):
     def _denied(self, login, reason, route=None):
         """A security audit of a refused resident request: no patient data, only the fixed reason and, when
         the refused ``route`` is known, its kind (``route_surface``) in the record's channel."""
-        surface = None if route is None else route_surface(route)
+        surface = None if route is None else route_surface(
+            route, modules=getattr(self.server, "local_chat_asset_modules", None))
         if (getattr(self.server, "access_log_dir", None) is None
                 or not self.server.denials.due(login, reason, surface=surface)):
             return
@@ -1416,7 +1418,8 @@ class ChatHandler(BaseHTTPRequestHandler):
                     and "X-MCS-CSRF" in self.headers and not self._csrf_matches()):
                 self._send(403, b'{"error":"screen_changed"}', "application/json", (("X-MCS-Session", "refresh"),))
                 return None
-            if getattr(self.server, "read_only", False) and not reader_route(route, write=write):
+            if getattr(self.server, "read_only", False) and not reader_route(
+                    route, write=write, modules=getattr(self.server, "local_chat_asset_modules", None)):
                 self._send(403)
                 return None
         return route, parts.query
@@ -1493,13 +1496,18 @@ class ChatHandler(BaseHTTPRequestHandler):
         if found is None:
             return
         route, query = found
-        if route in FILES or route in local_chat_assets.BUNDLES:
+        if local_chat_assets.serves(route, modules=getattr(self.server, "local_chat_asset_modules", None)):
             if self.server.tailnet_host and self.user is None:
                 # static assets are part of the authenticated surface in resident mode
                 self._send(403)
                 return
-            data, mime, headers = local_chat_assets.content(
-                route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []), bundled=True)
+            try:
+                data, mime, headers = local_chat_assets.content(
+                    route, bool(self.server.tailnet_host), self.headers.get_all("Accept-Encoding", []), bundled=True,
+                    modules=getattr(self.server, "local_chat_asset_modules", None))
+            except KeyError:
+                self._send(404)
+                return
             etag = dict(headers).get("ETag")
             if etag and etag_matches(self.headers.get("If-None-Match"), etag):
                 self._send(304, b"", mime, tuple(h for h in headers if h[0] != "Content-Encoding"))

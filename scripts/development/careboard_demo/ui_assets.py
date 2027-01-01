@@ -326,7 +326,14 @@ def collect(assets_module):
         if scripts:  # Only the last backing script belongs exclusively to this other page.
             private.add(scripts[-1][1].casefold())
     # resident_page() itself reads these inputs before it returns the combined bytes.
-    if hasattr(assets_module, "_SCRIPTS") or hasattr(assets_module, "_STYLES"):
+    if hasattr(assets_module, "asset_layout"):
+        _file(root, "index.html")
+        layout = assets_module.asset_layout()
+        for source in (*layout.scripts, *layout.styles):
+            _file(root, source)
+            if source.casefold() in private:
+                raise ValueError(f"non-public UI bundle input: {source}")
+    elif hasattr(assets_module, "_SCRIPTS") or hasattr(assets_module, "_STYLES"):
         _file(root, "index.html")
         for key in ("_SCRIPTS", "_STYLES"):
             for source in getattr(assets_module, key, ()):

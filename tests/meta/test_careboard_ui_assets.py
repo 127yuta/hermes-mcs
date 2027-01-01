@@ -120,6 +120,17 @@ class ResidentAssets(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unresolved"):
             ui.collect(self.assets)
 
+    def test_bundle_inputs_come_from_the_resolved_static_asset_layout(self):
+        self.add("owned.js", b"owned();", "text/javascript")
+        self.add("owned.css", b".owned{}", "text/css")
+        (self.root / "index.html").write_text(PAGE, encoding="utf-8")
+        self.assets.asset_layout = lambda: SimpleNamespace(scripts=("owned.js",), styles=("owned.css",))
+        del self.assets.FILES["owned.js"], self.assets.FILES["owned.css"]
+        self.assertEqual(ui.collect(self.assets)[1]["workspace.js"], b"boot();")
+        (self.root / "owned.js").unlink()
+        with self.assertRaisesRegex(ValueError, "missing UI file"):
+            ui.collect(self.assets)
+
     def test_a_private_page_script_cannot_be_published_under_a_new_alias(self):
         self.assets.PAGE_SCRIPTS = {"other.html": (("common.js", "shared.js"), ("other.js", "own.js"))}
         self.add("shared.js", b"common();", "text/javascript")

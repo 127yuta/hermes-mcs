@@ -468,7 +468,7 @@ def _page_from_allowlist(root: Path, recorded: dict) -> str:
     return page.replace(tags(old), tags(listed), 1)
 
 
-def _load_order(root: Path, files: set[str], errors: list[str], page=None) -> list[str]:
+def _load_order(root: Path, files: set[str], errors: list[str], page=None) -> tuple[list[str], dict]:
     """The scripts in load order, each once; what the server could not bundle goes to errors."""
     server = runpy.run_path(str(root / ASSETS))      # its allowlist and its own bundling rule
     listed = list(server["_SCRIPTS"])
@@ -496,14 +496,14 @@ def _load_order(root: Path, files: set[str], errors: list[str], page=None) -> li
         except ValueError as error:
             errors.append(f"index.html: the server cannot bundle these script tags ({error}): "
                           "keep one exact tag per script on consecutive lines")
-    return order
+    return order, server
 
 
 def inventory(root: Path, *, page=None):
     """(manifest for the current scripts, violations no manifest can declare away)."""
     errors = []
     files = {path.name for path in (root / VIEWS).glob("*.js")}
-    order = _load_order(root, files, errors, page)
+    order, asset_server = _load_order(root, files, errors, page)
     scripts = {}
     for name in order:
         if name in files:
@@ -521,6 +521,11 @@ def inventory(root: Path, *, page=None):
             owner.setdefault(symbol, name)
     properties = {symbol for script in scripts.values() for symbol in script.properties}
     rows, environment, position = [], set(), {name: i for i, name in enumerate(order)}
+    declared_owners = asset_server.get("_SCRIPT_OWNERS", {})
+
+    def asset_owner(name):
+        return declared_owners.get(name, "core")
+
     for name, script in scripts.items():
         needs = {}
         for (symbol, through_global), line in script.references.items():
@@ -532,10 +537,9 @@ def inventory(root: Path, *, page=None):
                     needs.setdefault(owner[symbol], set()).add(symbol)
             elif not through_global:
                 environment.add(symbol)
-        if not name.startswith("pharmacy"):
-            for provider, symbols in needs.items():
-                if provider.startswith("pharmacy"):
-                    errors.append(f"{name}: use module hooks for {provider}: {', '.join(sorted(symbols))}")
+        for provider, symbols in needs.items():
+            if asset_owner(provider) not in ("core", asset_owner(name)):
+                errors.append(f"{name}: use module hooks for {provider}: {', '.join(sorted(symbols))}")
         at_load = {}
         for symbol, line in script.load_references.items():
             provider = owner.get(symbol, name)
