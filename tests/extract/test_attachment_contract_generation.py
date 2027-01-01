@@ -218,7 +218,9 @@ PINNED = {
     # stored changes.
     # Model/quota refusals stop retries and incomplete probes defer work. Successful requests,
     # response formats, parsing and stored fields are unchanged.
-    ('local_llm', 'chat'): 'd392845f0cf186590003321125bda2b4b313f2ee5b41f4c2b0a0dca0b505fc31',
+    # Only patient context supplies the optional final permission check. Page requests
+    # take the same branch as before, including payload, response parsing and storage.
+    ('local_llm', 'chat'): '9f74cdece3ce282db420b1b6dd283d1cb10de7f8411a2b00c0808dcebd5bc38d',
     ('local_llm', 'probe_format'): '72d5b803c6d6deaee03bbdc826b3db38df62283e0b430f4a1879fdd7219b28dd',
     # Bound and expire per-target verdicts. Requests, downgrades, parsing and stored payloads stay the same.
     ('extract_llm_provider', '_llm_call'): '99b15da5ff709d3d268558ef192ac2fde88d5e3eba7daaac8c26497ed2d2d0bd',
