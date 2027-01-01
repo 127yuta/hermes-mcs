@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 import re
 import hashlib
 import json
+import math
 
 from mcs_util import locate_quote_span
 from clinical_medication_text import medication_dose_issue
@@ -576,6 +577,14 @@ def _questioned_medications(named, buckets, barriers):
                 yield fact, max(found, key=posted)
 
 
+def _target_time(fact):
+    """Rank undated reports after every possible backward correction target."""
+    posted = (fact.get("temporal") or {}).get("posted_at_ts")
+    if type(posted) is int or type(posted) is float and math.isfinite(posted):
+        return posted
+    return math.inf
+
+
 def project(facts, *, dependency_losses=()):
     """Return all facts with non-destructive buckets and narrowly bound relations.
 
@@ -595,11 +604,16 @@ def project(facts, *, dependency_losses=()):
         for mid in (old["message_id"], None):
             for scope in (None, (entity, None), (entity, attrs)):
                 key = (*base, mid, old.get("evidence"), scope)
-                # More than two matches are already ambiguous. Keep a capped
-                # index rather than pair-scanning years of repeated reports.
                 matches = targets.setdefault(key, [])
-                if len(matches) < 2 and not any(f["id"] == old["id"] for f in matches):
-                    matches.append(old)
+                if any(f["id"] == old["id"] for f in matches):
+                    continue
+                matches.append(old)
+                if len(matches) > 2:
+                    # The earliest two suffice for every strict posting-time
+                    # cutoff. Keep the stored overview's separate contract.
+                    if old["category"] in ("medications", "symptoms"):
+                        matches.sort(key=_target_time)
+                    matches.pop()
     for fact in facts:
         t = fact.get("temporal") or {}
         if fact.get("historical") or t.get("subject") in ("family", "other") or t.get("period") == "past":
@@ -687,6 +701,12 @@ def project(facts, *, dependency_losses=()):
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
+        # A direct denial disputes use on this day only. It is neither a
+        # stop nor a new dependency axis. An action has its own polarity.
+        t = fact["temporal"]
+        if (fact["category"] == "medications" and buckets[fact["id"]] == "current"
+                and not fact.get("open_medication_quote") and not t.get("action") and type(t.get("negated")) is bool):
+            groups.setdefault((entity, ("negated", _state_day(t))), []).append((fact, t["negated"]))
         for key, value in _observed_values(fact):
             if key in ("action", "use_state") and fact["id"] in unbound_actions:
                 continue
