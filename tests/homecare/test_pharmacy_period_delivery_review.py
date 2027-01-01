@@ -1,4 +1,5 @@
 """#1749・#1858・#1863 前回の手帳が遅れて届く場合の期間の由来。合成台帳と合成手帳だけを使う。"""
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -6,8 +7,13 @@ from homecare_records import InvalidFields
 from homecare_store import Conflict
 import homecare_testkit as kit
 from mcs_util import loads_dict
+import pharmacy_dispensing_api as dispensing
+import pharmacy_prescriptions as prescriptions
+import pharmacy_regular_continuation as continuation
+import pharmacy_sources as sources
 from techo_testkit import encode, example, oral_rp
 import test_pharmacy_evidence_retry as retry
+from test_pharmacy_medication_changes import _drug
 
 
 class PeriodDeliveryReview(TestCase):
@@ -20,6 +26,14 @@ class PeriodDeliveryReview(TestCase):
         w = self.w
         return w.create(w.values("2026-12-04", w.drugs(started_on="2026-12-04", ended_on="2026-12-31")),
                         confirm_periods=True)
+
+    def read_periods(self, drugs, *, issued="2027-01-01", **fields):
+        w = self.w
+        draft = prescriptions.draft(w.db, w.values(issued, drugs, **fields))
+        before = w.db.total_changes
+        result = continuation.read(w.db, draft, SimpleNamespace(staff_id=w.actor, allowed={11, 12}, care_events=None))
+        self.assertEqual(w.db.total_changes, before)
+        return result["lines"]
 
     def scan(self, days, date="R081204"):
         rows, pairs = example(date=date)[:7], []
@@ -108,6 +122,78 @@ class PeriodDeliveryReview(TestCase):
             w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
         self.assertEqual(w.confirm(saved)["version"], 2)
 
+    def test_cancelled_use_no_longer_explains_the_reduced_delivery(self):
+        w = self.w
+        old, body, saved = w.registered()
+        item, = w.db.execute("SELECT item_key,version FROM pharmacy_residual_items WHERE patient_id=?", (w.pid,))
+        w.write("residual.cancel-use", item_key=item["item_key"], expected_version=item["version"],
+                prescription=old["prescription_id"], reason="合成の取消")
+        w.replayed(body, saved)
+        w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
+        review = self.review(saved)
+        self.assertEqual((review["positions"], review["dispensing_positions"]), ([1], [1]))
+
+    def test_actual_prescription_shortening_uses_two_independent_end_dates(self):
+        w = self.w
+        lines = w.drugs(started_on="2026-12-04", ended_on="2026-12-31")
+        lines[0].update(days=21, ended_on="2026-12-24")
+        old = w.create(w.values("2026-12-04", lines), confirm_periods=True)
+        self.link(old, 21)
+        rows = self.read_periods(w.drugs(), issued="2026-12-23")
+        self.assertEqual([row["auto_started_on"] for row in rows], ["2026-12-25", "2027-01-01"])
+
+    def test_conflict_does_not_undo_packing_or_a_hand_entered_start(self):
+        w = self.w
+        values = w.values("2026-12-04", w.drugs(started_on="2026-12-04", ended_on="2026-12-31"))
+        values["prep_groups"] = [dict(group_no=1, kind="one_pack", positions=[1, 2], timings=[])]
+        old = w.create(values, confirm_periods=True)
+        self.link(old, None)
+        self.link(old, 21)
+        draft = w.drugs()
+        draft[0].update(started_on="2027-01-01", ended_on="2027-01-28")
+        a, b = self.read_periods(draft)
+        self.assertEqual((a["existing_started_on"], a["auto_started_on"]), ("2027-01-01", None))
+        self.assertIn("delivery_conflict", a["reasons"])
+        self.assertEqual(b["auto_started_on"], "2027-01-01")
+        for row in (a, b):
+            self.assertEqual([(p["previous"], p["eligible"]) for p in row["packing"]], [(["one_pack"], True)])
+
+    def test_manual_continuation_and_regular_copy_agree_with_copying_all_rows(self):
+        w, old = self.w, self.previous()
+        self.link(old, None)
+        self.link(old, 21)
+        day = "2027-01-01"
+        source, = w.read(part="previous-regular", issued_on=day)["items"]
+        regular = w.start_body(old)
+        regular["values"]["regular_copy"] = dict(on=day, through=day, issued_on=day, revision=source["revision"],
+                                                 positions=[1, 2])
+        previous = {key: old[key] for key in ("prescription_id", "version")}
+        manual = dict(values=w.values(day, w.drugs()), expected_patient_version=1,
+                      read_carryover=dict(entry_route="manual", previous=previous, preview=True, protected={}),
+                      period_origins=[dict(origin="unknown_draft") for _ in range(2)],
+                      period_context=dict(generation=1, auto_used=False))
+        for body in (manual, regular, w.start_body(old)):
+            plan = w.write("prescription.preview", regular_starts=True, **body)["regular_starts"]
+            self.assertEqual(w.adopted(plan), [2])
+            self.assertIn("delivery_conflict", plan["lines"][0]["reasons"])
+
+    def test_merged_source_does_not_move_the_date_of_a_stopped_or_retimed_row(self):
+        w = self.w
+        alias = w.create(w.values("2026-11-01", [_drug("C")], institution="合成旧院"))
+        old = w.create(w.values("2026-12-04", [
+            _drug("A", 1, started_on="2026-12-04"), _drug("A", 2, amount="2", started_on="2026-12-11"),
+            _drug("B", 3, started_on="2026-12-04")]), confirm_periods=True)
+        sources.merge(w.db, alias["source_id"], old["source_id"], "合成統合", expected_version=1, actor=w.actor)
+        draft = [_drug("B", 1), _drug("A", 2, amount="2", slots=("evening",)), _drug("A", 3)]
+        before = self.read_periods(draft, institution=alias["institution"])
+        self.assertEqual([row["auto_started_on"] for row in before], ["2027-01-01", None, "2027-01-01"])
+        self.assertTrue(before[1]["reasons"])
+        self.assertEqual(before[2]["basis"]["previous_position"], 1)
+        w.stop(old)
+        after = self.read_periods(draft, institution=alias["institution"])
+        self.assertEqual([row["auto_started_on"] for row in after], ["2027-01-01", None, None])
+        self.assertIn("stop", after[2]["reasons"])
+
     def test_late_conflict_stops_creation_and_combined_registration_without_partial_writes(self):
         w, old = self.w, self.previous()
         body = w.request(old)
@@ -118,10 +204,43 @@ class PeriodDeliveryReview(TestCase):
                                           expected_version=pending["version"], pairs=pairs)
         shown = w.write("prescription.preview", **combined)
         combined.update(expected_digest=shown["digest"], request_key=w.key())
-        self.link(old, None)
-        self.link(old, 21)
+        missing, short = self.link(old, None), self.link(old, 21)
         for request in (body, combined):
             w.refused(InvalidFields, "invalid_fields", lambda: w.send(request), fields=["carryover"])
+        self.unlink(missing)
+        self.unlink(short)
+        # 根拠を取り直した後、期間確定と手帳への関連付けの直後に失敗しても全表が元に戻る。
+        current = {k: v for k, v in combined.items() if k not in ("expected_digest", "request_key")}
+        current["confirm_periods"] = True
+        checked = w.write("prescription.preview", **current)
+        current.update(expected_digest=checked["digest"], request_key=w.key())
+        original = dispensing.link_combined_tx
+
+        def interrupt(*args):
+            original(*args)
+            raise Conflict("version_conflict")
+
+        with patch.object(dispensing, "link_combined_tx", interrupt):
+            w.refused(Conflict, "version_conflict", lambda: w.send(current))
+        done = w.send(current)
+        w.replayed(current, done)
+        self.assertEqual((done["version"], done["period_confirmed_by"]), (2, w.actor))
+        row, = w.db.execute("SELECT prescription_id,prescription_version FROM pharmacy_dispensing_source_versions "
+                            "WHERE read_source_id=? AND state='linked'", (pending["read_source_id"],))
+        self.assertEqual(tuple(row), (done["prescription_id"], 2))
+        self.assertEqual(w.db.execute("SELECT COUNT(*) FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                                      (done["prescription_id"],)).fetchone()[0], 1)
+
+    def test_cancelled_copy_source_is_not_replaced_silently_with_a_corrected_prescription(self):
+        w, old = self.w, self.previous()
+        stale = w.request(old)
+        prescriptions.void(w.db, old["prescription_id"], "entry_error", "合成の訂正",
+                           actor=w.actor, expected_version=old["version"])
+        corrected = self.previous()
+        w.refused(Conflict, "version_conflict", lambda: w.send(stale))
+        latest = w.request(corrected)
+        self.assertEqual(latest["carryover"]["prescription_id"], corrected["prescription_id"])
+        self.assertNotEqual(latest["carryover"]["prescription_id"], old["prescription_id"])
 
     def test_clerk_registration_keeps_b_and_rechecks_only_a_with_the_latest_evidence(self):
         w, old = self.w, self.previous()
@@ -146,6 +265,25 @@ class PeriodDeliveryReview(TestCase):
         self.assertEqual((done["version"], done["period_confirmed_by"]), (2, pharmacist))
         self.assertEqual(done["lines"], record["lines"])
         self.assertEqual(w.db.execute("SELECT count(*) FROM pharmacy_residual_uses").fetchone()[0], 0)
+
+    def test_department_correction_does_not_detach_the_review_from_the_adopted_source(self):
+        w, old = self.w, self.previous()
+        saved = w.send(w.request(old))
+        change = dict(id=saved["prescription_id"], expected_version=saved["version"], values={"department": "合成別科"})
+        checked = w.write("prescription.preview", **change)
+        edited = w.write("prescription.update", **change, expected_digest=checked["digest"])["record"]
+        previous = self.review(edited)
+        self.assertEqual(previous["positions"], [1, 2])
+        self.link(old, None)
+        latest = self.review(edited)
+        self.assertEqual(latest["dispensing_positions"], [1])
+        self.assertNotEqual(previous["digest"], latest["digest"])
+        request = dict(id=edited["prescription_id"], expected_version=edited["version"])
+        w.refused(Conflict, "version_conflict", lambda: w.write(
+            "prescription.confirm-periods", **request, carryover_review_digest=previous["digest"]))
+        done = w.write("prescription.confirm-periods", **request, carryover_review_digest=latest["digest"])["record"]
+        self.assertEqual(done["version"], edited["version"] + 1)
+        self.assertEqual(done["lines"], edited["lines"])
 
     def test_same_day_manual_reentry_drops_a_even_if_the_book_changes_after_preview(self):
         w, old = self.w, self.previous()

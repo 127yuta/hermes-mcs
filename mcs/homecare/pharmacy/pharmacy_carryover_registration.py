@@ -4,6 +4,7 @@ from homecare_store import Conflict
 import homecare_absences
 import homecare_links
 from mcs_util import loads_dict, payload_hash, positive
+from pharmacy_carryover_evidence import period_evidence
 import pharmacy_carryover_validation as validation
 from pharmacy_instruction_fields import FieldValueError
 from pharmacy_medication_changes import dose_changes
@@ -15,7 +16,6 @@ import pharmacy_read_sources as reads
 import pharmacy_regular_continuation as continuation
 from pharmacy_regular_history import continuation_keys
 import pharmacy_regular_start_plan as start_plan
-import pharmacy_residual_evidence
 import pharmacy_sources as sources
 import pharmacy_unconfirmed_regular_starts as unconfirmed
 
@@ -89,14 +89,14 @@ def _events(db, source, current_id, issued_on):
     return events
 
 
-def _proofs(source, residual, events, previous, target, proposal):
+def _proofs(source, residual, events, previous, target, documents):
     """保存して期間確定の時に比べる照合値。今回の処方の内容には依存しない。"""
-    facts = validation.source_facts(source, residual, events, previous, target)
+    facts = validation.source_facts(source, residual, events, [previous], target)
     facts["lines"] = [source["prescription_kind"], source["issued_on"], source["institution"], source["department"],
-                      [source["lines"][n - 1] for n in previous]]
+                      [source["lines"][previous - 1]]]
     proofs = {name: payload_hash(value) for name, value in facts.items()}
-    if "dispensing_revision" in proposal:
-        proofs["dispensing"] = proposal["dispensing_revision"]
+    if previous in documents:
+        proofs["dispensing"] = documents[previous][0]
     return proofs
 
 
@@ -156,7 +156,7 @@ def review_registration(db, body, draft, read, ctx, *, base):
         _require(all(read["terms"]["row_ids"][n - 1] is not None for n in requested))
     proposals, windows = _proposals(db, draft, ctx), []
     events = _events(db, source, None, draft["issued_on"])
-    residual = pharmacy_residual_evidence.read(db, patient, key)
+    residual, _, documents = period_evidence(db, source, ctx)
     for item in request["targets"]:
         row = proposals.get(item["target"]["number"])
         _require(_adoptable(row, key, {"started_on": item.get("on"), "ended_on": item.get("through")})
@@ -175,8 +175,7 @@ def review_registration(db, body, draft, read, ctx, *, base):
                 "target": item["target"]["number"], "source": item["source"]["number"],
                 "drug": drugs[item["target"]["number"] - 1],
                 "rows": drugs.count(drugs[item["target"]["number"] - 1]),
-                "proofs": _proofs(source, residual, events, [item["source"]["number"]], item,
-                                  proposals[item["target"]["number"]])}
+                "proofs": _proofs(source, residual, events, item["source"]["number"], item, documents)}
                for item in checked.get("carryover", {}).get("targets", ())]
     if not targets:
         return checked["digest"], None
@@ -570,7 +569,7 @@ def _assessment(db, record, ctx, carried):
     source = _source(db, key)
     effective = sources.group_key(source["effective_source_id"], source["institution"], source["department"])
     events = _events(db, source, current, record["issued_on"])
-    residual = pharmacy_residual_evidence.read(db, record["patient_id"], key)
+    residual, _, documents = period_evidence(db, source, ctx, adopted=True)
     if any(not positive(item["source"]) or item["source"] > len(source["lines"]) for item, _, _ in adopted):
         raise Conflict("version_conflict")
     if "version" in record and "instructions" not in record:
@@ -586,9 +585,9 @@ def _assessment(db, record, ctx, carried):
     proposals = {row["position"]: row for row in plan["lines"]}
     changed, dispensing, proofs = set(), set(), []
     for item, dates, moved in adopted:
+        fact = _proofs(source, residual, events, item["source"], item, documents)
         for n, values in sorted(dates.items()):
             row = proposals[n]
-            fact = _proofs(source, residual, events, [item["source"]], item, row)
             proofs.append([n, values, fact, row["basis"], row["period_revision"]])
             if fact.get("dispensing") != item["proofs"].get("dispensing"):
                 dispensing.add(n)
