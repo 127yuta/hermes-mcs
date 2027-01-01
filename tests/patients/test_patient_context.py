@@ -59,6 +59,8 @@ def test_rollup_keeps_memo_separate_and_uses_newest_report_per_category(tmp_path
     led = _ledger(tmp_path)
     try:
         led.ensure_patient(1)
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=100 WHERE project_id=1")
         led.save_messages([
             _message(1, "アレルギー：未確認\n既往歴：合成疾患。", posted_at="2026-10-05T10:00:00+09:00"),
             _message(2, "アレルギー：なし", posted_at="2026-10-06T10:00:00+09:00")])

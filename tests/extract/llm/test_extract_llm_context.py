@@ -1,4 +1,7 @@
 """Synthetic extract llm context contracts with isolated shared fixtures."""
+from contextlib import closing
+import sqlite3
+
 import extract_llm_engine
 import extract_llm_errors
 import extract_llm_provider
@@ -262,6 +265,60 @@ def test_karte_block_only_with_comment_and_before_thread(tmp_path):
     assert ctx.startswith(extract_llm._KARTE_HEAD)
     assert ctx.index(extract_llm._KARTE_TAIL) < ctx.index("] 親投稿")
     db.close()
+
+
+def test_karte_switch_drops_only_the_unbound_block_and_changes_input_signature(tmp_path):
+    with closing(_ledger(tmp_path)) as led:
+        led.save_messages([
+            _message(mid=1, body="合成親投稿", posted_at="2026-09-19T00:00:00+09:00"),
+            _message(mid=2, body="合成返信", parent_id=1, posted_at="2026-09-19T01:00:00+09:00")])
+        reply = led.db.execute("SELECT * FROM messages WHERE message_id=2").fetchone()
+        thread = extract_llm._thread_context(led.db, reply)
+        assert "合成親投稿" in thread
+        _karte(led, "合成A")
+        linked = extract_llm._thread_context(led.db, reply)
+        assert "合成A" in linked and linked.endswith(thread)
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=20 WHERE project_id=1")
+        assert extract_llm._thread_context(led.db, reply) == thread
+        led.karte_summary_failed(1)
+        waiting = extract_llm._thread_context(led.db, reply)
+        assert waiting == thread
+        assert extract_llm._chunk_context(reply, waiting) != extract_llm._chunk_context(reply, linked)
+        led.karte_summary_store(1, 20, {"comment": "合成B", "updated_at": "2026-09-18T10:00:00+09:00"})
+        assert "合成B" in extract_llm._thread_context(led.db, reply)
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
+        assert extract_llm._thread_context(led.db, reply) == thread
+        with led.db:
+            led.db.execute("UPDATE patients SET karte_id=NULL WHERE project_id=1")
+        assert extract_llm._thread_context(led.db, reply) == thread
+
+
+def test_karte_block_needs_a_verifiable_link_even_on_legacy_snapshots():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("CREATE TABLE artifacts(artifact_id INTEGER PRIMARY KEY, kind, project_id, meta, content)")
+        db.execute("INSERT INTO artifacts VALUES(1,'karte_summary',1,?,?)", (
+            '{"karte_id":1}', '{"comment":"合成A","updated_at":"2026-09-18T10:00:00+09:00"}'))
+
+        def block():
+            return extract_llm._karte_block(db, 1, "2026-09-19T00:00:00+09:00")
+
+        assert block() == ""
+        db.execute("CREATE TABLE patients(project_id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO patients VALUES(1)")
+        assert block() == ""
+        db.execute("ALTER TABLE patients ADD COLUMN karte_id INTEGER")
+        assert block() == ""
+        db.execute("UPDATE patients SET karte_id=1")
+        assert "合成A" in block()
+        for meta in (None, "{", "{}", '{"karte_id":true}', '{"karte_id":"1"}', '{"karte_id":2,"karte_id":1}'):
+            db.execute("UPDATE artifacts SET meta=?", (meta,))
+            assert block() == ""
+        db.execute("ALTER TABLE artifacts DROP COLUMN meta")
+        assert block() == ""
+        assert db.in_transaction
 
 
 def test_karte_block_only_when_not_newer_than_post(tmp_path):

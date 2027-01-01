@@ -432,6 +432,8 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
     superseded migration uses it to clear the financial guard on the exact
     request this frame will serve, so a held candidate never becomes durable.
     ``example_ids`` (optional few-shot selection) is written and bound only when given."""
+    from extract_llm_context import frozen_karte_current, karte_source_meta
+
     if ledger.db.in_transaction:
         raise ValueError("context_transaction_owned")
     target = dict(target)
@@ -481,6 +483,9 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
                                      (KIND, target["project_id"], target["message_id"])):
             old = load(ledger.db, row[0], target)
             if old is not None and old["binding"] in bindings:
+                if not frozen_karte_current(ledger.db, target, old):
+                    # Never regenerate an attempt with a different patient's input.
+                    raise ValueError("context_source_changed")
                 references = []
                 for token, value in old['refs'].items():
                     reference = reference_item({**value, 'token': token}) if isinstance(value, dict) else None
@@ -521,10 +526,11 @@ def prepare(ledger, target, *, model, contract, attempt, enabled, base_context, 
         if example_ids is not None:
             payload["example_ids"] = example_ids
         doc = {**payload, "digest": _digest(payload)}
+        source_meta = karte_source_meta(ledger.db, target, text)
         if guard is not None:
             guard(doc)
         aid = ledger.artifact_add_tx(KIND, json.dumps(doc, ensure_ascii=False),
                                     project_id=target["project_id"], message_id=target["message_id"],
                                     model=model, meta={"hash": target["content_hash"],
-                                                       "source_binding": target["_source_binding"]})
+                                                       "source_binding": target["_source_binding"], **source_meta})
     return {**doc, "artifact_id": aid}
