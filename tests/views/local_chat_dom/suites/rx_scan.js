@@ -221,6 +221,56 @@ async function checkScan() {
   } finally {if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator; h.restore();}
 }
 
+async function checkRegisteredScanHistory() {
+  const h = rxWorkspaceHarness(), registered = fixture.already_registered, draft = registered.drafts[0];
+  const rx = prescription_id => rxPreviousRecord({prescription_id, issued_on: draft.duplicate.issued_on});
+  const offsets = [];
+  let release;
+  const delayed = new Promise(resolve => {release = resolve;});
+  h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+  h.answers["hc/pharmacy/prescriptions"] = async ({id, offset}) => {
+    if (id === 5) await delayed;
+    if (!id) offsets.push(offset);
+    const ids = id ? [id] : offset === 0 ? [9] : offset === 1 ? [1, 8] : [5, 4];
+    return {items: ids.map(rx), more: !id && offset < 3, history_revision: 1};
+  };
+  const drafts = [1, 8, 5].map(prescription_id => ({...draft, registered_version: rx(prescription_id).version,
+    duplicate: {...draft.duplicate, prescription_id}}));
+  h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...registered, drafts, prescription_count: drafts.length}});
+  const card = h.run("rxHistory")(1, () => true, null);
+  try {
+    await settle();
+    button(card, "QRを読む").click();
+    const panel = card.querySelector(".rx-scan"), list = card.querySelector(".rx-history");
+    await send(panel);
+    const open = id => button(panel, `登録済みの処方を開く（交付日 ${draft.duplicate.issued_on}・処方ID ${id}）`).onclick();
+    const rows = id => list.querySelectorAll('[data-register-record="1:prescription_id:' + id + '"]');
+    const more = button(card, "以前の処方を表示");
+    await open(1);
+    const first = rows(1)[0];
+    first.open = false;
+    await open(8);
+    await more.onclick();
+    assert.equal(rows(1).length, 1);
+    assert.equal(rows(8).length, 1);
+    await open(1);
+    assert.ok(first.open);
+    assert.equal(document.activeElement, first.querySelector("summary"));
+    // The regular page can also arrive before the individual lookup finishes.
+    const pending = open(5);
+    await more.onclick();
+    const paged = rows(5)[0];
+    release();
+    await pending;
+    assert.equal(rows(5).length, 1);
+    assert.ok(paged.open);
+    assert.equal(document.activeElement, paged.querySelector("summary"));
+    assert.equal(rows(4).length, 1);
+    assert.deepEqual(offsets, [0, 1, 3]);
+    assert.deepEqual(h.posts.map(([path]) => path), [scanPath]);
+  } finally {card.querySelector(".rx-scan")?.leave(); h.restore();}
+}
+
 // Exercise the real upload and start boundary, including a lost start reply and a late upload.
 function scanHarness() {
   const h = rxWorkspaceHarness(), calls = [], opened = [];
@@ -2193,6 +2243,7 @@ module.exports = [whenPharmacy(collected("1628 joinedReadReview", joinedReadRevi
   whenPharmacy(collected("1730 checkUnresolvedBookConflict", checkUnresolvedBookConflict)),
   whenPharmacy(collected("1730 checkCancelledBookReview", checkCancelledBookReview)),
   whenPharmacy(collected("1429 checkScan", checkScan)),
+  whenPharmacy(collected("1966 checkRegisteredScanHistory", checkRegisteredScanHistory)),
   whenPharmacy(collected("1798 checkScanDocumentRefusal", checkScanDocumentRefusal)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
