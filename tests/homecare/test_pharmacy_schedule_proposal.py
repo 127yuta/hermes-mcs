@@ -542,9 +542,12 @@ class ScheduleProposal(TestCase):
         stock = dict(patient_id=self.w.pid, drug_name=medicine["drug_name"], quantity=42, unit="錠", reuse=True,
                      code_system=medicine["code_system"], drug_code=medicine["drug_code"])
         item = self.w.write("residual.save", {"values": stock})["record"]
-        used = self.w.write("residual.use", dict(item_key=item["item_key"], prescription=pid, expected_version=1,
-                                                 days=21, prescription_version=after["version"]))["record"]
-        request = _request(dict(position=1, on_hand_days=21, dispensing_plan_days=7, use_id=used["uses"][0]["use_id"],
+        use = dict(item_key=item["item_key"], prescription=pid, expected_version=1, prescription_version=after["version"])
+        # 短くした期間の必要量を超える使用は記録できない。ちょうど7日分でも、未解決の減数は保留する。
+        with self.assertRaises(InvalidFields):
+            self.w.write("residual.use", dict(use, days=21))
+        used = self.w.write("residual.use", dict(use, days=7))["record"]
+        request = _request(dict(position=1, on_hand_days=7, dispensing_plan_days=7, use_id=used["uses"][0]["use_id"],
                                 current_item_version=used["version"]), kind="line", mode="on_hand_days")
         result = self.lookup(request, id=pid, expected_version=after["version"])
         self.assertEqual(result["validation"]["unverified_supply_positions"], [1])

@@ -92,6 +92,8 @@ class NextRegularPreview(TestCase):
         saved = self.w.write("prescription.create", self.w.request(**second))["record"]
         body = self.copy(saved, THIRD, ONE_PACK)
         draft = prescriptions.draft(self.db, **body)
+        # 印のある処方を写すときは、保存と同じく引継ぎ元の印を読んだことを示す。
+        body["onetime"] = {"source_binding": saved["onetime"]["binding"]}
         self.ctx.staff_id = self.w.actor
 
         def details():

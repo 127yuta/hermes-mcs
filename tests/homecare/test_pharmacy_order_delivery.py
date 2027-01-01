@@ -212,10 +212,11 @@ class SharedRecords(TestCase):
                 data = homecare_api.read(case.db, "pharmacy/dispensing.order", dict(id=order, part="pharmacist-diff"),
                                          registry=kit.REGISTRY, allowed={11}, actor_context=session)
                 self.assertEqual(before, case.db.total_changes)
-                a, b = data["record"]["pharmacist_diff"]["targets"]
+                a, b, z = data["record"]["pharmacist_diff"]["targets"]  # 処方の3剤。期間の選択があるのは A だけ。
                 self.assertEqual({k: a["effective_instruction"][k] for k in periods["course"]}, periods["course"])
                 self.assertEqual(a["delivery"]["course"]["supply"], periods["supply"])
                 self.assertNotIn("course", b["delivery"])
+                self.assertNotIn("course", z["delivery"])
                 if action == "residual_first":
                     self.assertIn("residual_planned", a["recheck_points"])
                     self.assertEqual(a["delivery"]["allocation"]["outstanding_quantity"], 14)

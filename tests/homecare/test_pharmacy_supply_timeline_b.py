@@ -146,18 +146,19 @@ class SupplyTimelineB(TestCase):
                     self.assertEqual(prescriptions.prescription(self.db, record["prescription_id"]), record)
 
     def test_b04_a_later_count_replaces_the_old_one_before_any_deduction(self):
-        # 新旧は訪問日（訪問がなければ入力日の日本時間）と登録順で決まり、数えた時刻も訪問の開始時刻も使わない。
-        # 「別の行」は同じ日の後の登録が後の数え直しになる範囲だけを確かめる。正解表の訪問外の数え直しは、
-        # 訪問なしで入れると実行日しだいで新旧が変わるため扱わない。
+        # 新旧は数えた時刻（なければ訪問の実績の時間帯）で決まり、登録順では決めない。同じ日の2件は
+        # 数えた時刻がないと順序が分からず両方を保留するため、「別の行」は時刻を入れて確かめる。
         for route in ("manual", "correction"):
             with self.subTest(route):
                 self.fresh("B04")
                 record = self.current()
                 first, later = (event["detail"] for event in self.case["events"])
                 used = self.case["entry"]["used_quantity"]
-                old = self.save(first["quantity"], visit_id=self.visit(first["visit"])["visit_id"])
+                old = self.save(first["quantity"], visit_id=self.visit(first["visit"])["visit_id"],
+                                counted_at=first["visit"] + "T09:00")
                 if route == "manual":  # 同じ日の2件目の訪問に、後から別の行を登録する
-                    new = self.save(later["quantity"], visit_id=self.visit(first["visit"])["visit_id"])
+                    new = self.save(later["quantity"], visit_id=self.visit(first["visit"])["visit_id"],
+                                    counted_at=first["visit"] + "T15:00")
                     refused = "residual_recounted"
                 else:  # 同じ行を訂正する
                     new = self.save(later["quantity"], old=old, visit_id=old["visit_id"])

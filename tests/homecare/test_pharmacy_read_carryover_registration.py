@@ -472,6 +472,7 @@ class ReadCarryoverApi(TestCase):
         default = self.w.write("prescription.preview", body)
         shown = self.w.write("prescription.preview", dict(body, entry_summary=True))
         summary = shown.pop("entry_summary")["administration"]
+        self.assertEqual(shown.pop("zero_dispense")["status"], "ok")
         self.assertEqual((summary["continuable_count"], summary["individual_count"]), (1, 0))
         self.assertEqual(summary["start_date_groups"][0]["started_on"], "2026-12-29")
         self.assertEqual(default, shown)
@@ -533,6 +534,7 @@ class ReadCarryoverApi(TestCase):
         default = self.w.write("prescription.preview", body)
         shown = self.w.write("prescription.preview", dict(body, entry_summary=True))
         dosing = shown.pop("entry_summary")["administration"]
+        self.assertEqual(shown.pop("zero_dispense")["status"], "ok")
         self.assertEqual((dosing["continuable_count"], dosing["undecided_count"]), (0, 1))
         self.assertEqual(shown, default)
 
@@ -545,6 +547,7 @@ class ReadCarryoverApi(TestCase):
         self.assertIsNone(default["digest"])
         shown = self.w.write("prescription.preview", dict(body, entry_summary=True))
         dosing = shown.pop("entry_summary")["administration"]
+        self.assertEqual(shown.pop("zero_dispense")["status"], "ok")
         # 後から同日の処方が増え、登録時の照合でも採用できなくなった日付は手入力ではない。
         self.assertEqual((dosing["undecided_count"], dosing["individual_count"]), (1, 0))
         self.assertEqual(shown, default)

@@ -74,6 +74,7 @@ class Destinations(TestCase):
         raw = case.w.write("prescription.preview", dict(values=values))
         result = case.w.write("prescription.preview", dict(values=values, entry_summary=True))
         entry = result.pop("entry_summary")
+        self.assertEqual(result.pop("zero_dispense")["status"], "ok")
         self.assertEqual(result, raw)
         self.assertEqual((values, case.db.total_changes), (before, writes))
         refs = {r["reference_id"]: r for r in entry["change_references"]}

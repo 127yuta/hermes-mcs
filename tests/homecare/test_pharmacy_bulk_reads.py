@@ -238,7 +238,8 @@ class BulkReads(TestCase):
 
     def test_next_regular_outlook_later_stop_has_no_per_drug_queries(self):
         measurements = {}
-        for count in SIZES:
+        # 1薬では中止が唯一の薬に当たり、継続する薬の根拠を読まない別の経路になる。両方がある薬数で比べる。
+        for count in (2, *SIZES[1:]):
             with self.subTest(count=count):
                 with build(count, "changed1") as (db, w, previous, body, _order):
                     stop_line = dict(lines_for(1)[0], drug_name="合成中止薬", drug_code="699999999")

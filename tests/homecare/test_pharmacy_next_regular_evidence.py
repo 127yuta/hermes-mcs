@@ -170,7 +170,8 @@ class DraftEvidence(TestCase):
         self.assertEqual(other, outlook.evaluate(paper(35, 25, *lines))["items"][1])
 
     def test_reuse_is_limited_to_the_same_draft_and_intact_result(self):
-        change = _item("resume", position=2, role="continue", previous=_ref(self.source))
+        # 発行日に効いていない指示は元の行と結び付けない（保存済みの照合と同じ条件）。
+        change = _item("resume", start="2026-12-25", position=2, role="continue", previous=_ref(self.source))
         draft = paper(None, 25, B, A, medication_changes=[change])
         review = evidence.evaluate_zero_dispense(draft, dict(self.inputs, prescriptions=[self.source, self.previous]))
         result = outlook.evaluate(draft, zero_dispense_review=review)

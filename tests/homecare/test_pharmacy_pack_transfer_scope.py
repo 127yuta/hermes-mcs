@@ -200,7 +200,9 @@ class PackTransferScope(TestCase):
             prescription_version=change["version"], version=order["version"], actor=self.actor),
             registry=kit.REGISTRY, allowed={11}, actor_context=session)["handoff"]
         target, = [t for t in detail["diff"]["targets"] if t["target_key"] == "change:1"]
-        links = [(r["destination"], r["target_key"]) for r in detail["links"] if r["kind"] == "same_pack"]
+        # 旧包の確認先は服用日・時点ごとに分かれ、現物を確認したかどうかを持つ。
+        links = [(r["destination"], r["target_key"], r["packet"]["day"], r["packet"]["state"])
+                 for r in detail["links"] if r["kind"] == "same_pack"]
         return links, target["old_pack_scope"]
 
     def confirmed(self, pack_scope):
@@ -213,7 +215,9 @@ class PackTransferScope(TestCase):
         self.pack(2, packet=True)
         links, pack_scope = self.handoff(change)
         self.assertEqual(self.confirmed(pack_scope), [(2, 2)])
-        self.assertEqual(links, [("pack_review", "change:1")])
+        self.assertEqual(links, [("pack_review", "change:1", STOP, "confirmed"),
+                                 ("pack_review", "change:1", MOVED, "unconfirmed"),
+                                 ("pack_review", "change:1", LAST, "unconfirmed")])
 
     def test_handoff_needs_the_server_proof_for_another_version(self):
         change = self.stop_b(1)
@@ -236,7 +240,8 @@ class PackTransferScope(TestCase):
         self.pack(1, packet=True)
         self.revise(1, medication_changes=[TRANSFER])
         links, pack_scope = self.handoff(self.stop_b(2))
-        self.assertEqual((self.confirmed(pack_scope), links), ([], []))
+        self.assertEqual(self.confirmed(pack_scope), [])
+        self.assertEqual(links, [("pack_review", "change:1", day, "unconfirmed") for day in (STOP, MOVED, LAST)])
 
     def test_editions_read_the_audit_once_and_keep_the_same_instruction_judgement(self):
         def normal():

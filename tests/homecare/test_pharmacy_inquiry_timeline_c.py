@@ -165,7 +165,7 @@ class InquiryTimelineC(TestCase):
     def test_c06_a_collected_quantity_is_not_restored(self):
         # 使用中の回収の拒否は test_pharmacy_residual_evidence.py の
         # test_use_cancellation_and_recount_do_not_sum_balances が確かめている。
-        self.fresh("C06")
+        self.fresh("C06", usage="1日1回")  # 用法で連日と確かめられる場合だけ日数に換算する。
         stock, = self.case["stock"]
         used = self.case["previous"]["used"]["quantity"]
         row = self.write("residual.save", values={

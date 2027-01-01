@@ -78,7 +78,11 @@ class TransferOrderContext(TestCase):
         for kind in ("none", "total", "stop"):
             with self.subTest(kind=kind):
                 lines, changes = self.draft(kind)
-                self.assertEqual(self.summary(lines, [_transfer(1), *changes]), self.summary(lines, changes))
+                shown, plain = (self.summary(lines, c) for c in ([_transfer(1), *changes], changes))
+                # 照合の版は入力案の変更指示全体に結び付くため、記録を足すと変わる。表示する内容は同じ。
+                revisions = [v["change_navigation"]["zero_dispense"].pop("revision") for v in (shown, plain)]
+                self.assertNotEqual(*revisions)
+                self.assertEqual(shown, plain)
 
     def test_a_transfer_alone_adds_no_first_change_date(self):
         lines, _ = self.draft("none")

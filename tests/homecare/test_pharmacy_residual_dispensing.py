@@ -208,7 +208,7 @@ class ResidualDispensing(TestCase):
         retained, released, foreign_kind = [self.link(pid, day=day) for day in (4, 5, 6)]
         # A view presents inconsistent historical rows without changing the ledger's ownership triggers.
         self.db.execute(f"""CREATE TEMP VIEW pharmacy_read_sources AS
-            SELECT read_source_id, patient_id,
+            SELECT read_source_id, patient_id, created_at,
                 CASE WHEN read_source_id={released} THEN 1 ELSE released_at END AS released_at,
                 CASE WHEN read_source_id={foreign_kind} THEN 'rx' ELSE read_source_kind END AS read_source_kind
             FROM main.pharmacy_read_sources""")

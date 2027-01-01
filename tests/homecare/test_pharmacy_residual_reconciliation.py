@@ -693,7 +693,11 @@ class ResidualReconciliation(TestCase):
                             self.assertTrue(first["double_reduction_guard"])
                         elif case == "proposal":
                             self.assertEqual(first["original_days"], 28)
-                            if result is not evidence:
+                            if result is not evidence and delivered:
+                                # 手持ち7日分と交付7日分では、減数前の28日分に足りない。
+                                self.assertEqual(first["route"], "review")
+                                self.assertIn("delivery_shortage", first["delivery_reasons"])
+                            elif result is not evidence:
                                 self.assertEqual(first["route"], "reduce_inform")
 
                     if case == "partial_use":
@@ -1686,9 +1690,10 @@ class ResidualReconciliation(TestCase):
                     digest = self.read(rx)["basis"]["original_prescription"]["content_digest"]
                     self.db.execute("""
                         INSERT INTO pharmacy_residual_uses(item_key,patient_id,prescription_id,prescription_version,
-                            prescription_digest,line_no,rp_no,drug_system,drug_key,used_quantity,created_by,created_at,updated_at)
-                        VALUES(?,?,?,1,?,1,1,'mhlw_medicine','690000001',21,?,1,1)""",
-                        (item["item_key"], self.patient, pid, digest, self.actor))
+                            prescription_digest,line_no,rp_no,drug_system,drug_key,used_quantity,used_at,
+                            created_by,created_at,updated_at)
+                        VALUES(?,?,?,1,?,1,1,'mhlw_medicine','690000001',21,?,?,1,1)""",
+                        (item["item_key"], self.patient, pid, digest, self.movement_time(), self.actor))
                 else:
                     used = self.use(rx, item, line_no=1, used_quantity=21)
                 if case == "void":
@@ -2117,8 +2122,13 @@ class ResidualReconciliation(TestCase):
         self.assertEqual(page, self.evidence(rx))
         self.assertEqual(page["reconciliation"], self.read(rx))
         self.assertEqual(page["reconciliation"]["basis"]["original_instructions"]["status"], "reduce_inform")
-        for key in original.keys() - {"revision"}:
+        for key in original.keys() - {"revision", "counts"}:
             self.assertEqual(page[key], original[key])
+        # 職員の照合だけが、同じ処方の予定を二重に引かない現物別の量を足す。
+        self.assertEqual([{k: v for k, v in row.items() if k != "other_plans"} for row in page["counts"]],
+                         original["counts"])
+        self.assertEqual([row["other_plans"] for row in page["counts"]],
+                         [{"reserved_elsewhere": 0.0, "available_quantity": 0.0, "used_quantity": 7.0}])
         with self.assertRaisesRegex(ValueError, "bad_request"):
             self.evidence(rx, actor="998")
         with self.assertRaisesRegex(ValueError, "project_not_allowed"):

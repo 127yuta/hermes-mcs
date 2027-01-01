@@ -286,7 +286,9 @@ class StaffReconciliation(TestCase):
         # 照会と残薬の記録は結び付けていないので、Aの行は「残薬の確認が必要」のまま。
         self.assertEqual([(line["original_days"], line["effective_days"], line["active_days"], line["planned_days"],
                            line["disp_days"], line["reasons"]) for line in evidence["reconciliation"]["lines"]],
-                         [(28, 21, 7, None, None, ["residual_item_unconfirmed"]), (28, 28, None, 28, None, [])])
+                         # 手帳の28日分は減数前の量で比べられず、Bは手帳に行がないので交付の内訳がそろわない。
+                         [(28, 21, 7, None, None, ["residual_item_unconfirmed", "delivery_incomparable"]),
+                          (28, 28, None, 28, None, ["delivery_incomplete"])])
         a, b = evidence["reconciliation"]["lines"]
         self.assertEqual((a["course_decision"]["status"], a["started_on"], a["ended_on"]), ("review", None, None))
         self.assertNotIn("course_decision", b)
@@ -313,7 +315,11 @@ class StaffReconciliation(TestCase):
             self.denied(self.K, op, self.use(second, rx), "pharmacist_required")
         evidence, _ = self.views(rx)
         self.assertEqual([(count["item_key"], count["remaining"], len(count["uses"])) for count in evidence["counts"]],
-                         [(item["item_key"], None, 1), (second["item_key"], 14, 0)])
+                         [(item["item_key"], 0, 1), (second["item_key"], 14, 0)])
+        # 数えた時刻がなく順序が分からないので、台帳上の残りは示しても、どちらも使える量にはしない。
+        for count in evidence["counts"]:
+            self.assertIsNone(count["available_quantity"])
+            self.assertIn("count_order", count["reasons"])
         self.assertEqual([line["active_days"] for line in evidence["reconciliation"]["lines"]], [7, None])
 
         # 担当範囲外の患者の残薬は、担当範囲内の処方にも使えない。
