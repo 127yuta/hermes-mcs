@@ -3,6 +3,6 @@
   "title": "期間確定後も指図で開始日の由来を確認",
   "summary": "薬剤師が調剤指図を開くと、登録後に期間だけを確定した薬は、開始日を手入力したか前回から引き継いだかを確認できます。照会の回答を一部だけ反映した処方でも、反映先の内容が変わったり処方を取り消したりした場合は再確認を促します。",
   "upgrade": "追加操作は不要です。",
-  "details": ["記録の残る前回の包装と日付だけを再照合します。訂正して元の値に戻した開始日は自動で引き継ぎません。"],
+  "details": ["前回の期間確定が解除された場合は、自動で採用した日付の再確認を促します。訂正して元の値に戻した開始日は自動で引き継ぎません。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_dispensing_order_review.py", "mcs/homecare/pharmacy/pharmacy_order_recheck.py", "mcs/homecare/pharmacy/pharmacy_dispensing_diff_view.py"]
 }

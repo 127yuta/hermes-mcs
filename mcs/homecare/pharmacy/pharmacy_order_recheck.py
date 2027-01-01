@@ -176,6 +176,9 @@ def recheck_origins(db, rx, targets, periods, *, actor):
         for edition, dest in ((old, left), (current, right)):
             content = snapshots._source_row(edition, position)[axis]
             header = edition[0]
+            # 前回の別の薬を訂正して確定が解除されると、日付が同じ薬も自動採用の条件を失う。
+            if axis == "dates":
+                content = [content, header.get("period_confirmed_at"), header.get("period_confirmed_by")]
             digest = payload_hash([content, header.get("institution"), header.get("department")])
             dest.append(dict(change_id=f"{number}:{axis}", target_ids=[number], axes=[axis], digest=digest))
     # ここでは採用した薬と軸の差だけを照合する。現物や服用時点は個別の読取りで判定する。

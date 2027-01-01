@@ -399,6 +399,36 @@ class RealEvidence(TestCase):
         self.assertIn("period_origins", seen["unavailable_sources"])
         self.assertEqual([t["date_origin"] for t in seen["targets"]], ["unknown_draft"] * 2)
 
+    def test_other_drug_correction_revokes_automatic_dates_but_preserves_packaging(self):
+        from test_pharmacy_read_carryover_registration import ReadCarryoverApi
+
+        case = ReadCarryoverApi()
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        request, _ = case.combined(None, True)
+        rx = case.w.write("prescription.create", request)["record"]
+        order = case.db.execute("SELECT order_id FROM pharmacy_dispensing_orders WHERE prescription_id=?",
+                                (rx["prescription_id"],)).fetchone()[0]
+
+        def read():
+            before = case.db.total_changes
+            session = dict(staff_id=case.w.actor, auth_method="session", resident=True)
+            result = homecare_api.read(case.db, "pharmacy/dispensing.order", dict(id=order, part="pharmacist-diff"),
+                                       registry=kit.REGISTRY, allowed=None, actor_context=session)
+            self.assertEqual(before, case.db.total_changes)
+            return result["record"]["pharmacist_diff"]["targets"][0]
+
+        first = read()
+        self.assertEqual(first["evidence_recheck"], dict(packaging="unchanged", dates="unchanged"))
+        rows = [_drug("A", one_pack=True, started_on="2026-12-01", ended_on="2026-12-28"),
+                _drug("B", 2, one_pack=True, days=21, started_on="2026-12-01", ended_on="2026-12-21")]
+        changed = case.w.update(case.source, lines=rows, prep_groups=[case.group], mixes=[])
+        self.assertIsNone(changed["period_confirmed_at"])
+        after = read()
+        self.assertEqual(after["date_origin"], first["date_origin"])
+        self.assertEqual(after["evidence_recheck"], dict(packaging="unchanged", dates="changed"))
+        self.assertEqual(after["recheck_points"], ["dates_source_changed"])
+
     def test_duplicate_or_missing_confirmation_never_authorizes_an_origin(self):
         _, rx = self.create_carryover(confirm=True)
         event = self.db.execute("SELECT event_id FROM audit_events WHERE entity_id=? "
