@@ -18,6 +18,16 @@ async function observations() {
       visit_date: "2026-12-22", visit_version: 3, targets: [{...t, stale: true, prescription_version: 1, position: 2}]};
     const other = {...previous, observation_id: 5, place: "他院の合成同名薬", targets: [{...previous.targets[0], prescription_id: 8}]};
     const data = {patient_id: 1, items: [row, previous, other], visits: [visit], targets: [t], groups: [{ids: [7], ...row}]};
+    const counted = {item_key: 8, item_version: 2, drug_code: t.drug_code, code_system: "synthetic"};
+    const target = {item_key: 8, version: 2, unit: "錠"};
+    const line = {...t, code_system: "synthetic"};
+    const observed = {...row, visit_id: visit.visit_id, targets: [counted, line]};
+    assert.equal(sandbox.homeCountPrescription(observed, target, visit), line);
+    for (const patch of [{stale: true}, {visit_id: 9}, {current: false}, {targets: [line]},
+      {targets: [counted, {...line, drug_code: "690000002"}]}, {targets: [counted, {...line, stale: true}]},
+      {targets: [counted, {...line, dosage: {unit: "包"}}]}, {targets: [counted, line, t]}])
+      assert.equal(sandbox.homeCountPrescription({...observed, ...patch}, target, visit), null);
+    assert.equal(sandbox.homeCountPrescription(observed, {...target, version: 3}, visit), null);
     const route = "hc/pharmacy/home-observations";
     h.answers[route] = data;
     const panel = run("pharmacyHomeObservations")(1, () => true, {visit, target: {prescription_id: 4, version: 2, position: 1}});

@@ -125,7 +125,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   const current = () => same() && (!counter?.current || counter.current());
   const draft = () => [patient, row.item_key ?? "create", row.version ?? 0, row.visit_id ?? null,
     counter?.visit.version ?? null, counter?.visit.visit_date ?? null, row.item_key ? null : counter?.source ?? null];
-  let stopped = null, recount = false, explainQuantity, submitted;
+  let stopped = null, recount = false, explainQuantity, submitted, distinctFrom;
   const spec = fixed ? [["quantity", row.drug_name, "number"], ["unit", "単位"]] :
     [["drug_name", "薬剤名（必須）"], ["quantity", "数量（未計数なら空欄）", "number"],
     ["unit", "単位"], ["reason", "残った理由", "select", RESIDUAL_REASONS], ["storage", "保管状態"],
@@ -150,6 +150,8 @@ async function residualForm(patient, reload, row = {}, counter = null) {
     const code = fixed ? row.drug_code : drug.dataset.code;
     const system = fixed ? row.code_system : drug.dataset.system;
     const identity = {drug_code: code || "", code_system: system || "", drug_name: fixed ? row.drug_name : values.drug_name.trim()};
+    if (distinctFrom != null && (!values.stock_ref.trim() || values.stock_ref.trim() === distinctFrom))
+      return "別の現物を区別する目印を入力してください。";
     if (counter?.free && counter.items.some(item => residualMayMatch(item, identity) &&
         (!values.stock_ref.trim() || values.stock_ref.trim() === (item.stock_ref || ""))))
       return "同じ薬の記録があります。保存済みの明細で規格と単位を確認してください。";
@@ -163,7 +165,7 @@ async function residualForm(patient, reload, row = {}, counter = null) {
     current, once: counter.free,
     blocked: () => !row.item_key && row.unit_conflict ? "同じ薬の記録があります。規格と単位を確認してください。" : "",
     recover: (error, reset) => ["residual_duplicate", "outcome_unknown", "residual_recounted", "bad_transition"].includes(error.code)
-      ? compare(reset, error.code === "outcome_unknown") : null,
+      ? compare(reset, error.code === "outcome_unknown", error.residualCandidates) : null,
     verify: (record, values) => record.item_key > 0 && record.patient_id === patient &&
       record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
       record.unit === values.unit.trim() && record.drug_name === values.drug_name &&
@@ -171,7 +173,8 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       (record.stock_ref || "") === values.stock_ref && (record.counted_at || null) === values.counted_at,
     saved: record => {row = record; return counter.refresh(record);},
   } : null});
-  function compare(reset, unknown = false) {
+  const stock = form.querySelector('[name="stock_ref"]');
+  function compare(reset, unknown = false, candidates) {
     const message = form.querySelector(".record-result");
     const active = visitAutosaveGuard(form, message, current);
     const basis = unknown || !row.item_key ? {...row, ...submitted} : row;
@@ -199,12 +202,18 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       checkQuantity();
       explainQuantity();
       counter.refresh(record);
-    }, counter.free);
+    }, counter.free, candidates, () => {
+      stopped = null;
+      distinctFrom = basis.stock_ref || "";
+      recount = true;
+      stock.focus();
+      message.textContent = "別の現物を区別する目印を入れ、現物を数え直してください。";
+    }, counter.showCandidate);
     return unknown ? "保存結果を確認できません。保存内容を照合してください。" : "明細が変わりました。入力は未保存です。";
   }
   const quantity = form.querySelector('[name="quantity"]');
   quantity.step = "any";
-  form.querySelector('[name="stock_ref"]').maxLength = 80;
+  stock.maxLength = 80;
   const checkQuantity = residualQuantityCheck(form, () => row);
   if (counter) form.addEventListener("input", event => {
     if (stopped) stopped();
@@ -255,7 +264,7 @@ function residualCanCorrect(row) {
 
 // Both actions recheck the displayed edition before replacing a local count or resuming its editor.
 // The comparison itself is read-only. Edits made during a read invalidate the pending decision.
-function residualComparison(form, visit, before, active, apply, free = false) {
+function residualComparison(form, visit, before, active, apply, free = false, candidates, separate, showCandidate) {
   const field = name => form.querySelector('[name="' + name + '"]');
   const quantity = field("quantity"), unit = field("unit"), stock = field("stock_ref"), time = field("counted_at");
   const local = el("p"), result = el("div", null, "previsit-lines", {role: "status"});
@@ -289,7 +298,12 @@ function residualComparison(form, visit, before, active, apply, free = false) {
     if (!active() || !form.contains(panel)) return;
     const waiting = document.activeElement === button;
     result.replaceChildren();
-    if (!valid(record)) {
+    const candidate = !before.item_key && record && !record.removed && !record.visit_cancelled &&
+      (!record.visit_date || record.visit_date === visit.visit_date) && candidates?.some(ref =>
+      ref.item_key === record.item_key && ref.version === record.version) && residualMayMatch(record, before);
+    if (candidate && !valid(record)) {
+      result.append(residualDescription(record), el("p", "薬品コードか規格が異なります。保存済みの明細を確認してください。", "hc-caution"));
+    } else if (!valid(record)) {
       result.append(el("p", record === undefined ? "保存済みの数を確認できません。通信が戻ったら照合してください。" :
         "同じ明細の有効な版を確認できません。訪問を開き直してください。", "hc-caution"));
     } else {
@@ -329,6 +343,18 @@ function residualComparison(form, visit, before, active, apply, free = false) {
         result.append(el("div", null, "card-actions", choose(free ? "入力を破棄して保存済みを採用" : "保存済みを採用", "adopt"),
           free ? null : editable ? choose("数え直して訂正", "correct") : el("span", "この明細は訂正できません。", "hc-quiet")));
       }
+    }
+    if (candidate && showCandidate) {
+      result.append(el("button", "保存済みの明細 " + record.item_key + "へ", "text-button", {type: "button", onclick: () => {
+        if (active() && form.contains(panel)) showCandidate(record);
+      }}));
+    }
+    if (candidate && free && separate && residualCanCorrect(record)) {
+      result.append(el("button", "別の現物として数え直す", "text-button", {type: "button", onclick: () => {
+        if (!active() || !form.contains(panel)) return;
+        panel.remove();
+        separate();
+      }}));
     }
     if (waiting && button !== read) read.focus({preventScroll: true});
   };
@@ -388,7 +414,7 @@ function residualCount(patient, visit, row, current, counted) {
       changedField.delete(root);
     }
   };
-  const stop = (text, basis) => {
+  const stop = (text, basis, candidates) => {
     clearTimeout(timer);
     say(text + "入力を残しました。照合できない場合は訪問を開き直してください。");
     stopped = residualComparison(root, visit, basis, active, (record, action) => {
@@ -404,7 +430,7 @@ function residualCount(patient, visit, row, current, counted) {
       explainQuantity();
       mark();
       counted?.(record);
-    });
+    }, false, candidates);
   };
   const refusal = () => {
     const now = shown();
@@ -471,7 +497,7 @@ function residualCount(patient, visit, row, current, counted) {
         return told === true;
       }
       if (["version_conflict", "not_found", "residual_duplicate", "residual_recounted", "bad_transition", "visit_cancelled"].includes(error.code))
-        stop(`保存していません（${error.message}）。`, before);
+        stop(`保存していません（${error.message}）。`, before, error.residualCandidates);
       else say(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`, "もう一度保存");
       return false;
     }
@@ -550,11 +576,58 @@ function residualChange(row) {
   return node;
 }
 
+function residualLaterCounts(row) {
+  return (row.later_counts || []).map(next => [
+    "明細 " + next.item_key, next.visit_id && "訪問 " + next.visit_id,
+    next.counted_at?.replace("T", " ") || (next.visit_date || "") + "（実測時刻不明）"
+  ].filter(Boolean).join(" ・ ")).join(" ／ ");
+}
+
+function residualTakeForm(row, context, reload) {
+  const patient = row.patient_id, current = rxPaperReadGuard(), actor = hc.actor;
+  const review = [...context], changed = el("div", null, "previsit-lines");
+  let checked = row;
+  const refresh = async () => {
+    const hold = "保存していません。元の明細を確認してください。入力は残しています。";
+    const here = () => current() && actor === hc.actor && form.isConnected && patient === hc.patient;
+    if (!here()) return hold;
+    let page;
+    try {
+      page = await api("hc/pharmacy/residuals", {patient, id: row.item_key});
+    } catch {return hold;}
+    const latest = page.items?.length === 1 && page.items[0];
+    if (!here() || !latest || page.more || latest.patient_id !== patient || latest.item_key !== row.item_key ||
+        latest.version !== row.version || latest.removed || latest.taken_at || latest.visit_cancelled ||
+        latest.uses?.some(use => !use.cancelled_at) || !latest.count_revision ||
+        latest.count_revision === checked.count_revision) return hold;
+    checked = latest;
+    const later = residualLaterCounts(latest);
+    review.splice(0, review.length, ...context.filter(([label]) => label !== "後の実測"));
+    if (later) review.push(["後の実測", later]);
+    changed.replaceChildren(residualBalance(latest));
+    if (later) changed.append(el("p", "後の実測　" + later, "hc-caution"));
+    const related = residualRelated(latest, here);
+    if (related) changed.append(related);
+    return "実測か使用の記録が変わりました。入力は未保存です。日時と数量を確認してからもう一度登録してください。";
+  };
+  const form = rxPaperForm("完了を記録", "residual.take-back", [
+    ["taken_at", "日時（必須）", "datetime-local"], ["taken_by", "担当（必須）", "staff"],
+    ["taken_quantity", "数量 " + row.unit + "（必須）", "number"],
+    ["disposition", "処分区分（必須）", "select", {"": "選択してください", ...RESIDUAL_DESTINATIONS}],
+    ["disposition_to", "処分・返納・保管先（必須）"]
+  ], {taken_at: rxReceivedNow(), taken_by: hc.actor}, reload,
+  values => ({...residualCountBase(checked), values: {...values, taken_quantity: Number(values.taken_quantity)}}), review,
+  {draft: [patient, row.item_key, row.version], clock: "taken_at", guard: current, onReviewChanged: refresh});
+  form.querySelector('[name="taken_quantity"]').step = "any";
+  form.prepend(changed);
+  return form;
+}
+
 function residualEntry(row, reload) {
   const patient = row.patient_id, node = residualDescription(row), base = residualBase(row);
   const context = [rxPatient(patient), ["薬剤", row.drug_name]];
   if (!row.visit_cancelled && !row.removed) node.append(pharmacyHomeObservations(patient, () => node.isConnected,
-    {visit: row.visit_id, target: {item_key: row.item_key, version: row.version}}));
+    {visit: row.visit_id, target: {item_key: row.item_key, version: row.version, unit: row.unit}}));
   node.append(...removalHistory(row));
   node.append(rxPaperList("変更履歴", "residual.history", patient, () => true, residualChange, null, {item_key: row.item_key}));
   const uses = row.uses || [];
@@ -563,8 +636,14 @@ function residualEntry(row, reload) {
   if (row.visit_cancelled) {
     node.append(el("p", "取り消した訪問の記録です。", "hc-caution"));
   } else if (row.recounted_on) {
+    const later = residualLaterCounts(row);
     const [year, month, day] = row.recounted_on.split("-");
-    node.append(el("p", year + "年" + Number(month) + "月" + Number(day) + "日に数え直しています。", "hc-caution"));
+    if (later) {
+      context.push(["後の実測", later]);
+      node.append(el("p", "後の実測　" + later, "hc-caution"));
+      const related = residualRelated(row, () => node.isConnected);
+      if (related) node.append(related);
+    } else node.append(el("p", year + "年" + Number(month) + "月" + Number(day) + "日に数え直しています。", "hc-caution"));
   } else if (row.reuse && residualAvailable(row) > 0) {
     node.append(restrictToActor(rxPaperAction("使った残薬を記録", () => residualUseForm(row, reload)),
       () => hc.resident && rxProfession()));
@@ -572,18 +651,7 @@ function residualEntry(row, reload) {
   if (active) return node;
   if (!row.taken_at) {
     node.append(rxPaperAction("残薬を直す", () => residualForm(patient, reload, row)));
-    if (row.quantity > 0) node.append(rxPaperAction("持ち帰り・返納を記録", () => {
-      const form = rxPaperForm("完了を記録", "residual.take-back", [
-        ["taken_at", "日時（必須）", "datetime-local"], ["taken_by", "担当（必須）", "staff"],
-        ["taken_quantity", "数量 " + row.unit + "（必須）", "number"],
-        ["disposition", "処分区分（必須）", "select", {"": "選択してください", ...RESIDUAL_DESTINATIONS}],
-        ["disposition_to", "処分・返納・保管先（必須）"]
-      ], {taken_at: rxReceivedNow(), taken_by: hc.actor}, reload,
-      values => ({...residualCountBase(row), values: {...values, taken_quantity: Number(values.taken_quantity)}}), context,
-      {draft: [patient, row.item_key, row.version], clock: "taken_at"});
-      form.querySelector('[name="taken_quantity"]').step = "any";
-      return form;
-    }));
+    if (row.quantity > 0) node.append(rxPaperAction("持ち帰り・返納を記録", () => residualTakeForm(row, context, reload)));
     node.append(rxPaperAction("残薬から提案を作る", () => inquiryDraft(patient, reload, {
       category: "residual", kind: "proposal", target_drug: row.drug_name, residual_item_key: row.item_key,
       visit_id: row.visit_cancelled ? null : row.visit_id, visit_date: row.visit_date})));
@@ -2216,15 +2284,16 @@ function residualVisitObservations(visit, current) {
     const data = await original("hc/pharmacy/home-observations", {});
     if (!valid() || data.patient_id !== visit.patient_id || !Array.isArray(data.items) ||
         data.items.some(row => row.patient_id !== visit.patient_id)) throw new Error();
-    const records = data.items.filter(row => row.visit_id === visit.visit_id);
+    const records = new Map(data.items.filter(row => row.visit_id === visit.visit_id)
+      .map(row => [[row.observation_id, row.version].join(":"), row]));
     const list = el("div", null, "previsit-lines");
-    for (const row of records) {
+    for (const row of records.values()) {
       const detail = el("details", null, "hc-details", homeObservationSummary(row, row, 1), homeObservationBasis(row, true));
       const sources = row.targets.some(target => target.prescription_id) ? "処方時の現物確認" : "現物確認";
       detail.firstChild.prepend(el("span", [sources, row.place, HOME_PLACE[row.place_kind]].filter(Boolean).join(" ・ ")));
       list.append(detail);
     }
-    if (!records.length) list.append(el("p", "この訪問の現物確認の記録は見つかりません。", "hc-quiet"));
+    if (!records.size) list.append(el("p", "この訪問の現物確認の記録は見つかりません。", "hc-quiet"));
     return list;
   }, {current, className: "hc-details", cancelReads: true});
 }
@@ -2295,7 +2364,7 @@ function visitResiduals(visit, current, inDraft = false) {
         }
         if (row.item_key) entries.set(row.item_key, group);
         const observe = item => {
-          const target = item.item_key ? {item_key: item.item_key, version: item.version} :
+          const target = item.item_key ? {item_key: item.item_key, version: item.version, unit: item.unit} :
             {prescription_id: rx.prescription_id, version: rx.version, position: item.rx_position};
           return pharmacyHomeObservations(patient, current, {visit, target});
         };
@@ -2368,7 +2437,16 @@ function visitResiduals(visit, current, inDraft = false) {
       const extra = rxPaperAction("候補にない薬を記録", () => {
         const input = pharmacyPart("候補にない薬", current, () =>
           residualForm(patient, () => leaveEditors(counts, part.refresh), {visit_id: visit.visit_id},
-            {visit, items, current, free: true, refresh: (record, adopted = false) => {
+            {visit, items, current, free: true, showCandidate: record => {
+              if (!entries.has(record.item_key)) {
+                added.append(render(record));
+                remember(record);
+              }
+              const group = entries.get(record.item_key);
+              const target = group.querySelector('[name="quantity"]') || group;
+              if (target === group) group.tabIndex = -1;
+              target.focus();
+            }, refresh: (record, adopted = false) => {
               added.append(render(record));
               showNotice(adopted ? "保存済みの実測を採用しました。" : "残薬を保存しました。", "done");
               input.refresh();

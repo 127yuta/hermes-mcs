@@ -3,6 +3,7 @@ from decimal import Decimal
 
 import pytest
 
+import homecare_api
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits as visits
@@ -109,8 +110,14 @@ def test_code_and_name_in_one_visit_require_a_distinct_physical_reference(db, un
     first, second = (name_only, {}) if uncoded_first else ({}, name_only)
     row = count(db, actor, target, 14, visit_id=seen["visit_id"], **first)
     use(db, actor, row, target, used_quantity=14)
-    with pytest.raises(ValueError, match="residual_duplicate"):
-        count(db, actor, target, 14, visit_id=seen["visit_id"], **second)
+    with pytest.raises(ValueError, match="residual_duplicate") as conflict:
+        line = target["lines"][0]
+        values = dict(patient_id=patient, visit_id=seen["visit_id"], quantity=14, unit="錠",
+                      drug_name=line["drug_name"], drug_code=line["drug_code"], code_system=line["code_system"])
+        homecare_api.write(db, "pharmacy/residual.save", {"actor": actor, "values": {**values, **second}}, registry=kit.REGISTRY,
+                           allowed=None, actor_context={"staff_id": actor, "resident": True, "auth_method": "session"})
+    assert homecare_api.error_body(conflict.value)["residual_candidates"] == [
+        {"item_key": row["item_key"], "version": latest(db, row)["version"]}]
     separate = count(db, actor, target, 0.5, visit_id=seen["visit_id"], stock_ref="合成別包", **second)
     assert separate["available_quantity"] == 0.5 and not separate["related_item_keys"]
     assert latest(db, row)["remaining"] == 0
@@ -204,6 +211,8 @@ def test_take_from_old_row_rechecks_latest_measurement_and_preview(db, when, amo
         take(db, actor, old, amount, when, count_revision=old["count_revision"])
     taken = take(db, actor, old, amount, when)
     assert taken["taken_quantity"] == amount and taken["recounted_on"] == "2026-01-08"
+    assert taken["later_counts"] == [{"item_key": new["item_key"], "visit_id": None, "visit_date": None,
+                                      "counted_at": "2026-01-08T09:00"}]
     row = latest(db, new)
     assert (row["quantity"], row["remaining"], row["available_quantity"]) == (14, 14, available)
     assert listing(db, patient, part="previsit")["items"][0]["available_quantity"] == available
