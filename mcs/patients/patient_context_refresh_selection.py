@@ -609,7 +609,7 @@ def _read_patient(sel, reader, pid):
             sel.best['A'][0]['_generation_plan']['publication_fence'] = patient_context_refresh_state._publication_fence(heads)
             shown = next((row[1:] for row in heads if row[2].get("published") is True), None)
             if shown is not None:
-                _mark_ready_edit(sel, reader.db, pid, snapshot, observed["scans"], shown)
+                _mark_ready_edit(sel, reader.db, pid, snapshot, observed["scans"], shown, whole)
     except (ValueError, TypeError, KeyError) as exc:
         # One patient's unreadable stored state skips only that patient;
         # SQLite, I/O and scan interruptions still abort the whole pass.
@@ -704,7 +704,18 @@ def _review_time(db, pid, snapshot, shown, *, now):
                             day_end=patient_context_refresh_state.workday_window(now)[1])
 
 
-def _mark_ready_edit(sel, db, pid, snapshot, scans, shown):
+def _edit_scope_ready(keys, shown, whole):
+    """A new post awaiting extraction or scanning must not end an existing edit wait."""
+    if len(keys) == len(whole["sources"]):
+        return True
+    try:
+        prior = patient_context_refresh_sources._source_scope(shown[1].get("source_scope"))
+    except ValueError:
+        return False
+    return bool(prior) and set(prior).issubset(keys)
+
+
+def _mark_ready_edit(sel, db, pid, snapshot, scans, shown, whole):
     """Withdraw only A from this offer. Patient preference and lane rotation stay independent."""
     candidate = sel.best["A"][0]
     generation = candidate["_generation_plan"]
@@ -723,7 +734,8 @@ def _mark_ready_edit(sel, db, pid, snapshot, scans, shown):
             del sel.best["A"]
             return
     if (quota.get("resume") or quota.get("unverified_records") or generation["catchup"]
-            or not patient_context_refresh_sources._full_coverage(candidate)
+            or not patient_context_refresh_sources._full_coverage(whole)
+            or not _edit_scope_ready(candidate.get("source_scope", ()), shown, whole)
             or candidate.get("source_failures") or candidate.get("_source_recheck")):
         return
     if quota.get("used") != context_quota.DAILY_LIMIT - 1:
@@ -787,7 +799,7 @@ def _local_edit_wait(db, pid, cfg, now):
         return None
     keys = list(patient_context_refresh_readiness._eligible_source_keys(
         SimpleNamespace(db=db), pid, cfg, whole, deadline=float("inf")))
-    if not keys or len(keys) != len(whole["sources"]):
+    if not keys or not _edit_scope_ready(keys, shown, whole):
         return None
     observed = {}
     snapshot, progress, due = patient_context_refresh_readiness._pending(

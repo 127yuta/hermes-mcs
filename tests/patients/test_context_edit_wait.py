@@ -49,6 +49,43 @@ class EditWait(unittest.TestCase):
         case.published(3)
         self.assertEqual(self.due(32761)["status"], "complete")
 
+    def test_an_arrival_during_the_wait_cannot_consume_the_last_slot_early(self):
+        case = self.case
+        case.post(1, 32700, support.EDIT)
+        self.assertEqual([self.due(at).get("lane") for at in (32700, 32701)], ["B", "C"])
+        due = support.MIDNIGHT + 32760
+        self.assertEqual(self.due(32702).get("edit_review_at"), due)
+        case.post(4, 32703)
+        self.assertEqual(self.due(32703).get("lane"), "B")
+        self.assertEqual(self.due(32704).get("lane"), "C")
+        self.assertEqual(self.due(32759).get("edit_review_at"), due)
+        self.assertEqual(case.slots(), 3)
+        self.assertEqual(self.due(32760).get("lane"), "A")
+        case.published(4)
+        self.assertEqual(case.slots(), 4)
+
+    def test_an_arrival_awaiting_extraction_does_not_end_the_wait(self):
+        case = self.case
+        case.post(1, 32700, support.EDIT)
+        self.assertEqual([self.due(at).get("lane") for at in (32700, 32701)], ["B", "C"])
+        due = support.MIDNIGHT + 32760
+        self.assertEqual(self.due(32702).get("edit_review_at"), due)
+        case.now += 1
+        case.ledger.save_messages([support.Message(4, 1, None, 1, "合成", "user", "", "",
+                                   "2026-10-17T22:01:00+09:00", "合成の新着。", "full", False, 0)])
+        self.assertEqual(self.due(32703).get("edit_review_at"), due)
+        self.assertEqual(case.slots(), 3)
+        case.open_ledger()
+        self.assertEqual(selection.edit_wait_for_patient(case.db, 1, case.cfg, now=case.now),
+                         {"last_edit_at": support.MIDNIGHT + 32700, "edit_review_at": due})
+        self.assertEqual(self.due(32759).get("edit_review_at"), due)
+        self.assertEqual(self.due(32760).get("lane"), "A")
+        self.assertEqual(case.slots(), 4)
+        view, status = support.readiness.context_view_read(case.db, 1, cfg=case.cfg)
+        self.assertFalse(status["complete"])
+        self.assertEqual(view["coverage"]["unreflected"], 1)
+        self.assertEqual({fact["source_key"] for fact in view["facts"]}, {1, 2, 3})
+
     def test_end_of_day_releases_the_wait_with_two_minutes_left(self):
         case = self.case
         case.post(1, 86276, support.EDIT)
