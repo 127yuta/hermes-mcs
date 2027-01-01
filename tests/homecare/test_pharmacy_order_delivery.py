@@ -55,6 +55,24 @@ class Delivery(TestCase):
                                 expected_patient_version=1, action="unlink", expected_version=2, reason="wrong_link")
         self.assertEqual(self.read(), first)
 
+    def test_prescribed_reflected_book_and_unsaved_days_do_not_replace_each_other(self):
+        answer = self.c.answered(self.pid, books._drug()["drug_name"])
+        reflected = self.c.issue(books._drug(days=21), books._drug(2, rp=2), institution="合成反映先")
+        self.c.inquiry("resolve", answer, status="partial", reflected_prescription_id=reflected, reflected_scope="pos:1")
+        self.c.link(self.pid, lines=oral_rp(days=19),
+                    pairs=[*_pairs(1), {"prescription_position": 2, "unmatched_reason": "missing"}])
+        before = self.read()
+        preview = self.c.read(self.pid, expected_version=1, explicit_deliveries=[{"position": 1, "days": 20}])
+        self.assertEqual(preview["explicit_deliveries"][0]["days"], 20)
+        self.assertEqual(before, self.read())
+        a, b = before
+        delivery = a["delivery"]
+        self.assertEqual((delivery["original_days"], delivery["effective_days"], delivery["records"][0]["days"]),
+                         (28, 21, 19))
+        self.assertEqual((a["effective_instruction"]["days"], b["effective_instruction"]["days"]), (21, 28))
+        self.assertEqual((b["delivery"]["state"], b["non_dispensed"]), ("missing", False))
+        self.assertNotIn("reported_quantity", delivery)
+
     def test_missing_and_failed_are_distinct(self):
         with patch("pharmacy_order_delivery.reconciliation.read", side_effect=InvalidFields(["unreadable"])):
             self.assertEqual([t["delivery"]["state"] for t in self.read()], ["unavailable"] * 2)

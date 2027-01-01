@@ -113,6 +113,22 @@ class HandoffHttp(TestCase):
             values = {k: item[k] for k in ("source_prescription_id", "source_prescription_version", "source_position", "revision")}
             values.update(patient_id=w.pid, prescription_id=self.detail["prescription"], prescription_version=1,
                           action="confirm", reason="合成の確認")
+            request = dict(patient_id=w.pid, prescription_id=source["prescription_id"], category="residual",
+                           kind="inquiry", target_drug="合成薬C", channel="phone", to_whom="合成医",
+                           rationale="合成の確認", content="合成の照会")
+            draft = w.write("inquiry.save", dict(values=request))["record"]
+            sent = w.write("inquiry.send", dict(id=draft["inquiry_id"], expected_version=draft["version"],
+                                                prescription_version=1, sent_at="2026-12-01T10:00"))["record"]
+            inquiry = dict(values, action="inquire", inquiry_id=sent["inquiry_id"], inquiry_version=sent["version"])
+            w.write("zero-dispense.review", dict(values=inquiry, request_key=w.key()))
+            asking, = detail()["diff"]["followups"]
+            self.assertEqual((asking["state"], asking["inquiry"]["inquiry_id"]), ("inquiring", sent["inquiry_id"]))
+            w.write("inquiry.answer", dict(id=sent["inquiry_id"], expected_version=sent["version"],
+                                           answered_at="2026-12-01T11:00", answer="合成の回答", answer_source="合成医"))
+            answered, = detail()["diff"]["followups"]
+            self.assertEqual(answered["state"], "answered")
+            self.assertNotEqual(answered["revision"], asking["revision"])
+            values["revision"] = answered["revision"]
             w.write("zero-dispense.review", dict(values=values, request_key=w.key()))
             confirmed = detail()
             self.assertEqual(confirmed["diff"]["followups"], [])
