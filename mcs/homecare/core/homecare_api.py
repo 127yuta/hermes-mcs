@@ -67,6 +67,7 @@ import homecare_availability
 import homecare_duty
 import homecare_external_ids
 import homecare_imports
+import homecare_referrals
 import homecare_shifts
 import homecare_check_results
 import homecare_checks
@@ -616,6 +617,22 @@ def _read_shifts(db, params, ctx):
     grid = homecare_shifts.month(db, year, month_no)
     grid["month"] = f"{year:04d}-{month_no:02d}"
     return grid
+
+
+def _read_referrals(db, params, ctx):
+    """The inquiry ledger for the office list (#669). A declined inquiry is returned with its name."""
+    stage = params.get("stage")
+    return {"items": homecare_referrals.listed(db, stage=None if stage in (None, "") else stage),
+            "declined_matches": homecare_referrals.match_declined(db, params["match"])
+            if params.get("match") else []}
+
+
+def _read_office_monthly(db, params, ctx):
+    """The office's monthly numbers, counted from the ledger's current records (#669)."""
+    start, end = params.get("start"), params.get("end")
+    if not start or not end:
+        raise ValueError("bad_request")
+    return homecare_referrals.monthly(db, start, end, registry=ctx.registry)
 
 
 def _read_import_status(db, params, ctx):
@@ -1540,6 +1557,8 @@ READS = {
     "shifts": homecare_registry.read(_read_shifts, subject="office"),
     "external-intakes": homecare_registry.read(_read_external_intakes, subject="office"),
     "import-status": homecare_registry.read(_read_import_status, subject="office"),
+    "referrals": homecare_registry.read(_read_referrals, subject="office"),
+    "office-monthly": homecare_registry.read(_read_office_monthly, subject="office"),
     "duty-now": homecare_registry.read(_read_duty_now, subject="office"),
     "series": homecare_registry.read(_read_series, subject="patient"),
     "history/visit": homecare_registry.read(_read_history_visit, subject="patient"),
@@ -2410,6 +2429,22 @@ def _write_facility_contact_update(db, body, op, ctx):
                                                          expected_version=body.get("expected_version"), actor=actor)}
 
 
+def _write_referral_create(db, body, op, ctx):
+    return {"record": homecare_referrals.create(db, body.get("values"), actor=body.get("actor"))}
+
+
+def _write_referral_update(db, body, op, ctx):
+    return {"record": homecare_referrals.update(db, _id(body.get("id")), body.get("values"),
+                                                expected_version=body.get("expected_version"), actor=body.get("actor"))}
+
+
+def _write_referral_transition(db, body, op, ctx):
+    return {"record": homecare_referrals.transition(
+        db, _id(body.get("id")), body.get("to_stage"), on_date=body.get("on_date"),
+        expected_version=body.get("expected_version"), actor=body.get("actor"),
+        patient_id=body.get("patient_id"), decline_reason=body.get("decline_reason"))}
+
+
 def _write_round_create(db, body, op, ctx):
     actor = body.get("actor")
     return homecare_rounds.create(
@@ -3138,6 +3173,9 @@ WRITES = {
     "unit.update": homecare_registry.write(_write_unit_update, level="nonclinical_write"),
     "facility-contact.create": homecare_registry.write(_write_facility_contact_create, level="nonclinical_write"),
     "facility-contact.update": homecare_registry.write(_write_facility_contact_update, level="nonclinical_write"),
+    "referral.create": homecare_registry.write(_write_referral_create, level="nonclinical_write"),
+    "referral.update": homecare_registry.write(_write_referral_update, level="nonclinical_write"),
+    "referral.transition": homecare_registry.write(_write_referral_transition, level="nonclinical_write"),
     "round.create": homecare_registry.write(_write_round_create, level="nonclinical_write"),
     "round.update": homecare_registry.write(_write_round_update, level="nonclinical_write", row_refs=_ROUND),
     "round.add": homecare_registry.write(_write_round_add, level="nonclinical_write", row_refs=_ROUND),
