@@ -3394,7 +3394,7 @@ async function checkOperationsRequestPagination() {
       source_message_id: 900 + id, title: `合成の依頼${id}`, assignee: "合成 担当", due_date: id > 100 ? null : "2027-01-05",
       status: id % 5 ? "open" : "in_progress", updated_at: 1793491200 + id, source_state: "ok"};
   });
-  let count = 0, items = [], failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
+  let count = 0, items = [], failFirst = false, failC2 = false, waitC2 = null, omitTarget = false, legacy = false, staleC2Once = false,
     completeTarget = false;
   const rebuild = () => {
     items = makeItems(count);
@@ -3409,6 +3409,7 @@ async function checkOperationsRequestPagination() {
       if (!route.startsWith("api/ops/requests-all")) return reply({items: [], more: false});
       const qs = new URLSearchParams(route.split("?")[1] || "");
       const cursor = qs.get("cursor");
+      if (!cursor && failFirst) throw new Error("synthetic offline");
       if (cursor === "c2" && waitC2) await waitC2;
       if (cursor === "c2" && staleC2Once) {
         staleC2Once = false;
@@ -3446,6 +3447,7 @@ async function checkOperationsRequestPagination() {
     await tick();
     assert.equal(rows().length, 101);
     assert.equal(document.activeElement.dataset.requestId, "101");
+    assert.match(document.activeElement.getAttribute("aria-label"), /合成の依頼101.*合成 対象101.*MCS ID 210.*依頼番号 101/);
     assert.equal(button(run("hc.page"), "続きを表示"), null);
     assert.deepEqual(cursors(), [null, "c2"]);
 
@@ -3454,10 +3456,17 @@ async function checkOperationsRequestPagination() {
     count = 201; rebuild(); await open();
     let form = run("hc.page").querySelector(".ops-requests-filter");
     let typed = find(form, node => node.tagName === "input" && node.type !== "checkbox");
+    fetched.length = 0;
+    typed.listeners.compositionstart();
     typed.value = "合成 担当";
     typed.oninput({isComposing: true});
     form.onsubmit({preventDefault() {}});
+    assert.equal(fetched.length, 0, "confirming an IME candidate does not submit the filter");
+    typed.listeners.compositionend();
+    form.onsubmit({preventDefault() {}});
+    form.onsubmit({preventDefault() {}});
     await tick();
+    assert.equal(fetched.length, 1, "repeated submits share the in-flight filter read");
     assert.ok(fetched.at(-1).includes("assignee=%E5%90%88%E6%88%90+%E6%8B%85%E5%BD%93"));
     assert.equal(rows().length, 100);
     fetched.length = 0;
@@ -3511,6 +3520,67 @@ async function checkOperationsRequestPagination() {
     assert.equal(document.activeElement.dataset.requestId, "101");
     assert.equal(document.activeElement.dataset.projectId, "210");
     assert.match(content(document.activeElement), /元の依頼/);
+
+    // Retrying an interrupted return resumes at the failed segment and focuses the original row,
+    // even if it was in the middle of the page rather than the first item appended.
+    const restore = {tab: "requests", scope: "all", user: home.user, actor: home.actor,
+      readOnly: false, enabled: true, filter: {status: "active", mine: false, assignee: "合成 担当"},
+      requestId: 150, projectId: 100, status: "in_progress", pagesLoaded: 3, requestIndex: 149};
+    for (const first of [false, true]) {
+      fetched.length = 0;
+      failFirst = first;
+      failC2 = !first;
+      await open({opsReturn: restore});
+      assert.equal(rows().length, first ? 0 : 100);
+      const again = button(home.page, "もう一度読み込む");
+      assert.equal(document.activeElement, again, "the retry action must be reachable when restoration stops");
+      const edit = home.page.querySelector(".ops-requests-filter");
+      const draft = find(edit, node => node.tagName === "input" && node.type !== "checkbox");
+      draft.value = "合成 未適用";
+      draft.oninput();
+      failFirst = failC2 = false;
+      await again.onclick();
+      await tick();
+      assert.deepEqual(cursors(), first ? [null, null, "c2", "c3"] : [null, "c2", "c2", "c3"]);
+      assert.ok(fetched.every(route => new URLSearchParams(route.split("?")[1]).get("assignee") === "合成 担当"));
+      assert.equal(draft.value, "合成 未適用");
+      assert.equal(rows().length, 201);
+      assert.equal(document.activeElement, rows()[149]);
+      assert.match(content(document.activeElement), /元の依頼/);
+      assert.match(document.activeElement.getAttribute("aria-label"), /元の依頼.*合成の依頼150.*MCS ID 100.*依頼番号 150/);
+    }
+
+    // A reader can move without changing the filter. A late continuation cannot steal focus,
+    // append to a new filter, or expose the previous operator's rows after a handover.
+    for (const action of ["focus", "wheel", "submit", "handover"]) {
+      await open();
+      waitC2 = new Promise(resolve => {release = resolve;});
+      const next = button(home.page, "続きを表示");
+      next.focus();
+      const reading = next.onclick();
+      const filters = home.page.querySelector(".ops-requests-filter");
+      const select = filters.querySelector("select");
+      const operator = home.actor;
+      if (action === "focus") select.focus();
+      if (action === "wheel") {
+        document.activeElement = document.body;
+        for (const listener of [...listeners.wheel]) listener({type: "wheel", target: document.body});
+      }
+      if (action === "submit") {
+        select.value = "open";
+        select.onchange();
+        filters.onsubmit({preventDefault() {}});
+        await tick();
+      }
+      if (action === "handover") home.actor++;
+      release();
+      waitC2 = null;
+      await reading;
+      home.actor = operator;
+      assert.equal(rows().length, ["focus", "wheel"].includes(action) ? 200 : 100);
+      if (action === "focus") assert.equal(document.activeElement, select);
+      if (action === "wheel") assert.equal(document.activeElement, document.body);
+    }
 
     // If the exact patient/request pair disappeared, the explanation stays at its original position;
     // the same request number on another patient is not focused instead.

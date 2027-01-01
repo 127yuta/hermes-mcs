@@ -225,6 +225,8 @@ function opsRequestAllRow(item, filter, fromList, place = () => ({})) {
   const row = requestSummaryRow(item, patientBox);
   row.dataset.requestId = String(item.request_id);
   row.dataset.projectId = String(item.project_id);
+  row.setAttribute("aria-label", [item.title, requestStatusLabel(item.status), item.patient_name,
+    `MCS ID ${item.project_id}`, `依頼番号 ${item.request_id}`].filter(Boolean).join("、"));
   const tools = el("div", null, "item-actions");
   if (item.source_message_id && item.source_state !== "source_missing") {
     tools.append(...link("起点の投稿を開く", () => openLinkedMessage(item.project_id, item.source_message_id)));
@@ -258,6 +260,7 @@ function opsRequestsAllCard(current, returnTarget = null) {
   const box = el("div"), list = el("div"), tail = el("div");
   let turn = 0;
   let filterEdits = 0;
+  let loadingFilter = null;
   let applied = null;
   let rows = [];
   let pagesLoaded = 0;
@@ -267,8 +270,9 @@ function opsRequestsAllCard(current, returnTarget = null) {
   let moreError = null;
   let returnRestore = null;
   let listMounted = false;
-  let initialReturn = returnTarget?.requestId != null ? {...returnTarget} : null;
-  let pendingTarget = null;
+  let composing = false;
+  assignee.addEventListener("compositionstart", () => {composing = true;});
+  assignee.addEventListener("compositionend", () => {composing = false;});
   const currentFilter = () => ({
     status: status.value,
     mine: mine.checked,
@@ -328,6 +332,23 @@ function opsRequestsAllCard(current, returnTarget = null) {
     if (cursor) params.set("cursor", cursor);
     return `api/ops/requests-all?${params}`;
   };
+  // Each explicit read, including a retry, owns one focus decision across all its automatic pages.
+  async function readWithFocus(read, block = "center") {
+    const editTurn = filterEdits;
+    const finish = watchActionFocus(document.activeElement, {reading: true});
+    let target;
+    try {target = await read();}
+    finally {
+      if (finish() && target && current() && filterEdits === editTurn && box.isConnected && box.contains(target)) {
+        if (!target.matches("button")) target.tabIndex = -1;
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block, inline: "nearest"});
+      }
+    }
+  }
+  function showMore(currentList) {
+    return readWithFocus(() => loadMore(currentList), returnRestore ? "center" : "nearest");
+  }
   function drawTail(currentList) {
     tail.replaceChildren();
     if (loadingMore) {
@@ -339,24 +360,17 @@ function opsRequestsAllCard(current, returnTarget = null) {
       const problem = readProblem(changed ? "一覧の基準が変わりました。" : "続きの依頼を読み込めませんでした。",
         {message: operationErrorText(moreError)}, null, currentList);
       const retry = el("button", changed ? "最初から読み込む" : "もう一度読み込む", "text-button");
-      bindReadButton(retry, async () => {
-        if (changed) {
-          if (returnRestore?.target) pendingTarget = returnRestore.target;
-          await load({useApplied: true});
-          return;
-        }
-        const automatic = Boolean(returnRestore);
-        const ok = await loadMore(currentList, {automatic});
-        if (ok && returnRestore) await continueReturn(currentList);
-      }, currentList);
+      bindReadButton(retry, () => changed
+        ? readWithFocus(() => load(applied, returnRestore?.target))
+        : showMore(currentList), currentList);
       problem.append(retry);
       tail.append(problem);
       return;
     }
     if (nextCursor) {
-      const more = el("button", "続きを表示", "text-button output-more", {type: "button"});
-      more.onclick = () => loadMore(currentList);
-      tail.append(more);
+      const button = el("button", "続きを表示", "text-button output-more", {type: "button"});
+      button.onclick = () => showMore(currentList);
+      tail.append(button);
       return;
     }
     if (legacyTruncated) {
@@ -394,41 +408,33 @@ function opsRequestsAllCard(current, returnTarget = null) {
     drawTail(currentList);
     return added;
   }
-  async function loadMore(currentList, {automatic = false} = {}) {
-    if (!nextCursor || loadingMore || !currentList()) return false;
-    const cursor = nextCursor, editTurn = filterEdits;
-    loadingMore = true;
-    moreError = null;
-    drawTail(currentList);
-    let data;
-    try {
-      data = await operationsGet(routeFor(applied, cursor));
-    } catch (error) {
-      if (!currentList()) return false;
-      loadingMore = false;
-      if (error?.message === "cursor_scope_or_generation_changed" && returnRestore && (returnRestore.restarts || 0) < 1) {
-        await load({useApplied: true, restore: {...returnRestore, restarts: (returnRestore.restarts || 0) + 1}});
-        return false;
-      }
-      moreError = error;
+  async function loadMore(currentList) {
+    if (!nextCursor || loadingMore || !currentList()) return;
+    do {
+      loadingMore = true;
+      moreError = null;
       drawTail(currentList);
-      if (!automatic && filterEdits === editTurn && document.activeElement === document.body) {
-        tail.querySelector("button")?.focus();
+      let data;
+      try {
+        data = await operationsGet(routeFor(applied, nextCursor));
+      } catch (error) {
+        if (!currentList()) return;
+        loadingMore = false;
+        if (error?.message === "cursor_scope_or_generation_changed" && returnRestore && !returnRestore.restarted) {
+          return load(applied, returnRestore.target, true);
+        }
+        moreError = error;
+        drawTail(currentList);
+        return tail.querySelector("button");
       }
-      return false;
-    }
-    if (!currentList()) return false;
-    loadingMore = false;
-    const added = appendPage(data, currentList);
-    if (!automatic && added.length && filterEdits === editTurn) {
-      const first = added[0].node;
-      first.tabIndex = -1;
-      first.focus({preventScroll: true});
-      first.scrollIntoView({block: "nearest", inline: "nearest"});
-    }
-    return true;
+      if (!currentList()) return;
+      loadingMore = false;
+      const added = appendPage(data, currentList);
+      if (!returnRestore) return added[0]?.node;
+    } while (nextCursor && pagesLoaded < returnRestore.wantedPages);
+    return finishReturn();
   }
-  function finishReturn(currentList, settleFocus, editTurn) {
+  function finishReturn() {
     const target = returnRestore?.target;
     if (!target) return;
     returnRestore = null;
@@ -442,56 +448,26 @@ function opsRequestsAllCard(current, returnTarget = null) {
       if (target.status && matched.item.status !== target.status) {
         matched.node.querySelector(".request-head")?.append(el("span", "状態が変わりました", "hit-reason"));
       }
-      matched.node.tabIndex = -1;
+      matched.node.setAttribute("aria-label", `元の依頼、${matched.node.getAttribute("aria-label")}`);
       focusTarget = matched.node;
     } else {
       const missing = el("p", completed
         ? "元の依頼は完了または対象外の状態に変わっています。"
         : "元の依頼は現在の条件の取得済み範囲に見つかりませんでした。状態や期限が変わった可能性があります。",
         "state-note", {role: "status"});
-      missing.tabIndex = -1;
       const at = Number.isSafeInteger(target.requestIndex) ? Math.max(0, Math.min(target.requestIndex, rows.length)) : rows.length;
       if (!rows.length) list.replaceChildren(missing);
       else if (rows[at]) rows[at].node.before(missing);
       else list.append(missing);
       focusTarget = missing;
     }
-    const canFocus = settleFocus();
-    if (focusTarget && box.isConnected && canFocus && filterEdits === editTurn) {
-      focusTarget.focus({preventScroll: true});
-      focusTarget.scrollIntoView({block: "center", inline: "nearest"});
-    }
+    return focusTarget;
   }
-  async function continueReturn(currentList, settleFocus = returnRestore?.settleFocus, editTurn = returnRestore?.editTurn) {
-    while (returnRestore && nextCursor && pagesLoaded < returnRestore.wantedPages) {
-      const ok = await loadMore(currentList, {automatic: true});
-      if (!ok || !currentList()) return;
-    }
-    if (returnRestore && (pagesLoaded >= returnRestore.wantedPages || !nextCursor)) {
-      finishReturn(currentList, settleFocus, editTurn);
-    }
-  }
-  const load = async (options = null) => {
-    if (!current()) return;
+  async function load(requested, target = null, restarted = false) {
+    if (!current() || sameFilter(requested, loadingFilter)) return;
+    loadingFilter = requested;
     const now = ++turn;
     const currentList = () => turn === now && current() && box.isConnected;
-    const restart = options && typeof options === "object" ? options.restore || null : null;
-    const useApplied = Boolean(options && typeof options === "object" && options.useApplied && applied);
-    const requested = useApplied ? {...applied} : currentFilter();
-    const targetReturn = restart?.target || initialReturn || pendingTarget;
-    initialReturn = null;
-    pendingTarget = null;
-    const editTurn = restart?.editTurn ?? filterEdits;
-    const origin = document.activeElement;
-    const alreadyInFilter = Boolean(origin && origin !== document.body && form.contains(origin));
-    const finishFocus = !restart && targetReturn && returnTarget.allowFocus !== false && !alreadyInFilter
-      ? watchActionFocus(origin, {reading: true}) : null;
-    let focusSettled = false;
-    const settleFocus = restart?.settleFocus || (() => {
-      if (!finishFocus || focusSettled) return false;
-      focusSettled = true;
-      return finishFocus();
-    });
     rows = [];
     pagesLoaded = 0;
     nextCursor = null;
@@ -501,33 +477,36 @@ function opsRequestsAllCard(current, returnTarget = null) {
     returnRestore = null;
     listMounted = false;
     box.replaceChildren(el("p", "依頼を読み込んでいます…", "hc-quiet", {role: "status"}));
-    try {
-      let data;
-      try {data = await operationsGet(routeFor(requested));}
-      catch (error) {
-        if (!currentList()) return;
-        if (targetReturn) pendingTarget = targetReturn;
-        // operationsGet errors carry internal codes as their message; show the reader-facing text.
-        box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, load));
-        return;
-      }
+    let data;
+    try {data = await operationsGet(routeFor(requested));}
+    catch (error) {
       if (!currentList()) return;
-      applied = requested;
-      updateFilterState();
-      appendPage(data, currentList);
-      if (targetReturn) {
-        returnRestore = restart || {target: targetReturn, wantedPages: Math.max(1, targetReturn.pagesLoaded || 1),
-          settleFocus, editTurn, restarts: 0};
-        await continueReturn(currentList, settleFocus, editTurn);
-      }
+      const retry = () => readWithFocus(() => load(requested, target));
+      box.replaceChildren(readProblem("依頼の一覧を読み込めませんでした。", {message: operationErrorText(error)}, retry, currentList));
+      return box.querySelector("button");
     } finally {
-      settleFocus();
+      if (currentList()) loadingFilter = null;
     }
+    if (!currentList()) return;
+    applied = requested;
+    updateFilterState();
+    appendPage(data, currentList);
+    if (!target) return list.firstElementChild;
+    returnRestore = {target, wantedPages: Math.max(1, target.pagesLoaded || 1), restarted};
+    return nextCursor && returnRestore.wantedPages > 1 ? loadMore(currentList) : finishReturn();
+  }
+  function start() {
+    const target = returnTarget?.requestId != null ? returnTarget : null;
+    const read = () => load(currentFilter(), target);
+    return target && target.allowFocus !== false && !form.contains(document.activeElement) ? readWithFocus(read) : read();
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!composing) load(currentFilter());
   };
-  form.onsubmit = event => {event.preventDefault(); initialReturn = null; pendingTarget = null; load();};
   return {node: card("MCS依頼の一覧", [
     el("p", "すべての患者の依頼を横断で確認します。依頼の作成と編集は、患者ごとの依頼一覧から行います。", "hc-note"),
-    form, filterState, box], {wide: true}), load};
+    form, filterState, box], {wide: true}), load: start};
 }
 
 async function showOperations(options = {}) {
