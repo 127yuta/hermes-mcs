@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "全体検索から職種の記録へ戻る照合を職種の宣言へ分離",
+  "summary": "全体検索から処方などの記録へ戻るとき、対象の職種・種別・版・行を職種モジュールの宣言で照合するようになりました。薬局だけを使っている事業所では、検索結果から処方へ戻る操作は変わりません。",
+  "upgrade": "追加操作は不要です。既存の処方の一覧表示、版の確認、検索結果への復帰は従来どおり使えます。",
+  "details": [
+    "同じ検索 key を2つの職種が登録する画面構成は、後の登録で上書きせず登録時に拒否します。同じ番号を持つ別職種の記録を処方として開きません。",
+    "版や行を確認できないときの案内は、職種が宣言した対象名を使います。処方の保存応答にある薬の行の再照合は薬局の画面が行い、共通の保存処理は職種固有の項目を見ません。",
+    "検索結果から開いたあと対象が見つからない場合は、これまでどおり元の検索結果へ戻る操作を示し、手入力や絞り込みを消さずに残します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare_registry.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/search_all.js",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/record_forms.js",
+    "docs/specs/homecare-module-contract.md"
+  ]
+}

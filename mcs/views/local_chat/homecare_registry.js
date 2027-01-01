@@ -10,6 +10,18 @@ const hcNav = {};
 // Cross-module audit metadata registered by occupation modules (read by staff.js auditOutput).
 const hcAuditOutputs = {reports: {}, copies: {}, fieldsets: {}};
 
+// A whole-board search key names one owner's record type. Later registration must not replace another occupation.
+const hcSearchSourceOwners = {};
+function registerSearchSources(module, declaration) {
+  if (!declaration || typeof declaration !== "object") return;
+  const sources = Object.keys(declaration);
+  for (const source of sources) {
+    const owner = hcSearchSourceOwners[source];
+    if (owner && owner !== module) throw new Error(`search source registered by two modules: ${source}`);
+  }
+  for (const source of sources) hcSearchSourceOwners[source] = module;
+}
+
 // Lookup/non-count-changing POST op sets. Occupation modules register their own ops via hc.registerLookupOps / hc.registerDatedOps.
 const ROUTE_LOOKUPS = new Set(["route.map", "route.location", "route.background", "route.plan", "route.candidates", "route.suggest"]);
 const LOOKUPS = new Set([...ROUTE_LOOKUPS, "visit-proposal.preview"]);
@@ -42,6 +54,15 @@ const hc = {
     // A chart tab can depend on the current screen. Keep accessors live across navigation.
     const descriptors = Object.getOwnPropertyDescriptors(hooks);
     delete descriptors.name;
+    if (descriptors.search?.value) registerSearchSources(name, descriptors.search.value);
+    else if (descriptors.search?.get) {
+      const readSearch = descriptors.search.get;
+      descriptors.search.get = function() {
+        const declaration = readSearch.call(this);
+        registerSearchSources(name, declaration);
+        return declaration;
+      };
+    }
     const entry = Object.defineProperties(hc.modules[name] || {name}, descriptors);
     hc.modules[name] = entry;
     if (hooks.errors) Object.assign(HC_ERRORS, hooks.errors);

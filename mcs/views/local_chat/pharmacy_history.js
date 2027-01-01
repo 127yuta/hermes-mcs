@@ -1479,7 +1479,7 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
     start.refresh();
     if (initial === "edit") item.querySelector(".rx-workspace")?.focusEntry();
   }
-  return registerRecord(item, rx, "prescription_id");
+  return registerRecord(item, rx, "prescription_id", "pharmacy");
 }
 
 function rxSourceManagement(readPart = api) {
