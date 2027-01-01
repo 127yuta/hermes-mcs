@@ -276,7 +276,7 @@ def test_local_judge_quality_pass_is_bound_without_external_jev_spend(quality_ow
     if judge == 'default':
         cfg['semantic'].pop('mode')
         cfg['semantic'].pop('judge', None)
-        monkeypatch.setattr(semantic_jev, 'api_key', lambda root=None: None)
+        monkeypatch.setattr(semantic_jev, 'api_key', lambda root=None, require_explicit=False: None)
     else:
         cfg['semantic']['judge'] = 'local'
     cfg['semantic']['daily_request_budget'] = 0

@@ -42,6 +42,8 @@ from extract_testkit import _ledger, _message
 from common_testkit import follow_cloud_mode
 
 _REAL_CLOUD_PROVIDER = cloud_inference.CloudInferenceUnit
+_REAL_CLOUD_API_KEY = worker.cloud_policy.api_key
+_REAL_JEV_API_KEY = semantic_jev.api_key
 
 
 REQUEST_IDENTITY = {'input_key': '1' * 64, 'candidate_key': '2' * 64,
@@ -1390,15 +1392,17 @@ def test_switch_after_post_keeps_answer_for_original_request(quality_owner, tmp_
     led, clock, cfg, doc, sends, _ = quality_owner
     env = tmp_path / ".env"
     initial = "TYPESAFE_API_KEY=synthetic-jev-key\nMCS_ANTHROPIC_API_KEY=synthetic-anthropic-key\n"
+    # Only the selected switch changes during the synthetic POST.
+    initial += "MCS_ANTHROPIC_ENABLED=on\n" if switch == "MCS_JEV_ENABLED" else "MCS_JEV_ENABLED=on\n"
     if other:
-        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\n"
-    before = initial + (f"{switch}=off\n" if enabled else "")
+        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\nMCS_OPENAI_ENABLED=on\n"
+    before = initial + switch + ("=off\n" if enabled else "=on\n")
     env.write_text(before)
     env.chmod(0o600)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(worker, "HOME", str(tmp_path))
-    monkeypatch.setattr(semantic_jev, "api_key", lambda *_: mcs_util.private_env_value("TYPESAFE_API_KEY"))
-    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *_: mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY"))
+    monkeypatch.setattr(semantic_jev, "api_key", _REAL_JEV_API_KEY)
+    monkeypatch.setattr(worker.cloud_policy, "api_key", _REAL_CLOUD_API_KEY)
     if enabled:
         name, key = worker.cloud_policy.selected_credential(worker.HOME, cfg)
         assert (name == "MCS_OPENAI_API_KEY" and key) if other else key is None

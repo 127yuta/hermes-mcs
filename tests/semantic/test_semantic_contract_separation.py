@@ -180,9 +180,9 @@ def test_lp6_keyless_default_is_local_and_external_is_never_a_fallback(monkeypat
     local = cloud_llm_status.destinations(cfg, {"anthropic"}, review, 1_800_000_000, jev_key_present=False)
     assert local is not None and local["routes"] == [] and local["providers"] == []
 
-    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic-key-a")
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None, require_explicit=False: "synthetic-key-a")
     tag_a = context_state.quality_credential_tag({})
-    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None: "synthetic-key-b")
+    monkeypatch.setattr(semantic_jev, "api_key", lambda root=None, require_explicit=False: "synthetic-key-b")
     tag_b = context_state.quality_credential_tag({})
     assert tag_a != tag_b
     assert context_state.quality_credential_tag({"semantic": {"judge": "local"}}) == (
