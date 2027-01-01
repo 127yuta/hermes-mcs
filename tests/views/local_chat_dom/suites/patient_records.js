@@ -345,6 +345,21 @@ function checkPatientFiles() {
     form.querySelector('[name="kind"]').value = "document";
     assert.equal(issues(file), "");
     assert.equal(issues({...file, size: rules.max_bytes + 1}), "content");
+
+    // 旧版との関連付け（#943）: 版の関係が読め、行の操作から置き換えの登録を始める。
+    const linked = [
+      {file_id: 2, title: "合成の写真", kind: "other", format: "jpeg", size: 700, orientation: 6},
+      {file_id: 4, title: "合成の写真 第2版", kind: "other", format: "jpeg", size: 800, replaces: 2}];
+    sheet = run("filesCard")(patient, linked, rules, () => true);
+    const rowOf = id => sheet.querySelector(`[data-file-id="${id}"]`);
+    assert.match(content(rowOf(4)), /番号 2 の新しい版/);
+    assert.match(content(rowOf(2)), /番号 4 に置き換え済み/);
+    const replace = button(rowOf(2), "新しい版で置き換え");
+    assert.ok(replace, "an active file offers the replacement upload");
+    replace.click();
+    const replacingForm = sheet.querySelector("form");
+    assert.equal(replacingForm.querySelector('[name="replaces"]').value, "2");
+    assert.match(content(replacingForm), /「合成の写真」（番号2）の新しい版として登録します/);
   } finally {
     Object.assign(site, prior);
   }

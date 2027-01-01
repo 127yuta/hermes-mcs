@@ -79,7 +79,7 @@ function fileProblems(file, form, rules) {
   return issues;
 }
 
-function fileForm(patient, rules, reload, documentTitle = "") {
+function fileForm(patient, rules, reload, documentTitle = "", replaces = null) {
   const form = el("form", null, "hc-form file-form", {noValidate: true});
   const actions = recordActions("写真・書類を登録", reload), problems = formProblems(form);
   const source = field(["content", "ファイル（必須）", "file"], "", "attachment"), picker = source.querySelector("input");
@@ -92,6 +92,9 @@ function fileForm(patient, rules, reload, documentTitle = "") {
     kind.value = "document"; kind.disabled = true;
     titleInput.value = documentTitle;
   }
+  const replacingNote = replaces ?
+    el("p", `「${replaces.title}」（番号${replaces.file_id}）の新しい版として登録します。もとの登録は残ります。`, "hc-quiet") : null;
+  if (replaces) form.append(el("input", null, "", {type: "hidden", name: "replaces", value: String(replaces.file_id)}));
   const info = el("p", "", "hc-quiet", {role: "status"});
   picker.onchange = () => {
     const file = picker.files[0];
@@ -100,6 +103,7 @@ function fileForm(patient, rules, reload, documentTitle = "") {
   };
   actions.controls.append(el("p", patientRef(patient)[1], "sheet-subject"), problems.summary,
     el("p", `JPEG・PNG・PDFを1件ずつ登録できます。上限は1件 ${fileSize(rules.max_bytes)} です。`, "hc-quiet"),
+    ...(replacingNote ? [replacingNote] : []),
     source, info, kinds, title, day, el("button", "登録内容を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const clearDraft = guardForm(form, "写真・書類の登録");
@@ -109,12 +113,14 @@ function fileForm(patient, rules, reload, documentTitle = "") {
     const file = picker.files[0];
     if (problems.show(fileProblems(file, form, rules))) return;
     const meta = {patient_id: patient.patient_id, kind: kind.value, title: titleInput.value.trim(), taken_on: taken.value};
+    if (replaces) meta.replaces = replaces.file_id;
     const description = meta.kind === "document" ? "書類の内容と登録先を確かめてください。PDF内の作成者などの情報は残ります。" :
       "住所や写り込みを確認してください。撮影した写真は端末に残ることがあります。";
     actions.submit({op: "file.upload", clearDraft, saved: "写真・書類を登録しました。",
       body: () => new Blob([JSON.stringify(meta), "\n", file], {type: "application/octet-stream"}),
       review: {title: "写真・書類を登録", description, accept: "登録する",
         fields: [patientRef(patient), ["区分", rules.kinds[meta.kind]], ["題名", meta.title],
+          ...(replaces ? [["旧版", `「${replaces.title}」（番号${replaces.file_id}）`]] : []),
           ["ファイル", `${file.name}（${fileSize(file.size)}）`], ["日付", meta.taken_on || "指定なし"]]}});
   };
   return form;
@@ -130,6 +136,8 @@ function filesCard(patient, rows, rules, current) {
   const canOpen = canOpenPatientFiles();
   const body = el("div", null, "file-list"), note = el("p", "", "hc-quiet");
   let generation = 0;
+  let latestRows = rows;
+  const filesRows = () => latestRows;
   const reload = async () => {
     const turn = ++generation;
     const data = await api("hc/files", {patient: patient.patient_id}).catch(() => null);
@@ -139,7 +147,13 @@ function filesCard(patient, rows, rules, current) {
     if (!add || !hasEditors(add.area)) {title.tabIndex = -1; title.focus();}
     return Array.isArray(data?.items);
   };
-  const add = canUploadPatientFiles() && rules ? sectionAdder("写真・書類を登録", saved => fileForm(patient, rules, saved), reload) : null;
+  let replacing = null;
+  const makeForm = saved => {
+    const target = replacing;
+    replacing = null;
+    return fileForm(patient, rules, saved, "", target);
+  };
+  const add = canUploadPatientFiles() && rules ? sectionAdder("写真・書類を登録", makeForm, reload) : null;
   function item(row) {
     const actions = recordActions("写真・書類の操作", reload);
     const category = rules?.kinds[row.kind] || row.kind;
@@ -151,10 +165,26 @@ function filesCard(patient, rows, rules, current) {
         ["登録日時", fmt(row.added_at)], ["登録番号", String(row.file_id)]],
         description: "一覧から外れ、ファイルは開けなくなります。登録と取り下げの記録は残ります。", accept: "取り下げる"}});
     if (row.withdrawn_at == null && canRecordAction("core.file", "active", "file.withdraw")) actions.controls.append(withdraw);
+    if (row.withdrawn_at == null && add && canUploadPatientFiles()) {
+      const replace = el("button", "新しい版で置き換え", "text-button", {type: "button", "aria-label": `「${row.title}」を新しい版で置き換え`});
+      replace.onclick = () => {
+        replacing = {file_id: row.file_id, title: row.title};
+        add.close();
+        add.area.reveal();
+        add.area.firstChild?.focusEntry?.();
+      };
+      actions.controls.append(replace);
+    }
+    const linkage = [];
+    if (row.replaces != null) linkage.push(`番号 ${row.replaces} の新しい版`);
+    const superseded = (filesRows() || []).find(other => other.replaces === row.file_id);
+    if (superseded) linkage.push(`番号 ${superseded.file_id} に置き換え済み`);
     return el("li", null, "file-row", {"data-file-id": row.file_id}, el("div", null, "", el("h4", row.title),
-      el("p", details, "hc-quiet"), el("p", `登録 ${fmt(row.added_at)} · 番号 ${row.file_id}`, "hc-quiet")), actions.box);
+      el("p", details, "hc-quiet"), el("p", `登録 ${fmt(row.added_at)} · 番号 ${row.file_id}`, "hc-quiet"),
+      ...(linkage.length ? [el("p", linkage.join(" · "), "hc-quiet")] : [])), actions.box);
   }
   function draw(items) {
+    latestRows = items;
     const known = Array.isArray(items);
     if (add) {
       add.button.disabled = !known || items.length >= rules.limit;

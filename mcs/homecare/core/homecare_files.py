@@ -199,14 +199,17 @@ def _validate_add_fields(values):
     taken_on = values.get("taken_on") or ""
     if taken_on and not calendar_date(taken_on):
         bad.append("taken_on")
+    replaces = values.get("replaces")
+    if replaces is not None and not positive(replaces):
+        bad.append("replaces")
     if bad:
         raise InvalidFields(sorted(set(bad)))
-    return patient_id, kind, title, taken_on
+    return patient_id, kind, title, taken_on, replaces
 
 
 def _prepare_add(db, values, content, *, actor, allowed=None):
     require_actor(db, actor)
-    patient_id, kind, title, taken_on = _validate_add_fields(values)
+    patient_id, kind, title, taken_on, replaces = _validate_add_fields(values)
     homecare_links.require_patient_scope(db, patient_id, allowed)
     if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
         raise ValueError("not_found")
@@ -218,7 +221,7 @@ def _prepare_add(db, values, content, *, actor, allowed=None):
         raise ValueError("too_many_files")
     digest = hashlib.sha256(cleaned).hexdigest()
     root = root_for(db)
-    return patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root
+    return patient_id, kind, title, taken_on, replaces, cleaned, fmt, orientation, digest, root
 
 
 def add_tx(db, values, content, *, actor, _prepared=None):
@@ -226,10 +229,10 @@ def add_tx(db, values, content, *, actor, _prepared=None):
     if not db.in_transaction:
         raise RuntimeError("file write outside transaction")
     if _prepared is None:
-        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepare_add(
+        patient_id, kind, title, taken_on, replaces, cleaned, fmt, orientation, digest, root = _prepare_add(
             db, values, content, actor=actor)
     else:
-        patient_id, kind, title, taken_on, cleaned, fmt, orientation, digest, root = _prepared
+        patient_id, kind, title, taken_on, replaces, cleaned, fmt, orientation, digest, root = _prepared
         require_actor(db, actor)
         if db.execute("SELECT 1 FROM patients WHERE patient_id=?", (patient_id,)).fetchone() is None:
             raise ValueError("not_found")
@@ -245,14 +248,22 @@ def add_tx(db, values, content, *, actor, _prepared=None):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not enough_free(root, len(cleaned), floor_mb=floor):
         raise ValueError("disk_full")
+    if replaces is not None:
+        target = db.execute(
+            "SELECT patient_id, withdrawn_at FROM patient_files WHERE file_id=?", (replaces,)).fetchone()
+        if target is None or target["patient_id"] != patient_id:
+            raise InvalidFields(["replaces"])
+        if target["withdrawn_at"] is not None:
+            raise ValueError("replaces_withdrawn")
     _store(root, digest, cleaned)
     now = time.time()
     file_id = db.execute(
-        "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (patient_id, kind, title, taken_on, fmt, len(cleaned), digest, orientation, actor, now)).lastrowid
+        "INSERT INTO patient_files(patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at,replaces)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (patient_id, kind, title, taken_on, fmt, len(cleaned), digest, orientation, actor, now, replaces)).lastrowid
     audit(db, actor, event, file_id, None,
-          {"patient_id": patient_id, "kind": kind, "title": title, "format": fmt, "size": len(cleaned), "sha256": digest})
+          {"patient_id": patient_id, "kind": kind, "title": title, "format": fmt, "size": len(cleaned),
+           "sha256": digest, "replaces": replaces})
     return {"file_id": file_id, "format": fmt, "size": len(cleaned), "sha256": digest, "orientation": orientation}
 
 
@@ -292,7 +303,7 @@ def add(db, values, content, *, actor, allowed=None):
 def of_patient(db, patient_id, *, include_withdrawn=False):
     """The patient's file rows, newest first; never the content."""
     sql = ("SELECT file_id,patient_id,kind,title,taken_on,format,size,sha256,orientation,added_by,added_at,"
-           "withdrawn_by,withdrawn_at FROM patient_files WHERE patient_id=?")
+           "withdrawn_by,withdrawn_at,replaces FROM patient_files WHERE patient_id=?")
     if not include_withdrawn:
         sql += " AND withdrawn_at IS NULL"
     return [dict(row) for row in db.execute(sql + " ORDER BY file_id DESC", (patient_id,)).fetchall()]
