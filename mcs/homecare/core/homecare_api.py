@@ -19,6 +19,7 @@ import homecare_round_outcomes
 import homecare_absence_proposals
 import homecare_cover_proposals
 import homecare_sites
+import homecare_route_table
 import homecare_locations
 import homecare_registry
 import patient_channels
@@ -257,6 +258,11 @@ def _read_recipient_schedule(db, params, ctx):
                                                    month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month, patients=inside)}
+
+
+def _read_route_table(db, params, ctx):
+    staff = params.get("staff")
+    return homecare_route_table.day(db, params["day"], staff_id=int(staff) if staff else None)
 
 
 def _read_sites(db, params, ctx):
@@ -1616,6 +1622,7 @@ READS = {
     "map-status": homecare_registry.read(_read_map_status, subject="office", actor="required"),
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
+    "route-table": homecare_registry.read(_read_route_table, subject="office"),
     "sites": homecare_registry.read(_read_sites, subject="office"),
     "cover-proposals": homecare_registry.read(_read_cover_proposals, subject="office"),
     "absence-proposals": homecare_registry.read(_read_absence_proposals, subject="patient"),
