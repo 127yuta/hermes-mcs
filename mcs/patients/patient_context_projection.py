@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 
+import clinical_scope
 import patient_medication_reports
 from mcs_util import locate_quote_span
 from clinical_medication_text import medication_dose_issue
@@ -640,6 +641,7 @@ def _correction_scope(fact):
 
 def _unconfirmed_use(fact):
     """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
+    from extract_med_grounding import use_unconfirmed
     from extract_schema import RX_DOSE, RX_PARTICLE
 
     t = fact["temporal"]
@@ -662,7 +664,8 @@ def _unconfirmed_use(fact):
                 return False
     lead = re.match(rf"{RX_PARTICLE}{RX_DOSE}{RX_PARTICLE}(?:で)?", tail)
     predicate = tail[lead.end():]
-    return patient_medication_reports.unconfirmed_predicate(predicate)
+    return patient_medication_reports.unconfirmed_predicate(
+        predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed)
 
 
 def _correction_targets(facts):
@@ -795,7 +798,9 @@ def project(facts, *, dependency_losses=()):
             # Compare a separate actual report, never the polarity of a request
             # or an unrelated service action. Keep the stored source untouched.
             if _unconfirmed_use(fact):
-                polarity = patient_medication_reports.following_dose_report(fact, _ACTION)
+                import extract_schema
+                polarity = patient_medication_reports.following_dose_report(
+                    fact, _ACTION, scope=clinical_scope, schema=extract_schema)
                 if polarity is None:
                     buckets[fact["id"]] = "unknown"
                     continue

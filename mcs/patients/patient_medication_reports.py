@@ -1,7 +1,7 @@
 """Read medication reports for the clinical rollup, independently of stored overview facts."""
 import re
 
-from clinical_scope import source_polarity
+from extract_request_cues import _REQUEST_END
 
 
 # Accept only a direct service action, a stated time or a short adverb.
@@ -35,22 +35,19 @@ def service_actions_only(sentence, action):
     return actions == {match.end() for match in services}
 
 
-def following_dose_report(fact, action):
+def following_dose_report(fact, action, *, scope, schema):
     """Only an adjacent, explicit report about the same dose can supply polarity."""
-    from clinical_scope import MEDICATION_REFERENCE
-    from extract_schema import RX_DOSE_ONE, RX_PARTICLE
-
     if (fact.get("open_medication_quote") or fact.get("reported_subject") in ("family", "other")
             or fact["temporal"].get("subject") != "patient" or fact["temporal"].get("unknown")):
         return None
     doses = [d["value"] for d in fact["details"] if d["key"] == "actual_dose"]
-    if len(doses) != 1 or not isinstance(doses[0], str) or not re.fullmatch(RX_DOSE_ONE, doses[0]):
+    if len(doses) != 1 or not isinstance(doses[0], str) or not re.fullmatch(schema.RX_DOSE_ONE, doses[0]):
         return None
     name = next(d["value"] for d in fact["details"] if d["key"] == "drug_name")
     tail = fact["evidence"].partition(name)[2]
     # Bind the complete first predicate. An intervening name, dose or clause
     # can change what その量 refers to, even if the second sentence is clear.
-    lead = re.match(rf"{RX_PARTICLE}{re.escape(doses[0])}{RX_PARTICLE}(?:で)?", tail)
+    lead = re.match(rf"{schema.RX_PARTICLE}{re.escape(doses[0])}{schema.RX_PARTICLE}(?:で)?", tail)
     if not lead:
         return None
     sentences = re.split(r"[。．！!;；\n]\s*", tail[lead.end():].strip())
@@ -58,25 +55,21 @@ def following_dose_report(fact, action):
         return None
     for extra in sentences[2:]:
         if extra.strip() and not re.fullmatch(
-                rf"(?:(?:{MEDICATION_REFERENCE.pattern})の|{_SERVICE_TIME}に)?"
+                rf"(?:(?:{scope.MEDICATION_REFERENCE.pattern})の|{_SERVICE_TIME}に)?"
                 rf"{_SERVICE_TARGET}(?:{action.pattern})(?:しました|します|です)?", extra.strip()):
             return None
     statement = sentences[1].strip()
     report = re.fullmatch(
-        rf"(?:本人(?:は|が))?(?:(?:{MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
+        rf"(?:本人(?:は|が))?(?:(?:{scope.MEDICATION_REFERENCE.pattern})(?:を|は|も)?)?"
         r"(?:その(?:用)?量|同量)で(?P<use>(?:服用|内服|使用|投与)"
         r"(?:しました|した|しています|している|中(?:です)?|していません|していない))", statement)
     if not report:
         return None
-    return source_polarity(statement, 0, report.end(), target_end=report.start("use"), medication=True)
+    return scope.source_polarity(statement, 0, report.end(), target_end=report.start("use"), medication=True)
 
 
-def unconfirmed_predicate(predicate):
+def unconfirmed_predicate(predicate, *, scope, use_unconfirmed):
     """Separate instructions, requests and conditions from actual use or nonuse."""
-    from clinical_scope import CONDITION_LINK, CONDITION_TIME, _AXIS13_USE_DENIED
-    from extract_med_grounding import use_unconfirmed
-    from extract_request_cues import _REQUEST_END
-
     verb = re.match(_USE_VERB, predicate)
     if verb and (_USE_DIRECTIVE.fullmatch(re.split(r"[。．！!;；\n]", predicate, maxsplit=1)[0].strip())
                  or use_unconfirmed(predicate)):
@@ -91,9 +84,9 @@ def unconfirmed_predicate(predicate):
 
     # Use the source reader's full denial, including particles (服用はしない).
     # Polarity alone also accepts した in したい and したことはありません.
-    denial = _AXIS13_USE_DENIED.match(predicate)
+    denial = scope._AXIS13_USE_DENIED.match(predicate)
     if verb and predicate.startswith("した", verb.end()):
-        if denial or re.match(rf"し(?:た(?:い|く|かった|予定|つもり)|{CONDITION_LINK})",
+        if denial or re.match(rf"し(?:た(?:い|く|かった|予定|つもり)|{scope.CONDITION_LINK})",
                               predicate[verb.end():]):
             return True
     if denial:
@@ -147,5 +140,5 @@ def unconfirmed_predicate(predicate):
         if re.match(rf"[ \t　]*{advice}", predicate[end:]):
             return True
     # A later wish or condition must not suppress an actual report.
-    return re.match(rf"[ \t　]*(?:(?:ことを?|ように?)[ \t　]*希望|{CONDITION_TIME}|{CONDITION_LINK})",
+    return re.match(rf"[ \t　]*(?:(?:ことを?|ように?)[ \t　]*希望|{scope.CONDITION_TIME}|{scope.CONDITION_LINK})",
                     predicate[end:]) is not None
