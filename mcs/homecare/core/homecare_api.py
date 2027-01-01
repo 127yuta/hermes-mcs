@@ -23,6 +23,7 @@ import homecare_route_table
 import homecare_assignment_proposals
 import homecare_monthly_review
 import homecare_office_board
+import homecare_online_meetings
 import homecare_locations
 import homecare_registry
 import patient_channels
@@ -261,6 +262,21 @@ def _read_recipient_schedule(db, params, ctx):
                                                    month, scope=scope, actor=actor, patients=inside)
     return {"schedule": homecare_recipient_schedules.rows(db, ctx.registry, recipient_type,
                                                           _id(params.get("recipient_id")), month, patients=inside)}
+
+
+def _read_online_meetings(db, params, ctx):
+    return {"items": homecare_online_meetings.of_day(db, params["day"], patient_id=params.get("patient"))}
+
+
+def _write_online_meeting_record(db, body, ctx):
+    return {"meeting_id": homecare_online_meetings.record(
+        db, body["patient_id"], body["day"], start_time=body.get("start_time"),
+        end_time=body.get("end_time"), link=body.get("link"), note=body.get("note"), now=ctx.now)}
+
+
+def _write_online_meeting_cancel(db, body, ctx):
+    homecare_online_meetings.cancel(db, body["meeting_id"], now=ctx.now)
+    return {"cancelled": True}
 
 
 def _read_office_board(db, params, ctx):
@@ -1638,6 +1654,7 @@ READS = {
     "recipient-schedule": homecare_registry.read(_read_recipient_schedule, subject="office"),
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
     "office-board": homecare_registry.read(_read_office_board, subject="office"),
+    "online-meetings": homecare_registry.read(_read_online_meetings, subject="patient"),
     "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),
     "assignment-proposals": homecare_registry.read(_read_assignment_proposals, subject="office"),
     "route-table": homecare_registry.read(_read_route_table, subject="office"),
@@ -3307,6 +3324,8 @@ def _write_task_bulk_update(db, body, op, ctx):
 
 WRITES = {
     "meeting.create": homecare_registry.write(_write_meeting_create, level="nonclinical_write"),
+    "online-meeting.record": homecare_registry.write(_write_online_meeting_record, level="nonclinical_write"),
+    "online-meeting.cancel": homecare_registry.write(_write_online_meeting_cancel, level="nonclinical_write"),
     "meeting.update": homecare_registry.write(_write_meeting_update, level="nonclinical_write", row_refs=_MEETING),
     "meeting.transfer-discharge": homecare_registry.write(_write_meeting_transfer_discharge, level="nonclinical_write",
         row_refs=_MEETING),
