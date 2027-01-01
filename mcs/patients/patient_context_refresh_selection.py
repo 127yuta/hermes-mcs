@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from mcs_util import safe_error_code, valid_hash
+import patient_context_edit as edit
 import patient_context_plan as context_plan
 import patient_context_migration as migration
 import patient_context_schedule as context_schedule
@@ -570,15 +571,9 @@ def _read_patient(sel, reader, pid):
             _offer_migration(sel, reader, pid, published, snapshot, progress, heads[0])
         if 'A' in sel.best:
             sel.best['A'][0]['_generation_plan']['publication_fence'] = patient_context_refresh_state._publication_fence(heads)
-        if 'A' in sel.best and len(sel.best) > 1:
-            summary = sel.best['A'][0]
-            # A partial scope can match a much older reservation. Publishing
-            # it on resume would also make the next full overview a catch-up.
-            if summary['_generation_plan']['needed']:
-                if overview[0] and overview[1].get('published') is not True:
-                    overview = patient_context_refresh_state._shown(reader.db, pid)
-                summary['_edit_turn'] = _ready_edit(
-                    reader.db, pid, sel, snapshot, progress, observed['scans'], overview)
+            shown = next((row[1:] for row in heads if row[2].get("published") is True), None)
+            if shown is not None:
+                _mark_ready_edit(sel, reader.db, pid, snapshot, observed["scans"], shown)
     except (ValueError, TypeError, KeyError) as exc:
         # One patient's unreadable stored state skips only that patient;
         # SQLite, I/O and scan interruptions still abort the whole pass.
@@ -641,84 +636,104 @@ def _summary_keys(snapshot, observed):
     return keys
 
 
-def _ready_edit(db, pid, sel, snapshot, progress, scans, overview):
-    """Budget one bounded run of short local scans and audits before A.
+def _mark_ready_edit(sel, db, pid, snapshot, scans, shown):
+    """Withdraw only A from this offer. Patient preference and lane rotation stay independent."""
+    candidate = sel.best["A"][0]
+    generation = candidate["_generation_plan"]
+    quota = candidate.get("_generation_quota")
+    if (not quota or not generation["needed"] or generation.get("migration") or generation.get("rebuilt")
+            or not patient_context_refresh_state.options(sel.cfg)["publication"]
+            or patient_context_refresh_readiness._publication_route(sel.cfg, shown[1]) is None):
+        return
+    if candidate is not snapshot and ("B" in sel.best or "C" in sel.best):
+        # An older *finished* local overview can share the subset's key. It
+        # has nothing in flight to recover. Never delay a paid or unfinished claim.
+        if quota.get("resume") and (snapshot["route"]["provider"] or not context_quota.completed_input(
+                db, pid, generation["input_key"], now=sel.now)):
+            return
+        if _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
+            del sel.best["A"]
+            return
+    if (quota.get("resume") or quota.get("unverified_records") or generation["catchup"]
+            or not patient_context_refresh_sources._full_coverage(candidate)
+            or candidate.get("source_failures") or candidate.get("_source_recheck")):
+        return
+    wait = edit.edit_wait(db, pid, candidate, shown, now=sel.now, used=quota.get("used"))
+    if wait:
+        del sel.best["A"]
+        if sel.observed_out is not None:
+            at = wait["edit_review_at"]
+            sel.observed_out["edit_review_at"] = min(sel.observed_out.get("edit_review_at", at), at)
 
-    Every outstanding unit must be ready, and at least one post from the
-    previous publication must have changed. New posts alone do not qualify.
-    """
-    old, meta = overview
-    prior = meta.get('source_sig')
-    if (meta.get('published') is not True or not valid_hash(prior)
-            or not snapshot['acquisition']['complete'] or not snapshot['dependencies']['complete']
-            or not snapshot['attachment_coverage']['complete'] or snapshot['source_coverage']['unreflected']
-            or snapshot.get('_cloud_scan') or snapshot.get('_cloud_waiting')
-            or snapshot.get('_source_recheck') or progress.get('rebuild_summary')):
-        return None
-    covered = set(patient_context_refresh_sources._source_scope(meta.get('source_scope')) or ())
-    if not covered or not covered.issubset(snapshot['source_scope']):
-        return None
-    continuing = progress.get('edit_turn') == prior
-    if continuing and progress.get('edit_input') != snapshot['source_sig']:
-        return None
-    # After the last correction was audited, a new post may still need its
-    # own audit. Continue only on the very same set of signed originals.
-    edited = continuing
-    remaining = 1  # A
-    for source in snapshot['sources']:
+
+def _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
+    """An omitted, immediately actionable correction should be read before a partial A."""
+    if not patient_context_refresh_sources._full_coverage(snapshot) or snapshot.get("_source_recheck"):
+        return False
+    omitted = set(snapshot["source_scope"]).difference(candidate["source_scope"])
+    ready = set()
+    for source in snapshot["sources"]:
         patient_context_refresh_sources._scan_check(db)
         key = context_plan.source_key(source)
-        if not context_plan.source_usable(source):
+        if key not in omitted or source.get("source") != "chat" or source.get("extraction_partial"):
             continue
         scan = scans.get(key, {})
-        if (scan.get('failure') or scan.get('held') or scan.get('_quality_held')
-                or scan.get('_quality_block') or patient_context_refresh_sources._scan_dropped(scan)):
-            return None
-        if patient_context_refresh_sources._scan_ready(scan):
+        if (scan.get("failure") or scan.get("held") or scan.get("_quality_held") or scan.get("_quality_block")
+                or key in snapshot.get("_cloud_waiting", ()) or source["body_length"] > context_plan.SCAN_CHUNK):
             continue
-        if (source.get('source') != 'chat' or source.get('project_id') != pid
-                or source.get('message_id') != key or source.get('extraction_partial')
-                or source['body_length'] > context_plan.SCAN_CHUNK or not valid_hash(source.get('content_hash'))):
-            return None
-        if not scan and 'B' in sel.best:
-            remaining += 2  # first scan, then audit
-        elif ('C' in sel.best and patient_context_refresh_sources._scan_usable(scan)
-              and patient_context_refresh_readiness._audit_due(snapshot, key, scan, sel.now, sel.cfg)):
-            remaining += 1
-        else:
-            return None  # incomplete checkpoint, retry, or a quality wait
-        if key in covered:
-            if not _post_changed(db, pid, old, key, source['content_hash']):
-                return None
-            edited = True
-    if not edited or remaining == 1:
+        if ("B" in sel.best and not scan or "C" in sel.best
+                and patient_context_refresh_readiness._audit_due(snapshot, key, scan, sel.now, sel.cfg)):
+            ready.add(key)
+    return bool(ready and edit.corrections(db, pid, snapshot, shown, now=sel.now, keys=ready))
+
+
+def edit_wait_for_patient(db, pid, cfg, *, now):
+    """Read the local wait only if the overview is otherwise ready. Never claim a unit."""
+    import cloud_policy
+    from patient_read_scope import read_snapshot
+
+    settings, errors = cloud_policy.cloud_config(cfg, key_present=True)
+    if (not all(patient_context_refresh_state.options(cfg).values()) or errors
+            or settings["mode"] == "on" and cloud_policy.eligible(settings, "patient_context", pid)):
         return None
-    if continuing:
-        # Never re-arm after a refused attempt, even across a worker restart.
-        previous = progress.get('edit_remaining')
-        if type(previous) is not int or remaining >= previous:
-            return None
-    return prior, remaining
+    with read_snapshot(db, "context_edit_wait", "patient_context_source_changed"):
+        return _local_edit_wait(db, pid, cfg, now)
 
 
-def _post_changed(db, pid, old, key, current_hash):
-    """Check the original itself, independently of extraction and model changes."""
-    for fact in old.get('facts', ()):
-        if isinstance(fact, dict) and fact.get('source_key') == key:
-            return (fact.get('project_id') == pid and fact.get('message_id') == key
-                    and valid_hash(fact.get('content_hash')) and fact['content_hash'] != current_hash)
-    # A covered post need not have supplied a fact. Compare its recorded
-    # version at publication with the latest revision of this same post.
-    if type(old.get('as_of')) not in (int, float):
-        return False
-    revision = db.execute("SELECT content_hash,prev_content_hash,observed_at, "
-                          "(SELECT content_hash FROM message_revisions "
-                          "WHERE message_id=? AND observed_at<=? ORDER BY seq DESC LIMIT 1) "
-                          "FROM message_revisions WHERE message_id=? ORDER BY seq DESC LIMIT 1",
-                          (key, old['as_of'], key)).fetchone()
-    return (revision is not None and revision[0] == current_hash and valid_hash(revision[1])
-            and type(revision[2]) in (int, float) and revision[2] > old['as_of']
-            and valid_hash(revision[3]) and revision[3] != current_hash)
+def _local_edit_wait(db, pid, cfg, now):
+    from types import SimpleNamespace
+
+    shown = patient_context_refresh_state._shown(db, pid)
+    if (not shown[1].get("published")
+            or patient_context_refresh_readiness._publication_route(cfg, shown[1]) is None):
+        return None
+    route = patient_context_refresh_state._route(cfg)
+    read = patient_context_refresh_sources._read_sources(db, pid, cfg)
+    whole = patient_context_refresh_sources._snapshot(db, pid, cfg, route=route, hydrate=False, read=read)
+    if (not patient_context_refresh_sources._full_coverage(whole)
+            or patient_context_refresh_state._out_of_scope(whole)):
+        return None
+    wait = edit.review_time(db, pid, whole, shown, now=now)
+    if not wait:
+        return None
+    keys = list(patient_context_refresh_readiness._eligible_source_keys(
+        SimpleNamespace(db=db), pid, cfg, whole, deadline=float("inf")))
+    if not keys or len(keys) != len(whole["sources"]):
+        return None
+    observed = {}
+    snapshot, progress, due = patient_context_refresh_readiness._pending(
+        db, pid, cfg, now=now, route=route, estimate=True, source_keys=keys, read=read, observed_out=observed)
+    if (not due["A"] or progress.get("rebuild_summary") or _summary_keys(snapshot, observed) != keys
+            or snapshot.get("source_failures")):
+        return None
+    generation = _generation_plan(db, pid, cfg, snapshot, now, cohort=True)
+    if not generation["needed"] or generation["catchup"]:
+        return None
+    quota = context_quota.inspect(db, pid, generation["input_key"], now=now, catchup=generation["catchup"])
+    if (quota["allowed"] and not quota["resume"] and not quota["unverified_records"]
+            and quota["used"] == context_quota.DAILY_LIMIT - 1):
+        return wait
+    return None
 
 
 def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
@@ -845,6 +860,7 @@ def _generation_quota(sel, reader, pid, candidate, lanes):
         if exc.args == (_GENERATION_UNVERIFIED,):
             quota['reason'] = _GENERATION_UNVERIFIED
     candidate['_generation_plan'] = generation
+    candidate['_generation_quota'] = quota
     return quota
 
 

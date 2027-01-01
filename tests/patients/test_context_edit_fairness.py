@@ -70,7 +70,11 @@ class EditFairness(unittest.TestCase):
         case = self.run_case
         evidence = patient_context_view.evidence(case.db, 1, cfg=case.cfg)
         coverage = evidence["coverage"]
-        self.assertEqual(coverage["context"]["unreflected"], unreflected)
+        if unreflected is None:
+            self.assertIsNone(coverage["context"])
+            self.assertFalse(evidence["context_facts"])
+        else:
+            self.assertEqual(coverage["context"]["unreflected"], unreflected)
         self.assertFalse(coverage["inference"]["complete"])
         fresh = patient_context_status.freshness(case.db, 1, evidence, now=case.now)
         self.assertEqual(fresh["analysis"], reason)
@@ -78,28 +82,30 @@ class EditFairness(unittest.TestCase):
                          {"state": "daily_limit", "at": support.MIDNIGHT + 86400})
         lines = notify_views.context_status_lines(case.db, 1, evidence, now=case.now,
                                                   history=False, next_run=True)
-        self.assertIn(f"まとめ未反映 {unreflected}件", lines)
+        if unreflected is not None:
+            self.assertIn(f"まとめ未反映 {unreflected}件", lines)
         self.assertIn(label, lines)
         self.assertTrue(any("10/19 00:00" in line and "1日の作成回数の上限" in line for line in lines))
 
-    def test_repeated_edits_return_to_partial_then_name_the_daily_wait(self):
+    def test_new_edits_after_the_fourth_publication_name_the_daily_wait(self):
         case = self.run_case
         case.history()
+        case.post(1, 32700, "合成の初回訂正。")
+        self.assertEqual([case.step().get("lane") for _ in range(2)], ["B", "C"])
+        case.now = support.MIDNIGHT + 32760
+        self.assertEqual(case.step().get("lane"), "A")
+        case.published(3)
         for index in range(10):
-            case.post(1, 32700 + index, f"合成の訂正第{index + 1}版。")
-            result = case.step()
-            self.assertEqual(result["status"], "progressed")
-            if index == 3:
-                # The same publication does not win another deferral when
-                # the next A turn arrives after the three ordinary B slots.
-                self.assertEqual(result["lane"], "A")
-                case.partial(2)
-                self.assert_status(1, "scan_pending", "原文の解析待ち")
+            case.post(1, 32820 + index, f"合成の訂正第{index + 1}版。")
+            if index == 0:
+                self.assert_status(None, "scan_pending", "原文の解析待ち")
+            self.assertEqual(case.step().get("lane"), "B")
+            if index == 0:
+                self.assert_status(None, "audit_pending", "原文の根拠照合待ち")
         self.assertEqual(case.slots(), 4)
         self.assertEqual(case.step().get("lane"), "C")
         self.assertEqual(case.step().get("generation_reason"), "patient_context_generation_daily_limit")
-        case.partial(2)
-        self.assert_status(1, "summary_pending", "患者コンテキストの更新待ち")
+        self.assert_status(None, "summary_pending", "患者コンテキストの更新待ち")
         case.now = support.MIDNIGHT + 86400
         case.open_ledger()
         self.assertEqual(case.step().get("lane"), "A")
@@ -114,7 +120,9 @@ class EditFairness(unittest.TestCase):
         self.assertEqual(case.step().get("lane"), "B")
         case.post(1, 32701, "合成の再訂正。")
         case.post(4, 32701)
-        self.assertEqual([case.step().get("lane") for _ in range(4)], ["B", "B", "C", "A"])
+        self.assertEqual([case.step().get("lane") for _ in range(3)], ["B", "B", "C"])
+        case.now = support.MIDNIGHT + 32761
+        self.assertEqual(case.step().get("lane"), "A")
         self.assert_status(0, "audit_pending", "原文の根拠照合待ち")
         self.assertEqual(case.step().get("lane"), "C")
         case.published(4)
@@ -132,8 +140,10 @@ class EditFairness(unittest.TestCase):
         self.assertEqual(case.step().get("generation_reason"), "patient_context_generation_interval")
         self.assertEqual(case.slots(), 3)
         evidence = patient_context_view.evidence(case.db, 1, cfg=case.cfg)
-        self.assertEqual(evidence["coverage"]["context"]["unreflected"], 1)
-        self.assertEqual({f["source_key"] for f in evidence["context_facts"]}, {1, 2})
+        self.assertIsNone(evidence["coverage"]["context"])
+        self.assertFalse(evidence["context_facts"])
+        self.assertFalse(evidence["coverage"]["inference"]["complete"])
+        self.assertFalse([call for call in case.calls if call[0] == "A"])
         case.now = support.MIDNIGHT + 32700
         case.open_ledger()
         self.assertEqual(case.step().get("lane"), "A")

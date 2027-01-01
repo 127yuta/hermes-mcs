@@ -124,6 +124,13 @@ class ReadyEdit(unittest.TestCase):
         self.calls.clear()
         self.scanned.clear()
 
+    def last_slot(self):
+        self.assertEqual(self.step().get("edit_review_at"), MIDNIGHT + 32760)
+        self.assertEqual(self.slots(), 3)
+        self.now = MIDNIGHT + 32760
+        self.open_ledger()
+        return self.step()
+
     def check_corrections(self, *changed):
         self.history()
         bodies = {mid: f"合成の生活記録{mid}。" for mid in range(1, 4)}
@@ -132,8 +139,8 @@ class ReadyEdit(unittest.TestCase):
             self.post(mid, 32700, bodies[mid])
         self.assertIsNone(readiness.context_view_input(self.db, 1, cfg=self.cfg))
         lanes = []
-        for _ in range(2 * len(changed) + 1):
-            lanes.append(self.step().get("lane"))
+        for i in range(2 * len(changed) + 1):
+            lanes.append((self.last_slot() if i == 2 * len(changed) else self.step()).get("lane"))
             view = readiness.context_view_input(self.db, 1, cfg=self.cfg)
             if view:
                 for fact in view["facts"]:
@@ -200,23 +207,22 @@ class ReadyEdit(unittest.TestCase):
         self.assertEqual(view["coverage"]["unreflected"], 2)
         self.assertEqual([fact["source_key"] for fact in view["facts"]], [3])
 
-    def test_two_corrections_must_fit_in_remaining_continuation(self):
+    def test_two_corrections_cross_the_end_of_continuation(self):
         self.history()
         self.post(1, 32700, EDIT)
         self.post(2, 32700, "合成の更新記録2。")
         self.ledger.__dict__[refresh._PREFER] = (1, refresh.CONTINUE_UNITS - 4, time.monotonic())
-        self.assertEqual(self.step().get("lane"), "A")
-        self.assertEqual(self.calls, [("A", 1)])
-        view = readiness.context_view_input(self.db, 1, cfg=self.cfg)
-        self.assertEqual([fact["source_key"] for fact in view["facts"]], [3])
+        self.assertEqual([self.step().get("lane") for _ in range(4)], ["B", "B", "C", "C"])
+        self.assertEqual(self.last_slot().get("lane"), "A")
+        self.published(3)
 
     def test_ready_edit_does_not_spend_last_slot_on_partial_summary(self):
         self.history()
         self.post(1, 32700, EDIT)
         self.assertTrue(readiness.context_view_input(self.db, 1, cfg=self.cfg) is None)
         lanes = []
-        for _ in range(3):
-            lanes.append(self.step().get("lane"))
+        for i in range(3):
+            lanes.append((self.last_slot() if i == 2 else self.step()).get("lane"))
             view = readiness.context_view_input(self.db, 1, cfg=self.cfg)
             if view:
                 self.assertTrue(all(f["source_key"] != 1 or f["evidence"] == EDIT for f in view["facts"]))
@@ -282,8 +288,8 @@ class ReadyEdit(unittest.TestCase):
         self.ledger.__dict__[refresh._PREFER] = (1, refresh.CONTINUE_UNITS, time.monotonic())
         result = self.step()
         self.assertFalse(result.get("continued"))
-        self.assertEqual(result.get("lane"), "A")
-        self.partial(1)
+        self.assertEqual(result.get("lane"), "B")
+        self.assertEqual(self.slots(), 2)
 
     def test_first_overview_can_publish_while_another_scan_is_ready(self):
         for mid in range(1, 5):
@@ -331,10 +337,10 @@ class ReadyEdit(unittest.TestCase):
         self.ledger.__dict__[refresh._PREFER] = (1, 1, time.monotonic() - refresh.CONTINUE_S)
         result = self.step()
         self.assertFalse(result.get("continued"))
-        self.assertEqual(result.get("lane"), "A")
-        self.partial(1)
+        self.assertEqual(result.get("lane"), "B")
+        self.assertEqual(self.slots(), 2)
 
-    def test_busy_scan_cannot_restart_the_deferral_after_reopening(self):
+    def test_busy_scan_retries_after_reopening_without_spending_a_slot(self):
         self.history(2)
         self.post(1, 21800, EDIT)
 
@@ -345,14 +351,13 @@ class ReadyEdit(unittest.TestCase):
 
         with patch.object(state.local_llm, "admitted_chat", busy):
             self.assertEqual(self.step().get("reason"), "patient_context_admission_deferred")
-            # The remaining two ordinary B turns can run, then A must win
-            # even if each worker opened the same database from scratch.
-            lanes = []
             for _ in range(3):
                 self.open_ledger()
-                lanes.append(self.step().get("lane"))
-            self.assertEqual(lanes, ["B", "B", "A"])
-        self.partial(1)
+                self.assertEqual(self.step().get("reason"), "patient_context_admission_deferred")
+                self.assertEqual(self.slots(), 2)
+        self.open_ledger()
+        self.assertEqual([self.step().get("lane") for _ in range(3)], ["B", "C", "A"])
+        self.published(2)
 
     def test_active_reservation_still_allows_scans_and_another_patient(self):
         self.history(2)
@@ -386,6 +391,8 @@ class ReadyEdit(unittest.TestCase):
         self.post(edited, fourth + 10, EDIT)
         self.assertEqual([self.step().get("lane") for _ in range(2)], ["B", "C"])
         self.now = MIDNIGHT + 86399
+        self.assertEqual(quota.next_generation(self.db, 1, now=self.now)["at"],
+                         max(MIDNIGHT + 86400, last + quota.INTERVAL))
         self.assertEqual(self.step().get("generation_reason"), "patient_context_generation_daily_limit")
         self.open_ledger()
         if last + quota.INTERVAL > self.now:

@@ -370,6 +370,11 @@ class _Unit:
             if not unchanged:
                 self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
                 return False
+            fence = (self.generation_plan or {}).get("publication_fence") if lane == "A" else None
+            if (not after_commit and fence is not None and fence != patient_context_refresh_state._publication_fence(
+                    patient_context_refresh_state._overview_rows(ledger.db, pid))):
+                self.readiness_state = 'moved'
+                return False
             if (not self.admit() or self.generation_claim is not None
                     and not context_quota.owns(ledger.db, pid, self.generation_claim,
                                                now=patient_context_refresh_state.time.time())):
@@ -383,6 +388,11 @@ class _Unit:
 
     def generation_admit(self):
         """Whether the pass is still admitted and still owns the generation slot it claimed, if any."""
+        # Cloud sends have their own provider_current fence. A local overview
+        # can lose its input or publication between the format probe and body.
+        if (self.generation_claim is not None and self.provider is None and not self.migration
+                and not self.generation_quality and not self.generation_decision["resume"]):
+            return self.current()
         return self.admit() and (self.generation_claim is None or context_quota.owns(
             self.ledger.db, self.pid, self.generation_claim, now=patient_context_refresh_state.time.time()))
 
