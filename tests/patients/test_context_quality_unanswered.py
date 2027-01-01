@@ -35,10 +35,10 @@ class UnansweredQuality(unittest.TestCase):
         self.addCleanup(self.pending.doCleanups)
         self.pending.setUp()
 
-    def scan(self):
+    def scan(self, key=2):
         p = self.pending
         snapshot = sources._snapshot(p.db, 1, p.fixture.cfg, hydrate=False)
-        return sources._current_scans(p.db, 1, snapshot["sources"], snapshot["route"], cfg=p.fixture.cfg)[2]
+        return sources._current_scans(p.db, 1, snapshot["sources"], snapshot["route"], cfg=p.fixture.cfg)[key]
 
     @contextmanager
     def other_claim(self):
@@ -59,6 +59,19 @@ class UnansweredQuality(unittest.TestCase):
             self.assertEqual(result["quality_detail"], "claim_unavailable")
             self.assertEqual(result["reason"], "summary_quality_deferred")
             self.assertEqual(p.jev, p.judged)
+
+    def test_other_claim_does_not_exclude_a_source_without_an_unanswered_question(self):
+        p = self.pending
+        self.assertEqual(p.step()["reason"], "summary_quality_pending")
+        self.assertEqual(p.step()["status"], "progressed")
+        sent = p.jev
+        with self.other_claim():
+            result = p.step()
+            self.assertEqual(result["quality_detail"], "claim_unavailable")
+            self.assertEqual(result["reason"], "source_quality_deferred")
+            self.assertTrue(sources._scan_usable(self.scan()))
+            self.assertEqual(p.jev, sent)
+        self.assert_source_recovers(sent)
 
     def due_source(self):
         p = self.pending
@@ -114,25 +127,39 @@ class UnansweredQuality(unittest.TestCase):
         self.assertEqual(p.jev, sent + 1)
 
     @contextmanager
-    def compete_during_reask(self):
+    def compete_during_reask(self, *, before_reservation=False):
         p = self.pending
         self.due_source()
-        judge, observed = p.judge, []
+        judge, seal, observed = p.judge, receipts._quality_seal_unanswered, []
 
         def scan_rows():
             return p.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=1 "
                                 "ORDER BY artifact_id", (state.SCAN,)).fetchall()
 
-        def answer(body, timeout):
+        def compete():
             before = scan_rows()
             with patch.object(p, "judge", judge):
                 result = refresh.run_due(other, p.fixture.cfg, deadline=time.monotonic() + 600,
                                          admit=lambda: True, local_admit=lambda: False, record_status_enabled=False)
             observed.append((result, before == scan_rows(), sources._scan_usable(self.scan())))
+
+        def after_seal(ledger, pid, identity, claim, ids, current):
+            count = seal(ledger, pid, identity, claim, ids, current)
+            self.assertEqual(count, 1)
+            self.assertFalse(ledger.db.in_transaction)
+            self.assertIsNone(semantic_runtime.patient_summary_request_problem(
+                other.db, pid, identity, ids, purpose="source"))
+            compete()
+            return count
+
+        def answer(body, timeout):
+            compete()
             return judge(body, timeout)
 
         path = p.db.execute("PRAGMA database_list").fetchone()[2]
-        with closing(Ledger(path)) as other, patch.object(p, "judge", answer):
+        hook = (patch.object(receipts, "_quality_seal_unanswered", after_seal) if before_reservation
+                else patch.object(p, "judge", answer))
+        with closing(Ledger(path)) as other, hook:
             yield observed
 
     def test_patient_lock_keeps_normal_workers_apart_during_reask(self):
@@ -156,9 +183,9 @@ class UnansweredQuality(unittest.TestCase):
             next(unit)
         return done.exception.value
 
-    def reask_with_competing_claim(self, *, lost=False):
+    def reask_with_competing_claim(self, *, lost=False, before_reservation=False):
         p = self.pending
-        with self.compete_during_reask() as observed:
+        with self.compete_during_reask(before_reservation=before_reservation) as observed:
             sent = p.jev
             p.refuse_next = lost
             owner = self.run_owner_unit()
@@ -166,6 +193,7 @@ class UnansweredQuality(unittest.TestCase):
         self.assertEqual(other["status"], "deferred")
         self.assertEqual(other["quality_detail"], "claim_unavailable")
         self.assertFalse(usable)
+        self.assertTrue(sources._scan_ready(self.scan(1)))
         # The other selection moved PROGRESS. The owner may commit its answers, but
         # must not overwrite the newer progress with its own stale scan snapshot.
         self.assertEqual(owner["status"], "source_changed")
@@ -184,6 +212,10 @@ class UnansweredQuality(unittest.TestCase):
         self.assertTrue(sources._scan_ready(self.scan()))
         self.assertTrue(sources._scan_usable(self.scan()))
         self.assertEqual(self.pending.jev, sent + 1)
+
+    def test_sealed_question_stays_excluded_until_the_reask_is_reserved_and_answered(self):
+        sent = self.reask_with_competing_claim(before_reservation=True)
+        self.assert_source_recovers(sent)
 
     def test_competing_claim_never_allows_a_third_send_after_a_lost_reask(self):
         p = self.pending

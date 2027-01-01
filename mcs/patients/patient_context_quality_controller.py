@@ -1028,6 +1028,7 @@ class _QualityStep:
         self.source_rescan_key = source_rescan_key
         # Read and decided before the claim.
         self.source_keys = None
+        self.source_unknown = False
         self.key = None
         self.cloud_key_name = self.cloud_key = None
         self.scfg = None
@@ -1372,6 +1373,7 @@ def _quality_scope(st):
         if st.source_rescan_key is not None:
             scan = patient_context_refresh_sources._current_rescan(
                 ledger.db, pid, source, scan, route, signal=st.source_rescan_key) or {}
+        st.source_unknown = scan.get("quality_state") == "unknown"
         actual = scan.get('_source_meta', {})
         local_quality = bool(not actual.get('provider')
                              and (actual.get('route_provider') or not route['provider']))
@@ -1712,7 +1714,9 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     st.claim = patient_context_quality_receipts._quality_claim(ledger, pid, st.identity["input_key"], deadline, st.current)
     if st.claim is None:
         _note("claim_unavailable")
-        if st.request_status() != "unknown":
+        # Only the owner can clear this scan's unknown. Between sealing the old request
+        # and reserving its reask there may be no open request to observe.
+        if not st.source_unknown and st.request_status() != "unknown":
             return "deferred", None
         return "unknown", {**st.identity, "_unclaimed": True} if source is not None else st.identity
     try:
