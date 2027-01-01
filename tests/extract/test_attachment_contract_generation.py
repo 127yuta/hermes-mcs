@@ -44,7 +44,8 @@ UNBOUND = frozenset({
     'patient_context_quality_identity', 'patient_context_quality_receipts', 'patient_context_refresh',
     'patient_context_refresh_readiness', 'patient_context_refresh_sources', 'patient_context_refresh_state',
     'patient_context_scan', 'patient_context_scan_limits', 'patient_context_schedule', 'patient_context_selection',
-    'patient_context_state',
+    'patient_context_state', 'patient_context_edit', 'patient_context_migration',
+    'patient_context_revision_review', 'chat_revision_evidence', 'chat_revision_receipts',
     'patient_priority', 'patient_readiness_witness', 'rollup_builder', 'measurement_sources',
     'measurement_timeline',
     # semantic analysis of posts
@@ -105,7 +106,9 @@ REVIEWED = {
     'attachment_inference': '4adbcde9e90390392175dccb6e7d8298aecd6868c086123f2927e30f65322675',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
-    'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
+    # The same sentence splitter moved out of mcs_util. Its body and default size are unchanged.
+    'clinical_chunking': 'e09dcb573de121266c572a73911a4d1acc0dbb6afd5dae0bd32ffc56da7fefff',
+    'text_chunking': '467e931141f5cdcb0c205af0adf4576d4a0790f15c518f94bb9351fd26fbaa2f',
     # absolute_date now rejects a third day digit. The post/page validator already supplies only
     # complete dates with this same boundary (extract_field_validator), so its output is unchanged.
     'clinical_dates': '5face94e930bd8324e09669764cfea5ff88d8de150a60e1ea34bb577fb4226f9',
@@ -186,13 +189,16 @@ REVIEWED = {
     # Generation 13: LLM_EXTRACT_VERSION is 13. The currentness predicates are unchanged.
     'inference_version': '21b8e06d1e92866062dea715a9936eb8a232e272d92fbf65b6c8d5b151160c85',
     'intervention_schedule': '264bb5b3c8832e45a0922900320127eee7a855a203f002285d6fa862d5cc14d6',
-    'patient_context': '3064cc8f7279bb6f62a8196fe106aaeebbd28f338a1a69e3f238f6f01aa2ac69',
+    # The existing labels and categories now come from a constants-only module.
+    'patient_context': 'ae4c7a60228c08ac7b4f9771070f26d6ef004393f2b5ed23c76cfac44502e853',
+    'patient_context_categories': '5ec3cb28ad93a75574757ac00813b0774a52c66cd5a9b1454724a1faca341fc3',
     # Generation 13: display may check a frozen reference against its retained generation 12.
     # The frame and the versions eligible for new work are unchanged.
     # The karte pin lives only in frame metadata. A stale retry stops before inference;
     # neither the frozen candidate input nor the protected-fact comparison changes.
     # OCR calls llm_extract directly with page text and never prepares a post frame.
-    'patient_state_context': 'f3b51aec5e6fd279b70ab6c0a4769146926ac443cd9e2a410590a06802e63634',
+    # A relinked chart requires an exact pin. Existing frozen text and comparison rules are unchanged.
+    'patient_state_context': '6885d79de7848a8cfd3d6c2bd00716c3bdfada7aaffba890b63e71f4c07e2f99',
     'rules_message': 'c62d5d6ceed3ecdfa72ea4e255bd9b468bd970f08d4ef30090338a141a73bb53',
     'semantic_facts': '476d9f760cce58459285dfb636b4685171dfc660ac11039b69cd415dc2871160',
     'semantic_quantities': '3c0c5ad5979619e1290342ebbffd2c601cbbd70cd85e57eabcca3b6e71042110',
@@ -214,10 +220,11 @@ PINNED = {
     # response formats, parsing and stored fields are unchanged.
     ('local_llm', 'chat'): 'd392845f0cf186590003321125bda2b4b313f2ee5b41f4c2b0a0dca0b505fc31',
     ('local_llm', 'probe_format'): '72d5b803c6d6deaee03bbdc826b3db38df62283e0b430f4a1879fdd7219b28dd',
-    ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
+    # Bound and expire per-target verdicts. Requests, downgrades, parsing and stored payloads stay the same.
+    ('extract_llm_provider', '_llm_call'): '99b15da5ff709d3d268558ef192ac2fde88d5e3eba7daaac8c26497ed2d2d0bd',
     # The synthetic evaluation can wait longer for the first answer. Every production caller keeps the
     # 10 s default, so the chosen format and the stored results are unchanged.
-    ('extract_llm_provider', '_probe_format'): '91096a896d52dbfa471bd02c1c0d0be88d26b78f0e1e99e0023fd22f8554e76d',
+    ('extract_llm_provider', '_probe_format'): '2fa8e4c83794c88fe2ee0a448e791efdb38828d8db5c6a1c543ed7fa7d9639c0',
     ('mcs_util', 'json_object'): '4adb5c167830fc880e6258eee24718160cfad87c9f9177148ac3765a15700a0e',
     ('mcs_util', '_model_object'): 'ee49abb5ac0f9c3ed58bbbee3e068b503c3a77b93861744a8bf35c2dd2719c81',
     ('mcs_util', 'strict_json'): '0caf97dafd2e1de42ab1ce14ac35edd2872a6fa5570d7f70b5f8a5a9eee4efd0',

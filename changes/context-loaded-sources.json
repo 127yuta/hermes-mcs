@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者の原典照合や本文分割の更新を検知",
+  "summary": "処理中に原典の照合や本文の分割を担うコードが変わった場合も、更新前の処理がそのまま進まないようにします。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "分離した分割処理、患者項目の定義、訂正の待機、途中の版の照合、患者ごとの移行を、動作中の変更検知に含めます。",
+    "本文の区切り方や患者項目の区分を維持し、既存の抽出や添付の処理世代と自動保留の解除条件は変更しません。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_source_contract.py",
+    "tests/extract/test_attachment_contract_generation.py"
+  ]
+}

@@ -50,6 +50,7 @@ import extract_schema
 import extract_validation
 import extract_quality
 import clinical_chunking
+import text_chunking
 import extraction_refresh
 import extract
 import intervention_schedule
@@ -69,6 +70,7 @@ import extraction_context
 import patient_priority
 import patient_context_scan
 import patient_context_selection
+import patient_context_categories
 import patient_context_schedule
 import patient_context_scan_limits
 import patient_readiness_witness
@@ -158,6 +160,8 @@ _LOADED_SOURCE_PATHS = dict((("extract_llm", str(Path(__file__).with_name("extra
                        ("clinical_events", clinical_events.__file__),
                        ("clinical_allergies", clinical_allergies.__file__),
                        ("clinical_chunking", clinical_chunking.__file__),
+                       ("text_chunking", text_chunking.__file__),
+                       ("patient_context_categories", patient_context_categories.__file__),
                        ("semantic_quantities", semantic_quantities.__file__),
                        ("extraction_refresh", extraction_refresh.__file__),
                        ("patient_context", patient_context.__file__),
@@ -233,6 +237,11 @@ _LOADED_SOURCE_PATHS.update({
     'semantic_scheduler_state': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_scheduler_state.py'),
     'semantic_due_selection': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_due_selection.py'),
     'semantic_drain_accounting': str(Path(__file__).resolve().parents[2] / 'semantic' / 'semantic_drain_accounting.py'),
+    'patient_context_edit': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_edit.py'),
+    'patient_context_migration': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_migration.py'),
+    'patient_context_revision_review': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_revision_review.py'),
+    'chat_revision_evidence': str(Path(__file__).resolve().parents[2] / 'core' / 'chat_revision_evidence.py'),
+    'chat_revision_receipts': str(Path(__file__).resolve().parents[2] / 'core' / 'chat_revision_receipts.py'),
     'patient_context_refresh_state': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_state.py'),
     'patient_context_quality_receipts': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_quality_receipts.py'),
     'patient_context_refresh_sources': str(Path(__file__).resolve().parents[2] / 'patients' / 'patient_context_refresh_sources.py'),
@@ -295,7 +304,7 @@ _HOLD_SOURCES = frozenset({
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
     "patient_state_context", "patient_context", "clinical_values", "clinical_measurements", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
-    "semantic_quantities", "semantic_facts",
+    "text_chunking", "patient_context_categories", "semantic_quantities", "semantic_facts",
     "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",
     "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
 
