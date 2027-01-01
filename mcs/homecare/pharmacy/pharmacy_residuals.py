@@ -409,6 +409,12 @@ def day_reasons(rx, *, proposed_days=None):
     return [regimen.line_day_reason(line, {}, proposed_days) for line in regimen.scheduled_lines(rx)]
 
 
+def daily_day_reasons(rx):
+    """``day_reasons`` と、用法の記載から連日と確かめられない行の保留をまとめて返す。"""
+    return [reason or ("" if regimen.daily_usage(line, line.get("days")) else "unconfirmed")
+            for line, reason in zip(regimen.scheduled_lines(rx), day_reasons(rx), strict=True)]
+
+
 def _plan(db, row, rx, body, uses, *, courses):
     if not row["reuse"] or row["removed"] or row["taken_at"] or not row["quantity"]:
         raise Conflict("bad_transition")

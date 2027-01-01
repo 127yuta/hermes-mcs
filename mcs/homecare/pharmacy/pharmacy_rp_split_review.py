@@ -148,7 +148,7 @@ def _candidate(db, key, version, request, ctx):
         raise InvalidFields(["rp_split.lines"])
     edits, decisions = _course_edits(db, rx, request, ctx.staff_id)
     _check_shortening(rx, days, edits)
-    rx["residual_day_reasons"] = residuals.day_reasons(rx)
+    rx["residual_day_reasons"] = residuals.daily_day_reasons(rx)
     evidence = residual_evidence.read(db, rx["patient_id"], key, allowed=ctx.allowed)
     result = split.plan(rx, edits, evidence, allowed=True, expected_version=version,
                         answer=dict(answer, expected_version=request["expected_version"], days_by_line=days))

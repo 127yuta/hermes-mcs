@@ -482,8 +482,8 @@ def read(db, current, ctx, *, revision=None, disabled=False, planner=plan_contin
             # 登録時に採用した薬だけを再照合できるよう、別剤や包装だけの根拠を混ぜない。
             period = [fact for fact in facts if fact["period"]]
             line["period_revision"] = payload_hash([rows[pos]["period"], period, line["decision"], line["reasons"]])
-            # 開始日を手入力した薬でも、登録確認の後に同じ薬の残数を数え直したら再確認する。
-            counts = [fact["reference"] for fact in facts if fact["kind"] == "residual"]
+            # 開始日を手入力した薬でも、登録確認の後に同じ薬の残数や訪問の取消が変わったら再確認する。
+            counts = [[fact["reference"], fact["reasons"]] for fact in facts if fact["kind"] == "residual"]
             line["manual_revision"] = payload_hash([line["basis"], counts] if counts else line["basis"])
             # 期間の保留と包装の可否は分ける。前回の包装は #1764 の結果のまま渡す。
             line["packing"] = rows[pos]["packing"]

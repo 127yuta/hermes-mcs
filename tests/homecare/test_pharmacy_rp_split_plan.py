@@ -3,7 +3,7 @@ from copy import deepcopy
 
 from pharmacy_paper_lifecycle import PAPER_SCHEDULE_UNTRANSCRIBED, clean_paper_origin
 from pharmacy_residual_regimen import scheduled_lines
-from pharmacy_residuals import day_reasons
+from pharmacy_residuals import daily_day_reasons, day_reasons
 import pharmacy_rp as rp
 from pharmacy_rp_split_plan import plan
 from rx_testkit import line as drug
@@ -272,3 +272,10 @@ def test_later_rp_and_mix_move_together_and_bad_links_block_the_whole_plan():
     rx["instructions"] = [dict(kind="mixing", targets=[dict(scope="mix", number=1)],
                                value={"components": [{"line_no": 2}]})]
     _check(case, "instructions.1.targets")
+
+
+def test_split_review_holds_days_for_usage_that_is_not_confirmed_daily():
+    line = {"line_kind": "regular", "daily_quantity": 2, "quantity_unit": "錠", "days": 14,
+            "started_on": "2026-10-01", "drug_name": "合成薬"}
+    rx = {"version": 1, "instructions": [], "lines": [dict(line, usage="1日1回朝食後"), dict(line, usage="不定期")]}
+    assert daily_day_reasons(rx) == ["", "unconfirmed"]
