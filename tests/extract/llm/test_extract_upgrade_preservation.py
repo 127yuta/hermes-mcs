@@ -520,12 +520,15 @@ def test_every_hold_source_is_a_loaded_source():
 # verify an already published scan. No current candidate depends on it.
 # medication_queries.item_unverified preserves a read-side hold when
 # projecting merged chat records. The extractor only reads context_items.
+# patient-state declarations select context input, but the selected occupation/key identity is explicitly
+# bound into each frame; a declaration file edit does not make the same frozen frame mean something else.
 _REVIEWED_NOT_DECIDING = frozenset({
     "mcs_util", "mcs_queries", "stats_math", "inference_dependency_loss", "drug_map",
     "cloud_inference", "cloud_policy", "cloud_profile_contract", "extract_llm_call_context", "extract_llm_proofs",
     "extract_llm_provider", "extract_llm_source_contract", "extraction_provenance", "local_llm",
     "_mcs_path", "ledger", "writer_lock", "original_source_keys", "upgrade_scope", "site_time", "llm_retry",
-    "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries", "mcs_config", "homecare_module_config"})
+    "patient_context_scan_snapshot", "extract_llm_historical", "medication_queries", "mcs_config", "homecare_module_config",
+    "patient_state_configuration", "patient_state_contract"})
 
 
 def test_current_prompt_and_schema_do_not_read_a_retired_scan(monkeypatch):

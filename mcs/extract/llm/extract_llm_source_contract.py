@@ -301,12 +301,11 @@ HOLD_EPOCH = 4
 _HOLD_SOURCES = frozenset({
     "inference_version", "extract", "extract_schema", "extract_validation", "extract_quality",
     "extract_llm_engine", "extract_llm_prompts", "extraction_medications", "drug_mentions",
-    "patient_state_context", "patient_context", "patient_state_contract", "patient_state_configuration",
-    "clinical_values", "clinical_measurements", "clinical_urgency",
+    "patient_state_context", "patient_context", "clinical_values", "clinical_measurements", "clinical_urgency",
     "clinical_scope", "clinical_events", "clinical_allergies", "clinical_chunking", "intervention_schedule",
     "semantic_quantities", "semantic_facts",
     "clinical_medication_text", "clinical_dates", "clinical_labs", "clinical_care_detail", "rules_message",
-    "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"}) | frozenset(_patient_state_declaration_sources)
+    "extract_validation_vocab", "extract_med_grounding", "extract_request_grounding", "extract_evidence_checks", "extract_field_validator", "extract_rx_actions", "extract_request_cues"})
 
 
 _WRITER_STATE = writer_lock.updater_state()
