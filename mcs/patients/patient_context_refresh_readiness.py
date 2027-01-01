@@ -948,9 +948,16 @@ def _scan_wait_unit(source, *, rescan):
     return ["B", rescan, context_plan.source_key(source), context_plan.source_signature(source)]
 
 
-def _cloud_waits(cfg, snapshot, progress, now):
-    """The sources whose scan and whose rescan wait after their request was refused before it was
-    sent (``patient_context_cloud_not_sent``), and the running waits that belong to neither."""
+def _legacy_scan_wait_key(scan):
+    """Bind the retry of one old hold to its source occurrence, input and local producer."""
+    meta = scan["_source_meta"]
+    return patient_context_refresh_state._cloud_wait_key("legacy-local-scan", [
+        meta["source_key"], meta["source_sig"], meta["source_occurrence"], meta["contract"],
+        scan["retry_model"], scan["checks"], scan["retry_generation"], scan["failure_at"], scan["attempts"]])
+
+
+def _cloud_waits(cfg, snapshot, progress, now, *, scans=None):
+    """Sources awaiting a cloud send or a legacy local retry, and the remaining waits."""
     waits = patient_context_refresh_state._valid_cloud_waits(progress.get("cloud_waits"))
     left = {key for key in waits if now is not None and patient_context_refresh_state._cloud_waiting(waits, key, now)}
     if not left:
@@ -958,6 +965,14 @@ def _cloud_waits(cfg, snapshot, progress, now):
     scope = patient_context_refresh_state._cloud_wait_scope(cfg, snapshot)
     waiting = {False: set(), True: set()}
     for source in filter(context_plan.source_usable, snapshot["sources"]):
+        source_key = context_plan.source_key(source)
+        scan = (scans or {}).get(source_key)
+        if (scan and scan.get("held") and not _retry_signal_changed(scan, cfg)
+                and _daily_local_scan_retry(scan, cfg)):
+            key = _legacy_scan_wait_key(scan)
+            if key in left:
+                left.remove(key)
+                waiting[False].add(source_key)
         for rescan, sources in waiting.items():
             key = patient_context_refresh_state._cloud_wait_key(scope, _scan_wait_unit(source, rescan=rescan))
             if key in left:
@@ -1067,7 +1082,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         # A unit the cloud refused before sending waits: its source stays unfinished, and
         # its lane goes on with the next source.
         snapshot["_cloud_scan"] = cloud_scan
-        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
+        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now, scans=stored)
         snapshot["_cloud_waiting"] = waiting_scans
         snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
             db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)

@@ -410,6 +410,20 @@ def _record_replacements(u):
     return None
 
 
+def _legacy_scan_wait(progress, key, now, reason):
+    """Reserve without charge, then count only confirmed endpoint unavailability.
+
+    The existing waits expire stale counts and bound the number of sources.
+    Their first entry has count zero, so a claim seeds the first 60-second
+    backoff without changing the scan header or counting an unanswered call.
+    """
+    waits = patient_context_refresh_state._next_cloud_waits(progress.get("cloud_waits"), key, now, refused=True)
+    if reason != "patient_context_endpoint_unavailable":
+        # Undo the increment for a claim or an unsent call, retaining the normal flat delay.
+        waits[key] = [max(0, waits[key][0] - 1), now + cloud_backlog_codes.deferral_delay(reason)]
+    return {**progress, "cloud_waits": waits}
+
+
 def _save_daily_scan_wait(u, *, deferred_reason=None):
     """Claim a due local scan or extend that exact claim after a deferral.
 
@@ -419,17 +433,26 @@ def _save_daily_scan_wait(u, *, deferred_reason=None):
     import extract_llm
     db = u.ledger.db
     meta = u.saved["_source_meta"]
-    mid = u.source["message_id"]
-    kind = patient_context_refresh_state.SCAN
+    legacy = u.saved["held"]
+    mid = None if legacy else u.source["message_id"]
+    kind = patient_context_refresh_state.PROGRESS if legacy else patient_context_refresh_state.SCAN
+    row_meta = {} if legacy else meta
     now = patient_context_refresh_state.time.time()
-    next_try = max(u.now, now) + cloud_backlog_codes.deferral_delay(deferred_reason or "patient_context_waiting")
-    if deferred_reason is None:
-        claim = None
-        content = {key: value for key, value in u.saved.items() if not key.startswith("_")}
-    else:
+    stamp = max(u.now, now)
+    claim = None
+    if deferred_reason is not None:
         claim, content = u.daily_scan_retry
-        if next_try <= content["next_try"]:
-            return None
+    elif legacy:
+        content = u.progress
+    else:
+        content = {key: value for key, value in u.saved.items() if not key.startswith("_")}
+    if legacy:
+        key = patient_context_refresh_readiness._legacy_scan_wait_key(u.saved)
+        updated = _legacy_scan_wait(content, key, stamp, deferred_reason)
+    else:
+        updated = {**content, "next_try": stamp + cloud_backlog_codes.deferral_delay(deferred_reason)}
+    if claim is not None and content == updated:
+        return None
     if db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     try:
@@ -437,26 +460,34 @@ def _save_daily_scan_wait(u, *, deferred_reason=None):
             db.execute("BEGIN IMMEDIATE")
             if claim is None:
                 valid = patient_context_refresh_readiness._ready(u.saved, now, u.cfg)
+                if legacy:
+                    valid = (valid and patient_context_refresh_state._adoption_artifact_matches(
+                        db, u.frozen_ver, kind, u.pid, mid, content, row_meta)
+                        and not patient_context_refresh_state._cloud_waiting(
+                            patient_context_refresh_state._valid_cloud_waits(content.get("cloud_waits")), key, now))
             else:
                 valid = patient_context_refresh_state._adoption_artifact_matches(
-                    db, claim, kind, u.pid, mid, content, meta)
+                    db, claim, kind, u.pid, mid, content, row_meta)
             if (not valid or not extract_llm._writer_current(full=True) or not u.current()
                     or any(meta.get(key) != u.meta[key] for key in
                            ("source_key", "source_sig", "source_occurrence", "contract", "model"))
                     or patient_context_refresh_readiness._retry_signal_changed(u.saved, u.cfg)):
                 db.rollback()
                 return {"status": "source_changed", "done": 0}
-            content = {**content, "next_try": next_try}
-            claim = patient_context_refresh_state._replace(u.ledger, kind, u.pid, content, meta, mid)
-            frozen = patient_context_refresh_state._scan_sig(db, u.pid, source_keys=u.source_keys)
+            claim = patient_context_refresh_state._replace(u.ledger, kind, u.pid, updated, row_meta, mid)
+            if not legacy:
+                frozen = patient_context_refresh_state._scan_sig(db, u.pid, source_keys=u.source_keys)
             if not extract_llm._writer_current(full=True):
                 db.rollback()
                 return {"status": "source_changed", "done": 0}
     except (sqlite3.Error, OSError, RuntimeError, ValueError):
         return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
-    u.frozen_scan_sig = frozen
-    u.saved["next_try"] = next_try
-    u.daily_scan_retry = claim, content
+    if legacy:
+        u.progress, u.frozen_ver = updated, claim
+    else:
+        u.frozen_scan_sig = frozen
+        u.saved["next_try"] = updated["next_try"]
+    u.daily_scan_retry = claim, updated
     return None
 
 
@@ -608,6 +639,8 @@ def _save_cloud_wait(u):
     waits = patient_context_refresh_state._next_cloud_waits(
         u.progress.get("cloud_waits"), patient_context_refresh_state._cloud_wait_key(scope, u.cloud_wait_unit),
         max(u.now, patient_context_refresh_state.time.time()), refused=refused)
+    if u.deferred_reason is None and getattr(u, "daily_scan_retry", None) and u.saved.get("held"):
+        waits.pop(patient_context_refresh_readiness._legacy_scan_wait_key(u.saved), None)
     if waits:
         u.progress["cloud_waits"] = waits
     else:

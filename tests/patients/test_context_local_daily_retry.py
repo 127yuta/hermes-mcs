@@ -35,6 +35,9 @@ def overlap(ledger, cfg):
         assert not ledger.db.in_transaction
         Path("claimed").touch()
         _wait(Path("release"))
+        # Each synthetic resident listens on its own port. Restore this worker's
+        # test endpoint after its peer exits so it can save the observed reply.
+        Path("config.json").write_text(json.dumps(cfg))
         return chat(*args, **kwargs)
 
     local_llm.chat = paused
@@ -42,7 +45,9 @@ def overlap(ledger, cfg):
 
 def abort_claim(ledger, cfg):
     ledger.db.execute("CREATE TEMP TRIGGER abort_claim BEFORE INSERT ON artifacts "
-                      "WHEN NEW.kind='patient_context_scan_v1' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+                      "WHEN NEW.kind='patient_context_progress_v1' AND NEW.project_id=1 "
+                      "AND json_type(NEW.content,'$.cloud_waits')='object' "
+                      "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
 
 
 def _delay_response(seconds):
@@ -129,6 +134,14 @@ class DailyRetry(unittest.TestCase):
                             "'$.same_reason', json_extract(content,'$.failure'), '$.same_reason_streak', 5) "
                             "WHERE kind=?", (_SCAN,))
 
+    def header(self):
+        return self.db.execute("SELECT * FROM artifacts WHERE kind=?", (_SCAN,)).fetchall()
+
+    def waits(self):
+        progress = self.db.execute("SELECT content FROM artifacts WHERE kind='patient_context_progress_v1' "
+                                   "AND project_id=1").fetchone()
+        return list(json.loads(progress[0]).get("cloud_waits", {}).values())
+
     def generations(self):
         return [json.loads(row[0])["state"] for row in self.db.execute(
             "SELECT content FROM artifacts WHERE kind='patient_context_generation_v1'")]
@@ -155,18 +168,42 @@ class DailyRetry(unittest.TestCase):
     def test_legacy_hold(self):
         self.legacy()
         self.assertEqual(run_step(self.root, _DUE - 1)["calls"], [])
-        before = self.scan()
+        header = self.header()
         for index, (fault, reason) in enumerate(((503, "endpoint_unavailable"), ("unsent", "endpoint_unsent"),
                                                   ("busy", "turn_busy"), ("refused", "endpoint_unsent"))):
             due = _DUE + index * 60
             failed = run_step(self.root, due, fault=("B", fault))
             self.assertEqual(failed["calls"].count("B"), int(fault == 503))
             self.assertEqual(failed["outcomes"][0]["reason"], "patient_context_" + reason)
-            self.assertEqual(self.scan(), dict(before, next_try=BASE + due + 60))
+            self.assertEqual(self.header(), header)
+            self.assertEqual(self.waits(), [[1, BASE + due + 60]])
             self.assertEqual(self.generations(), [])
             for delta in ((1, 2, 59) if not index else (59,)):
                 self.assertEqual(run_step(self.root, due + delta)["calls"], [])
         self.recovered(due + 60)
+
+    def test_eight_visits_by_two_workers_send_twice_and_preserve_the_old_header(self):
+        self.legacy()
+        header = self.header()
+        visits = []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(run_step, self.root, _DUE, hook=_HOOK + "overlap", fault=("B", 503))
+            try:
+                _wait(self.root / "claimed")
+                self.assertEqual(self.waits(), [[0, BASE + _DUE + 60]])
+                peer = run_step(self.root, _DUE)
+            finally:
+                (self.root / "release").touch()
+            visits.extend((worker.result(), peer))
+        self.assertEqual(self.waits(), [[1, BASE + _DUE + 60]])
+        for t in (1, 59, 60, 61, 120, 179):
+            visits.append(run_step(self.root, _DUE + t, fault=("B", 503) if t == 60 else None))
+        self.assertEqual([step["calls"].count("B") for step in visits], [1, 0, 0, 0, 1, 0, 0, 0])
+        self.assertEqual(self.waits(), [[2, BASE + _DUE + 180]])
+        self.assertEqual(self.header(), header)
+        self.assertEqual(self.generations(), [])
+        self.recovered(_DUE + 180)
+        self.assertEqual(self.waits(), [])
 
     def test_two_workers_cannot_take_the_same_mixed_failure_retry(self):
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -179,7 +216,10 @@ class DailyRetry(unittest.TestCase):
                 (self.root / "release").touch()
             self.assertEqual(worker.result()["calls"].count("B"), 1)
         self.assertEqual(run_step(self.root, _DUE + 1)["calls"], [])
-        self.recovered(_DUE + 60)
+        run_step(self.root, _DUE + 60, fault=("B", 503))
+        self.assertEqual(self.scan()["next_try"], BASE + _DUE + 120)
+        self.assertEqual(self.waits(), [])
+        self.recovered(_DUE + 120)
 
     def test_failed_claim_sends_nothing_and_lost_result_keeps_the_deadline(self):
         self.legacy()
@@ -191,7 +231,8 @@ class DailyRetry(unittest.TestCase):
         interrupted = run_step(self.root, _DUE, hook=_HOOK + "interrupt_save")
         self.assertTrue(interrupted["stopped"])
         self.assertEqual(interrupted["calls"].count("B"), 1)
-        self.assertEqual(self.scan(), dict(before, next_try=BASE + _DUE + 60))
+        self.assertEqual(self.scan(), before)
+        self.assertEqual(self.waits(), [[0, BASE + _DUE + 60]])
         self.assertEqual(run_step(self.root, _DUE + 59)["calls"], [])
         self.recovered(_DUE + 60)
 
@@ -224,6 +265,17 @@ class DailyRetry(unittest.TestCase):
         for delta in (62, 120):
             self.assertEqual(run_step(self.root, _DUE + delta)["calls"], [])
         self.recovered(_DUE + 121)
+
+    def test_second_legacy_503_waits_from_the_response_even_if_accounting_is_interrupted(self):
+        self.legacy()
+        header = self.header()
+        run_step(self.root, _DUE, fault=("B", 503))
+        stopped = run_step(self.root, _DUE + 60, fault=("B", 503), hook=_HOOK + "interrupt_slow_deferral")
+        self.assertTrue(stopped["stopped"])
+        self.assertEqual(self.header(), header)
+        self.assertEqual(self.waits(), [[2, BASE + _DUE + 241]])
+        self.assertEqual(run_step(self.root, _DUE + 240)["calls"], [])
+        self.recovered(_DUE + 241)
 
     def test_slow_deferral_does_not_extend_a_replaced_claim(self):
         before = self.scan()

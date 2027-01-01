@@ -28,6 +28,7 @@ from mcs_contract import Message
 import mcs_util
 import patient_context_quality_controller as controller
 import patient_context_refresh_readiness as readiness
+import patient_context_refresh_save as save
 import patient_context_refresh_state as state
 import scan_wire_testkit as wire
 
@@ -35,6 +36,25 @@ import scan_wire_testkit as wire
 START = 1791676800  # 2026-10-11 09:00 JST
 TIMES = (0, 601, 1802, 4203, 9004)
 INCOMPLETE = "patient_context_incomplete_response"
+
+
+class LegacyWait(unittest.TestCase):
+    def test_repeated_503_wait_caps_and_expires_on_clock_changes(self):
+        key = "1" * 64
+        progress, now = {}, START
+        for delay in (60, 120, 240, 480, 960, 1920, 3840, 7680, 10800, 10800):
+            reserved = save._legacy_scan_wait(progress, key, now, None)
+            progress = save._legacy_scan_wait(reserved, key, now + 10, "patient_context_endpoint_unavailable")
+            now += 10 + delay
+            waits = progress["cloud_waits"]
+            self.assertEqual(waits[key][1], now)
+            self.assertTrue(state._cloud_waiting(waits, key, now - 1))
+            self.assertFalse(state._cloud_waiting(waits, key, now))
+        for changed in (now - 10801, now + 86401):
+            self.assertFalse(state._cloud_waiting(waits, key, changed))
+            reserved = save._legacy_scan_wait(progress, key, changed, None)
+            reset = save._legacy_scan_wait(reserved, key, changed, "patient_context_endpoint_unavailable")
+            self.assertEqual(reset["cloud_waits"][key], [1, changed + 60])
 
 
 class _Reply(BaseHTTPRequestHandler):
@@ -203,6 +223,11 @@ class LocalFailureRecovery(unittest.TestCase):
         due = START + 86400
         self.assertTrue(readiness._ready(old, due, cfg))
         self.assertIs(readiness._reopened(old, cfg), old)
+        key = readiness._legacy_scan_wait_key(old)
+        for change in (dict(retry_model="different"), dict(retry_generation=0),
+                       dict(_source_meta=dict(meta, source_sig="0" * 64)),
+                       dict(_source_meta=dict(meta, contract=dict(meta["contract"], scan_code="different")))):
+            self.assertNotEqual(readiness._legacy_scan_wait_key({**old, **change}), key)
         for projects, expected in (([1], False), ([2], True), (None, False)):
             scoped = dict(cfg, cloud_llm={"mode": "on", "project_ids": projects})
             self.assertIs(readiness._ready(old, due, scoped), expected)
@@ -216,6 +241,7 @@ class LocalFailureRecovery(unittest.TestCase):
                 "unverified source": dict(_source_meta=dict(meta, source_binding=None)),
                 "audit": dict(complete=True), "quality": dict(quality_state="held"),
                 "source quality": dict(source_quality_state="held"),
+                "unknown response": dict(quality_state="unknown"),
                 "refused": dict(quality_refused_sig="0" * 64),
                 "quality gate": dict(_quality_held=True), "hidden": dict(rescan_state="held"),
                 "early hold": dict(same_reason_streak=4), "unknown": dict(same_reason=None),
@@ -237,7 +263,9 @@ class LocalFailureRecovery(unittest.TestCase):
                     self.assertEqual(self.server.calls, [])
                     self.assertEqual(self.scan()["next_try"], due)
         self.assertEqual(self.step(86400, 503)[:3], ["deferred", "B", "patient_context_endpoint_unavailable"])
-        self.assertEqual(self.scan()["next_try"], due + 60)
+        self.assertEqual(self.scan()["next_try"], due)
+        self.step(86459)
+        self.assertEqual(self.server.calls, [])
         self.assertEqual(self.step(86460, 500)[:3], ["failed", "B", INCOMPLETE])
         scan = self.scan()
         self.assertEqual((scan["attempts"], scan["same_reason_streak"], scan["held"]), (6, 1, False))
