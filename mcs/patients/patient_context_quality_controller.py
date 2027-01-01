@@ -1907,7 +1907,21 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")
     if acceptance is not None and acceptance != "empty":
-        raise ValueError("patient_context_incomplete_response")
+        error = ValueError("patient_context_incomplete_response")
+        if provider is None and schema_name == "patient_context_scan":
+            # Classify only the last body response, after any format downgrades.
+            status = response.get("status") if response else None
+            if response is None and err.get("kind") == "transport":
+                error.local_scan_reason = "local_transport"
+            elif status == 429:
+                error.local_scan_reason = "local_rate_limit"
+            elif type(status) is int and 500 <= status < 600:
+                error.local_scan_reason = "local_server"
+            elif type(status) is int and 400 <= status < 500:
+                error.local_scan_reason = "local_rejected"
+            else:
+                error.local_scan_reason = "local_protocol"
+        raise error
     if provider is None:
         # Summary: object → fact_ids. Scan and repair: object → new → item → details → detail.
         depth = 2 if schema_name == "patient_context_summary" else 5

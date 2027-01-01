@@ -730,11 +730,39 @@ def _reopened(row, cfg):
     return cleared
 
 
+def _legacy_local_scan_hold(scan, cfg):
+    """Recognize the old automatic fifth failure on a verified ordinary local scan.
+
+    Keep the cumulative backoff. The next saved local failure has a classified
+    same_reason, so it cannot use this exception again after a restart.
+    """
+    code = "patient_context_incomplete_response"
+    if (cfg is None or scan.get("held") is not True or scan.get("failure") != code
+            or scan.get("same_reason") != code or type(scan.get("same_reason_streak")) is not int
+            or scan["same_reason_streak"] != 5 or type(scan.get("attempts")) is not int or scan["attempts"] < 5
+            or "next_try" not in scan or "failure_at" not in scan
+            or scan.get("complete", False) is not False or scan.get("audited", False) is not False
+            or "rescan_state" in scan or scan.get("_quality_block") or scan.get("quality_state")
+            or scan.get("quality_hold_key") or scan.get("quality_refused_sig") or scan.get("accepted_candidate_ref")):
+        return False
+    # _current_scans has checked this occurrence against the live source.
+    meta = scan.get("_source_meta")
+    occurrence = scan.get("source_occurrence")
+    return (context_artifacts.provenance(meta) is not None
+            and {"provider", "sent_provider", "route_provider", "local_fallback", "rescan_signal_key"}.isdisjoint(meta)
+            and meta["model"] == scan.get("retry_model") and "source_key" in meta
+            and scan.get("source_occurrence_version") == meta.get("source_occurrence_version") == 1
+            and isinstance(occurrence, dict) and occurrence == meta.get("source_occurrence")
+            and valid_hash(meta.get("source_binding")) and meta["source_binding"] == occurrence.get("source_binding")
+            and cloud_inference.resolve_cloud_settings(cfg)["mode"] == "off")
+
+
 def _ready(progress, now, cfg=None):
     stale_hold = bool(progress.get("held") and "checks" in progress)
     if (progress.get("failure") or stale_hold) and _retry_signal_changed(progress, cfg):
         return True                         # a held failure may be fixed by the new code/model
-    if progress.get("held") or progress.get("_quality_held"):
+    if progress.get("_quality_held") or (
+            progress.get("held") and (now is None or not _legacy_local_scan_hold(progress, cfg))):
         return False
     if now is None:
         return True

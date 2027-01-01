@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "ローカル走査で異なる障害が続いた資料を再試行できるように修正",
+  "summary": "患者コンテキストの通常のローカル走査で、通信の切断、サーバー障害、応答形式の異常、要求の拒否、流量制限を別々に数えます。同じ原因で5回続けて失敗した資料は引き続き保留します。原因が変わっても失敗の累計は維持し、累計5回以降は最後の失敗から少なくとも24時間待ちます。",
+  "upgrade": "追加操作は不要です。更新前の応答不備による保留は、通常のローカル走査で自動保留になったと確認できる資料だけを、待機期限後に一度再評価します。自動保留と確認できない資料、手動停止、品質確認の保留は解除しません。",
+  "details": [
+    "応答形式を変えて再送した場合は、最後の結果で1回と数えます。診断に表示する失敗コードは変わりません。",
+    "概況作成、監査、未公開の再走査の上限、モデル、処理先、公開条件、承認条件は変わりません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_readiness.py"
+  ]
+}

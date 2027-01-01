@@ -55,6 +55,13 @@ def _work_unit(u):
         u.discard_if_changed()
     except (ValueError, TypeError, KeyError, TimeoutError) as exc:
         u.failure = safe_error_code(exc)
+        if (u.failure == "patient_context_incomplete_response" and u.lane == "B"
+                and not u.rescan and u.mode == "off" and not u.cloud_requested):
+            # Keep the public code. Only these fixed local causes can reach the retry record.
+            reason = getattr(exc, "local_scan_reason", None)
+            u.scan_failure_reason = (reason if type(reason) is str and reason in (
+                "local_transport", "local_server", "local_protocol", "local_rejected", "local_rate_limit")
+                else "local_incomplete")
     if u.result is None and u.failure is None and u.deferred_reason is None:
         return {"status": "deferred", "done": 0}
     if patient_context_refresh_state.time.monotonic() >= u.deadline or not u.admit():

@@ -426,9 +426,10 @@ def _save_records(u):
         key = _BREAKDOWN_KEYS[failure]
         breakdown[key] = breakdown.get(key, 0) + 1
     import local_llm
-    same_reason = failure if lane == "B" and failure else None
+    same_reason = getattr(u, "scan_failure_reason", failure) if lane == "B" and failure else None
+    repeated = same_reason and prior.get("failure") == failure and prior.get("same_reason", failure) == same_reason
     same_streak = ((prior.get("same_reason_streak") if type(prior.get("same_reason_streak")) is int else 0) + 1
-                   if same_reason and prior.get("failure") == failure else 1 if same_reason else 0)
+                   if repeated else 1 if same_reason else 0)
     retry = {"failure": failure,
              "failure_breakdown": breakdown,
              "held": (failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified")
