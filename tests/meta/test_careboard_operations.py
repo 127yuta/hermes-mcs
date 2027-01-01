@@ -112,12 +112,12 @@ class ChatHandler:
         reads = {"GET api/hc/contact-topics", *("GET api/hc/pharmacy/" + key for key in (
             "change-impact", "change-reasons", "change-worklist", "hearing-organization", "hearing-reuse", "hearings",
             "home-observations", "intervention-rounds", "life-support", "life-timeline", "my-interventions",
-            "onsite-checks", "problem-candidates", "state-review", "wish-goals", "wishes"))}
+            "onsite-checks", "problem-candidates", "state-review", "wish-goals", "wishes", "zero-dispense-adjustments"))}
         writes = {"POST api/hc/contact.topics", *("POST api/hc/pharmacy/" + key for key in (
             "change-reason.create", "change-reason.remove", "goal.record", "goal.report", "hearing-reuse.save",
             "hearing.save", "hearing.withdraw", "home-observation.save", "life-event.save", "life-exception.save",
             "life-rule.save", "onsite.save", "problem.decide", "round.record", "state.baseline", "state.confirm",
-            "state.resolve", "state.review", "wish.record"))}
+            "state.resolve", "state.review", "wish.record", "zero-dispense.cancel", "zero-dispense.save"))}
         self.assertLessEqual(reads, set(table["read"]))
         self.assertLessEqual(writes, set(table["write"]))
         self.assertLessEqual(reads | writes, set(shipped["allow"]))

@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "体験版でも残薬による非交付の記録を扱えるように修正",
+  "summary": "体験版の薬局APIで、残薬のため交付しなかった薬の記録を保存・取消し、履歴を確認できます。変更は体験版を開いたタブの中だけに残ります。",
+  "upgrade": "追加の操作や設定は不要です。保存・取消しに必要な薬剤師の権限は変わりません。",
+  "details": [
+    "非交付の履歴照会を読取り、保存と取消しを書込みに分類しました。各操作は対応するAPIを備えた版でのみ利用できます。"
+  ],
+  "refs": [
+    "#2004",
+    "scripts/development/careboard_demo/operations.json",
+    "tests/meta/test_careboard_operations.py",
+    "tests/homecare/test_homecare_composition.py"
+  ]
+}

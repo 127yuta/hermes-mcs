@@ -1123,6 +1123,7 @@ def test_a_module_op_takes_a_dated_request_key_by_declaration_alone(tmp_path):
         "pharmacy/prescription.create", "pharmacy/prescription.reconcile",
         "pharmacy/life-rule.save", "pharmacy/life-event.save",
         "pharmacy/life-exception.save", "pharmacy/onsite.save", "pharmacy/home-observation.save",
+        "pharmacy/zero-dispense.save", "pharmacy/zero-dispense.cancel",
         "nursing/note.create",
     }
     db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
