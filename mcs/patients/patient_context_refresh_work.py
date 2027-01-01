@@ -309,13 +309,20 @@ def _work_sources(u):
         u.cloud_wait_unit = patient_context_refresh_readiness._scan_wait_unit(candidate, rescan=due is not None)
         if due is not None:
             hidden = due.get("hidden")
+            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
+                ledger.db, pid, context_plan.source_key(candidate))
+            # A hold or a change to hidden chunks between selection and this
+            # save fence is invisible to the active scan signature.
+            if hidden and hidden.get("rescan_state") == "failed":
+                if (hidden.get("source_occurrence") != u.selected_occurrence
+                        or patient_context_refresh_readiness._rescan_due(
+                            ledger.db, pid, cfg, u.source, stored, snapshot["route"], now=u.now) != due):
+                    return {"status": "source_changed", "done": 0}
             u.rescan = True
             u.rescan_restart = due.get("restart") is True
             u.rescan_signal_key = patient_context_refresh_state._rescan_signal(cfg)
             u.saved = (_new_rescan_checkpoint(stored, cfg) if hidden is None or u.rescan_restart
                        else {key: value for key, value in hidden.items() if key != "_artifact_id"})
-            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
-                ledger.db, pid, context_plan.source_key(candidate))
         if lane == "B":
             return _work_scan(u)
         _work_audit(u)
