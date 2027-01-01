@@ -100,6 +100,44 @@ class AuditTiming(unittest.TestCase):
                 self.assertEqual(self.due(pid, saved + 59), (False, False))
                 self.assertEqual(self.due(pid, saved + 60), (pid == 1, pid == 2))
 
+    def test_save_rechecks_cannot_consume_the_audit_wait(self):
+        original = sources._source_quality_state_key
+
+        def slow_key(*args, **kwargs):
+            key = original(*args, **kwargs)
+            self.wall.return_value += 90
+            return key
+
+        for pid in (1, 2):
+            with self.subTest(pid=pid):
+                start = self.wall.return_value
+                with patch.object(sources, "_source_quality_state_key", slow_key):
+                    row = self.hold(pid, elapsed=0)
+                saved = self.wall.return_value
+                self.assertEqual(saved, start + 90)
+                self.assertEqual((row["next_try"] - saved, self.due(pid, saved)), (60, (False, False)))
+                self.assertEqual(self.due(pid, saved + 59), (False, False))
+                self.assertEqual(self.due(pid, saved + 60), (pid == 1, pid == 2))
+
+    def test_held_audit_keeps_its_chunks_and_requires_changed_conditions(self):
+        def chunks():
+            return self.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) "
+                                   "ORDER BY artifact_id", (state.CHUNK, state.CHUNK_RESCAN)).fetchall()
+
+        before = chunks()
+        self.assertTrue(before)
+        for pid in (1, 2):
+            with self.subTest(pid=pid):
+                row = self.hold(pid, verdict="held")
+                self.assertEqual(row["quality_state"], "held")
+                self.assertEqual(self.due(pid, row["next_try"]), (False, False))
+                self.assertEqual(chunks(), before)
+        # A change of settings releases the ordinary hold, but not the minimum wait.
+        changed = {"semantic": {"mode": "assist", "project_ids": [1]}}
+        retry = state._latest(self.db, state.SCAN, 1, 1)[0]["next_try"]
+        self.assertFalse(readiness._pending(self.db, 1, changed, now=retry - 1)[2]["C"])
+        self.assertTrue(readiness._pending(self.db, 1, changed, now=retry)[2]["C"])
+
     def test_repeated_deferrals_double_from_each_save_and_pending_continues(self):
         for pid in (1, 2):
             with self.subTest(pid=pid):
