@@ -15,6 +15,8 @@ import patient_context_quality_receipts as receipts
 import patient_context_quota as quota
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_sources as sources
+import patient_context_refresh_state as state
+import patient_context_refresh_unit as unit
 import test_context_chat_revision_review as revisions
 import test_context_publication_migration as publication
 
@@ -164,7 +166,7 @@ class LocalDispatchFence(unittest.TestCase):
             kwargs["error_out"]["sent"] = True
             return "schema"
 
-        with (patch.object(owner, method, side_effect=deny) as hook,
+        with (patch.object(owner, method, autospec=True, side_effect=deny) as hook,
               patch.object(local_llm, "cached_format", return_value=None if probe_sent else "schema"),
               patch.object(local_llm, "probe_format_cached", side_effect=probe) as probe_call):
             result = self.f.step()
@@ -173,6 +175,21 @@ class LocalDispatchFence(unittest.TestCase):
         self.assertEqual(self.f.calls, [])
         self.assertEqual(result["done"], 0)
         self.assertEqual(self.slot()["state"] == "released", not probe_sent)
+
+    def test_unreadable_settings_at_first_local_check_release_the_new_slot(self):
+        self.reject_settings(unit._Unit, "infer")
+        self.f.open_ledger()
+        progress, _ = state._latest(self.f.db, state.PROGRESS, 1)
+        self.assertEqual(progress["wait_reason"], "patient_context_local_capacity")
+        self.assertEqual(progress["next_try"], progress["last_attempt"] + 60)
+        self.f.now = progress["next_try"] - 1
+        self.assertEqual(self.f.step()["done"], 0)
+        self.assertEqual(self.f.calls, [])
+        self.f.open_ledger()  # A new worker sees the durable deadline without the previous idle pause.
+        self.f.now = progress["next_try"]
+        self.assertEqual(self.f.step()["done"], 1)
+        self.f.published(1)
+        self.assertEqual(self.f.calls, [("A", 1)])
 
     def test_unreadable_settings_before_local_overview_admission_release_new_slot(self):
         self.reject_settings(controller, "_summary")

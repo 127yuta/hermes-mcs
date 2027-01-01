@@ -27,7 +27,7 @@ import cloud_request_guard
 import extract_validation
 import local_llm
 from ledger import Ledger, LedgerReader
-from mcs_util import CONF_PATH, HOME, load_config
+from mcs_util import CONF_PATH, HOME, ProviderSettingsUnreadable, load_config
 from writer_lock import acquire_run_lock
 from site_time import observation_timestamp
 import llm_availability
@@ -543,7 +543,12 @@ def _background_context_refresh(ledger, initial_state, stop=None, *, cloud_worke
         return free is not None and free >= disk_floor_mb()
 
     def local_admit():
-        return admit() and not circuit_open_s(ledger.db) and _context_memory_available()
+        # The first check after a reservation precedes the local model's
+        # own guard. Refuse here too so the unit can settle an unsent slot.
+        try:
+            return admit() and not circuit_open_s(ledger.db) and _context_memory_available()
+        except (OSError, sqlite3.Error, ProviderSettingsUnreadable):
+            return False
 
     try:
         cloud_cfg = cloud_inference.resolve_cloud_settings(cfg)
