@@ -1053,6 +1053,8 @@ class _QualityStep:
         self.reserve = None
         self.reservation = None
         self.client = None
+        self.external_client = None
+        self.requests_at_reserve = None
 
     @staticmethod
     def refused(code):
@@ -1223,6 +1225,13 @@ class _QualityStep:
         if not patient_context_quality_receipts._quality_owns(self.ledger.db, self.pid, self.identity["input_key"], self.claim):
             raise semantic_runtime.RuntimeStale(stage)
 
+        # The initial skip decision can predate another worker's stop. Check
+        # under the reservation writer and again immediately before each POST,
+        # including the retry of a malformed answer. Never reject a receipt.
+        if (stage in ("jev_reserve", "jev_attempt") and not self.judge_local
+                and semantic_runtime.circuit_open(self.ledger)):
+            raise semantic_runtime.RuntimeStale(stage)
+
     def skip_blocked_status(self):
         """The status of a skip that an earlier quality failure blocks, by the problem of this input's request."""
         import semantic_runtime
@@ -1262,12 +1271,42 @@ class _QualityStep:
                 # within the deadline less the commit margin; a cut-off one was rolled back.
                 with _writer_within(self.ledger.db, self.deadline):
                     self.reservation = self.reserve(body, timeout)
+                    self.requests_at_reserve = getattr(self.client, "requests_made", None)
             except _WriterDeadline:
                 _note("deadline")
                 raise patient_context_refresh_state.Deferred("patient_summary_quality_lock") from None
             return self.reservation
         finally:
             os.close(fd)
+
+    def record_circuit(self, evaluated):
+        """Count only the last reserved POST of this page, including a malformed-answer retry."""
+        import cloud_circuit
+        import semantic_jev
+
+        before, self.requests_at_reserve = self.requests_at_reserve, None
+        if self.judge_local or type(before) is not int:
+            return
+        # requests_made can include a worker that never started. The transport
+        # discounts those from observed_requests, even on the second attempt.
+        if (getattr(self.client, "requests_made", None) != before + 1
+                or getattr(self.external_client, "observed_requests", None) != before + 1):
+            return
+        error = self.client.last_error
+        if error is None:
+            # Healthy calls need no extra wait for the writer lock. Re-read
+            # under that lock before clearing any earlier failures.
+            if not evaluated or not cloud_circuit._circuit_state(self.ledger)["consecutive_failures"]:
+                return
+        elif evaluated or not isinstance(error, semantic_jev.JevError):
+            return
+
+        def record():
+            if (semantic_jev.api_key() == self.key and patient_context_quality_receipts._quality_owns(
+                    self.ledger.db, self.pid, self.identity["input_key"], self.claim)):
+                cloud_circuit.record_jev_circuit_result_tx(self.ledger, error)
+
+        _generation_write(self.ledger, self.deadline, record)
 
     def seal_not_sent(self, unsent, reason):
         """Settle a reserved request whose POST never started."""
@@ -1509,7 +1548,7 @@ def _quality_bind_client(st):
             model=scfg["_judge_model"], attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S,
             job_budget=scfg["job_budget_seconds"], max_attempts=1)
     else:
-        client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
+        client = st.external_client = semantic_jev.JevClient(api_key=st.key, model=scfg["model"],
             key_current=lambda key=st.key: bool(key) and semantic_jev.api_key() == key,
             attempt_timeout=semantic_policy.ATTEMPT_TIMEOUT_MAX_S, job_budget=scfg["job_budget_seconds"],
             max_attempts=1)
@@ -1570,6 +1609,7 @@ def _quality_pages(st):
                    semantic_audit.audit_patient_summary_chunk(client, st.summary, candidates,
                    list(sources.values()), deadline, scfg["match_threshold"], prior_answers=prior,
                    on_attempt_result=st.persist))
+        st.record_circuit(outcome["evaluated"])
         if not outcome["evaluated"]:
             return _quality_not_evaluated(st, outcome, page_key)
         return "pending", identity  # one bounded page per tick

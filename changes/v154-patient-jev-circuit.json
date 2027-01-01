@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "患者の原典と概況の品質確認でも、Jevの障害が続いたときに送信を一時停止",
+  "summary": "患者の原典や概況の品質確認でJevから支払いを求められた場合なども、投稿の意味解析と合わせて失敗を数えます。対象の失敗が6回続くと、最初は5分間、Jevへの送信を止めます。未回答の予約は保留のままです。",
+  "upgrade": "追加操作は不要です。予算、利用回数の数え方、品質確認の合格条件は変わりません。",
+  "details": [
+    "外部Jevから有効な回答を受け取ると連続失敗をリセットします。応答を待つ間に始まった一時停止は解除しません。",
+    "ローカル判定、送信前の中止、回答の再利用では共有回路を更新しません。",
+    "修復候補の再確認中に送信が止まった場合も、確認を終えたとは扱わず、元の資料と同じ手順で保留します。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/patient_context_quality_controller.py", "mcs/llm/admission/cloud_circuit.py",
+           "mcs/patients/patient_context_refresh_work.py", "mcs/semantic/semantic_drain_accounting.py"]
+}
