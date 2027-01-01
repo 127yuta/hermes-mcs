@@ -84,15 +84,17 @@ REVIEWED = {
     # The dependency-loss read only steers SQLite to another index: same rows in artifact order.
     # The latest linked summary is now found once per karte. Superseded comments
     # use the same patient linkage, artifact order and checks, including empty heads.
-    'summary': {1: 'fa55880e0c17e8df03c46cc45ad4f1baf653341b9f3dbf42fbc2c6fab7b0dca8'},
+    # Clinical corrections and medication comparisons do not apply to overview
+    # categories. The overview keeps its original target order and selection.
+    'summary': {1: 'd9bbcb276c49ae4cdd63735cb9d1c822748e9ce1a9d1625adc9e41f262e3caf4'},
 }
 
 
-def test_clinical_medication_facts_are_disjoint_from_patient_overview_inputs():
+def test_clinical_facts_are_disjoint_from_patient_overview_inputs():
     # The rollup and overview share project(). If their input categories ever overlap,
-    # review the contribution of the medication correction rules to the summary generation.
+    # review the contribution of the clinical correction rules to the summary generation.
     assert "medication_management" in context_plan.CATEGORIES
-    assert "medications" not in context_plan.CATEGORIES
+    assert context_plan.CATEGORIES.isdisjoint({"medications", "symptoms"})
 
 
 @pytest.mark.parametrize('name', ['scan', 'summary'])
