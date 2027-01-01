@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path  # noqa: F401
 
+from mcs_values import strict_json_object
 import semantic_jev as jev
 
 LOCAL_MODEL_PREFIX = "local-jev/"
@@ -188,26 +189,25 @@ class LocalJevClient:
                 if not isinstance(text, str) or not text.strip():
                     last = jev.JevError("transport", "local_model_failure", retryable=True)
                 else:
-                    try:
-                        parsed = json.loads(text)
-                    except (ValueError, RecursionError):
+                    # Object → answers → question → probabilities.
+                    parsed = strict_json_object(text, max_depth=4)
+                    if parsed is None:
                         last = jev.JevError("protocol_error", "local_output_not_json", retryable=True)
+                    elif set(parsed) != {"answers"}:
+                        last = jev.JevError("protocol_error", "local_output_shape", retryable=True)
                     else:
-                        if not isinstance(parsed, dict) or set(parsed) != {"answers"}:
-                            last = jev.JevError("protocol_error", "local_output_shape", retryable=True)
-                        else:
-                            wire = {"model": self.model, "answers": parsed["answers"],
-                                    "usage": {"input_tokens": 0, "output_tokens": 0}}
-                            try:
-                                result = jev.validate_answers(wire, questions, self.model)
-                            except jev.JevError as error:
-                                self.last_error = error
-                                raise
-                            self.usage_totals["reported_requests"] += 1
-                            if after_result is not None:
-                                after_result()
-                            self.last_error = None
-                            return result
+                        wire = {"model": self.model, "answers": parsed["answers"],
+                                "usage": {"input_tokens": 0, "output_tokens": 0}}
+                        try:
+                            result = jev.validate_answers(wire, questions, self.model)
+                        except jev.JevError as error:
+                            self.last_error = error
+                            raise
+                        self.usage_totals["reported_requests"] += 1
+                        if after_result is not None:
+                            after_result()
+                        self.last_error = None
+                        return result
             if last is not None:
                 self.last_error = last
         if last is not None:

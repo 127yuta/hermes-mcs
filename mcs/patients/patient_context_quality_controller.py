@@ -9,6 +9,7 @@ import local_llm
 import patient_context_artifacts as context_artifacts
 from clinical_chunking import PLAN_VERSION
 from mcs_util import loads_dict, safe_error_code
+from mcs_values import strict_json_object
 from inference_version import VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
 import patient_context_selection as context_selection
@@ -1797,7 +1798,8 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                     endpoint, model, schema, memory=_FORMAT_MODES,
                     client_route="mcs.patient_context", retry_s=_FORMAT_PROBE_RETRY_S,
                     timeout=10, deadline=deadline, slot=local_llm.request_slot(),
-                    error_out=probe_err, verify=lambda text: loads_dict(text) is not None, clock=patient_context_refresh_state.time.monotonic)
+                    error_out=probe_err, verify=lambda text: strict_json_object(text, max_depth=1) is not None,
+                    clock=patient_context_refresh_state.time.monotonic)
             prior_send = bool(probe_err.get("sent"))
             if probe is None:
                 kind = probe_err.get("kind")
@@ -1867,7 +1869,12 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         raise ValueError("patient_context_length_stop")
     if acceptance is not None and acceptance != "empty":
         raise ValueError("patient_context_incomplete_response")
-    answer = loads_dict(response.get("text"))
+    if provider is None:
+        # Summary: object → fact_ids. Scan and repair: object → new → item → details → detail.
+        depth = 2 if schema_name == "patient_context_summary" else 5
+        answer = strict_json_object(response.get("text"), max_depth=depth)
+    else:
+        answer = loads_dict(response.get("text"))
     if answer is None:
         # An empty completion reached the structured-output reader before
         # this consolidation too; keep its domain failure code unchanged.
