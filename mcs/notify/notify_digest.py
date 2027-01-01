@@ -345,7 +345,7 @@ _UNREAD = followup_queue.UNREAD  # an omitted latest-signal read; {} is a real (
 
 
 def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
-                          archived=frozenset(), *, latest=_UNREAD) -> list:
+                          archived=frozenset(), *, latest=_UNREAD, request_addressee="薬剤師") -> list:
     """自分宛で応答未観測: 既存シグナルと、本人userメンション後の返信・本人反応なし。
     アーカイブ済み患者の行はアクティブ患者の後に並べる。"""
     found = followup_queue.addressed_unanswered_rows(
@@ -355,7 +355,7 @@ def _addressed_unanswered(db, until, ok, room, self_id, signals_on,
     for r in found["rows"]:
         state = "本人ID不明" if self_id is None else _response_state_text(r["state"])
         if r["kind"] == "signal":
-            text = f"・{room(r['project_id'])} 薬剤師宛の依頼に返信記録なし・{state}"
+            text = f"・{room(r['project_id'])} {request_addressee}宛の依頼に返信記録なし・{state}"
         else:
             target = {"station": "自事業所宛", "staff": "自事業所の職員宛"}.get(
                 r.get("addressed_kind"), "自分宛")
@@ -486,8 +486,11 @@ def build(db, cfg, since: float, until: float, flt=None, *,
     bridge = snapshot_data.get("periodic_bridge") or {}
     s_cfg = settings(cfg) or {}
     compact = not private and s_cfg.get("compact_with_periodic", True) is True and bridge.get("enabled") is True
+    import notify_profession_configuration
+    profession = notify_profession_configuration.primary(cfg)
     if compact and bridge.get("total_listed"):
-        labels = {"med_change": "🔄 処方変更", "adherence": "📋 服薬", "pharmacy": "💊 薬局",
+        labels = {"med_change": "🔄 処方変更", "adherence": "📋 服薬",
+                  profession.owner: f"{profession.clinical_icon} {profession.clinical_label}",
                   "own": "🏠 自事業所", "admission": "🏥 入院", "discharge": "🚪 退院・転院",
                   "eol": "🕊 逝去・看取り", "unsummarized": "⏳ 要約待ち"}
         counts = bridge.get("counts") or {}
@@ -537,7 +540,8 @@ def build(db, cfg, since: float, until: float, flt=None, *,
         for p, m, u in urgent], fold=True)
     section(f"自分宛返信記録なし（直近{OWN_POST_DAYS}日）",
             _addressed_unanswered(db, until, ok, room, self_id, signals_on,
-                                  archived, latest=latest), fold=True)
+                                  archived, latest=latest,
+                                  request_addressee=profession.request_addressee), fold=True)
 
     visits = list(notify_morning_brief.visible_visits(
         (snapshot_data.get("today_visits") or {}).get("items") or [],

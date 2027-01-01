@@ -78,9 +78,9 @@ def _summary(db, mid, facts) -> str | None:
     return " / ".join(kept) or None
 
 
-def _section(facts, row, own_names, summary, target_words) -> str:
+def _section(facts, row, own_names, summary, target_words, *, profession=None) -> str:
     """The one place a summarized post is reported under."""
-    return clinical_section(facts, row, own_names, summary, target_words)
+    return clinical_section(facts, row, own_names, summary, target_words, profession=profession)
 
 
 def _rows(db, cfg, since, until) -> list:
@@ -276,6 +276,8 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
     sig_cfg = (cfg or {}).get("signals")
     own_names = self_identity.self_sets(sig_cfg, db)[0]
     target_words = own_target_words(sig_cfg, db)
+    import notify_profession_configuration
+    profession = notify_profession_configuration.primary(cfg)
     selected = None if sections is None else frozenset(sections)
 
     def wanted(bucket) -> bool:
@@ -285,7 +287,11 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
     # before the send leaves the counts as well as the entries (text_without_archived)
     record = {"since": since, "until": now, "total": 0, **dict.fromkeys(COUNTED, 0),
               "own": own_names[0] if own_names else None, "entries": [], "project_counts": {},
-              "deferred": [], "content_ids": []}
+              "deferred": [], "content_ids": [],
+              # the profession bucket's display is frozen with the record, so a later
+              # re-render never re-labels what the send showed (#2001)
+              "section_displays": {profession.owner: [profession.clinical_icon, profession.clinical_label,
+                                                      profession.clinical_full]}}
 
     def count(row, bucket):
         record[bucket] += 1
@@ -312,7 +318,7 @@ def collect(db, cfg, since: float, now: float, *, deferred=(), sections=None) ->
             summary = None
         else:
             summary = _summary(db, row["message_id"], facts)
-            section = _section(facts, row, own_names, summary, target_words)
+            section = _section(facts, row, own_names, summary, target_words, profession=profession)
         if section == "other":
             if wanted("other"):
                 count(row, "other")
@@ -424,8 +430,14 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
     slot = datetime.fromisoformat(record["slot"])
     end = datetime.fromtimestamp(record["until"], JST)
     own = markup.literal(plain_notice(record["own"], 30) or "自事業所")
-    grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in SECTIONS}
-    counts = [f"{SECTIONS[key][0]} {SECTIONS[key][1].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
+    displays = dict(SECTIONS)
+    stored_displays = record.get("section_displays")
+    if isinstance(stored_displays, dict):
+        for key, value in stored_displays.items():
+            if isinstance(key, str) and isinstance(value, (list, tuple)) and len(value) == 3:
+                displays[key] = tuple(value)
+    grouped = {key: [e for e in record["entries"] if e["section"] == key] for key in displays}
+    counts = [f"{displays[key][0]} {displays[key][1].format(own=own)} {len(found)}" for key, found in grouped.items() if found]
     if record["other"]:
         counts.append(f"その他 {record['other']}")
     brief = record.get("morning_brief") if isinstance(record.get("morning_brief"), dict) else None
@@ -450,7 +462,7 @@ def render_text(db, record, *, subtext: bool = False, places=None, privacy="full
             who = _display_who(db, entry["project_id"], places, privacy)
             summary = None if key == "unsummarized" or privacy == "minimal" else (
                 plain_notice(entry["summary"], SUMMARY_CAP) or "要約なし（本文を確認してください）")
-            lines.append(markup.entry(SECTIONS[key][0], markup.literal(who),
+            lines.append(markup.entry(displays[key][0], markup.literal(who),
                                       _when(datetime.fromtimestamp(entry["posted_at"], JST), end.date()),
                                       summary and markup.literal(summary)))
     # what was not read is said, never left out: an unread attachment or body is not "nothing there"

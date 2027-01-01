@@ -13,6 +13,7 @@ import pharmacy_evidence
 import pharmacy_http
 import pharmacy_inquiries
 import pharmacy_patient_state
+import pharmacy_notify
 import pharmacy_unanswered
 import pharmacy_prescriptions
 import pharmacy_profile
@@ -301,6 +302,7 @@ MODULE = Module(
     audit_field_labels=AUDIT_FIELD_LABELS,
     visit_limit_rules=pharmacy_visit_limits.RULES,
     patient_state=pharmacy_patient_state.PATIENT_STATE,
-    unanswered=pharmacy_unanswered.UNANSWERED)
+    unanswered=pharmacy_unanswered.UNANSWERED,
+    notify_profession=pharmacy_notify.NOTIFY_PROFESSION)
 
 inference_contract.register_contracts(INFERENCE_CONTRACTS)
