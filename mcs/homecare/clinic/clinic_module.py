@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import clinic_api
+import clinic_orders
 import clinic_tables
 from homecare_modules import Module, Role
 
@@ -31,7 +32,8 @@ MODULE = Module(
     # cadence-deviation findings; there is no fixed twice-a-month rule and no billing judgment.
     visit_counting={"clinic.monthly": ("clinic.regular",)},
     event_kinds={"clinic.oncall": "オンコール当番"},
-    check_rules={"clinic_monthly_visits": "月の診療回数の確認"},
+    check_rules={"clinic_monthly_visits": "月の診療回数の確認", "clinic_order_expiring": "指示書の期限の確認"},
+    outlook_kinds={"clinic.order_expiry": "指示書の期限"},
     # #2009: the house-call request is the module's first table, a mutable root audited per write.
     tables=clinic_tables.TABLES,
     migrations=Path(__file__).resolve().parent / "migrations",
@@ -39,8 +41,9 @@ MODULE = Module(
                                     "triage": frozenset({"callback", "phone_done", "dispatch", "withdrawn"}),
                                     "callback": frozenset({"phone_done", "dispatch", "withdrawn"}),
                                     "phone_done": frozenset(), "dispatch": frozenset(), "withdrawn": frozenset()}},
-    audit_nouns={"clinic.request": "往診の要請"},
+    audit_nouns={"clinic.request": "往診の要請", "clinic.order": "指示書の版"},
     errors=frozenset({"state_conflict"}),
     code_labels={"clinic.request.state": {"matching": "照合待ち", "triage": "医師確認待ち", "callback": "折り返し待ち",
-                                          "phone_done": "電話完結", "dispatch": "往診へ", "withdrawn": "取下げ"}},
+                                          "phone_done": "電話完結", "dispatch": "往診へ", "withdrawn": "取下げ"},
+                 "clinic.order.kind": clinic_orders.KINDS},
     api=clinic_api)
