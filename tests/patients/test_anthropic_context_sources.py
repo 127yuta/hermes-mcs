@@ -927,25 +927,39 @@ def test_paired_read_retains_distinct_pinned_and_current_contracts(runtime, clou
     led, _, _ = runtime
     seed(led, body='見出しのない完全合成の居住記録。')
     drain(runtime)
+    published = patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)
+    pinned = patient_context_refresh_state._route(CFG, 1)
+    assert published and pinned['provider']
     if route == 'key_removed':
         monkeypatch.setattr(worker.cloud_policy, 'api_key', lambda *a, **k: None)
         monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda cfg: worker.cloud_policy.cloud_config(
             cfg, key_present=bool(worker.cloud_policy.api_key()))[0])
     else:
         cloud[1][0] = route
-    expected = (patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG),
-                patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG))
-    assert expected[0] and expected[1]['complete'] is (route == 'on')
+    # New work follows the live route. An unchanged overview keeps its own verified receipts.
+    current, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG)
+    assert (current['route']['provider'] is not None) is (route == 'on')
+    assert not any(pending.values())
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) == published
+    coverage = patient_context_refresh_readiness.inference_coverage(led.db, 1, CFG)
+    assert coverage['complete'] and coverage['summary'] == {'current': True, 'published': True}
+    assert coverage['source_sig'] == current['source_sig']
     original = patient_context_refresh_sources._current_scans_snapshot
     contracts = []
     def scans(db, pid, sources, contract, **kwargs):
         contracts.append(contract)
         return original(db, pid, sources, contract, **kwargs)
     monkeypatch.setattr(patient_context_refresh_sources, '_current_scans_snapshot', scans)
-    assert patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG) == expected
-    assert len(contracts) == (1 if route == 'on' else 2)
-    if route != 'on':
-        assert contracts[0]['provider'] and not contracts[1]['provider']
+    assert patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG) == (published, coverage)
+    assert contracts == ([pinned] if route == 'on' else [pinned, current['route']])
+
+    # Turning off cloud generation must not bypass the published overview's quality check.
+    with led.db:
+        removed = led.db.execute('DELETE FROM artifacts WHERE project_id=1 AND kind=?',
+                                 (patient_context_refresh_state.QUALITY_PASS,))
+        assert removed.rowcount == 1
+    context, coverage = patient_context_refresh_readiness.context_view_read(led.db, 1, cfg=CFG)
+    assert context is None and not coverage['complete'] and not coverage['summary']['current']
 
 
 @pytest.mark.parametrize('early', ['missing', 'cfg_none', 'unpublished', 'disabled', 'publication_off'])
