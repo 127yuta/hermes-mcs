@@ -232,6 +232,43 @@ class PublicationMigration(unittest.TestCase):
         self.assertFalse(self.migrated(1))
         self.assertEqual(f.step()["done"], 0)
 
+    def test_new_work_beyond_one_scan_slice_precedes_migration_across_restarts(self):
+        f = self.f
+        f.history(1)
+        old = self.legacy(1)
+        f.post(65, 21800, pid=65)
+        # Same activity timestamp, with no extraction yet for patients 2–64.
+        for pid in range(2, 65):
+            f.ledger.ensure_patient(pid)
+        f.ledger.save_messages([resident.Message(
+            pid, pid, None, 1, "合成", "user", "", "", "2026-10-17T22:00:00+09:00",
+            f"合成の確認待ち{pid}。", "full", False, 0) for pid in range(2, 65)])
+        with f.db:
+            rotation, meta = state._latest(f.db, state.PROGRESS, 0)
+            rotation.pop("patient_scan", None)
+            state._replace(f.ledger, state.PROGRESS, 0, rotation, meta)
+        first = f.step()
+        self.assertFalse(first["covered"])
+        self.assertEqual((first["done"], f.calls), (0, []))
+        self.assertEqual(state._shown_row(f.db, 1), old)
+        lanes = []
+        for _ in range(24):
+            f.open_ledger()
+            result = f.step()
+            self.assertLessEqual(result["scanned"], 65)  # one bounded pass and at most one recheck
+            if result.get("migration"):
+                self.assertEqual((result["done"], lanes), (1, ["B", "C", "A"]))
+                break
+            if result.get("lane"):
+                lanes.append(result["lane"])
+            self.assertEqual(state._shown_row(f.db, 1), old)
+        else:
+            self.fail("the worker did not return to the idle migration")
+        f.published(1, pid=65)
+        f.published(1)
+        self.assertTrue(self.migrated(1))
+        self.assertEqual(f.calls, [("B", False), ("A", 1), ("A", 1)])
+
     def test_versioned_legacy_and_future_method_are_not_both_migrated(self):
         f = self.f
         old = self.two()

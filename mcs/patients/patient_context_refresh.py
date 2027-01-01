@@ -192,7 +192,7 @@ from patient_context_refresh_save import (
 # with the cloud off for the unit. ``any``: every patient, the path without roles.
 ROLES = ("any", "cloud", "local", "local_takeover")
 # Each role family keeps its own patient-scan bookmark in the shared progress row.
-_SCAN_KEYS = ("patient_scan", "patient_scan_local")
+_SCAN_KEYS = ("patient_scan", "patient_scan_local", "patient_scan_idle", "patient_scan_local_idle")
 # A worker continues with the patient it just progressed: that patient's next unit (the next chunk
 # or source of its scan, the next step of a quality check) is evaluated before the fair turn, for at
 # most CONTINUE_UNITS consecutive units, each started within CONTINUE_S of the end of the first.
@@ -684,7 +684,8 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
                     return None, {"status": "source_changed" if changed else "deferred", "done": 0,
                                   **({"reason": "patient_context_readiness_unverified"} if not changed else {}), **stats}
-                rotation = latest_rotation[0]
+                rotation = dict(latest_rotation[0])
+                rotation.pop(scan_key + "_idle", None)
                 if lane != "A":
                     # B/C may use a wider cohort than the last overview attempt.
                     # Keep that attempt's retry state bound to its original input.

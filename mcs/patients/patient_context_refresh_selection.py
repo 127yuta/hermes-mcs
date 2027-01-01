@@ -279,6 +279,8 @@ class _Selection:
         self.selecting_rescan = False
         self.migration_fallback = None
         self.selecting_migration = False
+        self.first_fair_after = None
+        self.fair_wrapped = False
         # The live PROGRESS row (content, meta) the scan bookmark was last read from or written to.
         self.rotation = None
         self.covered = False
@@ -303,10 +305,10 @@ class _Selection:
             return True
         return False
 
-    def persist(self, value):
+    def persist(self, value, *, key=None):
         """Write ``value`` as this role's scan bookmark if ``rotation`` is still the live row; any refusal interrupts the scan."""
         self.rotation = _advance_patient_scan(self.ledger, self.rotation, value, self.deadline, self.admit,
-                                              observed_out=self.observed_out, key=self.scan_key)
+                                              observed_out=self.observed_out, key=key or self.scan_key)
         if self.rotation is None:
             raise patient_context_refresh_sources._ScanInterrupted('patient_context_scan_changed')
 
@@ -404,20 +406,46 @@ def _scan_candidates(sel):
                     continue
             if sel.role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, sel.seen):
                 sel.covered = True
-    # No ordinary work in this bounded pass. Reopen the candidate under its own
-    # lock, in priority order, and never trust an observation made before it.
-    for rescan, pid in ((True, sel.rescan_fallback), (False, sel.migration_fallback)):
-        if sel.selected is not None or sel.best or pid is None:
-            continue
+    # A bounded slice alone cannot prove that the normal queue is idle.
+    # Check the remembered patient afresh under its own lock.
+    if sel.selected is not None or sel.best or sel.scan_interrupts:
+        return
+    rescan = sel.rescan_fallback is not None
+    pid = sel.rescan_fallback if rescan else _idle_candidate(sel)
+    if pid is None:
+        return
+    try:
+        with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
+            sel.selecting_rescan, sel.selecting_migration = rescan, not rescan
+            if _consider_patient(sel, reader, pid) == 'selected':
+                sel.selected = pid
+                sel.rotation = patient_context_refresh_state._latest(
+                    sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+    finally:
+        sel.selecting_rescan = sel.selecting_migration = False
+
+
+def _idle_candidate(sel):
+    """Carry a single hint with the existing fair walk. It grants no patient or publication rights."""
+    if sel.covered:
+        return sel.migration_fallback
+    if sel.rotation is None or sel.first_fair_after is None:
+        return None
+    rotation = sel.rotation[0]
+    key = sel.scan_key + "_idle"
+    previous = rotation.get(key)
+    cursor = context_schedule._bookmark(rotation.get(sel.scan_key))
+    pid, hint = context_schedule.idle_after_walk(
+        previous, sel.role, sel.migration_fallback, sel.first_fair_after, cursor, sel.fair_wrapped)
+    if hint != previous:
+        fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
+        if fd is None:
+            raise _SelectionUnavailable(reason)
         try:
-            with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
-                sel.selecting_rescan, sel.selecting_migration = rescan, not rescan
-                if _consider_patient(sel, reader, pid) == 'selected':
-                    sel.selected = pid
-                    sel.rotation = patient_context_refresh_state._latest(
-                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+            sel.persist(hint, key=key)
         finally:
-            sel.selecting_rescan = sel.selecting_migration = False
+            os.close(fd)
+    return pid
 
 
 def _reserve_candidate(sel, reader, candidate_budget):
@@ -427,6 +455,8 @@ def _reserve_candidate(sel, reader, candidate_budget):
         pid, sel.prefer = sel.prefer, None
         return pid, 1
     bookmark = sel.rotation[0].get(sel.scan_key)
+    if sel.first_fair_after is None:
+        sel.first_fair_after = context_schedule._bookmark(bookmark)["fair_after"]
     yield_after = patient_context_refresh_state.time.monotonic() + 1.0
     entry_role_skips = sel.role_skips
     spent = 0
@@ -447,6 +477,8 @@ def _reserve_candidate(sel, reader, candidate_budget):
         finally:
             reader.db.scan_until = sel.deadline - patient_context_refresh_state.COMMIT_MARGIN
         bookmark, pid = plan['next'], plan['project_id']
+        if pid is None and bookmark["turn"] == 0:
+            sel.fair_wrapped = True
         if pid is not None and pid in sel.seen:
             spent += 1
             if spent >= candidate_budget or patient_context_refresh_state.time.monotonic() >= yield_after:
