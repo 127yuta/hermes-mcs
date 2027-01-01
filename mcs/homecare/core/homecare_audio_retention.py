@@ -9,6 +9,7 @@ run_check の保全処理）が次に消す。期限は録音から30日、記�
 """
 from __future__ import annotations
 
+from contextlib import nullcontext
 import os
 import re
 import sqlite3
@@ -174,7 +175,15 @@ def purge(db, *, registry=None, now=None):
     counts = {"expired": 0, "removed": 0, "failed": 0, "orphans": 0, "restored": False}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_audio'").fetchone() is None:
         return counts
-    with transaction(db):
+    # 通信が途切れた録音のある回だけ、文字起こしのモデルを台帳の書込み前に照合する。
+    # 照合中に更新された録音は close_idle が同じ基準時刻で再確認する。
+    idle = db.execute("SELECT 1 FROM visit_audio WHERE state='recording' AND updated_at<? LIMIT 1",
+                      (now - audio.IDLE_SECONDS,)).fetchone() is not None
+    preparation = nullcontext()
+    if idle:
+        import homecare_audio_pipeline
+        preparation = homecare_audio_pipeline.prepare_intake(db)
+    with preparation, transaction(db):
         # A person turned recording on after a hold: the count is written back first (tried again here when the
         # settings' own try failed); otherwise a ledger that went back is held.
         audio.release(db)
@@ -185,7 +194,8 @@ def purge(db, *, registry=None, now=None):
         diarization.discard_diarization_tx(db, reason="expired", registry=registry, now=now)
         diarization.purge_diarization_spans_tx(db, registry=registry, now=now)
         curation.purge_expired_roles_tx(db, reason="expired", registry=registry, now=now)
-        audio.close_idle(db, None, now)
+        if idle:
+            audio.close_idle(db, None, now)
         pending_cols = ("audio_id,visit_id,meeting_id,storage_key,deleted_at,deleted_reason"
                         if _has_meeting_column(db)
                         else "audio_id,visit_id,storage_key,deleted_at,deleted_reason")

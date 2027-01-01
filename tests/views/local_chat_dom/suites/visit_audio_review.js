@@ -406,9 +406,10 @@ async function checkVa32MarkControlRapidTapFailureAndStopSummary() {
 
 async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
   const apiCalls = [], postCalls = [], opened = [];
-  let reviewVersion = 0;
+  let reviewVersion = 0, nextAudio = 5, failRead = false;
   const apiFn = async (path, query) => {
     apiCalls.push({path, query: {...query}});
+    if (failRead) throw new Error("合成の読取失敗");
     return {
       staff_id: 1,
       include_all_staff: query.all_staff === "1",
@@ -419,7 +420,7 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
           assigned_to_self: true, state: "ready_unreviewed", processing: false, ready_unreviewed: true,
           has_gap: true, failed: false, deferred: false, recording_count: 2, multiple_recordings: true,
           same_day_revisit: true, crosses_midnight: false, record_confirmed: false, mark_count: 2,
-          resume_target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: 2},
+          resume_target: {audio_id: nextAudio, transcript_version: 2, last_segment_n: 14, last_mark_id: 2},
           review_version: reviewVersion,
         },
         {
@@ -439,6 +440,8 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
       conflictOnce = false;
       throw Object.assign(new Error("conflict"), {code: "version_conflict"});
     }
+    nextAudio = 6;
+    reviewVersion = 4;
     return {review: {version: (body.expected_version || 0) + 1, state: body.state}};
   };
 
@@ -468,14 +471,29 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
     assert.deepEqual(opened, [{visit_id: 41, target: {audio_id: 5, transcript_version: 2, last_segment_n: 14, last_mark_id: 2}}]);
 
     // 確認済み・今回は使わないが audio.review.save を版付きで呼ぶ。
-    await button(cardEl, "確認済み").onclick();
+    const previous = button(cardEl, "確認済み");
+    previous.focus();
+    await previous.onclick();
     assert.equal(postCalls[0].op, "audio.review.save");
     assert.equal(postCalls[0].body.state, "reviewed");
     assert.equal(postCalls[0].body.expected_version, 0);
+    assert.equal(apiCalls.length, 2);
+    assert.match(content(cardEl), /録音 #5 を確認済みとして保存しました/);
+    assert.match(content(cardEl), /確認対象が録音 #6（版 2）に変わりました/);
+    for (const label of ["確認済み", "今回は使わない", "あとで確認"]) assert.equal(button(cardEl, label), null);
+    assert.equal(document.activeElement, button(cardEl, "続きを確認する"));
+    assert.match(document.activeElement.getAttribute("aria-label"), /合成 花子.*録音 #6/);
+    document.activeElement.onclick();
+    assert.equal(opened.at(-1).target.audio_id, 6);
+    await previous.onclick();
+    assert.equal(postCalls.length, 1);
 
+    // 切替先を開いた後、再び最新の一覧から操作する。
+    await cardEl.reload();
     await button(cardEl, "今回は使わない").onclick();
     assert.equal(postCalls[1].body.state, "unused");
-    assert.equal(postCalls[1].body.expected_version, 1);
+    assert.equal(postCalls[1].body.audio, 6);
+    assert.equal(postCalls[1].body.expected_version, 4, "次の録音の版を使う");
 
     // 競合エラーを安全に表示する。
     conflictOnce = true;
@@ -495,8 +513,156 @@ async function checkVa33ResumeCardBatchNoNPlusOneAndSave() {
     await cardEl.ready;
     assert.equal(apiCalls.length, 2);
     assert.equal(apiCalls[1].query.all_staff, "1");
+    failRead = true;
+    await button(cardEl, "あとで確認").onclick();
+    assert.match(content(cardEl), /確認保留として保存しました/);
+    assert.match(content(cardEl), /録音の確認状態を読み込めませんでした/);
+    assert.doesNotMatch(content(cardEl), /続きを確認する/);
   } finally {
     cardEl.remove();
+  }
+}
+
+async function checkVa33ResumeCardSerializesVisitSaves() {
+  let reads = 0;
+  const sent = [];
+  let finishSave, finishRead;
+  const cardEl = sandbox.visitAudioReviewResumeCard({
+    visitIds: [41, 42],
+    apiFn: async () => {
+      if (++reads === 2) await new Promise(resolve => { finishRead = resolve; });
+      return {items: [41, 42].map(visit => ({
+        visit_id: visit, patient_id: visit + 1, recording_count: 1,
+        state: reads > 1 && visit === 41 ? "reviewed" : "ready_unreviewed",
+        resume_target: reads > 1 && visit === 41 ? null : {audio_id: visit + 2, transcript_version: 1},
+      }))};
+    },
+    postFn: async (op, body) => {
+      sent.push(body.visit);
+      if (body.visit === 42) throw new Error("合成の保存失敗");
+      return new Promise(resolve => { finishSave = resolve; });
+    },
+  });
+  const row = id => cardEl.querySelector(`[data-visit-id="${id}"]`);
+  document.body.append(cardEl);
+  try {
+    await cardEl.ready;
+    const second = button(row(42), "確認済み");
+    const first = button(row(41), "確認済み").onclick();
+    assert.equal(second.disabled, true);
+    await second.onclick();
+    await cardEl.reload();
+    await button(cardEl, "全担当を表示").onclick();
+    assert.deepEqual(sent, [41]);
+    assert.equal(reads, 1);
+    finishSave({review: {version: 1}});
+    await settle();
+    assert.equal(reads, 2);
+    assert.equal(button(cardEl, "更新").disabled, true);
+    await second.onclick();
+    assert.deepEqual(sent, [41]);
+    finishRead();
+    await first;
+    assert.equal(button(cardEl, "更新").disabled, false);
+    assert.match(content(cardEl), /確認済みとして保存しました/);
+    await button(row(42), "確認済み").onclick();
+    assert.deepEqual(sent, [41, 42]);
+    assert.doesNotMatch(content(cardEl), /保存しました/);
+    assert.match(content(row(42)), /合成の保存失敗/);
+    assert.equal(button(row(42), "確認済み").disabled, false);
+    assert.equal(button(cardEl, "全担当を表示").disabled, false);
+  } finally {
+    cardEl.remove();
+  }
+}
+
+async function checkVa33FailureSurvivesAnotherVisitSave() {
+  const sent = [];
+  let next = 4, version = 1, fail = true;
+  const panel = sandbox.visitAudioReviewResumeCard({
+    visitIds: [41, 42],
+    apiFn: async () => ({items: [41, 42].map(visit => ({
+      visit_id: visit, patient_id: visit + 1, recording_count: 3, multiple_recordings: true,
+      state: "ready_unreviewed", resume_target: {audio_id: visit === 41 ? 2 : next, transcript_version: version},
+    }))}),
+    postFn: async (op, body) => {
+      sent.push(body.audio);
+      if (body.visit === 41 && fail) throw new Error("合成の保存失敗");
+      if (body.visit === 42) next++;
+      return {review: {version: 1}};
+    },
+  });
+  const row = id => panel.querySelector(`[data-visit-id="${id}"]`);
+  document.body.append(panel);
+  try {
+    await panel.ready;
+    await button(row(41), "確認済み").onclick();
+    const old = button(row(42), "確認済み");
+    await old.onclick();
+    await old.onclick();
+    assert.deepEqual(sent, [2, 4]);
+    assert.match(content(row(41)), /録音 #2 .*合成の保存失敗/);
+    assert.match(content(panel), /録音 #4 を確認済みとして保存しました/);
+    assert.match(content(row(42)), /確認対象が録音 #5/);
+    assert.equal(button(row(42), "確認済み"), null);
+    fail = false;
+    version = 2;
+    await button(row(41), "確認済み").onclick();
+    assert.doesNotMatch(content(panel), /合成の保存失敗/);
+    assert.match(content(row(41)), /確認対象が録音 #2（版 2）/);
+    assert.equal(button(row(41), "確認済み"), null);
+    assert.equal(button(row(42), "確認済み"), null);
+  } finally {
+    panel.remove();
+  }
+}
+
+async function checkVa33AllRowsAcrossAutomaticRefreshAndRetry() {
+  for (const retry of [null, "もう一度読み込む", "更新"]) {
+    let reads = 0;
+    const sent = [];
+    const panel = sandbox.visitAudioReviewResumeCard({
+      visitIds: [41, 42],
+      apiFn: async () => {
+        if (++reads === 2 && retry) throw new Error("合成の読取失敗");
+        const audioA = reads === 1 || retry ? 2 : 1;
+        return {items: [41, 42].map(visit => ({
+          visit_id: visit, patient_id: visit + 1, recording_count: 2, multiple_recordings: true,
+          state: "ready_unreviewed", resume_target: {
+            audio_id: visit === 41 ? audioA : (reads === 1 ? 4 : 5), transcript_version: 1,
+          },
+        }))};
+      },
+      postFn: async (op, body) => {
+        sent.push(body.audio);
+        if (body.visit === 41) throw new Error("合成の保存失敗");
+        return {review: {version: 1}};
+      },
+    });
+    const row = id => panel.querySelector(`[data-visit-id="${id}"]`);
+    document.body.append(panel);
+    try {
+      await panel.ready;
+      const oldA = button(row(41), "確認済み");
+      if (retry) await oldA.onclick();
+      await button(row(42), "確認済み").onclick();
+      if (retry) {
+        assert.match(content(panel), /合成の読取失敗/);
+        await button(panel, retry).onclick();
+        await panel.ready;
+        assert.match(content(row(41)), /録音 #2 .*合成の保存失敗/);
+        assert.match(content(panel), /録音 #4 を確認済みとして保存しました/);
+      } else {
+        assert.match(content(row(41)), /確認対象が録音 #1/);
+        assert.equal(button(row(41), "確認済み"), null);
+      }
+      await oldA.onclick();
+      assert.equal(button(row(42), "確認済み"), null);
+      assert.match(content(row(42)), /確認対象が録音 #5/);
+      assert.deepEqual(sent, retry ? [2, 4] : [4]);
+    } finally {
+      panel.remove();
+    }
   }
 }
 
@@ -1196,6 +1362,9 @@ module.exports = [
   collected("VA24-3 guardPlaybackLifecycle fold, switch, expiry, revoke, reload, demo", checkVa24GuardPlaybackLifecycle),
   collected("VA31-1 unified entry guard, zero-mic fallback and target isolation", checkVa31UnifiedEntryGuardAndZeroMicFallback),
   collected("VA32-1 audioBandMarkControl rapid tap, retry and stop summary view", checkVa32MarkControlRapidTapFailureAndStopSummary),
+  collected("VA33-4 guard every row across automatic refresh and retry", checkVa33AllRowsAcrossAutomaticRefreshAndRetry),
+  collected("VA33-3 preserve failure and identify changed recording", checkVa33FailureSurvivesAnotherVisitSave),
+  collected("VA33-2 prevent overlapping saves across visits", checkVa33ResumeCardSerializesVisitSaves),
   collected("VA33-1 visitAudioReviewResumeCard batch single query and state save", checkVa33ResumeCardBatchNoNPlusOneAndSave),
   collected("VA35-1 speakerRoleAssignmentPanel representative clip, conflict and deleted audio", checkVa35SpeakerRoleAssignmentConflictAndDeletedAudio),
   collected("VA37-1 transcriptTriageBar triage, filters, speed, correction and IME guard", checkVa37TriageFiltersPlaybackCorrectionAndImeGuard),

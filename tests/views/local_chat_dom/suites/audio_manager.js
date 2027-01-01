@@ -818,6 +818,86 @@ async function checkMeetingRunWorkspaceIntegration() {
   }
 }
 
+async function checkRecordingNavigation() {
+  ensureAudioManagerLoaded();
+  const hc = run("hc"), saved = {...hc}, setScreen = sandbox.setScreen, active = document.activeElement;
+  const rows = Array.from({length: 51}, (_, i) => ({
+    audio_id: i + 1, patient_id: 7, patient_name: "合成 訪問", recorded_date: "2026-12-28",
+    context_kind: i ? "meeting" : "visit", visit_id: i ? null : 41, meeting_id: i ? 55 : null,
+    transcript_state: "ready", transcript_version: 2,
+  }));
+  const offsets = [], details = [];
+  let destination, fail = true, wrongPatient = false;
+  const panel = sandbox.buildAudioManagerPanel({apiFn: async (route, {audio, offset, limit}) => {
+    if (route === "hc/audio-recordings") {
+      offsets.push(offset);
+      return {items: rows.slice(offset, offset + limit), more: offset + limit < rows.length};
+    }
+    details.push(audio);
+    if (audio === 50 && fail) {
+      fail = false;
+      throw new Error("合成の読取失敗");
+    }
+    return {recording: wrongPatient ? {...rows[audio - 1], patient_id: 8} : rows[audio - 1],
+      transcript: {version: 2, items: [{n: 3, start_sample: 0, text: "合成の発言"}]},
+      summary: {status: "ready", fields: [{field: "decided", text: "合成の要点",
+        refs: [{audio_id: 50, segment: 3, version: 2}]}]}};
+  }});
+  const page = sandbox.el("div");
+  document.body.append(panel, page);
+  try {
+    sandbox.setScreen = (screen, options) => {
+      assert.equal(screen, "patients");
+      destination = options;
+    };
+    await panel.load();
+    button(panel, "元の訪問を開く").onclick();
+    assert.deepEqual({...destination.section}, {visit: 41, date: "2026-12-28"});
+    await button(panel, "さらに表示").onclick();
+    await panel.querySelector('[data-audio-id="51"]').onclick();
+    await button(panel, "更新").onclick();
+    assert.deepEqual(offsets, [0, 50, 0, 50]);
+    assert.deepEqual(details, [1, 51, 51]);
+    assert.equal(panel.getSelectedAudioId(), 51);
+    button(panel, "元の会議を開く").onclick();
+    assert.equal(destination.section, "meetings");
+    Object.assign(hc, {mode: "patients", patient: 7, patientIdentity: {patient_id: 7}, page});
+    const heading = sandbox.el("h3", "会議"), section = sandbox.el("section", null, "", heading);
+    section.dataset.registerSection = "meetings";
+    const entries = [54, 55].map(meeting_id => sandbox.registerRecord(sandbox.el("article"),
+      {meeting_id, patient_id: 7}, "meeting_id"));
+    section.append(...entries);
+    page.append(section);
+    heading.focus();
+    await destination.onShown("edit");
+    assert.equal(document.activeElement, entries[1]);
+    assert.match(content(entries[1]), /録音元の会議/);
+
+    const jump = () => panel.querySelector(".audio-manager-evidence-btn").onclick();
+    await jump();
+    assert.deepEqual(details.slice(3), [50], "別録音の失敗後に元のジャンプ処理を再帰しない");
+    assert.equal(panel.getActiveDetail(), null);
+    assert.match(content(panel), /録音の詳細を読み込めませんでした/);
+    wrongPatient = true;
+    await button(panel, "もう一度読み込む").onclick();
+    assert.equal(panel.getActiveDetail(), null);
+    wrongPatient = false;
+    await button(panel, "もう一度読み込む").onclick();
+    assert.ok(document.activeElement.classList.contains("is-evidence-hit"), "再読込で参照先の発言へ移る");
+    await panel.selectRecording(51);
+    await jump();
+    assert.equal(panel.getActiveDetail().recording.audio_id, 50);
+    assert.ok(document.activeElement.classList.contains("is-evidence-hit"));
+  } finally {
+    panel.dispose();
+    panel.remove();
+    page.remove();
+    sandbox.setScreen = setScreen;
+    Object.assign(hc, saved);
+    document.activeElement = active;
+  }
+}
+
 async function checkAudioOfficeReturn() {
   ensureAudioManagerLoaded();
   const hc = run("hc"), prior = {...hc}, active = document.activeElement;
@@ -1002,6 +1082,7 @@ async function checkAudioOfficeReturn() {
 }
 
 module.exports = [
+  collected("録音管理で51件目を更新し元の訪問・会議と別録音の発言を開く", checkRecordingNavigation),
   collected("録音管理は事業所内で対象を再照合して復帰し、録音設定を変更せずに開く", checkAudioOfficeReturn),
   collected("audioContextBanner and audioBand display unmistakable patient, date and context", checkContextBannerAndBandIdentification),
   collected("meetingEntry mounts meetingVoice with recording and transcript and hides cleanly on legacy responses", checkMeetingVoiceIntegrationAndLegacyHide),
