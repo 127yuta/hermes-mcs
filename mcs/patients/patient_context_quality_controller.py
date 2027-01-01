@@ -1714,15 +1714,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         _note("claim_unavailable")
         if st.request_status() != "unknown":
             return "deferred", None
-        if source is not None:
-            import semantic_runtime
-
-            # A reask in flight has no further reask time. Only the owner may conclude that
-            # its outcome stays unknown. Keep the source out but recheck its receipts on the
-            # plain retry schedule: the hold key cannot see an answer that arrives later.
-            if semantic_runtime.patient_source_reask_at(ledger.db, pid, st.identity, st.identity["fact_ids"]) is None:
-                return "unknown", None
-        return "unknown", st.identity
+        return "unknown", {**st.identity, "_unclaimed": True} if source is not None else st.identity
     try:
         for stage in (_quality_settled, _quality_bind_client, _quality_pages):
             stopped = stage(st)

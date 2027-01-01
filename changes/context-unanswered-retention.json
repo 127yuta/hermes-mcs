@@ -5,9 +5,12 @@
   "upgrade": "追加操作は不要です。",
   "details": [
     "資料の再質問が可能になる時刻は、最初の送信予約から6時間後のままです。再質問は従来どおり1回までです。",
-    "資料の再質問中に処理が重なった場合は、時間を置いて回答の記録を照合します。回答が届いていれば再送せずに使い、届かなければ資料を除外したままにします。",
+    "資料の確認が重なった場合は、再質問できる時刻を一度だけ読み、次に回答を確認する時刻を決めます。途中で再質問が始まっても、同じ質問を再送せずに届いた回答を使えます。回答が届かなければ資料を除外したままにします。",
     "要約の入力が変わらない間は、確認の待ち時間を60秒から最長3時間まで倍に延ばします。未回答の質問を再送したり、品質確認を省略した扱いにしたりしません。"
   ],
   "meaning_contract": "unchanged",
-  "refs": ["mcs/patients/patient_context_quality_controller.py"]
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_work.py"
+  ]
 }

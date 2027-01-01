@@ -1,9 +1,11 @@
 """Synthetic pending overviews and source checks with a charged but unanswered question."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
 import sys
+from threading import Event
 import time
 import unittest
 from unittest.mock import patch
@@ -20,6 +22,7 @@ import patient_context_quality_receipts as receipts
 import patient_context_refresh as refresh
 import patient_context_refresh_sources as sources
 import patient_context_refresh_state as state
+import semantic_runtime
 import semantic_store
 import semantic_usage_receipts as usage
 import test_context_pending_publication as publication
@@ -144,23 +147,28 @@ class UnansweredQuality(unittest.TestCase):
         self.assertEqual(owner["reason"], "source_quality_pending")
         self.assert_source_recovers(sent)
 
+    def run_owner_unit(self):
+        # Exercise the quality claim independently of the outer worker's patient lock.
+        p = self.pending
+        unit = refresh._run_due_unit(p.ledger, p.fixture.cfg, deadline=time.monotonic() + 600,
+                                     admit=lambda: True, complete=None, local_admit=lambda: False, returned=[])
+        with self.assertRaises(StopIteration) as done:
+            next(unit)
+        return done.exception.value
+
     def reask_with_competing_claim(self, *, lost=False):
         p = self.pending
         with self.compete_during_reask() as observed:
             sent = p.jev
             p.refuse_next = lost
-            # Exercise the quality claim independently of the outer worker's patient lock.
-            unit = refresh._run_due_unit(p.ledger, p.fixture.cfg, deadline=time.monotonic() + 600,
-                                         admit=lambda: True, complete=None, local_admit=lambda: False, returned=[])
-            with self.assertRaises(StopIteration) as done:
-                next(unit)
+            owner = self.run_owner_unit()
         (other, _, usable), = observed
         self.assertEqual(other["status"], "deferred")
         self.assertEqual(other["quality_detail"], "claim_unavailable")
         self.assertFalse(usable)
         # The other selection moved PROGRESS. The owner may commit its answers, but
         # must not overwrite the newer progress with its own stale scan snapshot.
-        self.assertEqual(done.exception.value["status"], "source_changed")
+        self.assertEqual(owner["status"], "source_changed")
         scan = self.scan()
         self.assertEqual(scan["quality_state"], "unknown")
         self.assertIsNone(scan["quality_reask_at"])
@@ -187,6 +195,56 @@ class UnansweredQuality(unittest.TestCase):
         self.assertNotEqual(p.step().get("lane"), "C")
         self.assertFalse(sources._scan_usable(self.scan()))
         self.assertEqual(p.jev, sent + 1)
+
+    def test_reask_reserved_just_after_the_competitor_reads_the_due_time(self):
+        p = self.pending
+        held, request = self.due_source()
+        path = p.db.execute("PRAGMA database_list").fetchone()[2]
+        sent, times = p.jev, []
+        read_due, reserved = Event(), Event()
+        seal, reask_at, judge = receipts._quality_seal_unanswered, semantic_runtime.patient_source_reask_at, p.judge
+
+        def compete():
+            with closing(Ledger(path)) as other:
+                return refresh.run_due(other, p.fixture.cfg, deadline=time.monotonic() + 600,
+                                       admit=lambda: True, local_admit=lambda: False, record_status_enabled=False)
+
+        def read(*args):
+            due = reask_at(*args)
+            times.append(due)
+            read_due.set()
+            self.assertTrue(reserved.wait(15))
+            return due
+
+        def seal_after_read(*args):
+            nonlocal competitor
+            competitor = pool.submit(compete)
+            self.assertTrue(read_due.wait(15))
+            return seal(*args)
+
+        def answer_after_save(body, timeout):
+            reserved.set()
+            competitor.result(timeout=15)
+            return judge(body, timeout)
+
+        competitor = None
+        with (ThreadPoolExecutor(max_workers=1) as pool, patch.object(receipts, "_quality_seal_unanswered", seal_after_read),
+              patch.object(semantic_runtime, "patient_source_reask_at", read), patch.object(p, "judge", answer_after_save)):
+            try:
+                owner = self.run_owner_unit()
+            finally:
+                reserved.set()
+        self.assertEqual(competitor.result()["quality_detail"], "claim_unavailable")
+        self.assertEqual(owner["status"], "source_changed")
+        sealed = p.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (request["artifact_id"],)).fetchone()
+        self.assertEqual(json.loads(sealed[0])["quality_result"]["superseded"], usage.SUPERSEDED_UNANSWERED)
+        self.assertEqual(times, [held["quality_reask_at"]])
+        waiting = self.scan()
+        self.assertFalse(sources._scan_usable(waiting))
+        self.assertEqual(waiting["quality_reask_at"], held["quality_reask_at"])
+        self.assertEqual(waiting["next_try"], p.now + 120)
+        p.now = waiting["next_try"]
+        self.assert_source_recovers(sent)
 
     def test_spent_daily_budget_keeps_the_summary_wait_without_a_prior_failure(self):
         p = self.pending
