@@ -1116,10 +1116,18 @@ _WORK_ITEM = (("id", "pharmacy_work_items", "work_item_id", False),)
 _PAPER_RX = (("prescription", "pharmacy_prescriptions", "prescription_id", False),)
 
 
+def _write_delivery_assign(db, body, op, ctx):
+    return {"record": pharmacy_deliveries.assign(db, _id(body.get("id")), _id(body.get("visit")),
+                                                 expected_version=body.get("expected_version"),
+                                                 expected_visit_version=body.get("expected_visit_version"),
+                                                 actor=ctx.actor, registry=ctx.registry)}
+
+
 def _read_deliveries(db, params, ctx):
     order = _id(params.get("order"))
     return {"order": order, "deliveries": pharmacy_deliveries.of_order(db, order),
-            "remainder": pharmacy_deliveries.remainder(db, order)}
+            "remainder": pharmacy_deliveries.remainder(db, order),
+            "candidates": pharmacy_deliveries.candidates(db, order, today=visits.site_today())}
 
 
 READS = {
@@ -2490,6 +2498,9 @@ WRITES = {
                   ("redelivers", "pharmacy_deliveries", "delivery_id", True))),
     "delivery.advance": homecare_registry.write(_write_delivery_advance, level="clinical_confirm",
         row_refs=(("id", "pharmacy_deliveries", "delivery_id", False),)),
+    "delivery.assign": homecare_registry.write(_write_delivery_assign, level="clinical_confirm",
+        row_refs=(("id", "pharmacy_deliveries", "delivery_id", False),
+                  ("visit", "visits", "visit_id", False))),
     "supply.adjust": homecare_registry.write(_write_supply_adjust, level="clinical_confirm",
         row_refs=(("basis_prescription", "pharmacy_prescriptions", "prescription_id", False),
                   ("observation", "pharmacy_supply_observations", "observation_id", False))),
