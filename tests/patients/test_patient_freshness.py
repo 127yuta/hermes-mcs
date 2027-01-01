@@ -272,7 +272,7 @@ class TestPatientFreshness(unittest.TestCase):
         def select(pid):
             return SimpleNamespace(ledger=self.store, pid=pid, snapshot=snapshot(pid), source_keys=None,
                                    cfg={}, write_proof=None, deadline=time.monotonic() + 30, complete=None,
-                                   lane="A", fresh=None, scans_now="", selected_source=None, generation_claim=None,
+                                   lane="A", result={}, fresh=None, scans_now="", selected_source=None, generation_claim=None,
                                    frozen_scan_sig="", frozen_ver=state._published_version(self.db, pid),
                                    rescan=False, provider=None)
 

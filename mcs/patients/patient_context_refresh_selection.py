@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import time
+import mcs_queries as context_queries
 from mcs_util import safe_error_code, valid_hash
 import patient_context_plan as context_plan
 import patient_context_schedule as context_schedule
@@ -550,6 +551,26 @@ def _read_patient(sel, reader, pid):
     return None
 
 
+def _summary_keys(db, pid, cfg, snapshot, scans):
+    """Keep only publishable scans and parents whose attachments can be signed as complete."""
+    sources = [source for source in snapshot['sources']
+        if not context_plan.source_usable(source)
+        or patient_context_refresh_sources._scan_publishable(scans.get(context_plan.source_key(source), {}))]
+    if snapshot['attachment_coverage']['complete'] or not sources:
+        return [context_plan.source_key(source) for source in sources]
+    # A scoped snapshot checks all attachments of each included parent, even for
+    # an empty chat or a single OCR page. Inspect only parents with attachments.
+    parents = {context_plan.source_key(s): s.get('parent_message_id') or s['message_id'] for s in sources}
+    mids = sorted({mid for mid in parents.values() if mid})
+    blocked = set()
+    for (mid,) in db.execute("SELECT DISTINCT message_id FROM attachments WHERE state IS NOT 'withdrawn' "
+                             "AND message_id IN (SELECT value FROM json_each(?))", (json.dumps(mids),)):
+        patient_context_refresh_sources._scan_check(db)
+        if not context_queries.attachment_ocr_coverage(db, pid, cfg, mid=mid)['complete']:
+            blocked.add(mid)
+    return [key for key, mid in parents.items() if mid not in blocked]
+
+
 def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
     """The patient's lane scopes: B/C over its eligible sources, and A over the sources a summary may use.
 
@@ -559,10 +580,7 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
     # Same candidate, connection, read transaction, scope,
     # contract, cfg and estimate: reuse the stored read
     # _pending just made instead of reading it again.
-    scans = observed["scans"]
-    summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
-        if not context_plan.source_usable(source)
-        or patient_context_refresh_sources._scan_publishable(scans.get(context_plan.source_key(source), {}))]
+    summary_keys = _summary_keys(reader.db, pid, sel.cfg, snapshot, observed["scans"])
     if summary_keys or not snapshot['sources']:
         summary_keys = summary_keys or None
         if summary_keys == source_keys:
@@ -576,15 +594,18 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
     return scopes
 
 
+def _empty_partial_overview(snapshot):
+    """Only a complete observation may be checkpointed solely from empty or deleted sources."""
+    return bool((snapshot.get('source_coverage', {}).get('unreflected') or not snapshot['acquisition']['complete'])
+                and not any(context_plan.source_usable(source) for source in snapshot['sources']))
+
+
 def _judge_scope(sel, reader, pid, published, scope):
     """Judge one lane scope: its due lanes, lane A's generation quota, then its readiness.
 
     A ready scope offers its lanes that are still due in ``sel.best``."""
     candidate, state, due, scope_keys, lanes = scope
-    if ('A' in lanes and due['A']
-            and (candidate.get('source_coverage', {}).get('unreflected')
-                 or not candidate['acquisition']['complete'])
-            and not any(context_plan.source_usable(source) for source in candidate['sources'])):
+    if 'A' in lanes and due['A'] and _empty_partial_overview(candidate):
         due['A'] = False
     rescan_pending = candidate.get("_rescan_pending") or {}
     rescan_offered = [lane for lane in lanes if lane in ("B", "C") and rescan_pending.get(lane)]
