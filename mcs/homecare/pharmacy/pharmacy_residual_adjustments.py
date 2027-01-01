@@ -30,7 +30,6 @@ _INQ_SELECT = (
     "r.voided_at AS reflected_voided_at, r.version AS current_version FROM pharmacy_inquiries i "
     "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
     "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id ")
-_INQ_SQL = _INQ_SELECT + "WHERE i.patient_id=? AND (i.prescription_id=? OR i.reflected_prescription_id=?) ORDER BY i.inquiry_id ASC"
 
 
 def _same_drug(line, other, *, paper=False):
@@ -930,8 +929,13 @@ def _build_effective(original, evals, queried_id, orig_meta, cache, competing=()
     return {"prescription_id": queried_id, "applied_inquiry_ids": sorted(applied), "conflicts": conflicts, "lines": lines}, courses, sent_days
 
 
-def _inquiry_rows(db, patient, pid):
-    return [dict(r) for r in db.execute(_INQ_SQL, (patient, pid, pid))]
+def _inquiry_rows(db, patient, *ids):
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    sql = _INQ_SELECT + (f"WHERE i.patient_id=? AND (i.prescription_id IN ({marks}) OR i.reflected_prescription_id IN ({marks})) "
+                         "ORDER BY i.inquiry_id")
+    return [dict(row) for row in db.execute(sql, (patient, *ids, *ids))]
 
 
 def _resolution_records(db, evaluations):
@@ -1079,9 +1083,7 @@ def continuation_review(db, rx, current, reconciliation):
     前回に関わるものだけを、残薬照合と同じ順序で一度だけ評価する。
     """
     pid = rx["prescription_id"]
-    sql = _INQ_SELECT + ("WHERE i.patient_id=? AND (i.prescription_id IN (?,?) OR i.reflected_prescription_id IN (?,?)) "
-                         "ORDER BY i.inquiry_id")
-    entries = [dict(row) for row in db.execute(sql, (rx["patient_id"], pid, current, pid, current))]
+    entries = _inquiry_rows(db, rx["patient_id"], pid, current)
     # attach_content_changes は公開用の行から照合値を除く。反映した版の検証には除く前の値が要る。
     rows = [row.copy() for row in entries if pid in (row["prescription_id"], row["reflected_prescription_id"])]
     dispensing.attach_content_changes(db, entries, "reflected_prescription_id", "reflected_version")
@@ -1109,8 +1111,24 @@ def continuation_review(db, rx, current, reconciliation):
 
 def conversion_courses(db, rx):
     """Resolve applied and competing inquiries for a scoped candidate, preview or use."""
+    rows = _inquiry_rows(db, rx["patient_id"], rx["prescription_id"]) if rx.get("inquiry_count") != 0 else ()
+    return _conversion_courses(db, rx, rows)
+
+
+def page_conversion_courses(db, patient, records):
+    """照会元と反映先の両方に照会順で配り、同じ処方への反映は一度だけ評価する。"""
+    if any(rx["patient_id"] != patient for rx in records):
+        raise ValueError("not_found")
+    by_id = {rx["prescription_id"]: [] for rx in records if rx.get("inquiry_count") != 0}
+    for row in _inquiry_rows(db, patient, *by_id):
+        for pid in {row["prescription_id"], row["reflected_prescription_id"]}:
+            if pid in by_id:
+                by_id[pid].append(row)
+    return [_conversion_courses(db, rx, by_id.get(rx["prescription_id"], ())) for rx in records]
+
+
+def _conversion_courses(db, rx, rows):
     patient, pid = rx["patient_id"], rx["prescription_id"]
-    rows = _inquiry_rows(db, patient, pid) if rx.get("inquiry_count") != 0 else ()
     if any(row["status"] in ("reflected", "partial") or row["category"] == "residual" and row["answered_at"] for row in rows):
         _, original, _, _, courses, _ = _evaluated_prescription(db, patient, pid, rows)
         regimen.check_regimen(courses, original["lines"])

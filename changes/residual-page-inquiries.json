@@ -1,0 +1,14 @@
+{
+  "category": "changed",
+  "title": "残薬の処方候補一覧で疑義照会の読み取りを効率化",
+  "summary": "残薬を日数に換算できるか調べるとき、一覧にある複数の処方の疑義照会をまとめて読み取ります。日数の換算条件や表示内容は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "患者と表示中の処方に絞って照会を取得し、照会元と反映先のそれぞれで照会順を保ちます。同じ処方への反映は一度だけ扱います。",
+    "回答を反映した版の確認、競合する照会の判定、服用の中止や休止の確認は従来どおり行います。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_residual_adjustments.py",
+    "mcs/homecare/pharmacy/pharmacy_residuals.py"
+  ]
+}

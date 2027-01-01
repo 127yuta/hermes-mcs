@@ -39,7 +39,7 @@ import pharmacy_read_context as context
 from pharmacy_read_context import Read
 import pharmacy_read_draft as read_draft
 import pharmacy_read_matches as read_matches
-from pharmacy_read_sources import paper_conflicts as _paper_conflicts, registered as _registered
+from pharmacy_read_sources import paper_matches, registered as _registered
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_rp as rp
@@ -771,14 +771,12 @@ def _responses(db, patient_id, completed, result, prescribers):
     if legacy_keys:
         registered, voided = _registered(db, [entry.key for entry in entries],
                                          patient_id=patient_id, legacy_keys=legacy_keys)
-        conflicts = _paper_conflicts(db, legacy_keys, patient_id=patient_id)
+        pending = {key: legacy for key, legacy in legacy_keys.items() if key not in registered}
+        conflicts, projected = paper_matches(db, pending, patient_id=patient_id)
     else:
         registered, voided = _registered(db, [entry.key for entry in entries], patient_id=patient_id)
-        conflicts = {}
-    # Only an unambiguous, active registration for this patient can identify a saved edition on a rescan.
-    own_ids = {entry["shown"]["prescription_id"] for entry in registered.values()
-               if entry["patient_id"] == patient_id and entry["shown"]}
-    papers = fill_basis.registered_terms(db, sorted(own_ids))
+        conflicts, projected = {}, {}
+    rescans = []
     same_scan_legacy = Counter(legacy_keys.values())
     reads, drafts, eligible = [], [], []
     for entry in entries:
@@ -793,8 +791,7 @@ def _responses(db, patient_id, completed, result, prescribers):
                          duplicate=done["shown"] if own else None)
             if own and done["shown"]:
                 draft["registered_version"] = done["registered_version"]
-                if terms := papers.get(done["shown"]["prescription_id"]):
-                    draft["fill"] = terms
+                rescans.append((draft, done["shown"]["prescription_id"]))
                 if entry.read is not None and (original := entry.read.paper_origin()):
                     draft["scanned_fill"] = fill_basis.paper_terms(original)
         elif record is not None:
@@ -815,15 +812,12 @@ def _responses(db, patient_id, completed, result, prescribers):
                                                     "requires_selection": True, "count": same_scan_legacy[leg]})
             eligible.append(draft)
         drafts.append(draft)
-    if eligible:
-        records = [read_matches.from_read(draft["record"], {**read.origin(), "paper_origin": read.paper_origin()},
-                                          checks=draft["checks"])
-                   for draft, read in zip(eligible, reads, strict=True)]
-        owner = reads[0]
-        documents = read_matches.documents_for(db, patient_id, records, actor=owner.staff_id, allowed=owner.allowed)
-        results = read_matches.compare_many(db, patient_id, records, documents=documents)
-        for draft, found in zip(eligible, results, strict=True):
-            draft.update(duplicate=found["duplicate"], **read_matches.display(found))
+    results, papers = read_matches.compare_scan(db, patient_id, reads, eligible, projected=projected, registered=registered)
+    for draft, found in zip(eligible, results, strict=True):
+        draft.update(duplicate=found["duplicate"], **read_matches.display(found))
+    for draft, ident in rescans:
+        if terms := papers.get(ident):
+            draft["fill"] = terms
     result.update(reason="complete", prescription_count=len(drafts), rp_count=sum(d["rp_count"] for d in drafts),
                   line_count=sum(d["line_count"] for d in drafts), drafts=drafts)
     return reads
