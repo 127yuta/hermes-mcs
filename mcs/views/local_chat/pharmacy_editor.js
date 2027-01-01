@@ -3948,7 +3948,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     priorNotes.replaceChildren(el("summary", label),
       ...references.map(text => el("p", text, "hc-note")));
     for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
-    receipt?.remove();
     counter?.previous(options.fromList && sameDoSource(latest, options.doFrom));
     if (!replacement?.follow.size) startAll.value = "";
     showStarts(copied, !needsChoice);
@@ -4539,6 +4538,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], institutionField,
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`],
         ["作成される記録", current ? "既存の処方を更新（新規受付 +0・調剤作業 +0）" : "処方 +1・調剤作業 +1"]];
+      if (!current && options.receipt) {
+        const source = options.receipt;
+        details.push(["受取の紐付け", [`受取番号 ${source.receipt_id}`, source.received_at?.replace("T", " "),
+          source.channelLabel, source.institution, source.prescriber].filter(Boolean).join("　")]);
+      }
       if (current?.period_confirmed_at && checked.period_confirmation_kept !== undefined) {
         details.splice(1, 0, ["訂正後の服用期間", checked.period_confirmation_kept ? "確定済みのままです。" :
           checked.carryover_invalidated ? "前回から採用した日付の根拠が変わります。日付は残り、処方全体が確定待ちに戻ります。" :

@@ -501,6 +501,32 @@ def test_sending_an_inquiry_records_the_contact_once_and_its_answer_closes_it(wo
     assert db.execute("SELECT count(*) FROM contact_logs").fetchone()[0] == 3
 
 
+def test_a_reopened_inquiry_matter_is_closed_by_a_correction_and_ended_by_withdrawal(world):
+    db, actor, patient, _outside, _family = world
+    doctor = _office(db, actor, patient)
+    draft = _draft(db, actor, patient)
+    _write(db, actor, "pharmacy/inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at=CALLED,
+           contact={"recipient_kind": "organization", "recipient_id": doctor})
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=2, answered_at="2026-12-21T09:45",
+           answer="合成の回答", answer_source="合成医")
+    reply = db.execute("SELECT contact_id FROM contact_logs WHERE result='replied'").fetchone()["contact_id"]
+    _write(db, actor, "contact.reverse", id=reply, reason="合成の取り消し")
+    assert len(_open(db)) == 1
+
+    _write(db, actor, "pharmacy/inquiry.answer", id=draft["inquiry_id"], expected_version=3, answered_at="2026-12-21T09:45",
+           answer="合成の訂正回答", answer_source="合成医", reason="誤記")
+    assert _open(db) == []
+    corrected = db.execute("SELECT contact_id,inquiry_version FROM contact_logs WHERE result='replied' ORDER BY contact_id DESC").fetchone()
+    assert corrected["inquiry_version"] == 2
+    _write(db, actor, "contact.reverse", id=corrected["contact_id"], reason="合成の再確認")
+    assert len(_open(db)) == 1
+
+    _write(db, actor, "pharmacy/inquiry.withdraw", id=draft["inquiry_id"], expected_version=4, reason="合成の取下げ")
+    assert _open(db) == []
+    thread = next(item for item in _threads(db, patient) if item["rows"][0]["inquiry_id"])
+    assert thread["settled"] and not thread["open"]
+
+
 def test_withdrawing_an_inquiry_ends_its_matter_without_a_reply(world):
     db, actor, patient, _outside, family = world
     doctor = _office(db, actor, patient)

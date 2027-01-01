@@ -978,6 +978,10 @@ async function checkReceiptLinkedCreateAndListReturn() {
     };
     await form.onsubmit({preventDefault() {}});
     await settle();
+    const confirmation = JSON.stringify(h.reviews.at(-1)?.fields || []);
+    assert.match(confirmation, /受取の紐付け/);
+    assert.match(confirmation, /受取番号 17/);
+    assert.match(confirmation, /合成医院/);
     assert.equal(saved.length, 0, "rxForm itself does not own the history notice");
     assert.equal(h.created().length, 1);
     const back = button(history, "受取一覧へ戻る");

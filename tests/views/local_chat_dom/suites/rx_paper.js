@@ -364,6 +364,26 @@ async function receiptToPrescription() {
 }
 module.exports.push(whenPharmacy(collected("receipt to new prescription", receiptToPrescription)));
 
+async function receiptCopyKeepsReference() {
+  const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+  const h = rxWorkspaceHarness(), previous = rxPreviousRecord();
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = ({id}) => ({items: id ? [previous].filter(row => row.prescription_id === id) : [previous],
+      previous: [previous], more: false});
+    const form = h.run("rxForm")(1, null, () => {}, {receipt});
+    await settle();
+    const reference = form.querySelector(".rx-receipt-reference");
+    assert.ok(reference);
+    await form.querySelector(".rx-do").onclick();
+    await settle();
+    assert.ok(form.contains(reference), "copying the previous prescription keeps the receipt reference visible");
+    assert.match(content(form), /受取番号 17/);
+  } finally {
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt copy keeps reference", receiptCopyKeepsReference)));
+
 function backlogRow(id, attrs = {}) {
   return {receipt_id: id, patient_id: id, patient_name: "同姓 患者", visit_id: null, visit_date: null,
     received_at: "2026-12-10T08:" + String(id % 60).padStart(2, "0"), channel: "fax", institution: "合成医院" + id,
