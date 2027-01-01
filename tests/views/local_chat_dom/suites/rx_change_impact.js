@@ -883,6 +883,11 @@ async function orderPacketDestinations() {
   populate("evening", ["合成居間", "合成寝室"]);
   const handoff = {order, role: "pharmacist", has_order: true, links, diff, reference_state: "verified"};
   h.answers["hc/pharmacy/dispensing.order"] = {record: order, prescription: rx, handoff};
+  const projected = {drug_name: "合成薬C", rp_no: 1};
+  const deliveryReview = timings => sandbox.rxOrderReview(order, {...rx, lines: [{...projected, timings}]},
+    {...diff, targets: [{target_key, effective_instruction: projected, delivery}]}, work, () => true, [], true);
+  assert.match(content(deliveryReview([])), /合成薬C.*使用記録を見る/s);
+  assert.doesNotMatch(content(deliveryReview(["morning"])), /使用記録を見る/);
   const panel = sandbox.rxOrderReview(order, rx, diff, work, () => true, links, true);
   document.body.append(panel);
   try {
