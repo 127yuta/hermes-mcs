@@ -931,6 +931,7 @@ def test_paired_read_retains_distinct_pinned_and_current_contracts(runtime, clou
     pinned = patient_context_refresh_state._route(CFG, 1)
     assert published and pinned['provider']
     if route == 'key_removed':
+        monkeypatch.setattr(worker, '_cloud_mode', extract_llm_provider._cloud_mode)
         monkeypatch.setattr(worker.cloud_policy, 'api_key', lambda *a, **k: None)
         def resolve(cfg, *, route=None, root=None):
             key = worker.cloud_policy.api_key(root, route)

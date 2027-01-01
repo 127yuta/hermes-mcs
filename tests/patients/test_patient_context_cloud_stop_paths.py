@@ -257,6 +257,7 @@ def test_terminal_loss_mid_scan_finishes_locally(runtime, real_cloud, monkeypatc
     sent = _partial_cloud_scan(runtime, cfg, monkeypatch, adopted=2)
     kept = _reservations(ledger, 'scan:1')
     # The key file disappears: the real key observation now proves the loss terminal.
+    monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: None)
     monkeypatch.setattr(cloud_policy, 'api_key', lambda *_args: None)
     monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, **kw: 'key_missing')
