@@ -1557,8 +1557,8 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     return "plain"
 
 
-# Shared response-format ladder state. The first rung a caller probes is
-# permanent; lower rungs are retried upward after the cooldown so a server
+# Shared response-format ladder state. The first rung a caller probes needs
+# no retry; lower rungs are retried upward after the cooldown so a server
 # restart/model swap can recover the stronger constraint.
 FORMAT_PROBE_RETRY_S = 600
 FORMAT_REJECT_STATUSES = (400, 404, 422)
@@ -1570,6 +1570,53 @@ NEXT_FORMAT = {"schema": "object", "object": "plain"}
 # into a busy server rather than never learning the format again.
 PROBE_DEFER_STARVATION_S = 300.0
 _probe_defer_since: dict = {}
+# Keep several concurrent targets, but forget retired settings on subsequent
+# lookups. The idle horizon exceeds both the probe wait and the retry interval.
+_FORMAT_MEMORY_LIMIT = 64
+_FORMAT_IDLE_S = 3600
+_format_lock = Lock()
+
+
+def _make_recent(memory, key):
+    """Reserve the newest position under _format_lock, dropping the least recently used pair."""
+    memory.pop(key, None)
+    if len(memory) >= _FORMAT_MEMORY_LIMIT:
+        memory.pop(next(iter(memory)))
+
+
+class FormatMemory(dict):
+    """Bounded endpoint verdicts for resident callers, including direct body downgrades."""
+
+    def __setitem__(self, key, entry):
+        with _format_lock:
+            _make_recent(self, key)
+            super().__setitem__(key, entry)
+
+    def cached(self, key, strongest, retry_s, now):
+        with _format_lock:
+            for pair, (mode, stamp) in tuple(self.items()):
+                lifetime = _FORMAT_IDLE_S if mode == strongest else retry_s
+                if mode is None or not now - stamp < lifetime:
+                    del self[pair]
+            entry = self.pop(key, None)
+            if entry is None:
+                return None
+            mode, stamp = entry
+            # Touching a fallback must not postpone its upward retry.
+            super().__setitem__(key, (mode, now if mode == strongest else stamp))
+            return mode
+
+
+def _defer_probe(key, now, busy):
+    """Consume a mature wait once. A missing or evicted pair starts a fresh busy interval."""
+    with _format_lock:
+        since = _probe_defer_since.get(key, now)
+        if not busy or now - since >= PROBE_DEFER_STARVATION_S:
+            _probe_defer_since.pop(key, None)
+            return False
+        _make_recent(_probe_defer_since, key)
+        _probe_defer_since[key] = since
+        return True
 
 
 def format_key(endpoint: str, model: str) -> str:
@@ -1617,13 +1664,21 @@ def remember_plain_format(path: str, endpoint: str, model: str, *,
 def cached_format(memory: dict, endpoint: str, model: str, ladder: tuple,
                   retry_s: float = FORMAT_PROBE_RETRY_S, clock=None):
     """The pair's usable cached verdict, or ``None`` when absent/stale."""
+    now = (clock or time.monotonic)()
+    if _probe_defer_since:
+        with _format_lock:
+            for pair, started in tuple(_probe_defer_since.items()):
+                if now - started >= _FORMAT_IDLE_S:
+                    del _probe_defer_since[pair]
+    if isinstance(memory, FormatMemory):
+        return memory.cached((endpoint, model), ladder[0], retry_s, now)
     entry = memory.get((endpoint, model))
     if entry is None:
         return None
     mode, ts = entry
     if mode == ladder[0]:
         return mode
-    if mode is not None and (clock or time.monotonic)() - ts < retry_s:
+    if mode is not None and now - ts < retry_s:
         return mode
     return None
 
@@ -1655,25 +1710,20 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     kw = dict(timeout=timeout, deadline=deadline, request_fn=request_fn,
               slot=slot, error_out=err_out, verify=verify)
     try:
+        key = (endpoint, model)
         if admission_enabled():
             # a permit already gates the admitted probe's share of the
             # server; deferring on top would only delay the format verdict
             mode = admitted_probe_format(client_route, endpoint, model, schema, **kw)
+            if mode is not None or err_out.get("sent"):
+                with _format_lock:
+                    _probe_defer_since.pop(key, None)
         else:
             now = (clock or time.monotonic)()
             activity = slot_activity(endpoint, deadline, request_fn)
-            key = (endpoint, model)
-            if activity and all(activity.values()):
-                since = _probe_defer_since.setdefault(key, now)
-                if now - since < PROBE_DEFER_STARVATION_S:
-                    # unobserved by choice: the caller defers exactly as it
-                    # would for a busy turn, and nothing is charged anywhere
-                    err_out["probe_deferred"] = 1
-                    return None
-            # probing at all — quiet or starved past the cap — restarts the
-            # defer clock, so one starved probe does not wave every later
-            # probe straight into the same congestion
-            _probe_defer_since.pop(key, None)
+            if _defer_probe(key, now, activity and all(activity.values())):
+                err_out["probe_deferred"] = 1
+                return None
             mode = probe_format(endpoint, model, schema, **kw)
     except Exception:
         if not catch_exceptions:

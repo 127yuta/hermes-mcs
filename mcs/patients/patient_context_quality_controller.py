@@ -26,7 +26,7 @@ _note = patient_context_refresh_state.record_quality_detail
 # Local servers vary in structured-output support. Probe the shared schema/object/plain
 # ladder once per endpoint/model, and degrade one rung when a later call is rejected.
 _FORMAT_REJECT_STATUSES = local_llm.FORMAT_REJECT_STATUSES
-_FORMAT_MODES = {}
+_FORMAT_MODES = local_llm.FormatMemory()
 _NEXT_FORMAT = local_llm.NEXT_FORMAT
 _FORMAT_PROBE_RETRY_S = local_llm.FORMAT_PROBE_RETRY_S
 
