@@ -67,6 +67,11 @@ class PeriodDeliveryReview(TestCase):
         return self.w.write("prescription.preview", id=saved["prescription_id"], expected_version=saved["version"],
                             review_carryover=True)["carryover_review"]
 
+    def edit(self, saved, **values):
+        change = dict(id=saved["prescription_id"], expected_version=saved["version"], values=values)
+        checked = self.w.write("prescription.preview", **change)
+        return self.w.write("prescription.update", **change, expected_digest=checked["digest"])["record"]
+
     def test_missing_before_reduced_without_use(self):
         self.check_conflict((None, 21))
 
@@ -269,9 +274,7 @@ class PeriodDeliveryReview(TestCase):
     def test_department_correction_does_not_detach_the_review_from_the_adopted_source(self):
         w, old = self.w, self.previous()
         saved = w.send(w.request(old))
-        change = dict(id=saved["prescription_id"], expected_version=saved["version"], values={"department": "合成別科"})
-        checked = w.write("prescription.preview", **change)
-        edited = w.write("prescription.update", **change, expected_digest=checked["digest"])["record"]
+        edited = self.edit(saved, department="合成別科")
         previous = self.review(edited)
         self.assertEqual(previous["positions"], [1, 2])
         self.link(old, None)
@@ -284,6 +287,63 @@ class PeriodDeliveryReview(TestCase):
         done = w.write("prescription.confirm-periods", **request, carryover_review_digest=latest["digest"])["record"]
         self.assertEqual(done["version"], edited["version"] + 1)
         self.assertEqual(done["lines"], edited["lines"])
+
+    def adopt_a(self, old):
+        w = self.w
+        body = w.request(old)
+        for key in ("request_key", "expected_digest"):
+            del body[key]
+        body["period_origins"][1] = {"origin": "manual"}
+        body["carryover"]["targets"].pop(1)
+        shown = w.write("prescription.preview", **body)
+        body.update(expected_period_digest=shown["period_review"]["digest"], expected_digest=shown["digest"],
+                    request_key=w.key())
+        return w.send(body)
+
+    def test_missing_delivery_follows_a_to_its_new_source_row_after_department_correction(self):
+        w, old = self.w, self.previous()
+        edited = self.edit(self.adopt_a(old), department="合成別科")
+        a, b = w.drugs(started_on="2026-12-04", ended_on="2026-12-31")
+        reordered = self.edit(old, lines=[dict(b, rp_no=1), dict(a, rp_no=2)], prep_groups=[], mixes=[])
+        previous = self.review(edited)
+        self.assertEqual(previous["positions"], [1])
+        self.assertNotIn("dispensing_positions", previous)
+        read, pairs = self.scan(None)
+        for pair in pairs:
+            pair["prescription_position"] = 3 - pair["prescription_position"]
+        self.reconcile(action="link", read_id=read, pairs=pairs, prescription_id=old["prescription_id"],
+                       prescription_version=reordered["version"])
+        latest = self.review(edited)
+        self.assertEqual(latest["dispensing_positions"], [1])
+        self.assertNotEqual(previous["digest"], latest["digest"])
+        request = dict(id=edited["prescription_id"], expected_version=edited["version"])
+        w.refused(Conflict, "version_conflict", lambda: w.write(
+            "prescription.confirm-periods", **request, carryover_review_digest=previous["digest"]))
+        done = w.write("prescription.confirm-periods", **request, carryover_review_digest=latest["digest"])["record"]
+        self.assertEqual(done["lines"], edited["lines"])
+
+    def test_ambiguous_source_rows_prevent_even_an_explicit_review(self):
+        w, old = self.w, self.previous()
+        saved = self.adopt_a(old)
+        a, _ = w.drugs(started_on="2026-12-04", ended_on="2026-12-31")
+        self.edit(old, lines=[a, dict(a, rp_no=2)], prep_groups=[], mixes=[])
+        w.refused(Conflict, "version_conflict", lambda: self.review(saved))
+        w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
+
+    def test_legacy_adoption_uses_the_version_at_registration_and_requires_unique_history(self):
+        w, old = self.w, self.previous()
+        saved = self.adopt_a(old)
+        self.edit(old, note="合成メモ")
+
+        def legacy(raw):
+            audit = loads_dict(raw)
+            del audit["carryover"]["version"]
+            return audit
+
+        with patch("pharmacy_carryover_registration.loads_dict", legacy):
+            self.assertIsNone(self.review(saved))
+            with patch("pharmacy_carryover_registration.archived_prescriptions", return_value={}):
+                w.refused(Conflict, "version_conflict", lambda: w.confirm(saved))
 
     def test_same_day_manual_reentry_drops_a_even_if_the_book_changes_after_preview(self):
         w, old = self.w, self.previous()

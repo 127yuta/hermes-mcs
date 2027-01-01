@@ -626,6 +626,12 @@ def _adopted(db, rx, first):
     source = carried.get("prescription_id") if targets else None
     if not positive(source):
         return None
+    edition = adoption_edition(db, rx, source)
+    return edition and (*edition, adopted_rows(first, targets))
+
+
+def adoption_edition(db, rx, source):
+    """採用元の版を保存しなかった監査では、今回の登録直前の版を同じ患者の履歴から読む。"""
     found = db.execute("""
         SELECT json_extract(s.after_json,'$.version') FROM audit_events c JOIN audit_events s
           ON s.kind IN (SELECT value FROM json_each(?)) AND s.entity_id=? AND s.event_id<c.event_id
@@ -634,7 +640,7 @@ def _adopted(db, rx, first):
         ORDER BY s.event_id DESC LIMIT 1""",
         (json.dumps(["pharmacy.prescription." + name for name in _EVENTS]), source, rx["prescription_id"],
          rx["patient_id"])).fetchone()
-    return found and (source, found[0], adopted_rows(first, targets))
+    return found and (source, found[0])
 
 
 def holds(decisions, timing, index, row):
