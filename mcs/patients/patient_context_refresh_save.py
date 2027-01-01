@@ -17,6 +17,7 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import writer_lock
+from patient_context_refresh_selection import _empty_partial_overview
 from patient_context_refresh_unit import (
     _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot, _selected_occurrence_matches,
 )
@@ -341,9 +342,12 @@ def _recheck_inputs(u):
     # misses commits made on this same connection while the completed unit waited.
     scans_now = (write_state['scan_sig'] if write_state is not None else
                  patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
+    # Scoped signatures deliberately ignore new sources and acquisition progress.
+    # Both still determine whether an empty overview may be saved.
     moved = (u.generation_claim is not None and not context_quota.owns(
                  ledger.db, pid, u.generation_claim, now=patient_context_refresh_state.time.time())
              or fresh["source_sig"] != snapshot["source_sig"] or scans_now != u.frozen_scan_sig
+             or (u.lane == "A" and u.result is not None and _empty_partial_overview(fresh))
              or patient_context_refresh_state._published_version(ledger.db, pid) != u.frozen_ver
              or (u.rescan and patient_context_refresh_sources._rescan_sig(
                  ledger.db, pid, context_plan.source_key(u.selected_source)) != u.frozen_rescan_sig)
