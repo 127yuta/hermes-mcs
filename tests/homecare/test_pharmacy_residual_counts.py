@@ -133,6 +133,43 @@ def test_old_name_only_duplicate_is_not_merged_or_authorized(db):
             use(db, actor, item, target, used_quantity=1)
 
 
+@pytest.mark.parametrize("late_link", [False, True])
+@pytest.mark.parametrize("when,reason", [("2026-01-10T09:00", "stock_unknown"), (None, "movement_order"),
+                                         ("2026-01-02T09:00", None)])
+def test_name_then_code_then_rename_keeps_earlier_movements(db, late_link, when, reason):
+    actor, patient = kit.staff_and_patient(db)
+    target = issue(db, actor, patient)
+    renamed = issue(db, actor, patient, name="合成薬B", institution="合成別医院")
+    first = count(db, actor, target, 14, code_system="", drug_code="", counted_at="2026-01-01T09:00")
+    used = use(db, actor, first, target, used_quantity=14, **({"used_at": when} if when else {}))["record"]
+    if late_link:
+        new = count(db, actor, renamed, 14, counted_at="2026-01-08T09:00")
+        plan = use(db, actor, new, renamed, "preview", used_quantity=14)
+    link = count(db, actor, target, 14, counted_at="2026-01-04T09:00")
+    if late_link:
+        with pytest.raises(ValueError, match="version_conflict"):
+            use(db, actor, new, renamed, used_quantity=14, count_revision=plan["count_revision"])
+    else:
+        new = count(db, actor, renamed, 14, counted_at="2026-01-08T09:00")
+    separate = count(db, actor, renamed, 14, stock_ref="合成別包")
+    distinct = count(db, actor, renamed, 14, drug_code="690000002")
+    current = latest(db, new)
+    assert current["related_item_keys"] == [first["item_key"], link["item_key"]]
+    assert latest(db, separate)["available_quantity"] == latest(db, distinct)["available_quantity"] == 14
+    if reason:
+        assert current["count_reasons"] == [reason] and current["available_quantity"] is None
+        for op in ("preview", "use"):
+            with pytest.raises(ValueError, match="residual_recounted"):
+                use(db, actor, new, renamed, op, used_quantity=14)
+        with pytest.raises(ValueError, match="residual_recounted"):
+            take(db, actor, new, 14, "2026-01-11T09:00")
+    else:
+        assert current["available_quantity"] == 14
+    use(db, actor, used, target, "cancel-use", reason="合成訂正")
+    restored = latest(db, new)
+    assert restored["count_revision"] != current["count_revision"] and restored["available_quantity"] == 14
+
+
 @pytest.mark.parametrize("when,available", [(None, None), ("2026-01-02T12:00", 14), ("2026-01-10T12:00", 0)])
 def test_recount_is_not_a_second_supply_and_cancellation_does_not_add_stock(db, when, available):
     actor, patient = kit.staff_and_patient(db)

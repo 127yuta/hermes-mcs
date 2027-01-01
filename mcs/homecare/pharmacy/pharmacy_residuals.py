@@ -257,7 +257,7 @@ def _previsit(db, patient, params):
         if result["recounted_on"] or "count_missing" in result["count_reasons"]:
             continue
         # 同順位の明細は確認先を1件だけ置く。表示のキーは実測順の根拠にはしない。
-        if {"count_order", "stock_unknown"}.intersection(result["count_reasons"]):
+        if "count_order" in result["count_reasons"]:
             if represented.intersection(result["related_item_keys"]):
                 continue
             represented.add(key)

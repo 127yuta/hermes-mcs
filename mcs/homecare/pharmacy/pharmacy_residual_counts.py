@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from itertools import pairwise
 import math
 import sys
 from typing import NamedTuple
@@ -53,9 +54,13 @@ def validate_time(db, visit, stamp):
             raise InvalidFields(["counted_at"])
 
 
+def _comparable_codes(left, right):
+    return bool(left["drug_code"] and right["drug_code"] and left["code_system"] == right["code_system"])
+
+
 def _same_product(left, right):
     """同じ体系の別コードは別製品。名称一致は重複の可能性を示すだけで数量の換算には使わない。"""
-    if left["drug_code"] and left["code_system"] == right["code_system"]:
+    if _comparable_codes(left, right):
         return left["drug_code"] == right["drug_code"]
     return drug_name_key(left["drug_name"]) == drug_name_key(right["drug_name"])
 
@@ -188,13 +193,53 @@ def _compare(row, other, reasons):
     return None
 
 
+def _stock_groups(rows):
+    """名称だけの記録→コード補完→改名もたどる。連結は照合対象を示し、同一製品の確定には使わない。"""
+    by_code = defaultdict(list)
+    by_name = defaultdict(list)
+    for key, row in rows.items():
+        if row["drug_code"]:
+            by_code[row["stock_ref"], row["code_system"], row["drug_code"]].append(key)
+        by_name[row["stock_ref"], drug_name_key(row["drug_name"])].append(key)
+
+    # 同じ体系で全件にコードがあれば名称では結ばない。未入力か他体系があればそれが共通の候補になる。
+    links = defaultdict(list)
+
+    def connect(keys):
+        for left, right in pairwise(keys):
+            links[left].append(right)
+            links[right].append(left)
+
+    for keys in by_name.values():
+        systems = {rows[k]["code_system"] for k in keys}
+        if "" in systems or len(systems) > 1:
+            connect(keys)
+    for keys in by_code.values():
+        connect(keys)
+
+    groups = {}
+    for key in rows:
+        if key in groups:
+            continue
+        pending = [key]
+        found = set()
+        while pending:
+            current = pending.pop()
+            if current in found:
+                continue
+            found.add(current)
+            pending.extend(links[current])
+        group = sorted(found)
+        for member in group:
+            groups[member] = group
+    return groups
+
+
 class Counts:
     """ページの外も含めた比較用の最小項目を一括取得。個別の処方・備考・監査履歴は展開しない。"""
 
     def __init__(self, db, patient):
         self.rows = {}
-        self.by_code = defaultdict(set)
-        self.by_name = defaultdict(set)
         self.checks = list(_declarations(db, patient))
         for entry in db.execute("""
                 SELECT i.item_key,i.patient_id,i.visit_id,i.stock_ref,i.counted_at,i.storage,
@@ -208,19 +253,17 @@ class Counts:
             row["first"], row["last"], row["invalid_time"] = _times(row)
             row["uses"] = []
             self.rows[key] = row
-            if row["drug_code"]:
-                self.by_code[row["stock_ref"], row["code_system"], row["drug_code"]].add(key)
-            self.by_name[row["stock_ref"], drug_name_key(row["drug_name"])].add(key)
+        self.groups = _stock_groups(self.rows)
         for use in db.execute("""SELECT item_key,use_id,version,used_at,used_quantity,cancelled_at
                                  FROM pharmacy_residual_uses WHERE patient_id=? ORDER BY use_id""", (patient,)):
             if use["item_key"] in self.rows:
                 self.rows[use["item_key"]]["uses"].append(dict(use))
 
     def related(self, row):
-        names = self.by_name[row["stock_ref"], drug_name_key(row["drug_name"])]
-        codes = self.by_code[row["stock_ref"], row["code_system"], row["drug_code"]]
-        return [self.rows[k] for k in sorted(names | codes)
-                if k != row["item_key"] and _same_product(row, self.rows[k])]
+        key = row["item_key"]
+        # 同名のコード未入力行が両製品の候補でも、確定した別製品同士を再計数として扱わない。
+        candidates = (self.rows[k] for k in self.groups[key] if k != key)
+        return [r for r in candidates if not _comparable_codes(row, r) or row["drug_code"] == r["drug_code"]]
 
     def review(self, key):
         row = self.rows[key]
