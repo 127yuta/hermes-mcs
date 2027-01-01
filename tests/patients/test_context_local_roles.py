@@ -1069,7 +1069,7 @@ def test_context_provider_setup_defers_on_unverified_paid_history(monkeypatch, l
         raise cloud_inference.CloudObservationIncomplete("cloud_profile_unverified")
 
     monkeypatch.setattr(work, "_work_overview" if lane == "A" else "_work_sources", unverified)
-    unit = SimpleNamespace(lane=lane, deadline=float("inf"), admit=lambda: True,
+    unit = SimpleNamespace(lane=lane, snapshot={}, deadline=float("inf"), admit=lambda: True,
                            failure=None, result=None, deferred_reason=None)
     assert work._work_unit(unit) is None
     assert unit.deferred_reason == "patient_context_readiness_unverified"
