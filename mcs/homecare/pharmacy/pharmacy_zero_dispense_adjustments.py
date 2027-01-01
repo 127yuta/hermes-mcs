@@ -15,7 +15,7 @@ import pharmacy_residual_adjustments as residual_adjustments
 import pharmacy_sources as sources
 import pharmacy_read_matches as matches
 from pharmacy_zero_dispense_followups import original_read
-from pharmacy_change_impact import archived_course, audited_prescriptions
+from pharmacy_change_impact import archived_course, audit_batch, audited_prescriptions
 from pharmacy_rx_products import product_key
 from pharmacy_staff import require_pharmacist
 
@@ -112,9 +112,10 @@ def _inquiry(db, patient, values, target, bad):
 def delivery_history(db, patient, ids):
     """実際に対応付けた交付明細だけを読む。再照合や取消後も以前の確認を復活させない。"""
     deliveries = defaultdict(list)
+    limits = {}
     marks, args = in_values(sorted(ids))
     for r in db.execute(f"""
-        SELECT v.prescription_id,d.read_source_id,d.version,d.state,v.version AS linked_version,
+        SELECT v.prescription_id,v.prescription_version,d.read_source_id,d.version,d.state,v.version AS linked_version,
                e.prescription_line_digest,l.position,l.code_type,l.drug_code,l.drug_name,l.line_digest
         FROM pharmacy_dispensing_sources d
         JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id AND v.state='linked'
@@ -123,21 +124,28 @@ def delivery_history(db, patient, ids):
         WHERE d.patient_id=? AND v.prescription_id IN ({marks})
         ORDER BY v.prescription_id,d.read_source_id,v.version,l.position,e.prescription_position""", (patient, *args)):
         deliveries[r["prescription_id"]].append(dict(r))
+        if r["prescription_line_digest"]:
+            ident = r["prescription_id"]
+            limits[ident] = max(limits.get(ident, 0), r["prescription_version"])
+    # 用量訂正や行の入替え後も、対応付けた当時の版で照合する。行番号の欠番には依存しない。
+    history = audit_batch(db, patient, limits)
+    for ident, editions in history.items():
+        products = {(version, dispensing_sources.line_digest({k: v for k, v in line.items() if k != "position"})):
+                    (line.get("code_system"), line.get("drug_code"))
+                    for version, rx in editions.items() for line in rx["lines"]}
+        for entry in deliveries[ident]:
+            entry["paired_product"] = products.get((entry["prescription_version"], entry["prescription_line_digest"]))
     return deliveries
 
 
-def delivery_status(entries, product, name, target):
+def delivery_status(entries, product, name):
     """手帳の行欠落を非交付の根拠にせず、逆向きの記録は照合へ戻す。"""
-    if not entries:
-        return None, []
     versions, issue = [], None
-    # 別製品で交付しても、薬剤師がこの処方行に対応付けた明細を見落とさない。
-    paired = {dispensing_sources.line_digest({k: v for k, v in line.items() if k != "position"})
-              for line in target["lines"] if (line.get("code_system"), line.get("drug_code")) == product}
     for entry in entries:
         code = matches._DRUG_CODES.get(entry["code_type"]), entry["drug_code"]
-        linked = entry["prescription_line_digest"] in paired
-        if not linked and product != code and name != search_fold(entry["drug_name"]):
+        linked = entry.get("paired_product") == product
+        unknown = entry["prescription_line_digest"] and not entry.get("paired_product")
+        if not unknown and not linked and product != code and name != search_fold(entry["drug_name"]):
             continue
         versions.append([entry[k] for k in ("read_source_id", "version", "linked_version",
                                              "position", "line_digest", "prescription_line_digest")])
@@ -219,7 +227,7 @@ def save_tx(db, values, *, actor, registry, allowed=None):
         raise InvalidFields(["inquiry_id"])
 
     delivery, _ = delivery_status(delivery_history(db, patient, {target_id})[target_id], product,
-                                  search_fold(line["drug_name"]), target)
+                                  search_fold(line["drug_name"]))
     if delivery:
         raise Conflict("residual_conflict")
 
