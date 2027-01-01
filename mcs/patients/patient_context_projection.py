@@ -19,7 +19,9 @@ _ACTION = re.compile(r"開始|継続|変更|中止|保留|再開")
 _DELIVERY_ACTION = re.compile(
     r"[ \t　]*の(?:配達|配送)(?:日時|日程?|時刻|時間帯?|予定|先)?"
     rf"(?:[をはもが](?P<modifier>[^を、，,。．！？!?;；\n]*?)|の?)[ \t　]*(?:{_ACTION.pattern})")
-_MEDICATION_TARGET = re.compile(r"用量|用法|薬量|処方|服用|内服|服薬|使用量|投与|投薬|与薬|薬剤|回数|半量|増量|減量")
+_MEDICATION_TARGET = re.compile(
+    r"用量|用法|薬量|使用量|薬剤|錠数|回数|半量|増量|減量"
+    r"|(?:処方|服用|内服|服薬|投与|投薬|与薬)(?!(?:の|する|した|直)?(?:[0-9０-９]+(?:分|時間))?[前後])")
 _PAIRED_DATE = re.compile(r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*[（(]\s*(本日|今日|昨日|明日|翌日)\s*[）)]")
 _WEEKDAY_PAIR = re.compile(
     r"(?<!\d)(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?)(?!\d)\s*"
@@ -648,8 +650,11 @@ def _delivery_only(quote, start):
     match = _DELIVERY_ACTION.match(quote, start)
     if not match:
         return False
-    modifier = match["modifier"] or ""
-    return not (_MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier))
+    modifier = (match["modifier"] or "").strip()
+    # A second topic or object belongs to its own predicate. A time such as
+    # 服用前に and an adverb such as もう一度 can qualify the delivery itself.
+    return not (modifier.endswith(("も", "は", "が"))
+                or _MEDICATION_TARGET.search(modifier) or re.search(RX_DOSE_ONE, modifier))
 
 
 def _unconfirmed_use(fact):
