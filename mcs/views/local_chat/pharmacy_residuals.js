@@ -937,7 +937,7 @@ function residualCorrection(row) {
           !Number.isSafeInteger(line.position) || line.position < 1 || line.line_key !== `rx:${prescription}:pos:${line.position}` ||
           saved.position != null && saved.position !== line.position || original.lines.some(l => l !== line && l.position === line.position) ||
           line.unit !== originalUnit || line.days !== saved.days) throw new Error();
-      const facts = residualCorrectionFacts(data, line, previous, {current, reload: button.onclick});
+      const facts = residualCorrectionFacts(data, line, previous, {current, reload: button.onclick, onDenied: onError});
       // Only compare the matched medicine, never the other members of its Rp.
       // Used quantities and actual deliveries are not inputs to the schedule.
       const rp = grid.rpOf(row);

@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "医師への提供記録を閲覧できなくなったときに残薬調整の参照を消去",
+  "summary": "残薬調整や調剤指図で別の報告を開いて権限不足が判明したとき、先に開いた報告本文や宛先も画面から消します。処方の入力内容や提供記録は変更しません。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/views/local_chat/pharmacy_reports.js", "mcs/views/local_chat/pharmacy_residuals.js"]
+}

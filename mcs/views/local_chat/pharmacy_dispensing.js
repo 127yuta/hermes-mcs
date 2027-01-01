@@ -217,7 +217,7 @@ function rxOrderDeliveryPanel(order, number, line, delivery, current) {
     if (books.length !== latest.records.length || !latest.records.every(ref => books.some(row =>
       ["read_source_id", "version", "dispensed_on", "source_position", "recheck_required", "unmatched_reason"]
         .every(k => (row[k] ?? null) === (ref[k] ?? null)) && (ref.recheck_required || (row.days ?? null) === (ref.days ?? null))))) return changed();
-    const facts = residualCorrectionFacts(data, source, null, {current: valid, reload, fromOrder: true});
+    const facts = residualCorrectionFacts(data, source, null, {current: valid, reload, fromOrder: true, onDenied: reload.onDenied});
     return el("div", null, "", ...facts.items);
   }, {current, loading: "手持ちと交付を照合しています…", failure: "手持ちと交付を読み込めませんでした。"});
   bindDisclosureEscape(panel);

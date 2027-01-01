@@ -108,6 +108,24 @@ async function checkResidualReferences() {
     provisions: [{report_id: 7, report_version: 5, provided_on: "2026-12-22"}]};
   const follow_up = {records: [record], explanation_records: [11], next_visit_prompt_records: [11],
     notebook_used: true, notebook_sources: [], provision_recorded: true, deadline_rule: "next_business_day", due_on: null};
+  const day = "2026-12-22";
+  const provisions = ["合成宛先A", "合成宛先B"].map((recipient, i) => ({
+    report_id: 7 + i, report_version: 5, provided_on: day, provision_target_date: day, provision_id: 10 + i, recipient,
+  }));
+  await checkDeliveryReview({route: "review", reasons: ["regimen_unconfirmed"],
+    follow_up: {...follow_up, records: [{...record, provisions}]}}, /合成宛先A.*合成宛先B/s, /説明済み/, async (h, area) => {
+    h.answers["hc/pharmacy/report-document"] = ({id}) => {
+      if (id === 8) throw Object.assign(new Error(), {status: 403});
+      return {document: {patient_id: 1, record_id: 11, report_id: 7, version: 5, status: "confirmed", source_version: 1,
+        visit: {visit_id: 22, version: 1, created_at: 1, visit_date: day, status: "done"},
+        provided_date_state: "valid", provision_target_date: day, title: "合成報告本文A", fields: [["宛先", "合成宛先A"]]}};
+    };
+    await open(area, /合成宛先A/);
+    assert.match(content(area), /合成報告本文A/);
+    await open(area, /合成宛先B/);
+    assert.doesNotMatch(content(area), /合成報告本文A|合成宛先[AB]|訪問記録11|提供記録10/);
+    assert.match(content(area), /権限/);
+  });
   await checkDeliveryReview({route: "review", reasons: ["regimen_unconfirmed"], follow_up},
     /用法.*未確認/, /説明済み|依頼済み|提供済み|期限.*2026|見つかりません/, async (h, area) => {
       const path = "hc/pharmacy/visit-records";
