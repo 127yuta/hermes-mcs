@@ -4,5 +4,6 @@
   "summary": "患者のまとめで連携サマリーの履歴を読む際に、同じ記録のカルテ情報を二度解析する処理を省きました。取得枠がない場合は、未取得や再取得の対象を検索しません。",
   "upgrade": "追加操作は不要です。カルテとの照合、本文の検証、履歴の順序、取得条件は変わりません。",
   "meaning_contract": "unchanged",
+  "details": ["履歴の各行でカルテとの対応を確認し、照合済みの情報はその行だけで利用します。"],
   "refs": ["mcs/core/karte_summary_queries.py", "mcs/core/mcs_queries.py", "mcs/core/ledger/ledger_karte_summary.py"]
 }
