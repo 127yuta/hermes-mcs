@@ -158,7 +158,19 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       visit_id: row.visit_id || Number(values.visit_id) || null, quantity: values.quantity === "" ? null : Number(values.quantity),
       counted_at: values.counted_at || null, stock_ref: values.stock_ref.trim(),
       quantity_confirmed: checkQuantity.confirmed()}};
-  }, context, {draft, onReviewChanged: fixed ? reset => {
+  }, context, {draft, onReviewChanged: fixed ? compare : null, inline: counter ? {
+    current, once: counter.free,
+    blocked: () => !row.item_key && row.unit_conflict ? "同じ薬の記録があります。規格と単位を確認してください。" : "",
+    recover: (error, reset) => fixed && ["residual_duplicate", "outcome_unknown", "residual_recounted", "bad_transition"].includes(error.code)
+      ? compare(reset, error.code === "outcome_unknown") : null,
+    verify: (record, values) => record.item_key > 0 && record.patient_id === patient &&
+      record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
+      record.unit === values.unit.trim() && record.drug_name === values.drug_name &&
+      record.code_system === values.code_system && record.drug_code === values.drug_code &&
+      (record.stock_ref || "") === values.stock_ref && (record.counted_at || null) === values.counted_at,
+    saved: record => {row = record; return counter.refresh(record);},
+  } : null});
+  function compare(reset, unknown = false) {
     const message = form.querySelector(".record-result");
     const active = visitAutosaveGuard(form, message, current);
     const basis = row.item_key ? row : {...row, stock_ref: form.querySelector('[name="stock_ref"]').value.trim()};
@@ -167,23 +179,15 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       stopped = null;
       recount = action === "correct";
       if (!recount) reset();
-      if (!residualCanCorrect(row)) form.querySelector("fieldset").disabled = true;
-      else bindEditorDraft(form, ["rxPaper", "residual.save", ...draft()], current);
+      form.querySelector("fieldset").disabled = !residualCanCorrect(row);
+      if (residualCanCorrect(row)) bindEditorDraft(form, ["rxPaper", "residual.save", ...draft()], current);
       message.textContent = recount ? "現物を数え直して数量を入力してください。" : "保存済みの実測を採用しました。";
       checkQuantity();
       explainQuantity();
       counter.refresh(record);
     });
-    return "明細が変わりました。入力は未保存です。";
-  } : null, inline: counter ? {
-    current, once: counter.free,
-    verify: (record, values) => record.item_key > 0 && record.patient_id === patient &&
-      record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
-      record.unit === values.unit.trim() && record.drug_name === values.drug_name &&
-      record.code_system === values.code_system && record.drug_code === values.drug_code &&
-      (record.stock_ref || "") === values.stock_ref && (record.counted_at || null) === values.counted_at,
-    saved: record => {row = record; return counter.refresh(record);},
-  } : null});
+    return unknown ? "保存結果を確認できません。保存内容を照合してください。" : "明細が変わりました。入力は未保存です。";
+  }
   const quantity = form.querySelector('[name="quantity"]');
   quantity.step = "any";
   form.querySelector('[name="stock_ref"]').maxLength = 80;
@@ -2318,8 +2322,11 @@ function visitResiduals(visit, current, inDraft = false) {
           const area = el("div", null, "", el("p", residualRxScope(latest), "hc-quiet"));
           const rows = residualDrugRows(visit, latest.record, items).filter(row => !row.item_key);
           const warnings = el("div");
-          updateWarnings = (source = residualDrugRows(visit, latest.record, items)) =>
+          updateWarnings = (source = residualDrugRows(visit, latest.record, items)) => {
+            // Recheck the same objects held by mounted manual and autosave editors, including queued writes.
+            for (const row of rows) if (items.some(item => residualMayMatch(item, row))) row.unit_conflict = true;
             warnings.replaceChildren(...source.filter(row => row.unit_conflict).map(row => render(row, latest.record)));
+          };
           updateWarnings(rows);
           area.append(warnings, ...rows.filter(row => !row.unit_conflict).map(row => render(row, latest.record)));
           return area;

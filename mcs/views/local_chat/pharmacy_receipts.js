@@ -94,8 +94,9 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
       onDenied: reload?.onDenied, onReadBack: reload?.onReadBack, readBackRoot: reload?.readBackRoot,
-      failure: inline ? error => error.code === "outcome_unknown" ?
-        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message : failure,
+      blocked: inline?.blocked,
+      failure: inline ? error => inline.recover?.(error, reset) || (error.code === "outcome_unknown" ?
+        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message) : failure,
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";

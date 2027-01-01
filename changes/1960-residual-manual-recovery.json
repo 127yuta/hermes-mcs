@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "手動で保存した残薬の応答が途切れたときも明細を照合",
+  "summary": "手動保存の応答が届かなかったときや、別の職員が同じ薬を追加したときも、その場で保存内容を照合できます。同じ薬を別の単位で追加した後は、表示済みの候補からの重複保存を止めます。",
+  "upgrade": "追加操作は不要です。",
+  "refs": ["mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/pharmacy_receipts.js"]
+}

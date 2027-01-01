@@ -1680,6 +1680,22 @@ async function checkResidualComparison() {
     assert.equal(field.value, "7");
     assert.doesNotMatch(content(manual), /1未満です/);
     assert.ok(!sandbox.hasEditors(manual));
+    for (const code of ["residual_duplicate", "outcome_unknown"]) {
+      const candidate = {...item, item_key: null, version: 0, quantity: null, count_revision: null};
+      const form = await sandbox.residualForm(3, () => {}, candidate, {visit, refresh() {}});
+      host.append(form);
+      let posted = 0;
+      sandbox.hcPost = async () => {posted++; throw Object.assign(new Error(code), {code});};
+      const quantity = form.querySelector('[name="quantity"]');
+      enter(quantity, "3");
+      await form.onsubmit({preventDefault() {}});
+      await tap(form, "保存内容を照合");
+      assert.equal(quantity.value, "3");
+      await tap(form, "保存済みを採用");
+      assert.equal(quantity.value, "7");
+      assert.equal(form.querySelector("fieldset").disabled, false);
+      assert.equal(posted, 1);
+    }
     let resume;
     sandbox.api = () => new Promise(resolve => {resume = resolve;});
     const pending = tap(blocked, "保存内容を照合");
