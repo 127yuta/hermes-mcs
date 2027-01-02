@@ -835,11 +835,15 @@ function restoreReadingAnchor(anchor) {
 function keepReadingPosition(change) {
   if ($("patient-context").contains(document.activeElement)) return change();
   const timeline = $("timeline");
-  const first = !timeline.hidden && timeline.firstElementChild;
-  if (!first?.getBoundingClientRect) return change();
-  // Someone at the start of the timeline stays with the newest post when the heading above it changes.
-  const panel = scroller(), start = postStart(panel, first);
-  const latest = atPanelStart(), reading = start < -1;
+  if (timeline.hidden) return change();
+  // Someone at the start of the timeline stays there when the heading above it changes, also while it is empty.
+  const first = timeline.firstElementChild, latest = atPanelStart();
+  if (!first?.getBoundingClientRect) {
+    change();
+    if (latest) showLatestPost();
+    return;
+  }
+  const panel = scroller(), start = postStart(panel, first), reading = start < -1;
   change();
   if (latest) showLatestPost();
   else if (reading) {
