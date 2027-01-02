@@ -10,7 +10,7 @@ from clinical_values import written_day
 from mcs_values import payload_hash
 import patient_context_projection
 from patient_medication_reports import _occasion
-from patient_state_items import names
+from patient_state_items import _SCORE, _masked, names
 
 # One character to one, so a position in the folded text is the same position in the source.
 FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
@@ -194,7 +194,7 @@ def _attributes(fact, item, reading, quote):
 def _basis(quote, temporal):
     if not temporal.get("event_day"):
         return "posted_as_current"
-    day = written_day(quote)
+    day = written_day(_masked(quote, _SCORE))
     return "written" if day and day[0] == "ymd" else "relative" if _TODAY.search(quote) else "attribute"
 
 

@@ -50,6 +50,14 @@ _NOT_A_TIME = re.compile(
     r"(?:と(?:比べ|比較|同じ|同様|同程度|変わ|変化)|に比べ|同様|同じ|並み|通り|どおり|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下))"
     rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2-5２-５]|[2２][/／][3３5５]|[3３][/／][4４5５]|[4４][/／][5５])"
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
+# 「NRS 3/10」 is a score out of ten. It is one only right after the name of a scale or the condition it was
+# measured under, and where the words go on as after a score: 「NRS 3/10（水）5点」 and 「3/10に受診」 stay days.
+_TENTHS = r"(?:[0-9０-９]{1,2}[~〜～\-])?(?:[1１][0０]|[0-9０-９](?:[.．][0-9０-９])?)[ 　]?[/／][ 　]?[1１][0０](?![0-9０-９/／日])"
+_SCORE = re.compile(
+    rf"(?P<label>(?:NRS|VAS|FPS|ペインスケール|(?:安静|体動|労作|動作|歩行)時)[はがも:：で 　]*)"
+    rf"{_TENTHS}(?:[ 　]*(?:→|⇒|から)[ 　]*{_TENTHS})*"
+    r"(?=[ 　]*(?:$|[、，,](?![ 　]*[0-9０-９]+点)|[。．)）」』;；\n]|点|です|でした|だ|と(?![ 　]*[0-9０-９])|程度|くらい|ぐらい|ほど|で|あり"
+    r"|に(?:低下|減少|軽減|改善|増|悪化|上昇|上が|下が|なっ|変化|訂正)|の[^、。\n]{0,3}痛|(?:安静|体動|労作|動作|歩行)時))", re.I)
 # 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
 _SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
 # The shared reading finds 「昨日」 inside 「一昨日」 and would be a day late, so it never sees the word. 「一昨日から」
@@ -88,9 +96,9 @@ def _sentence(fact, body):
 
 
 def _masked(text, *patterns):
-    """The text with what the patterns match blanked out at the same positions."""
+    """The text with what the patterns match, but for its ``label``, blanked out at the same positions."""
     for pattern in patterns:
-        text = pattern.sub(lambda m: "＊" * len(m.group()), text)
+        text = pattern.sub(lambda m: (label := m.groupdict().get("label") or "") + "＊" * (len(m.group()) - len(label)), text)
     return text
 
 
@@ -102,7 +110,7 @@ def _timed(fact):
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
     corrections = temporal.get("corrections")   # their spans and the axes read around them stay as they are
     masked = _TWO_DAYS_AGO.sub(lambda m: "＊先週" + m[1] if m[1] else "＊＊＊",
-                               quote if corrections else _masked(quote, _NOT_A_TIME))
+                               quote if corrections else _masked(quote, _NOT_A_TIME, _SCORE))
     if not temporal or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
@@ -124,7 +132,7 @@ def past_reference(fact, body=None):
     for ref in temporal.get("corrections", ()):   # the words of the record being corrected
         left, right = (at - offset for at in ref["span"])
         quote = quote[:left] + "＊" * (right - left) + quote[right:]
-    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SCORE, _SINCE)
     cues = [m.group() for m in _PAST.finditer(text)]
     if temporal.get("period") not in ("planned", "conditional"):
         cues += [m.group() for m in _WRITTEN_DAY.finditer(text)]
@@ -136,7 +144,7 @@ def past_reference(fact, body=None):
 
 def _source_kind(fact, body):
     quote, before, after = _sentence(fact, body)
-    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SCORE, _SINCE)
     if _QUOTED_RECORD.search(text):
         return "quoted"
     if _PATIENT_SAID.search(text):

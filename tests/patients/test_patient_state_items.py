@@ -621,6 +621,22 @@ def test_state_history_is_scoped_to_an_item_and_traces_the_post_revision(ledger_
         _panel(ledger_db, evidence={**ev, "project_id": 2})
 
 
+@pytest.mark.parametrize("text", [
+    "本日、安静時の腰痛はNRS 3/10。", "本日、腰痛NRS:３／１０です。", "2026年10月15日、腰痛はNRS 3/10。",
+    "本日、腰痛は安静時NRS 3/10、体動時6/10。", "本日、腰痛はNRS 6/10から3/10に低下。", "本日、NRS 10/10の腰痛。"])
+def test_a_score_out_of_ten_is_not_a_date(text):
+    row, = _rows(_fact(1, "symptoms", text, details=PAIN), bodies={1: text})
+    assert (row["state"], row["observed_day"], row["observed_text"]) == ("latest", "2026-10-15", None)
+
+
+@pytest.mark.parametrize("text", [
+    "3/10（水）、腰痛はNRS 3。", "3/10に受診、腰痛あり。", "本日、腰痛はNRS 3/10（水）5点。", "本日、腰痛は3/10から。",
+    "本日、腰痛はNRS 3/10の測定で5。", "本日、腰痛はNRS 3/10 5点。", "3/10の腰痛はNRS 3/10。"])
+def test_a_written_day_next_to_a_scale_stays_a_date(text):
+    row, = _rows(_fact(1, "symptoms", text, details=PAIN), bodies={1: text})
+    assert (row["state"], row["observed_day"]) == ("time_unknown", None)
+
+
 # ---------- panel.now, which is off until its screen is ready ----------
 
 def test_the_panel_has_no_now_until_it_is_enabled(ledger_db, monkeypatch):
