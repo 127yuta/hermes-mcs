@@ -283,7 +283,11 @@ def _write_online_meeting_cancel(db, body, ctx):
 
 def _read_notice_drafts(db, params, ctx):
     states = tuple(params.get("states", "").split(",")) if params.get("states") else ("unsent", "hand_edited", "approved")
-    return {"items": homecare_notice_drafts.list_drafts(db, day=params.get("day"), states=states)}
+    items = homecare_notice_drafts.list_drafts(db, day=params.get("day"), states=states)
+    names = {row["patient_id"]: row["name"] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items:
+        item["patient_name"] = names.get(item["patient_id"], "")
+    return {"items": items}
 
 
 def _write_notice_generate(db, body, ctx):
@@ -312,7 +316,11 @@ def _write_notice_draft_cancel(db, body, ctx):
 
 def _read_reply_drafts(db, params, ctx):
     patient = params.get("patient")
-    return {"items": homecare_reply_drafts.list_drafts(db, patient_id=int(patient) if patient else None)}
+    items = homecare_reply_drafts.list_drafts(db, patient_id=int(patient) if patient else None)
+    names = {row["patient_id"]: row["name"] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items:
+        item["patient_name"] = names.get(item["patient_id"], "")
+    return {"items": items}
 
 
 def _write_reply_create(db, body, ctx):
