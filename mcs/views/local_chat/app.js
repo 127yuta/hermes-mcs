@@ -672,7 +672,7 @@ function patientRoomReturn(linked, info) {
     scopeAllowsPatient(place.patient) && visibleChannel(linked);
   if (linked && run && current()) return run.button(place, current);
   return el("button", "患者情報へ戻る", "button", {type: "button",
-    onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)});
+    onclick: () => linked ? leavePatientRoom(linked) : openRoomInfo(info)});
 }
 function selectPatient(patient, {fresh = false, button = null, firstPage = null, linked = null, info = null} = {}) {
   startPatientReads();

@@ -611,7 +611,7 @@ function mcsCard(link, current, patientId, pending, now) {
     sheetNowNotice(now, reason);
     return card("MCS のやりとり", [el("p", reason, "hc-quiet")], {wide: true});
   }
-  const open = el("button", "MCSの投稿・背景を開く", "button"); open.type = "button";
+  const open = el("button", "MCSの投稿・背景を開く", "button", {type: "button", "data-view": ""});
   open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
   const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
   sheetBrief(brief, link, current, patientId, pending, {

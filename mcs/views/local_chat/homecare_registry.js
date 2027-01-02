@@ -602,6 +602,7 @@ function hcOutput(...args) {return hcNav.hcOutput(...args);}
 function readLinkedPost(...args) {return hcNav.readLinkedPost(...args);}
 function openMcs(...args) {return hcNav.openMcs(...args);}
 function openPatientRoom(...args) {return hcNav.openPatientRoom(...args);}
+function leavePatientRoom(...args) {return hcNav.leavePatientRoom(...args);}
 function openNewHcPatient(...args) {return hcNav.openNewHcPatient(...args);}
 function defaultPatientTab(...args) {return hcNav.defaultPatientTab(...args);}
 function modulePatientTabs(...args) {return hcNav.modulePatientTabs(...args);}
