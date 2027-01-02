@@ -45,3 +45,24 @@ class AutomaticJudge(unittest.TestCase):
         bad, errors = policy.semantic_config({"semantic": {"mode": "bad"}}, key_present=True)
         self.assertTrue(errors)
         self.assertIsNone(policy.local_fallback_candidate(bad))
+
+    def test_key_loss_recovers_only_the_implicit_judge_identity(self):
+        cfg = {"semantic": {"project_ids": [1]}, "local_llm": {"model": "synthetic-local"}}
+        local, errors = policy.semantic_config(cfg, key_present=False)
+        self.assertFalse(errors)
+        self.assertTrue(policy.local_judge(local))
+        self.assertNotIn("fallback_from_policy", policy.judge_meta(local))
+        reference, errors = policy.jev_scope_policy(cfg)
+        self.assertFalse(errors)
+        external = policy.implicit_jev_policy(local)
+        self.assertEqual(policy.policy_fingerprint(external), policy.policy_fingerprint(reference))
+        self.assertFalse(policy.external_jev_send_allowed(external, True))
+        auto = policy.local_fallback_candidate(external)
+        self.assertEqual(policy.policy_fingerprint(auto), policy.policy_fingerprint(local))
+        self.assertEqual(policy.judge_meta(auto), policy.judge_meta(policy.local_fallback_candidate(reference)))
+        self.assertIsNone(policy.implicit_jev_policy(auto))
+        self.assertIsNone(policy.implicit_jev_policy(reference))
+        self.assertIsNone(policy.implicit_jev_policy(policy.patient_policy(local, cfg, 2)))
+        for block in ({"judge": "local"}, {"judge": "jev"}, {"mode": "off"}, {"mode": "invalid"}):
+            pinned, _ = policy.semantic_config({"semantic": block})
+            self.assertIsNone(policy.implicit_jev_policy(pinned))

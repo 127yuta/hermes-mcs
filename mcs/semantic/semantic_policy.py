@@ -149,8 +149,8 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
     with any other unavailable Jev). The local judge sends nothing to
     TypeSafe and is outside that hold. An omitted mode resolves to
     ``assist`` whether or not Jev is configured: the semantic pipeline is
-    local-first, while the external judge honestly records its unavailable
-    check as SKIPPED. ``transfer_status()`` defaults to the record under
+    local-first. An eligible new job can use the local judge before an
+    external request has started. ``transfer_status()`` reads the record under
     ``root``."""
     errors = []
     out = {"mode": "off", "summary_mode": "off", "loop_mode": "off",
@@ -317,6 +317,8 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         import local_llm
         _endpoint, local_model = local_llm.resolve(cfg)
         out["_judge_model"] = local_model
+        if not errors and mode != "off" and "judge" not in block and "mode" not in block:
+            out["_fallback_model"] = local_model
     else:
         out["_judge_model"] = out["model"]
         # Availability is a dispatch decision. Keep the configured policy (and
@@ -365,6 +367,14 @@ def local_judge(scfg: dict, *, key_present=None) -> bool:
     if key_present is not None:
         return default_judge(scfg, key_present=key_present) == "local"
     return provider_settings.local_judge_selected(scfg)
+
+
+def implicit_jev_policy(scfg):
+    """Reconstruct the other automatic judge for receipt checks only, never for dispatch."""
+    if (not local_judge(scfg) or not scfg.get("_fallback_model")
+            or "_fallback_from_policy" in scfg or scfg.get("mode") == "off"):
+        return None
+    return {**scfg, "judge": "jev", "_judge_model": scfg["model"], "jev_held": True}
 
 
 def local_fallback_candidate(scfg):
