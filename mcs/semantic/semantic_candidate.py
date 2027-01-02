@@ -375,7 +375,9 @@ def _fingerprint(cfg: dict, omitted_extract: tuple, *, include_wiring: bool = Tr
         'module_constants': loaded_source_contract(),
         'local_model': local_llm.resolve(cfg),
         'policy_version': semantic_policy.POLICY_VERSION,
-        'semantic': {k: v for k, v in defaults.items() if k != "_judge_model"},
+        # The resolved dispatch models depend on availability. The configured
+        # models and the selection rule are already bound above.
+        'semantic': {k: v for k, v in defaults.items() if k not in ("_judge_model", "_fallback_model")},
         'extract': extraction,
         'vital_urgency': extract_validation.vital_threshold_policy(cfg),
         'local_llm': cfg.get('local_llm', {}),

@@ -952,7 +952,7 @@ def _quality_retry(db, pid, audit_key, page_key, *, purpose="summary"):
     return value
 
 
-def _quality_record_failure(ledger, pid, identity, claim, page_key, failure_class, current):
+def _quality_record_failure(ledger, pid, identity, claim, page_key, failure_class, current, *, ended_local=None):
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
     if failure_class not in ("retry", "failed") or not current():
@@ -967,15 +967,28 @@ def _quality_record_failure(ledger, pid, identity, claim, page_key, failure_clas
                 raise ValueError("patient_summary_quality_source_changed")
             purpose = identity.get("purpose", "summary")
             prior = _quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose)
+            writes = 1
+            if ended_local is not None:
+                # Never make a page eligible again without recording the wait
+                # and its attempt in this same transaction.
+                import semantic_runtime
+                writes += semantic_runtime.patient_summary_resolve_request_tx(
+                    ledger, ended_local, identity, {}, set(), project_id=pid, purpose=purpose, local_failure=True)
             attempts = min(6, prior["attempts"] + 1)
             value = {"attempts": attempts, "next_try": patient_context_refresh_state.time.time() + min(3600, 300 * attempts),
                      "held": failure_class == "failed" or attempts >= 6}
             ledger.artifact_add_tx(patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_RETRY, identity), json.dumps(value, separators=(",", ":")), project_id=pid,
                 meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "input_key": identity["input_key"],
                       "audit_key": identity["audit_key"], "page_key": page_key})
-            if _quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose) != value or not current(1):
+            if _quality_retry(ledger.db, pid, identity["audit_key"], page_key, purpose=purpose) != value or not current(writes):
                 raise ValueError("patient_summary_quality_source_changed")
             ledger.db.commit()
+            return value["held"]
+        except sqlite3.Error as error:
+            ledger.db.rollback()
+            # Report a failed page write to the owner without surrendering
+            # an unresolved request or stopping the rest of the rotation.
+            raise patient_context_refresh_state.Deferred(type(error).__name__) from None
         except BaseException:
             ledger.db.rollback()
             raise

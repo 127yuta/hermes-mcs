@@ -31,7 +31,7 @@ def test_drain_circuit_preserves_jobs_and_resumes_after_cooldown(tmp_path, monke
         db = Ledger(str(tmp_path / 'ledger.db'))
         db.save_messages([_message(5)], project_id=1, semantic=True)
         healthy = _FakeJev()
-        held = semantic_drain.run_due(db, _cfg(), {"errors": []}, time.monotonic() + 300,
+        held = semantic_drain.run_due(db, _cfg(judge="jev"), {"errors": []}, time.monotonic() + 300,
                                 jev_client=healthy, llm_fn=_llm, max_jobs=1)
         assert held['circuit_open'] and healthy.requests_made == 0
         assert held['done'] == 1

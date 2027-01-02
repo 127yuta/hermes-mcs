@@ -283,7 +283,7 @@ def test_bundle_fixed_shape(tmp_path):
 def test_jev_unavailable_finishes_with_explicit_skip(tmp_path):
     db = _seeded(tmp_path)
     res = {"errors": []}
-    out = semantic_drain.run_due(db, _cfg("shadow", budget=0), res,
+    out = semantic_drain.run_due(db, _cfg("shadow", judge="jev", budget=0), res,
                                  time.monotonic() + 60,
                                  jev_client=None, llm_fn=_llm)
     assert out["done"] == 1

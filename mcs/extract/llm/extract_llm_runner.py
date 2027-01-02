@@ -74,7 +74,7 @@ from extract_llm_pass_guards import (
 from extract_llm_prepare import (
     _backlog_report,
     _ensure_v1,
-    _karte_relink_unowned,
+    _local_relink_unowned,
     _plan_units,
     _prefilter_enabled,
     _prepare_jobs,
@@ -440,21 +440,34 @@ class _ExtractPass:
         self.writer_stopped = False
         self.pre_probes = 0
 
+    def _select_candidates(self, exclude_ids=None):
+        return _select_pending(
+            self.ledger, self.limit * 64 if self.cloud_only else self.limit, self.admitted_ids,
+            self.shard, self.oldest_first, archived_first=self.archived_first,
+            fair_oldest=self.fair_oldest, cloud_only=self.cloud_only,
+            prioritize_patients=self.prioritize_patients, terminal_cloud_loss=self.terminal_cloud_loss,
+            approved_first=self.approved_first, approved_fill=self.approved_fill,
+            approved_adm_ids=self.approved_adm_ids,
+            **({"exclude_ids": exclude_ids} if exclude_ids else {}),
+            **({"guard_walk": self.guard_walk} if self.guard_walk else {}),
+            **({"deadline": self.deadline} if self.cloud_only else {}))
+
     def run(self) -> dict:
         """Run the phases in order; selection, a stopped writer and the normal end each report."""
         self._collect_stale()
+        # Two resident waits can outlast the first short cloud guard claim.
+        # Walk past those heads across unsuccessful turns on this ledger only.
+        # Retry normally as soon as the walk runs out or another job progresses.
+        # Dedicated oldest and recent-arrival turns neither consume nor reset
+        # the regular walk. Keep one tag, never a growing list of message IDs.
+        resident = (self.background and self.allow_cloud and not self.cloud_only
+                    and not self.oldest_first and not self.approved_fill)
+        self.guard_walk = self.ledger.__dict__.pop("_extract_guard_walk", None) if resident else None
         try:
-            self.rows, self.fresh_selected = _select_pending(
-                self.ledger, self.limit * 64 if self.cloud_only else self.limit, self.admitted_ids,
-                self.shard, self.oldest_first,
-                archived_first=self.archived_first,
-                fair_oldest=self.fair_oldest, cloud_only=self.cloud_only,
-                prioritize_patients=self.prioritize_patients,
-                terminal_cloud_loss=self.terminal_cloud_loss,
-                approved_first=self.approved_first,
-                approved_fill=self.approved_fill,
-                approved_adm_ids=self.approved_adm_ids,
-                **({'deadline': self.deadline} if self.cloud_only else {}))
+            self.rows, self.fresh_selected = self._select_candidates()
+            if self.guard_walk and not self.rows:
+                self.guard_walk = None
+                self.rows, self.fresh_selected = self._select_candidates()
         except _CloudSelectionIncomplete as error:
             return {"done": self.done, "failed": 0, "left": None,
                     "deferred": self.deferred, "held_prior": self.held_prior,
@@ -467,10 +480,20 @@ class _ExtractPass:
         self._prepare_local_jobs()
         self._start_workers()
         self._claim_admitted()
+        if resident and self.claimed:
+            walk = self.guard_walk or os.urandom(16).hex()
+            for _, row, *_ in self.claimed:
+                row["_guard_walk"] = walk
         self._execute()
         if self.writer_stopped:
             return self._stopped_report()
         self._compare_shadows()
+        if resident and not (self.done or self.held_prior or self.skipped):
+            # Only the exact owner that converted its claim to a wait sets _held_token.
+            for _, row, *_ in self.claimed:
+                if row.get("_defer_reason") == "cloud_guard" and row.get("_held_token"):
+                    self.ledger._extract_guard_walk = row["_guard_walk"]
+                    break
         return self._report()
 
     def _collect_stale(self):
@@ -579,19 +602,20 @@ class _ExtractPass:
             self.skipped += row_skipped
             self.context_blocked += row_blocked
             self._hold_refused_heads(refused, _LOCAL_PREPARE_HOLDS)
-            if self.jobs or not any(reason in _LOCAL_PREPARE_HOLDS
-                                    or reason in cloud_backlog_codes._SET_ASIDE_DEFER_REASONS
-                                    for _, reason in refused) or time.monotonic() >= self.deadline:
+            reasons = {reason for _, reason in refused}
+            if (self.jobs or time.monotonic() >= self.deadline
+                    or reasons & {"prepare_deadline", "prepare_database_unavailable"}):
+                break
+            # _prepare_jobs drops a missing or unreadable QC audit without a
+            # claim or a deferral. Like a dictionary change it affects one row.
+            missing_audit = row_skipped + row_blocked < len(candidates) and any(r["qc_src"] for r in candidates)
+            if not (missing_audit or "prepare_medication_changed" in reasons
+                    or reasons & _LOCAL_PREPARE_HOLDS or reasons & cloud_backlog_codes._SET_ASIDE_DEFER_REASONS):
                 break
             # A rejected head must not spend the healthy-job limit. Seeing a source
             # once per pass and the existing deadline bound an all-held backlog; a
-            # set-aside row (no claim) is excluded from the refill by ``seen``.
-            candidates, extra_fresh = _select_pending(
-                self.ledger, self.limit, self.admitted_ids, self.shard, self.oldest_first,
-                archived_first=self.archived_first, fair_oldest=self.fair_oldest,
-                prioritize_patients=self.prioritize_patients, terminal_cloud_loss=self.terminal_cloud_loss,
-                exclude_ids=seen, approved_first=self.approved_first, approved_fill=self.approved_fill,
-                approved_adm_ids=self.approved_adm_ids)
+            # row without a claim is excluded from the refill by ``seen``.
+            candidates, extra_fresh = self._select_candidates(seen)
             if not candidates:
                 break
             if any(row["message_id"] in seen for row in candidates):
@@ -995,11 +1019,11 @@ class _ExtractPass:
                 except (ValueError, TypeError, KeyError, sqlite3.Error, OSError, RuntimeError):
                     return local_rebuild.UNVERIFIED
             r["_superseded_guard"] = permitted   # runs inside the adoption transaction
-        elif r.get("_karte_relinked"):
+        elif r.get("_karte_relinked") or r.get("_dictionary_relinked"):
             # A reservation can land between preparation and the local claim.
             def unowned():
                 try:
-                    return _karte_relink_unowned(self.ledger.db, r)
+                    return _local_relink_unowned(self.ledger.db, r)
                 except sqlite3.Error:
                     return False
 
@@ -1059,6 +1083,7 @@ class _ExtractPass:
                 r["_cloud_guard"]()
             except cloud_inference.CloudObservationIncomplete:
                 r["_commit_hold"] = True
+                r["_defer_reason"] = "cloud_guard"
                 self._count_defer("cloud_guard", settled)
                 return False
             except cloud_inference.CloudFallback:
@@ -1096,6 +1121,8 @@ class _ExtractPass:
                     settled["held_prior"] += 1
             elif outcome != "current":
                 reason = r.get("_commit_reject_reason")
+                if reason == "cloud_guard":
+                    r["_defer_reason"] = reason
                 self._count_defer(reason if type(reason) is str and reason in cloud_backlog_codes._COMMIT_REJECTION_CODES
                                   else "commit_rejected", settled)
             return False

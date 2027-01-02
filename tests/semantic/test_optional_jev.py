@@ -433,7 +433,7 @@ def test_regular_jev_circuit_can_skip_without_clearing_it(tmp_path):
     try:
         db.artifact_add('semantic_circuit', json.dumps({'consecutive_failures': 3,
                         'open_until': time.time() + 300, 'failure_class': 'http_429'}))
-        out = semantic_drain.run_due(db, _cfg('assist', budget=0), {'errors': []},
+        out = semantic_drain.run_due(db, _cfg('assist', judge='jev', budget=0), {'errors': []},
                                      time.monotonic() + 300, llm_fn=_llm)
         assert out['done'] == 1 and out['jev_skipped']['circuit_open'] == 1
         assert len(db.artifacts('semantic_circuit')) == 1
@@ -676,7 +676,10 @@ def test_generation_change_accepts_only_verified_prior_skip(tmp_path, monkeypatc
         monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 1)
         _patient(db)
         db.save_messages([_message(1)], project_id=1, semantic=True)
-        assert drain()["done"] == 1
+        # Seed a legacy Jev skip, then replay with automatic judge selection.
+        with monkeypatch.context() as patch:
+            patch.setitem(cfg["semantic"], "judge", "jev")
+            assert drain()["done"] == 1
         assert json.loads(db.artifacts("semantic_audit")[-1]["content"])["status"] == "SKIPPED"
         monkeypatch.setattr(chunks, "SUMMARY_MEANING_GENERATION", 2)
         for _ in range(32):
@@ -735,6 +738,7 @@ def test_generation_change_requires_verified_size_stub(tmp_path, monkeypatch, st
         db.save_messages([_message(1)], project_id=1, semantic=True)
         stub = getattr(semantic_llm, stub_name)
         with monkeypatch.context() as patch:
+            patch.setitem(cfg["semantic"], "judge", "jev")
             patch.setattr(stages, "summarize", lambda fn, bundle, mid, *a, **kw: (stub(bundle, mid), None))
             assert drain()["done"] == 1
         row = db.artifacts("semantic_audit")[-1]

@@ -210,6 +210,44 @@ def test_deadline_interrupted_scan_is_retried_not_cached(store, tmp_path):
     assert scans == [1, 1]
 
 
+def test_replay_searches_only_aliases_whose_prefix_occurs_in_the_chunk(store, tmp_path, monkeypatch):
+    doc = deepcopy(DOCUMENT)
+    doc["entries"][0]["aliases"] += ["ｶﾞ", *(f"架空キラナ{i}" for i in range(50))]
+    cfg = configured(store, tmp_path, doc)
+    body = "本人はｷﾗﾅを服用。ｶﾞを服用。"
+    deadline = time.monotonic() + 10
+    snapshot = drug_mentions.build(store.db, cfg, body, deadline=deadline)
+    assert [row["surface"] for row in snapshot["matches"]] == ["ｷﾗﾅ", "ｶﾞ"]
+    dictionary, _ = drug_map.active_dictionary(store.db, cfg)
+    searches = []
+
+    class Counted(str):
+        def find(self, needle, *args):
+            searches.append(needle)
+            return super().find(needle, *args)
+
+    fold = drug_mentions.mcs_util.fold_map
+
+    def measured(text, *args, **kwargs):
+        folded, starts, ends = fold(text, *args, **kwargs)
+        return (Counted(folded) if text == body else folded), starts, ends
+
+    monkeypatch.setattr(drug_mentions.mcs_util, "fold_map", measured)
+    assert drug_mentions.matches_snapshot(dictionary, snapshot, body, deadline=deadline)
+    assert "キラナ" in searches and not any(needle.startswith("架空") for needle in searches)
+
+
+def test_occurrence_limit_keeps_dictionary_order_across_prefixes(store, tmp_path, monkeypatch):
+    doc = deepcopy(DOCUMENT)
+    doc["entries"][0]["aliases"] = ["キラナ", "カロナ", "キラニ"]
+    cfg = configured(store, tmp_path, doc)
+    body = "キラニを服用。カロナを服用。キラナを服用。"
+    monkeypatch.setattr(drug_mentions, "MAX_OCCURRENCES", 2)
+    result = drug_mentions.build(store.db, cfg, body, deadline=time.monotonic() + 10)
+    assert result["status"] == "partial"
+    assert [row["surface"] for row in result["matches"]] == ["カロナ", "キラナ"]
+
+
 def test_generation_change_discards_prepared_hints(store, tmp_path, monkeypatch):
     cfg = configured(store, tmp_path)
     real = drug_map.active_dictionary

@@ -17,6 +17,7 @@ import uuid
 from contextlib import suppress
 
 from mcs_util import loads_dict, payload_hash, valid_hash
+from patient_read_scope import patient_scope_value_sql
 # Callers outside this area (semantic_drain, patient context, cloud_policy,
 # cloud_usage_record, semantic) still read the circuit and window checks here.
 from cloud_circuit import (
@@ -667,7 +668,7 @@ def _check_reservation_day(ledger, artifact_id, day):
 
 def usage_reserver(ledger, token: JobToken, *, kind: str,
                    model: str, project_id: int, message_id: int,
-                   daily_request_budget: int | None = None, config_path=None, authorized=None):
+                   daily_request_budget: int | None = None, config_path=None, authorized=None, request_target=None):
     """Build a durable one-request reservation written before POST; config_path
     names the config whose semantic.until gates it (default: this MCS root)."""
     if daily_request_budget is not None and (
@@ -679,6 +680,7 @@ def usage_reserver(ledger, token: JobToken, *, kind: str,
 
     def reserve(body: dict, timeout: float):
         request_fp = payload_hash(body)
+        target = {"semantic_target": request_target(body)} if request_target is not None else {}
         from semantic_store import _jst_day_start
         day = None
         def check():
@@ -700,7 +702,7 @@ def usage_reserver(ledger, token: JobToken, *, kind: str,
                 json.dumps({"job_id": token.job_id, "reserved": True},
                            ensure_ascii=False),
                 project_id=project_id, message_id=message_id, model=model,
-                meta={"jev_requests": 1, "reserved": True,
+                meta={**target, "jev_requests": 1, "reserved": True,
                       "job_id": token.job_id, "generation": token.generation,
                       "request_fp": request_fp,
                       "timeout_seconds": float(timeout),
@@ -847,7 +849,8 @@ def guard(ledger, token: JobToken, *, deadline: float,
           expected_mode: str, cfg_path: str | None = None,
           load_cfg=None, parse_cfg=None,
           source_fingerprint: str | None = None,
-          current_source=None, stage: str = "", expected_execution_generation=None):
+          current_source=None, stage: str = "", expected_execution_generation=None,
+          require_patient: bool = False):
     """Re-read all mutable execution identity immediately before a side effect."""
     if time.monotonic() >= deadline:
         raise RuntimeBudget(stage)
@@ -862,12 +865,16 @@ def guard(ledger, token: JobToken, *, deadline: float,
     if execution_marker_state(payload_pl, expected_execution_generation) in (
             'stale', 'unverifiable'):
         raise RuntimeStale(stage + ':execution')
-    scope = ledger.db.execute('SELECT fetch_reason FROM patients WHERE project_id=?',
+    # Existing standalone jobs may predate their patient row. Switching
+    # judges requires positive proof, including when that row disappeared.
+    # Archiving changes analysis priority, not source permission. Notice
+    # eligibility is checked separately and still excludes archived patients.
+    access = patient_scope_value_sql(include_archived=True)
+    scope = ledger.db.execute(f'SELECT {access} FROM patients WHERE project_id=?',
                               (token.project_id,)).fetchone()
     if semantic_patient_gate.patient_gate(
             _GUARD_GATE_ORDER,
-            permission_denied=scope is not None and scope[0] in (
-                'forbidden', 'permission_denied', 'access_revoked')) == "permission":
+            permission_denied=require_patient if scope is None else scope[0] != 1) == "permission":
         raise RuntimeOff(stage + ':permission')
     if cfg_path is not None and load_cfg is not None and parse_cfg is not None:
         current_cfg = load_cfg(cfg_path)

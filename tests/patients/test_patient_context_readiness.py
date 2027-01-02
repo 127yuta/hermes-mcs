@@ -418,7 +418,7 @@ def test_classification_only_ignores_newer_detail_assessment(runtime):
 
 def test_classification_only_accepts_real_disabled_jev_skip(runtime):
     led, _, _ = runtime
-    cfg = _cfg('assist', summary_mode='off', loop_mode='off', daily_request_budget=0)
+    cfg = _cfg('assist', summary_mode='off', loop_mode='off', daily_request_budget=0, judge='jev')
     seed(led, 1, proof=False)
     _raw_proof(led, 1, 1)
     led.semantic_seed(1, [1], {'source': 'synthetic-history'})
@@ -454,7 +454,7 @@ def test_classification_only_reuses_current_assessment_from_summary_mode(runtime
 
 def test_classification_skip_preserves_previous_partial_verdict(runtime):
     led, _, _ = runtime
-    cfg = _cfg('assist', summary_mode='off', loop_mode='off', daily_request_budget=0)
+    cfg = _cfg('assist', summary_mode='off', loop_mode='off', daily_request_budget=0, judge='jev')
     policy, errors = semantic_policy.runtime_config(cfg)
     assert not errors
     seed(led, 1, proof=False)

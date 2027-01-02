@@ -1,6 +1,7 @@
 """Build bounded, unconfirmed dictionary hints from exact source text."""
 
 import hashlib
+import heapq
 import math
 import re
 import sqlite3
@@ -93,20 +94,23 @@ def build(db, cfg, body, *, deadline):
 
 # (dict_id, sha256) -> folded alias table; a sha pin fixes the dictionary content.
 # A None table means the pinned aliases exceed MAX_ALIASES; a deadline stop is never cached.
-_TABLE: list = [None, None, False, 0]
+_TABLE = (None, None, False, 0)
 
 
 def _alias_table(dictionary, deadline):
+    global _TABLE
     key = (dictionary.dict_id, dictionary.sha256)
-    if _TABLE[0] == key:
-        return None if _TABLE[1] is None or _TABLE[3] > MAX_ALIASES else (_TABLE[1], _TABLE[2])
+    cached, index, partial, scanned = _TABLE
+    if cached == key:
+        return None if index is None or scanned > MAX_ALIASES else (index, partial)
     entries = [entry for entry in dictionary.entries.values() if entry.kind != "class"]
     scanned = sum(len(entry.aliases) for entry in entries)
     if scanned > MAX_ALIASES:
-        _TABLE[:] = [key, None, False, scanned]
+        _TABLE = (key, None, False, scanned)
         return None
     aliases, partial = {}, False
     for entry in entries:
+        valid_entry = None
         for alias in entry.aliases:
             if time.monotonic() >= deadline:
                 return None
@@ -115,12 +119,30 @@ def _alias_table(dictionary, deadline):
                                 or len(alias) >= 4 and "\u4e00" <= c <= "\u9fff" for c in alias)
                             or sum(c.isascii() and c.isalpha() for c in alias) >= 3)):
                 continue
-            if not _safe_label(entry.id) or not _safe_label(entry.display):
+            if valid_entry is None:
+                valid_entry = _safe_label(entry.id) and _safe_label(entry.display)
+            if not valid_entry:
                 partial = True
                 continue
             aliases.setdefault(extract_med_grounding.flat_text(alias), {})[entry.id] = entry
-    _TABLE[:] = [key, aliases, partial, scanned]
-    return aliases, partial
+    index = {}
+    for order, (needle, candidates) in enumerate(aliases.items()):
+        if order % 512 == 0 and time.monotonic() >= deadline:
+            return None
+        if needle:
+            index.setdefault(needle[:2], []).append((order, needle, candidates))
+    if time.monotonic() >= deadline:
+        return None
+    _TABLE = (key, index, partial, scanned)
+    return index, partial
+
+
+def _possible_aliases(index, folded):
+    """Visit possible matches in dictionary order, including at the occurrence cap."""
+    # Width folding can turn a two-character alias into one character.
+    prefixes = set(folded)
+    prefixes.update(folded[i:i + 2] for i in range(len(folded) - 1))
+    return heapq.merge(*(index[key] for key in prefixes if key in index))
 
 
 def _matches(dictionary, body, deadline):
@@ -128,15 +150,15 @@ def _matches(dictionary, body, deadline):
     table = _alias_table(dictionary, deadline)
     if table is None:
         return None
-    aliases, partial = table
+    index, partial = table
     # Compare under the same width folding as validation and DrugMap.resolve,
     # then report original-text spans so body[span] stays the surface.
     folded, starts, ends = mcs_util.fold_map(body)
     matches = {}
-    for needle, entries in aliases.items():
+    for _, needle, entries in _possible_aliases(index, folded):
         if time.monotonic() >= deadline:
             return None
-        left = folded.find(needle) if needle else -1
+        left = folded.find(needle)
         while left >= 0:
             if time.monotonic() >= deadline:
                 return None

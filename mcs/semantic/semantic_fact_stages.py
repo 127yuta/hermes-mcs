@@ -603,7 +603,6 @@ def proposition_quality_report(ledger, project_id: int, scfg: dict) -> dict:
     no-signal rows count as prefiltered."""
     active = jev.active_propositions(scfg)
     latest, seen, superseded, prefiltered_count = {}, set(), 0, 0
-    policy = policy_fingerprint(scfg)
     for stored in ledger.db.execute(
             'SELECT message_id,content,meta,model FROM artifacts WHERE kind=? AND project_id=? '
             'ORDER BY artifact_id DESC', (KIND_ASSESS, project_id)):
@@ -629,15 +628,17 @@ def proposition_quality_report(ledger, project_id: int, scfg: dict) -> dict:
             bundle = (semantic_store.thread_bundle(ledger.db, project_id, row['parent_id'] or mid, [mid])
                       if row is not None else None)
             fp = bundle['source_fingerprint'] if bundle is not None else None
+            actual = semantic_store.bundle_policy(ledger.db, bundle, scfg, message_id=mid)
+            policy = policy_fingerprint(actual)
             prefiltered = (meta.get('skipped') == 'prefilter_no_signal'
                            and semantic_store._verified_prefilter(ledger, project_id, mid))
             assessment, previous = (semantic_store._primary_assessment_history(ledger.db, project_id, mid, fp, policy)
                                     if fp is not None else (None, []))
             valid = (assessment is not None and meta.get('technical_status') == 'complete'
                      and assessment == {'content': content, 'meta': meta, 'model': stored['model']}
-                     and semantic_store._valid_primary_assessment(content, meta, stored['model'], mid, fp, policy, scfg,
+                     and semantic_store._valid_primary_assessment(content, meta, stored['model'], mid, fp, policy, actual,
                                                    prefiltered=prefiltered)
-                     and semantic_store._valid_primary_history(content, meta, previous, mid, fp, policy, scfg))
+                     and semantic_store._valid_primary_history(content, meta, previous, mid, fp, policy, actual))
         except (ValueError, TypeError, KeyError, sqlite3.Error, RecursionError, OverflowError):
             valid = False
         if not valid:

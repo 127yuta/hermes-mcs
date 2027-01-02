@@ -70,7 +70,8 @@ def _failed_cloud_draft(runtime, cloud):
     return json.loads(failure["meta"])
 
 
-def test_local_rebuild_waits_for_pass_and_keeps_the_previous_publication(runtime, cloud):
+def test_local_rebuild_waits_for_pass_and_keeps_the_previous_publication(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, calls = runtime
     seed(led, body="完全合成の居住記録です。")
     drain(runtime)
@@ -120,7 +121,8 @@ def test_legacy_skip_cannot_publish_the_same_failed_input_on_another_route(runti
         assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alias(runtime, cloud):
+def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alias(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, _, _ = runtime
     seed(led, body="完全合成の居住記録です。")
     with patch.object(semantic_jev, "api_key", return_value=None):
@@ -141,7 +143,8 @@ def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alia
         assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_later_pass_on_another_route_allows_skip_until_the_next_failure(runtime, cloud):
+def test_later_pass_on_another_route_allows_skip_until_the_next_failure(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, _ = runtime
     seed(led, body="完全合成の居住記録です。")
     doc, meta = _cloud_draft(runtime)
@@ -180,15 +183,21 @@ def test_later_pass_on_another_route_allows_skip_until_the_next_failure(runtime,
         assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_failure_also_blocks_a_skip_when_jev_becomes_unavailable_during_the_request(runtime, cloud):
+@pytest.mark.parametrize("fixed", [True, False])
+def test_failure_also_blocks_a_skip_when_jev_becomes_unavailable_during_the_request(runtime, cloud, monkeypatch, fixed):
+    import semantic_transport
+    if fixed:
+        monkeypatch.setitem(CFG["semantic"], "judge", "jev")
     led, _, _ = runtime
     seed(led, body="完全合成の居住記録です。")
     _failed_cloud_draft(runtime, cloud)
     assert step(runtime)["status"] == "progressed"
+    monkeypatch.setattr(semantic_transport, "llm_chat", lambda *a, **kw: pytest.fail("local retry after POST"))
     with patch.object(semantic_jev, "JevClient",
                       lambda **kw: _SOURCE_REPAIR_JEV(post_fn=lambda *_: (402, {}, b""), **kw)):
         outcome = step(runtime)
-    assert outcome["status"] == "deferred" and outcome["quality_detail"] == "prior_failure_blocks_skip"
+    assert outcome["status"] == "deferred"
+    assert outcome["quality_detail"] == ("prior_failure_blocks_skip" if fixed else "jev_not_evaluated")
     assert not led.artifacts(state.QUALITY_SKIP, project_id=1)
     assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
@@ -200,7 +209,7 @@ def test_auto_second_provider_failure_survives_local_rebuild_without_credentials
     led, _, calls = runtime
     # Only the second provider has a synthetic credential during generation.
     settings = dict(provider="auto", provider_order=["openai", "anthropic"], project_ids=[1])
-    with patch.dict(CFG, cloud_llm=settings):
+    with patch.dict(CFG, cloud_llm=settings, semantic={**CFG["semantic"], "judge": "jev"}):
         seed(led, body="完全合成の居住記録です。")
         assert state._route(CFG, 1)["provider"]["backend"] == "anthropic"
         failure = _failed_cloud_draft(runtime, cloud)

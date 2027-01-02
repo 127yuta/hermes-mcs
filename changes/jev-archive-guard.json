@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "アーカイブ済みの患者の投稿で意味解析と抽出結果の確認が止まる問題を修正",
+  "summary": "閲覧できるアーカイブ済みの投稿は、アクティブな患者の投稿を優先した後で解析します。Jevを使えず、このMacで判定する場合も、意味解析と抽出結果の確認を続けます。アーカイブ済みの投稿は通知しません。",
+  "upgrade": "追加操作は不要です。判定先の設定や費用上限は変わりません。",
+  "details": [
+    "閲覧権限を失った場合や、自動切り替えに必要な患者情報がない場合は判定を止めます。外部での抽出結果の確認には引き続きアーカイブ済みの投稿を送りません。"
+  ],
+  "refs": ["mcs/core/patient_read_scope.py", "mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_qc.py"],
+  "meaning_contract": "unchanged"
+}

@@ -40,7 +40,7 @@ def test_without_a_record_jev_runs_as_before(home):
 
 def test_a_hold_keeps_local_semantic_work_and_sends_nothing_to_jev(home):
     _review(home, ["anthropic"])
-    cfg = _cfg("assist")
+    cfg = _cfg("assist", judge="jev")
     scfg, errors = semantic_policy.runtime_config(cfg)
     assert errors == [] and scfg["mode"] == "assist" and scfg["jev_held"] is True
     db = _seeded(home)
@@ -70,7 +70,7 @@ def test_a_hold_never_builds_a_jev_client(home, monkeypatch):
     monkeypatch.setattr(semantic_jev, "JevClient", lambda *a, **k: built.append(k))
     db = _seeded(home)
     try:
-        out = semantic_drain.run_due(db, _cfg("assist"), {"errors": []}, time.monotonic() + 300,
+        out = semantic_drain.run_due(db, _cfg("assist", judge="jev"), {"errors": []}, time.monotonic() + 300,
                                      llm_fn=_llm)
         assert out["done"] == 1 and built == []
         assert out["jev_skipped"] == {semantic_jev.REVIEW_HELD: 1}
@@ -156,7 +156,7 @@ def test_withdrawal_mid_drain_stops_jev_at_the_next_request(home):
         p.messages = [_message(i)]
         db.save_patient(p, notify={"source": "unread"}, semantic=True)
     cfgf = home / "cfg.json"
-    cfgf.write_text(json.dumps(_cfg("assist")))
+    cfgf.write_text(json.dumps(_cfg("assist", judge="jev")))
 
     class Withdrawing(_FakeJev):
         def evaluate(self, state, questions, deadline):

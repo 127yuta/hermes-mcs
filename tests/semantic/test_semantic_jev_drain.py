@@ -155,7 +155,7 @@ def test_daily_cap_and_backlog_reserve_stop_the_jev_only_drain(threads, monkeypa
     # budget 10 leaves the backlog lane 9 requests; the 10% reserve stays for realtime
     served = _qc_threads(threads, monkeypatch)
     monkeypatch.setattr(semantic_drain, "jev_usage_today", lambda ledger: usage)
-    out = semantic_drain.run_due(threads, _cfg("shadow", budget=10, extract_qc="annotate", **JEV_ONLY),
+    out = semantic_drain.run_due(threads, _cfg("shadow", judge="jev", budget=10, extract_qc="annotate", **JEV_ONLY),
                                  {"errors": []}, time.monotonic() + 300, jev_client=_FakeJev(),
                                  llm_fn=_no_local_model, lane="backlog", max_jobs=8)
     if stops:
@@ -666,7 +666,7 @@ def test_backlog_qc_waits_for_quota_with_local_model_stages_on(tmp_path, monkeyp
     db = _ledger(tmp_path)
     try:
         _qc_source(db)
-        cfg = _cfg("shadow", budget=10, max_questions_per_request=1, extract_qc="annotate")
+        cfg = _cfg("shadow", judge="jev", budget=10, max_questions_per_request=1, extract_qc="annotate")
         assert semantic_policy.primary_verdicts_consumed(semantic_policy.semantic_config(cfg)[0])
         _usage(monkeypatch, usage)
         jev = _CappedJev()
@@ -706,7 +706,7 @@ def test_waiting_qc_does_not_crowd_out_archived_local_model_work(tmp_path, monke
         monkeypatch.setattr(semantic_drain, "_process_job", process)
         monkeypatch.setattr(semantic_qc, "_qc_seed", lambda *a, **k: 0)
         _usage(monkeypatch, 9)      # the backlog lane's share is spent
-        out = semantic_drain.run_due(db, _cfg("shadow", budget=10, extract_qc="annotate"), {"errors": []},
+        out = semantic_drain.run_due(db, _cfg("shadow", judge="jev", budget=10, extract_qc="annotate"), {"errors": []},
                                      time.monotonic() + 300, jev_client=_FakeJev(), llm_fn=_no_local_model,
                                      lane="backlog", max_jobs=1, prioritize_patients=True)
         assert served == [10] and out["done"] == 1

@@ -8,6 +8,7 @@ import sqlite3
 import time
 import inference_version as inference
 import cloud_inference
+import drug_map
 import extract_schema
 from extraction_provenance import (
     provider_strict_dict as _provider_strict_dict,
@@ -485,7 +486,42 @@ def _pending_frames(db, r, model):
     return frames
 
 
-def _pending_context_frame(db, r, *, attempt, enabled):
+def _local_dictionary_frames(db, r, candidates, records):
+    """Separate only proven local checkpoints of distinct private dictionary generations."""
+    if not candidates or not all(extraction_medications.uses_dictionary(frame.get("medication_hints"))
+                                 for frame in candidates.values()):
+        return candidates
+    by_generation = {frame["medication_hints"]["generation"]: frame for frame in candidates.values()}
+    if len(by_generation) != len(candidates):
+        return candidates  # ambiguous even within one generation
+    generation = drug_map.generation_signature(db)
+    if len(candidates) == 1 and generation in by_generation:
+        return candidates
+    # _pending_records filters by model and readable metadata. A skipped
+    # checkpoint cannot establish that the entire unfinished unit is local.
+    count = db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='extract_llm_chunk' AND message_id=? "
+                       "AND (project_id=? OR project_id IS NULL)", (r["message_id"], r["project_id"])).fetchone()[0]
+    if count != len(records):
+        return candidates
+    # _match_pending_record has already authenticated each leaf against its bytes
+    # and context. Never set aside an unknown producer or a repair in progress.
+    for meta, witness, _, _ in records:
+        leaf = meta.get("provider_leaf")
+        if (not isinstance(leaf, dict) or leaf.get("complete") is not True
+                or leaf.get("providers") != ["local"] or leaf.get("provider_contract") is not None
+                or meta.get("actual_model") != r["_target"][1] or _provider_strict_dict(witness[5]) != meta
+                or meta.get("quality_status") not in (None, "hint_gaps_resolved")
+                or meta.get("checkpoint_provider_contract") is not None
+                or any(key in meta for key in ("quality_lease", "protected_prior_ref", "local_rebuild"))):
+            return candidates
+    if not all(frozen_karte_current(db, r, frame) for frame in candidates.values()):
+        raise ValueError("pending_context_reference_changed")
+    r["_dictionary_relinked"] = generation
+    current = by_generation.get(generation)
+    return {} if current is None else {current["artifact_id"]: current}
+
+
+def _pending_context_frame(db, r, *, attempt, enabled, allow_dictionary_switch=False):
     """Resume the exact frozen attempt before creating any new medication reference inputs."""
     records = _pending_records(db, r, r["_target"][1])
     if not records:
@@ -506,9 +542,11 @@ def _pending_context_frame(db, r, *, attempt, enabled):
         # A verified older source or a different retry keeps its own history.
         if (target["_source_binding"] != r["_source_binding"]
                 or frame["source"] != extraction_context._source(r)):
+            allow_dictionary_switch = False
             continue
         if not any(extraction_context.matches_attempt(frame, r, model=r["_target"][1],
                 contract=contract, attempt=attempt, enabled=enabled) for contract in contracts):
+            allow_dictionary_switch = False
             continue
         current = extraction_context.load(db, frame["artifact_id"], r)
         if current is None:
@@ -524,6 +562,8 @@ def _pending_context_frame(db, r, *, attempt, enabled):
         if candidates or not _pending_records_known_old(db, r, unmatched, frames):
             raise ValueError("pending_context_unverifiable")
         raise ValueError("pending_context_superseded")
+    if allow_dictionary_switch:
+        candidates = _local_dictionary_frames(db, r, candidates, records)
     if len(candidates) > 1:
         raise ValueError("pending_context_unverifiable")
     candidate = next(iter(candidates.values()), None)

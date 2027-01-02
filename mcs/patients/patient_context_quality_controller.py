@@ -1038,6 +1038,9 @@ class _QualityStep:
         self.cloud_key_name = self.cloud_key = None
         self.scfg = None
         self.judge_local = False
+        self.automatic = False
+        self.started_judge = None
+        self.judge_checks = None
         self.out_of_scope = None
         self.optional_quality = None
         self.no_send = None
@@ -1085,6 +1088,19 @@ class _QualityStep:
         settling = receiving and self.reservation is not None and not self.judge_local
         live_semantic, problems, live_key = semantic_policy.patient_quality_config(
             live, settling_key=self.key if settling else None)
+        if self.automatic:
+            # Key availability may change. An edit to the selection rule itself
+            # must start a fresh claim even if it currently resolves to the same model.
+            block = live.get("semantic", {})
+            if (not isinstance(block, dict) or "judge" in block
+                    or block.get("mode") != self.cfg.get("semantic", {}).get("mode")):
+                return self.refused("assessment_changed")
+            if self.judge_local and not semantic_policy.local_judge(live_semantic):
+                live_semantic = semantic_policy.local_fallback_candidate(live_semantic)
+            elif self.started_judge == "jev" and self.skip_reason and semantic_policy.local_judge(live_semantic):
+                live_semantic = semantic_policy.implicit_jev_policy(live_semantic)
+            if live_semantic is None:
+                return self.refused("assessment_changed")
         if self.no_send is not None:
             # re-verified before every write, the skip record included
             still_skipped = (semantic_policy.jev_scope_excludes(semantic_policy.jev_scope_policy(live)[0], self.pid)
@@ -1149,7 +1165,7 @@ class _QualityStep:
             return self.refused("patient_paused")
         # A standing stop blocks every new dispatch and the later pass, not
         # settlement of the response already received for this reservation.
-        if not settling and not self.judge_local and cloud_policy.stopped(reader):
+        if not settling and (not self.judge_local or "_fallback_from_policy" in self.scfg) and cloud_policy.stopped(reader):
             return self.refused("cloud_stopped")
         name, key = cloud_policy.selected_credential(extract_llm.HOME, live)
         if key != self.cloud_key or key and name != self.cloud_key_name:
@@ -1232,6 +1248,10 @@ class _QualityStep:
         """Raise ``RuntimeStale`` at ``stage`` unless this step may go on and still owns its claim."""
         import semantic_runtime
 
+        if (stage in ("jev_reserve", "jev_attempt") and self.automatic and self.judge_local
+                and self.local_admit is not None and not self.local_admit()):
+            _note("admission")
+            raise semantic_runtime.RuntimeStale(stage)
         if not self.current(1 if stage == "jev_reserved" else 0, receiving=stage == "jev_result"):
             raise semantic_runtime.RuntimeStale(stage)
         if self.claim is None:
@@ -1307,8 +1327,10 @@ class _QualityStep:
         import cloud_circuit
         import semantic_jev
 
+        if self.judge_local:
+            return
         before, self.requests_at_reserve = self.requests_at_reserve, None
-        if self.judge_local or type(before) is not int:
+        if type(before) is not int:
             return
         # requests_made can include a worker that never started. The transport
         # discounts those from observed_requests, even on the second attempt.
@@ -1328,6 +1350,16 @@ class _QualityStep:
             if (semantic_jev.quality_api_key() == self.key and patient_context_quality_receipts._quality_owns(
                     self.ledger.db, self.pid, self.identity["input_key"], self.claim)):
                 cloud_circuit.record_jev_circuit_result_tx(self.ledger, error)
+                # Only an explicit refusal of the first POST frees this input
+                # for local evaluation. Keep partial answers and retries on Jev.
+                if (self.automatic and self.started_judge is None and before == 0
+                        and error is not None and error.kind == "payment_required"
+                        and type(error.status) is int and error.status == 402
+                        and error.detail == "http_402" and error.retryable is False):
+                    import semantic_runtime
+                    semantic_runtime.patient_summary_resolve_request_tx(
+                        self.ledger, self.reservation, self.identity, {}, set(),
+                        project_id=self.pid, purpose=self.purpose, refused="http_402")
 
         _generation_write(self.ledger, self.deadline, record)
 
@@ -1468,6 +1500,65 @@ def _quality_skip(st):
     return None
 
 
+def _current_judge_checks(identity, alternate):
+    """Keys of this check under both automatic judges, without reloading the source pages."""
+    if alternate is None:
+        return None
+    # Match _quality_input and patient_source_quality_identity. If the
+    # contract changed, keep ownership until both keys can be proven.
+    prefix = ["source"] if identity.get("purpose") == "source" else []
+    basis = [*prefix, identity["input_key"], identity["candidate_key"]]
+    if patient_context_refresh_state._digest([*basis, identity["assessment"]]) != identity["failure_key"]:
+        return None
+    other = patient_context_refresh_state._quality_assessment(alternate)
+    return {identity["failure_key"], patient_context_refresh_state._digest([*basis, other])}
+
+
+def _capture_for_judge(st):
+    """Select the judge before binding a new question. An existing request owns its remaining pages."""
+    import semantic_policy
+    import semantic_usage_receipts
+
+    if st.restore_schedule_key is not None or st.no_send is not None or "judge" in st.cfg.get("semantic", {}):
+        return _quality_capture(st)
+    local = semantic_policy.local_fallback_candidate(st.scfg)
+    if not st.judge_local and local is None:
+        return _quality_capture(st)
+    st.automatic = True
+    external = st.scfg, st.key, st.skip_reason
+    if semantic_policy.local_fallback_policy(st.cfg, st.scfg, st.skip_reason) is not None:
+        st.scfg, st.key, st.skip_reason, st.judge_local = local, None, None, True
+    stopped = _quality_capture(st)
+    if stopped is not None:
+        return stopped
+    alternate = local
+    if st.judge_local:
+        alternate = (semantic_policy.implicit_jev_policy(external[0])
+                     if semantic_policy.local_judge(external[0]) else external[0])
+    st.judge_checks = _current_judge_checks(st.identity, alternate)
+    st.started_judge = semantic_usage_receipts.patient_quality_started_judge(
+        st.ledger.db, st.pid, st.identity, fallback_on_refusal=True, checks=st.judge_checks)
+    if st.started_judge is None or st.started_judge == st.scfg["judge"]:
+        return None
+    # Only a change of availability midway through one assessment requires
+    # rebinding. Rebuild the pages under the original policy, never relabel them.
+    if st.started_judge == "local":
+        st.scfg, st.key, st.skip_reason, st.judge_local = local, None, None, True
+    elif semantic_policy.local_judge(external[0]):
+        # With both settings omitted, losing the key selects local directly.
+        # Keep an existing Jev claim on its own pages. Only a complete set of
+        # saved answers may finish, never a new send or a skip.
+        prior = semantic_policy.implicit_jev_policy(external[0])
+        if prior is None:
+            _note("jev_unavailable")
+            return "deferred", None
+        st.scfg, st.key, st.skip_reason, st.judge_local = prior, None, "not_configured", False
+    else:
+        st.scfg, st.key, st.skip_reason = external
+        st.judge_local = False
+    return _quality_capture(st)
+
+
 def _quality_capture(st):
     """Capture the input identity this step checks in a read transaction, and check its sources are in scope.
 
@@ -1510,7 +1601,11 @@ def _quality_settled(st):
     purpose = st.purpose = identity.get("purpose", "summary")
     selected = st.selected = set() if st.source is not None else {row["fact_ids"][0] for row in st.summary}
 
-    if patient_context_quality_receipts._quality_pass_present(ledger.db, pid, identity):
+    # The last page can have been answered before Jev went offline. The normal
+    # PASS writer rechecks the full evidence under the claim without a send.
+    finishing = st.started_judge is not None and st.skip_reason is not None
+    if (patient_context_quality_receipts._quality_pass_present(ledger.db, pid, identity)
+            or finishing and patient_context_quality_receipts._quality_answers_pass(ledger.db, pid, identity, selected)):
         # A PASS marker cannot survive missing or altered answer evidence.
         if purpose == "source":
             status = st.request_status()
@@ -1523,6 +1618,9 @@ def _quality_settled(st):
             **({"_candidate_ref":source_candidate_ref,"_source_chunks_sig":initial["chunks_sig"]}
                if purpose == "source" else {})}
     if st.skip_reason is not None:
+        if finishing:
+            _note("jev_unavailable")
+            return st.request_status() or "deferred", identity
         alternate_keys = initial.get("alternate_input_keys")
         if patient_context_quality_receipts._quality_skip_blocked(
                 ledger.db, pid, identity, alternate_input_keys=alternate_keys):
@@ -1561,9 +1659,8 @@ def _quality_bind_client(st):
     # unknown-outcome send, so retrying inside one operation would weaken
     # the duplicate-billing contract. Cross-tick retries remain bounded by
     # the quality failure backoff; unifying this path needs logical-request
-    # accounting in semantic_usage first. A request without an answer leaves
-    # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
-    # waits as long as the setting may allow.
+    # accounting in semantic_usage first. Only source reservations have a
+    # timed re-ask for unknown outcomes. An unresolved overview stays blocked.
     if st.judge_local:
         import semantic_local_jev
         client = semantic_local_jev.LocalJevClient(
@@ -1645,13 +1742,32 @@ def _quality_pages(st):
 
 
 def _quality_not_evaluated(st, outcome, page_key):
-    """Settle a page Jev did not evaluate: record the skip Jev's error names, else its failure; returns the step's result."""
+    """Settle a failed attempt without treating a local failure as an external skip."""
     import semantic_audit
+    import semantic_jev
 
     ledger, pid, identity, claim, scfg, initial = st.ledger, st.pid, st.identity, st.claim, st.scfg, st.initial
     purpose, source_candidate_ref = st.purpose, st.source_candidate_ref
     current = st.current
-    reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
+    error = getattr(st.client, "last_error", None)
+    if (st.judge_local and st.reservation is not None and type(st.requests_at_reserve) is int
+            and st.client.requests_made == st.requests_at_reserve + 1
+            and isinstance(error, semantic_jev.JevError)
+            and (error.kind == "transport" or error.kind == "protocol_error"
+                 and error.detail in ("local_output_not_json", "local_output_shape", "answers_missing", "answers_extra"))):
+        # The synchronous local call returned without an answer. No later
+        # response can be committed for it. Per-question defects have already
+        # gone through persist(), with their own stricter retry limits.
+        held = patient_context_quality_receipts._quality_record_failure(
+            ledger, pid, identity, claim, page_key, "retry", st.received_current, ended_local=st.reservation)
+        _note("retry_held" if held else "retry_wait")
+        # Exhaustion is a page retry hold, not a negative judgment on its source.
+        return "deferred", identity
+    reason = semantic_audit.jev_skip_reason(error)
+    if st.automatic and reason is not None:
+        # A failed attempt is not permission to omit this check.
+        _note("jev_not_evaluated")
+        return st.request_status() or "deferred", identity
     if reason is not None:
         alternate_keys = initial.get("alternate_input_keys")
         if patient_context_quality_receipts._quality_skip_blocked(
@@ -1740,7 +1856,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         if source is not None or st.scfg is None:
             _note("assessment_changed")
             return "deferred", None
-    stopped = _quality_capture(st)
+    stopped = _capture_for_judge(st)
     if stopped is not None:
         return stopped
     if restore_pass is not None and st.identity["audit_key"] != restore_pass:
@@ -1759,6 +1875,13 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
             return "deferred", None
         return "unknown", {**st.identity, "_unclaimed": True} if source is not None else st.identity
     try:
+        if st.automatic:
+            import semantic_usage_receipts
+            started = semantic_usage_receipts.patient_quality_started_judge(
+                ledger.db, pid, st.identity, fallback_on_refusal=True, checks=st.judge_checks)
+            if started != st.started_judge:
+                _note("identity_changed")
+                return "deferred", None
         if restore_pass is not None:
             # This step has no generation reservation. Never fall through to a
             # skip, a new question or a repair, even if evidence has disappeared.

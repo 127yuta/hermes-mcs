@@ -47,6 +47,7 @@ def test_negative_quality_reopens_completed_bookmark(runtime, cloud, monkeypatch
     monkeypatch.setattr(semantic_scheduler_state, 'time', drain.time)
     monkeypatch.setattr(rollup_source_pages, "time", patient_context_refresh_state.time)
     monkeypatch.setitem(CFG["semantic"], "summary_mode", "assist")
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     monkeypatch.setitem(CFG["semantic"], "daily_request_budget", 0)
     seed(ledger, body="完全合成の居住記録です。")
     finish_cloud(runtime)

@@ -20,6 +20,7 @@ from mcs_util import payload_hash
 from mcs_util import load_config, loads_dict, strict_json
 from inference_version import CURRENT_VERSION, LEGACY_VERSION, VERSION_KEY, is_current, read_version
 import semantic_jev as jev
+import semantic_policy
 from semantic_policy import (JOB_KIND, KIND_ASSESS, KIND_AUDIT, KIND_BUNDLE, KIND_FACT_AUDIT, KIND_FACTS,
                              KIND_FACTS_V2, KIND_LOOP, KIND_LOOP_EVENT, KIND_SUMMARY, KIND_USAGE,
                              LOCAL_MODEL_GATED_KINDS, POLICY_VERSION, SCHEMA_VERSION, policy_fingerprint,
@@ -62,7 +63,7 @@ def _fact_v2_fingerprint_prompts():
     return f'v2-meaning:{meaning}', f'v2-repair-meaning:{meaning}'
 
 
-def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
+def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL, *, registry: str | None = None) -> str:
     """Content+context revision fingerprint: any body edit, context
     change, registry/schema bump invalidates prior results (INV-15).
     Canonical JSON — never a lossy string concat. Neither the local model
@@ -83,7 +84,7 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
         # enter this identity, so raising one keeps every stored input current.
         "prompts": [semantic_llm._FACT_PROMPT, semantic_llm._SUMMARY_PROMPT,
                     semantic_llm._REPAIR_SUFFIX, *_fact_v2_fingerprint_prompts()],
-        "registry": jev.REGISTRY_VERSION,
+        "registry": jev.REGISTRY_VERSION if registry is None else registry,
         "schema": SCHEMA_VERSION,
         "policy": POLICY_VERSION,
         "chunk_plan": PLAN_VERSION,
@@ -418,6 +419,111 @@ def assessment_input(bundle: dict, target_id: int, scfg: dict) -> str | None:
                          "state": state, "questions": primary_questions(scfg)})
 
 
+def fallback_judge_matches(scfg, model, meta):
+    """A local model name alone does not prove an automatic fallback."""
+    return ("_fallback_from_policy" in scfg and model == jev.model_in_use(scfg)
+            and all(meta.get(k) == v for k, v in semantic_policy.judge_meta(scfg).items()))
+
+
+def alternate_judge(scfg):
+    """The other automatic judge for reading existing records only."""
+    return semantic_policy.implicit_jev_policy(scfg) or semantic_policy.local_fallback_candidate(scfg)
+
+
+def _judge_record(db, kind, pid, mid, fp, candidate, *, latest=False):
+    """Read the deciding row, without looking past invalidated or mismatched evidence."""
+    from mcs_queries import iter_artifacts
+    expected = policy_fingerprint(candidate)
+    for row in iter_artifacts(db, kind, project_id=pid, message_id=mid, descending=True):
+        meta = strict_json(row["meta"])
+        if not isinstance(meta, dict):
+            return None
+        if kind == KIND_ASSESS and meta.get("fact_id") is not None:
+            continue
+        if meta.get("fingerprint") != fp:
+            continue
+        if meta.get("policy_fingerprint") != expected:
+            if latest:
+                return None
+            continue
+        if (not is_current(meta) or meta.get("invalidated") or meta.get("stale")
+                or meta.get("schema") != SCHEMA_VERSION or "model" not in row.keys()
+                or row["model"] != jev.model_in_use(candidate)):
+            return None
+        if semantic_policy.local_judge(candidate):
+            if not fallback_judge_matches(candidate, row["model"], meta):
+                return None
+        elif any(k in meta for k in ("judge", "judge_model", "judge_prompt", "fallback_from_policy")):
+            return None
+        content = strict_json(row["content"])
+        if not isinstance(content, dict):
+            return None
+        if kind == KIND_ASSESS:
+            if not latest and meta.get("technical_status") != "complete":
+                if (semantic_policy.local_judge(candidate) or meta.get("technical_status") != "skipped"
+                        or meta.get("jev_skip_reason") not in jev.SKIP_REASONS):
+                    return None
+            prefiltered = meta.get("skipped") == "prefilter_no_signal" and _verified_prefilter_db(db, pid, mid)
+            if not _valid_primary_assessment(content, meta, row["model"], mid, fp, expected, candidate,
+                                             prefiltered=prefiltered):
+                return None
+        return content
+    return None
+
+
+def bundle_policy(db, bundle, scfg, *, policy=None, message_id=None):
+    """Resolve one recorded policy, never a thread-wide change of judge.
+
+    An explicit policy must match or returns None. Without one, keep the
+    configured policy unless this target's latest primary proves a fallback.
+    The bundle alone can attest its own policy before assessments are written.
+    """
+    default = scfg if policy is None else None
+    if policy is not None and policy == policy_fingerprint(scfg):
+        return scfg
+    candidate = alternate_judge(scfg)
+    if (candidate is None or not isinstance(bundle, dict)
+            or (policy is None and message_id is None)
+            or (policy is not None and policy != policy_fingerprint(candidate))):
+        return default
+    pid, root, fp = bundle.get("project_id"), bundle.get("root_id"), bundle.get("source_fingerprint")
+    if type(pid) is not int or type(root) is not int or not valid_fingerprint(fp):
+        return default
+    try:
+        if message_id is not None and (type(message_id) is not int or _judge_record(
+                db, KIND_ASSESS, pid, message_id, fp, candidate, latest=policy is None) is None):
+            return default
+        saved = _judge_record(db, KIND_BUNDLE, pid, root, fp, candidate)
+        if (saved is None or type(saved.get("project_id")) is not int or type(saved.get("root_id")) is not int
+                or saved["project_id"] != pid or saved["root_id"] != root
+                or saved.get("source_fingerprint") != fp or bundle_fingerprint(saved["members"]) != fp
+                or message_id is not None and not any(m["message_id"] == message_id for m in saved["members"])):
+            return default
+    except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
+        return default
+    return candidate
+
+
+def target_policy(db, bundle, scfg, mid):
+    """Coverage follows the actual summary audit or loop receipt, even during a retry."""
+    if not scfg.get("_fallback_model") or "_fallback_from_policy" in scfg:
+        return scfg
+    kind = KIND_LOOP_COMPLETION if scfg["summary_mode"] == "off" else KIND_AUDIT
+    row = db.execute("SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+                     "ORDER BY artifact_id DESC LIMIT 1", (kind, bundle["project_id"], mid)).fetchone()
+    try:
+        meta = strict_json(row["meta"]) if row is not None else None
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return scfg
+    if (not isinstance(meta, dict) or meta.get("fingerprint") != bundle["source_fingerprint"]
+            or not meta.get("policy_fingerprint")):
+        return scfg
+    actual = bundle_policy(db, bundle, scfg, policy=meta["policy_fingerprint"], message_id=mid)
+    if actual is not None and "model" in row.keys() and row["model"] == jev.model_in_use(actual):
+        return actual
+    return scfg
+
+
 def producer_current(kind: str, row_model, meta: dict) -> bool:
     """Whether the local model still accepts this row's producer (cloud rows always do)."""
     if kind not in LOCAL_MODEL_GATED_KINDS:
@@ -638,18 +744,21 @@ def _partial_assessment(answers, scfg):
 
 
 def _verified_prefilter(ledger, pid, mid):
+    return _verified_prefilter_db(ledger.db, pid, mid)
+
+
+def _verified_prefilter_db(db, pid, mid):
     import extract_llm
     import patient_context_refresh
     from mcs_queries import current_extract_pred
     try:
-        source = ledger.db.execute('SELECT * FROM messages WHERE project_id=? AND message_id=?',
-                                   (pid, mid)).fetchone()
-        raw = ledger.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='extract_llm' AND message_id=? "
-                                "AND (project_id IS NULL OR project_id=?) ORDER BY artifact_id DESC LIMIT 1",
-                                (mid, pid)).fetchone()
+        source = db.execute('SELECT * FROM messages WHERE project_id=? AND message_id=?', (pid, mid)).fetchone()
+        raw = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='extract_llm' AND message_id=? "
+                         "AND (project_id IS NULL OR project_id=?) ORDER BY artifact_id DESC LIMIT 1",
+                         (mid, pid)).fetchone()
         meta = strict_json(raw['meta']) if raw is not None else None
         content = strict_json(raw['content']) if raw is not None else None
-        current = (ledger.db.execute(
+        current = (db.execute(
             "SELECT 1 FROM artifacts a JOIN messages m ON m.message_id=a.message_id "
             f"WHERE a.artifact_id=? AND m.project_id=? {current_extract_pred()}",
             (raw['artifact_id'], pid)).fetchone() if raw is not None else None)
@@ -904,7 +1013,7 @@ def _loop_completion_manifest(db, pid, bundle, targets, scfg, *, facts_by_target
             refs.append([KIND_FACT_AUDIT, mid, audit['artifact_id'],
                          mcs_util.payload_hash([audit_content, audit_meta])])
         assessments = 0
-        for row in db.execute('SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? '
+        for row in db.execute('SELECT artifact_id,content,meta,model FROM artifacts WHERE kind=? AND project_id=? '
                               'AND message_id=? ORDER BY artifact_id', (KIND_ASSESS, pid, mid)):
             check_deadline()
             meta = strict_json(row['meta'])
@@ -914,6 +1023,7 @@ def _loop_completion_manifest(db, pid, bundle, targets, scfg, *, facts_by_target
                 continue
             content = strict_json(row['content'])
             if (not isinstance(content, dict)
+                    or ('_fallback_from_policy' in scfg and not fallback_judge_matches(scfg, row['model'], meta))
                     or (not is_current(meta) if meta.get('fact_id') is None
                         else not _valid_detail_assessment(content, meta, mid))):
                 return None
@@ -1197,7 +1307,7 @@ _REPROCESS_GATE_ORDER = ("permission", "scope", "paused")
 
 
 def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False,
-                           keep_earlier_summary=False):
+                           keep_earlier_summary=False, for_material=False):
     """Observe one stored source without mistaking job completion for coverage.
 
     ``keep_earlier_summary`` (the reprocess pass, for a post it does not redo)
@@ -1205,6 +1315,8 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     as 'legacy_kept': still in use and not queued again. Oversize and overlong
     stubs never pass their audit, so they stay 'held' and are still redone.
     Every other caller sees legacy_passed/legacy_skipped as before.
+    For material, distinguish scheduled work from a started audit using the
+    same thread and recorded judge as the coverage check.
     Locally produced results are judged by the enclosing local model scope:
     the semantic reprocess loop uses the host configuration (as its writers
     and job generations do), a patient-context reader the config it holds."""
@@ -1237,10 +1349,21 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     bundle = thread_bundle(ledger.db, pid, root, [mid])
     if bundle is None:
         return 'held'
+    scfg = target_policy(ledger.db, bundle, scfg, mid)
     fp, policy = bundle['source_fingerprint'], policy_fingerprint(scfg)
+
+    def pending_material(audit):
+        # A new local summary generation starts without its predecessor's audit.
+        if audit is not None and not local_redo_pending(ledger.db, mid, fp, policy):
+            return 'held'
+        return 'pending'
+
     if scfg['summary_mode'] == 'off':
-        return _loop_only_state(ledger, row, scfg, cfg if cfg is not None else load_config(),
-                                bundle, fp, policy, deadline=deadline)
+        state = _loop_only_state(ledger, row, scfg, cfg if cfg is not None else load_config(),
+                                 bundle, fp, policy, deadline=deadline)
+        if for_material and state == 'pending':
+            return pending_material(current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy))
+        return state
     member = next((item for item in bundle['members'] if item['message_id'] == mid), None)
 
     def legacy_usable_state():
@@ -1320,5 +1443,4 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             return 'held'
         if job['state'] == 'done':
             return 'repair_required'
-        return 'pending'
-    return 'pending'
+    return pending_material(audit) if for_material else 'pending'

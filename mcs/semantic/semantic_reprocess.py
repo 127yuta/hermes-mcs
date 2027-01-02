@@ -190,6 +190,7 @@ def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
     bundle = semantic_store.thread_bundle(ledger.db, row['project_id'], root, [row['message_id']])
     if bundle is None:
         return False
+    scfg = semantic_store.target_policy(ledger.db, bundle, scfg, row['message_id'])
     summary = semantic_store.current_artifact(
         ledger.db, semantic_store.KIND_SUMMARY, row['message_id'],
         bundle['source_fingerprint'], semantic_store.policy_fingerprint(scfg))
@@ -368,6 +369,15 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
             sources[key] = ledger._semantic_source_generation(*key)
         reasons = _reprocess_reasons(pl, generation, sources[key], row,
                                      had_job=old is not None)
+        # An automatic key change alone never grants a fresh attempt budget.
+        # Keep the original marker for the drain's per-job checks. Source,
+        # target, version and model changes still take the normal replay path.
+        block = cfg.get("semantic", {})
+        if (reasons == ["stale_execution_generation"] and isinstance(block, dict)
+                and "mode" not in block and "judge" not in block):
+            alternate = semantic_store.alternate_judge(scfg)
+            if alternate and pl["execution_generation"] == runtime.execution_generation(alternate):
+                return state, None, []
         if _reprocess_unbound_done(ledger, row, state, pl):
             reasons = [reason for reason in _REPROCESS_REASON_ORDER
                        if reason in set(reasons) | {'legacy_registry'}]

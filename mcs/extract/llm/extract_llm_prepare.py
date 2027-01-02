@@ -19,6 +19,8 @@ import inference_dependency_loss
 import extraction_context
 import extraction_medications
 import extract_quality
+import ledger_cloud_usage_guard
+import mcs_queries
 from mcs_queries import (current_extract_pred,
                          json_or_null)
 from mcs_util import HOME, load_config, loads_dict
@@ -357,7 +359,14 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
     return selection
 
 
-def _karte_relink_unowned(db, r):
+def _local_relink_unowned(db, r):
+    # Both local switches use the runner's per-request and atomic adoption
+    # checks. A dictionary switch is limited to unfinished first extractions.
+    if r.get("_dictionary_relinked") and db.execute(
+            "SELECT 1 FROM artifacts WHERE message_id=? AND (project_id=? OR project_id IS NULL) "
+            f"AND (kind IN (?,?) OR kind IN {ledger_cloud_usage_guard.CLOUD_USAGE_KINDS_SQL}) LIMIT 1",
+            (r["message_id"], r["project_id"], KIND, mcs_queries.EXTRACT_FEEDBACK_KIND)).fetchone():
+        return False
     return not cloud_request_guard.owns_request(db, route="reextract", project_id=r["project_id"],
                                                message_id=r["message_id"])
 
@@ -399,7 +408,7 @@ def _local_karte_attempt(db, r, attempt, enabled):
             break
     if relinked_to is None:
         return attempt, False
-    if not _karte_relink_unowned(db, r):
+    if not _local_relink_unowned(db, r):
         raise ValueError("pending_context_reference_changed")
     if current is None:
         current = {**attempt, "karte_id": relinked_to}
@@ -559,7 +568,9 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         attempt["auto_retry"] = auto if type(auto) is int and auto >= 0 else 0
         stage = "load"
         try:
-            if mode == "off" and not superseded and rebuild_state is None and not r.get("qc_cloud"):
+            local = mode == "off" and not superseded and rebuild_state is None and not r.get("qc_cloud")
+            r.pop("_dictionary_relinked", None)
+            if local:
                 attempt, r["_karte_relinked"] = _local_karte_attempt(ledger.db, r, attempt, enabled)
             if mode == "on" and not r.get("qc_cloud"):
                 selection = _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection)
@@ -573,7 +584,13 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
             # current-contract frame is prepared below (an interrupted attempt
             # gets the same immutable frame back, so its checkpoints resume).
             frame = None if r.get("_superseded_local") else _pending_context_frame(
-                ledger.db, r, attempt=attempt, enabled=enabled)
+                ledger.db, r, attempt=attempt, enabled=enabled,
+                allow_dictionary_switch=local and not r.get("_cloud_owned") and not any(
+                    attempt[key] for key in ("human_src", "qc_src", "thin_src", "auto_retry")))
+            generation = r.get("_dictionary_relinked")
+            if generation and not _local_relink_unowned(ledger.db, r):
+                block("prepare_medication_changed")
+                continue
             if frame is None:
                 hint_deadline = time.monotonic() + 1.0
                 if deadline is not None:
@@ -581,6 +598,15 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                 stage = "medication"
                 medication_hints = extraction_medications.build(ledger.db, cfg, r["body_text"],
                     private=mode != "on", deadline=hint_deadline)
+                # A failed or incomplete lookup must never replace a frozen
+                # dictionary with the normal no-dictionary fallback.
+                if generation and (medication_hints.get("generation") != generation
+                        or not extraction_medications.uses_dictionary(medication_hints)
+                        or any(part["hint"]["status"] == "incomplete" for part in medication_hints["parts"])
+                        or not extraction_medications.current(
+                            ledger.db, cfg, medication_hints, body=r["body_text"], deadline=deadline)):
+                    block("prepare_medication_changed")
+                    continue
                 stage = "prepare"
                 frame_guard = None
                 if superseded:
@@ -660,6 +686,7 @@ def _plan_units(claimed: list, batch_k: int) -> list:
         # an approved local rebuild takes the single lane so every dispatch re-proves its permit
         if batch_k >= 2 and r.get("_cloud_mode") != "on" and qc is None and not r["thin_src"] \
                 and r.get("_local_rebuild") is None and not r.get("_superseded_local") \
+                and not r.get("_dictionary_relinked") \
                 and ctx is None and not saved \
                 and r["_chunk_size"] == _CHUNK_SIZE \
                 and len(plan_chunks(r["body_text"], _CHUNK_SIZE)) <= 1:

@@ -177,6 +177,35 @@ def test_jev_payment_reason_is_specific_and_limited_to_the_open_wait(home):
     assert verdict(run(home)["jev"]) == ("stalled", "no_completions")
 
 
+def test_jev_stop_is_separate_from_observed_local_completions(home):
+    add(home, "semantic_circuit", ago=30,
+        content={"consecutive_failures": 6, "open_until": NOW + 30, "failure_class": "http_402"})
+    add(home, "semantic_drain_run", ago=10, content={"left": 3, "done": 2, "local_judge_done": 2})
+    job(home)
+    result = report(home)
+    row = result["pipelines"]["jev"]
+    assert verdict(row) == ("progressing", "remaining_decreased")
+    assert row["local_judge_done"] == row["completions"] == 2
+    assert row["jev_stop"] == "payment_required"
+    lines = "\n".join(pipeline_doctor._lines(result))
+    assert "ローカル判定で完了2件" in lines and "payment_required" in lines
+    # A local completion does not prove that the queue is shrinking.
+    job(home)
+    job(home)
+    assert verdict(run(home)["jev"]) == ("stalled", "not_decreasing")
+    fixed = {**CFG, "semantic": {**JEV_ON, "judge": "jev"}}
+    assert verdict(run(home, cfg=fixed)["jev"]) == ("stalled", "payment_required")
+
+
+@pytest.mark.parametrize("local", [None, True, -1, 2, "1"])
+def test_jev_unconfirmed_local_count_cannot_override_the_stop(home, local):
+    add(home, "semantic_circuit", ago=30,
+        content={"consecutive_failures": 6, "open_until": NOW + 30, "failure_class": "http_402"})
+    add(home, "semantic_drain_run", ago=10, content={"left": 3, "done": 1, "local_judge_done": local})
+    job(home)
+    assert verdict(run(home)["jev"]) == ("stalled", "payment_required")
+
+
 def test_a_jev_pass_that_only_defers_is_neither_drained_nor_progressing(home):
     # left counts only jobs due at the pass's end: deferring every job records 0
     add(home, "semantic_drain_run", ago=30, content={"left": 5, "done": 0, "deferred": 0})

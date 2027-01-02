@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "複数の患者の概況を並行して作る際の不要な待機を解消",
+  "summary": "次の患者を選ぶ間に別の患者の処理が始まると、巡回を取りやめて1分待つことがありました。走査位置が変わっていなければ、先に始まった作業の記録を残して巡回を続けます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処理の順番と作業回数が進んだ場合に限り、待機候補の解除を引き継ぎます。走査位置や保存しようとする待機候補が変わっていた場合は、従来どおり書き込みを取りやめます。",
+    "同じ患者を二重に処理しないための確認と、作業の優先順位は変わりません。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_selection.py", "tests/patients/test_context_bookmark_competition.py"]
+}

@@ -104,6 +104,128 @@ def test_other_patient_bookmark_does_not_reject_selected_source(runtime, monkeyp
     assert document(led, state.SCAN, pid=2) is None
 
 
+HINT = {'role': 'any', 'after': 0, 'candidate': 1, 'wrapped': False}
+
+
+def _stored_rotation(led):
+    """Store a rotation row holding both roles' bookmarks and hints; return it as a reservation reads it."""
+    turn = schedule.advance_turn(None)
+    state._replace(led, state.PROGRESS, 0, {
+        'cursor': 3, 'units': 5, 'patient_scan': turn, 'patient_scan_local': turn,
+        'patient_scan_idle': HINT, 'patient_scan_local_idle': {**HINT, 'role': 'local'}}, {})
+    led.db.commit()
+    return state._latest(led.db, state.PROGRESS, 0)
+
+
+def _claimed(content, *cleared):
+    """The row after a peer's claim: the lane turn it took, and its role's idle hint cleared."""
+    kept = {key: value for key, value in content.items() if key not in cleared}
+    return {**kept, 'cursor': content['cursor'] + 1, 'units': content['units'] + 1}
+
+
+def _peer_row(content, meta, drift):
+    moved = schedule.advance_turn(schedule.advance_turn(None))
+    if drift == 'claim':
+        return _claimed(content), meta
+    if drift == 'claim_clearing_scan_hint':
+        return _claimed(content, 'patient_scan_idle'), meta
+    if drift == 'claim_clearing_local_hint':
+        return _claimed(content, 'patient_scan_local_idle'), meta
+    if drift == 'new_idle_hint':
+        return {**_claimed(content), 'patient_scan_idle': {**HINT, 'candidate': 3}}, meta
+    if drift == 'cursor_only':
+        return {**content, 'cursor': 9}, meta
+    if drift == 'rewind':
+        return {**_claimed(content), 'units': 1}, meta
+    if drift == 'same_bookmark':
+        return {**content, 'patient_scan': moved}, meta
+    if drift == 'same_bookmark_and_claim':
+        return {**_claimed(content), 'patient_scan': moved}, meta
+    if drift == 'other_bookmark':
+        return {**content, 'patient_scan_local': moved}, meta
+    if drift == 'metadata':
+        return content, {**meta, 'synthetic_other_owner': True}
+    assert drift == 'unknown_field'
+    return {**content, 'synthetic_other_owner': True}, meta
+
+
+@pytest.mark.parametrize('key,drift,accepted', [
+    ('patient_scan', 'claim', True),
+    ('patient_scan', 'claim_clearing_scan_hint', True),
+    ('patient_scan', 'claim_clearing_local_hint', True),
+    ('patient_scan', 'cursor_only', False),
+    ('patient_scan', 'rewind', False),
+    ('patient_scan', 'new_idle_hint', False),
+    ('patient_scan_local', 'claim', True),
+    ('patient_scan_idle', 'claim_clearing_local_hint', True),
+    # A claim cleared the hint this write would put back from its old value.
+    ('patient_scan_idle', 'claim_clearing_scan_hint', False),
+    ('patient_scan', 'same_bookmark', False),
+    ('patient_scan', 'same_bookmark_and_claim', False),
+    ('patient_scan', 'other_bookmark', False),
+    ('patient_scan', 'metadata', False),
+    ('patient_scan', 'unknown_field', False),
+])
+def test_bookmark_write_yields_to_a_reservation_and_not_to_a_claim(runtime, key, drift, accepted):
+    """A peer's claim (written outside the selection lock) keeps every field it wrote and does not
+    refuse the bookmark; a second-connection write of the bookmark itself, or of anything no claim
+    writes, still fails the CAS with the fixed reason and is left as it is."""
+    led, clock, _ = runtime
+    seed(led, mid=1, pid=1)
+    expected = _stored_rotation(led)
+    value = ({**HINT, 'wrapped': True} if key.endswith('_idle')
+             else schedule.advance_turn(expected[0][key]))
+    db_path = led.db.execute('PRAGMA database_list').fetchone()[2]
+    with closing(Ledger(db_path)) as other:
+        content, meta = _peer_row(*state._latest(other.db, state.PROGRESS, 0), drift)
+        state._replace(other, state.PROGRESS, 0, content, meta)
+        other.db.commit()
+        peer = state._latest(other.db, state.PROGRESS, 0)
+        observed = {}
+        advanced = refresh._advance_patient_scan(led, expected, value, clock.mono + 600,
+                                                 lambda: True, observed_out=observed, key=key)
+        after = state._latest(other.db, state.PROGRESS, 0)
+    if not accepted:
+        assert advanced is None and observed['scan_refusal'] == 'bookmark_cas'
+        assert after == peer
+        return
+    assert 'scan_refusal' not in observed
+    assert advanced == after == ({**peer[0], key: value}, peer[1])
+
+
+def test_peer_claim_during_reservation_does_not_interrupt_the_scan(runtime, monkeypatch):
+    """Reproduction: a peer claimed another patient's unit between this worker's read of the
+    rotation row and its bookmark write. The pass was dropped as ``bookmark_cas`` and paced for a
+    minute with a unit ready; it now reserves, selects and claims after the peer's turn."""
+    led, clock, _ = runtime
+    for pid in (1, 2):
+        seed(led, mid=pid, pid=pid)
+    first = step(runtime)
+    assert first['status'] == 'progressed' and first['lane'] == 'B'
+    led.__dict__.pop(refresh._PREFER, None)   # the fair turn reserves from the bookmark
+    plan = schedule.plan
+    peer = {}
+    db_path = led.db.execute('PRAGMA database_list').fetchone()[2]
+
+    with closing(Ledger(db_path)) as other:
+        def plan_then_peer_claim(db, bookmark, priority=None):
+            if not peer:
+                content, meta = state._latest(other.db, state.PROGRESS, 0)
+                state._replace(other, state.PROGRESS, 0, _claimed(content), meta)
+                other.db.commit()
+                peer['row'] = state._latest(other.db, state.PROGRESS, 0)
+            return plan(db, bookmark, priority)
+
+        monkeypatch.setattr(schedule, 'plan', plan_then_peer_claim)
+        result = step(runtime)
+
+    assert peer, 'the reservation must have read the candidate order'
+    assert result['status'] == 'progressed' and result['done'] == 1, result
+    assert 'scan_refusal' not in result and result['scan_interrupts'] == 0
+    # The peer's turn is kept, and this worker's own claim follows it.
+    assert state._latest(led.db, state.PROGRESS, 0)[0]['units'] == peer['row'][0]['units'] + 1
+
+
 def test_competing_connection_bookmark_write_reports_cas_refusal(runtime):
     """A real second-connection bookmark write makes the stale expected
     tuple fail the CAS check with the fixed bookmark_cas reason."""

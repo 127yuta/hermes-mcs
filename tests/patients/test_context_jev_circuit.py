@@ -20,7 +20,7 @@ import semantic_local_jev
 import semantic_runtime
 
 
-def _step(ledger, pid, post, *, source=False, local=False):
+def _step(ledger, pid, post, *, source=False, local=False, automatic=False):
     """Exercise the real page, reservation, answer and circuit paths with an isolated transport."""
     text = 'synthetic'
     src = dict(project_id=pid, message_id=1, source='chat', body_text=text, content_hash='c' * 64)
@@ -31,6 +31,7 @@ def _step(ledger, pid, post, *, source=False, local=False):
         source_candidate_ref=None)
     step.key = 'synthetic'
     step.judge_local = local
+    step.automatic = automatic
     config = {'semantic': {'mode': 'assist', 'project_ids': [pid], 'daily_request_budget': 3000}}
     step.scfg = dict(_judge_model='synthetic', model=semantic_jev.default_model(), mode='assist', daily_request_budget=3000,
                      jev_held=False, job_budget_seconds=60, match_threshold=0.8)
@@ -97,6 +98,42 @@ def test_payment_refusals_share_one_circuit_but_keep_each_request_unknown(tmp_pa
                 assert not ledger.artifacts(state._quality_kind(kind, {'purpose': purpose}))
 
 
+def test_automatic_payment_refusal_keeps_the_send_without_marking_an_answer(tmp_path):
+    import semantic_usage_receipts as usage
+
+    with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
+        for pid, source in ((1, False), (2, True)):
+            assert _step(ledger, pid, lambda *_: (402, {}, b''), source=source, automatic=True) == 'deferred'
+            row, = ledger.artifacts('semantic_usage', project_id=pid)
+            meta = json.loads(row['meta'])
+            assert meta['reserved'] and meta['jev_requests'] == 1
+            assert meta['quality_result'] == {'answers': {}, 'invalid': [], 'refused': 'http_402'}
+            assert usage.patient_summary_usage_resolved(ledger.db, pid, meta)
+            request = meta['quality_request']
+            for invalid in ('http_403', True, [], 'not_sent'):
+                corrupt = {**meta, 'quality_result': {**meta['quality_result'], 'refused': invalid}}
+                assert not usage.patient_summary_usage_resolved(ledger.db, pid, corrupt)
+            local = {**meta, 'judge_provider': 'local', 'judge_model': 'synthetic', 'judge_prompt': 'v1'}
+            assert not usage.patient_summary_usage_resolved(ledger.db, pid, local)
+            assert usage._quality_result_parts(meta, request) == ({}, [])
+            for kind in (state.QUALITY_SKIP, state.QUALITY_PASS, state.QUALITY):
+                assert not ledger.artifacts(state._quality_kind(kind, {'purpose': 'source' if source else 'summary'}),
+                                            project_id=pid)
+        assert cloud_circuit._circuit_state(ledger)['consecutive_failures'] == 2
+
+
+def test_automatic_judge_does_not_infer_refusal_from_the_circuit_or_a_timeout(tmp_path):
+    with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
+        def interrupted(*_):
+            raise TimeoutError
+
+        cloud_circuit.record_circuit_result(ledger, semantic_jev.JevError('payment_required', status=402))
+        assert _step(ledger, 1, interrupted, automatic=True) == 'unknown'
+        assert _step(ledger, 2, lambda *_: (503, {}, b''), automatic=True) == 'unknown'
+        rows = ledger.artifacts('semantic_usage')
+        assert len(rows) == 2 and all('quality_result' not in json.loads(row['meta']) for row in rows)
+
+
 def test_only_new_success_clears_a_streak_and_never_a_concurrent_stop(tmp_path):
     with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
         error = semantic_jev.JevError('payment_required', status=402)
@@ -134,7 +171,7 @@ def test_unsent_and_unanswered_replay_leave_the_circuit_alone(tmp_path):
 def test_local_failure_and_unverified_response_do_not_change_health(tmp_path):
     with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
         cloud_circuit.record_circuit_result(ledger, semantic_jev.JevError('payment_required', status=402))
-        assert _step(ledger, 1, _success, local=True) == 'unknown'
+        assert _step(ledger, 1, _success, local=True) == 'deferred'
         assert _step(ledger, 2, lambda *_: (200, {}, b'bad json')) == 'deferred'
         assert len(ledger.artifacts('semantic_circuit')) == 1
         ledger.artifact_add('semantic_circuit', '{')
@@ -235,7 +272,7 @@ def test_circuit_opened_during_a_malformed_answer_blocks_only_the_reask(tmp_path
         usage, = ledger.artifacts('semantic_usage')
         assert json.loads(usage['meta'])['quality_result']['invalid'] == ['a' * 64]
         assert cloud_circuit.circuit_open(ledger)
-        assert _step(ledger, 2, _success, local=True) == 'unknown'
+        assert _step(ledger, 2, _success, local=True) == 'deferred'
         assert len(ledger.artifacts('semantic_circuit')) == 6
 
 

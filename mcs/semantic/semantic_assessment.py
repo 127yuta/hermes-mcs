@@ -35,13 +35,13 @@ def _finite_confidence(value) -> float | None:
 
 def _policy_fingerprint(scfg: dict) -> str | None:
     supplied = scfg.get("policy_fingerprint")
-    if isinstance(supplied, str) and supplied:
+    if isinstance(supplied, str) and supplied and "_fallback_from_policy" not in scfg:
         return supplied
     return semantic_policy.policy_fingerprint(scfg)
 
 
 def _cached_details(db, project_id, target_id, source_fp, policy_fp,
-                    wanted: dict) -> dict:
+                    wanted: dict, scfg: dict) -> dict:
     """Newest valid complete detail per wanted (fact_id, dimension) -> options, in one history pass."""
     found = {}
     if db is None or not wanted:
@@ -64,6 +64,11 @@ def _cached_details(db, project_id, target_id, source_fp, policy_fp,
                 or meta.get("policy_fingerprint") != policy_fp
                 or meta.get("technical_status") != "complete"):
             continue
+        if "_fallback_from_policy" in scfg:
+            from semantic_store import fallback_judge_matches
+            if (meta.get("invalidated") or meta.get("stale")
+                    or not fallback_judge_matches(scfg, row["model"], meta)):
+                continue
         content = loads_dict(row["content"])
         if content is None:
             continue
@@ -79,7 +84,7 @@ def _cached_details(db, project_id, target_id, source_fp, policy_fp,
 
 
 def _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
-                    fact_id, dimension, choice, confidence, *, model=None) -> None:
+                    fact_id, dimension, choice, confidence, *, model=None, judge_meta=None) -> None:
     if ledger is None:
         return
     content = {
@@ -91,6 +96,7 @@ def _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
         "confidence": confidence,
     }
     meta = {
+        **(judge_meta or {}),
         "schema": ASSESSMENT_SCHEMA_VERSION,
         "technical_status": "complete",
         "fingerprint": source_fp,
@@ -271,7 +277,7 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
         ledger.db if ledger is not None else None,
         project_id, target_id, source_fp, policy_fp,
         {(fact["fact_id"], dimension): options for fact in events
-         for dimension, (_, options) in jev.MED_DETAIL_QUESTIONS.items()})
+         for dimension, (_, options) in jev.MED_DETAIL_QUESTIONS.items()}, scfg)
     skipped = False
     for fact in events:
         fact_id = fact["fact_id"]
@@ -332,7 +338,8 @@ def evaluate_medication_events(ledger, bundle: dict, target_id, facts: list,
                                     kind="protocol_error")
                     return _result(details, findings, False, "technical")
                 _persist_detail(ledger, project_id, target_id, source_fp, policy_fp,
-                                fact_id, dimension, choice, confidence, model=jev.model_in_use(scfg))
+                                fact_id, dimension, choice, confidence, model=jev.model_in_use(scfg),
+                                judge_meta=semantic_policy.judge_meta(scfg))
                 answers[dimension] = {"choice": choice, "confidence": confidence}
                 details[fact_id][dimension] = choice
         for dimension in jev.MED_DETAIL_QUESTIONS:

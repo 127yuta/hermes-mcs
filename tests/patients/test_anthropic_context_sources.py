@@ -781,6 +781,7 @@ def test_skipped_checks_are_retried_each_within_its_own_share_of_the_day(runtime
     led, clock, _ = runtime
     budget = semantic_policy.runtime_config(CFG)[0]['daily_request_budget']
     source_cap = semantic_policy.patient_context_jev_cap(budget, 'source')
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     used = [budget]
     monkeypatch.setattr(semantic_store, 'jev_usage_today', lambda ledger: used[0])
     seed(led, body='見出しのない完全合成の居住記録。')

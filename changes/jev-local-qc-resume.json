@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "中断した抽出結果の確認を未回答の設問から再開",
+  "summary": "JevからこのMacの判定に自動で切り替えた後、抽出結果の確認が途中で止まっても、確認済みの設問をやり直さずに続けます。",
+  "upgrade": "追加操作は不要です。Jevが復旧しても、途中の確認は同じローカルモデルで続けます。",
+  "details": [
+    "元の投稿、抽出結果、設問、判定先、保存した回答の一致を確認します。一致しない場合は回答を混ぜず、確認を保留します。"
+  ],
+  "refs": ["mcs/semantic/semantic_qc.py", "mcs/semantic/semantic_jev.py"],
+  "meaning_contract": "unchanged"
+}

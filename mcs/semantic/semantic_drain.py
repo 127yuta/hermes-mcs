@@ -200,6 +200,8 @@ from mcs_util import load_config, load_config_checked
 from inference_version import (is_current)
 import semantic_jev as jev
 import semantic_local_jev as local_judge_module
+import semantic_job_run
+import semantic_policy
 import semantic_patient_gate
 import semantic_runtime as runtime
 
@@ -426,7 +428,6 @@ class _DrainJudge:
         self.client = client if self._injected else self._create(scfg)
 
     def _create(self, scfg):
-        self.qc_authorized = None
         local = local_judge(scfg)
         if local:
             # A local judgment is itself a local-model call.
@@ -440,6 +441,7 @@ class _DrainJudge:
         if local:
             return local_judge_module.LocalJevClient(
                 llm_fn=self._llm_fn, model=scfg["_judge_model"], **limits)
+        self.qc_authorized = None
         ledger = self._qc_ledger
         if ledger is not None:
             key = jev.quality_api_key()
@@ -496,12 +498,54 @@ class _DrainJudge:
         return skip, cap
 
 
+def _alternate_execution(cfg, scfg, payload):
+    """A key appearing or disappearing must not re-seed a queued automatic job."""
+    if not scfg.get("_fallback_model") or "mode" in cfg.get("semantic", {}):
+        return False
+    other = semantic_store.alternate_judge(scfg)
+    return other is not None and runtime.execution_marker_state(
+        payload, runtime.execution_generation(other)) == "current"
+
+
+def _job_policy(db, cfg, scfg, token, payload, skip):
+    """Bind the judge without changing the queue's policy or authorizing another send."""
+    implicit = semantic_policy.implicit_jev_policy(scfg)
+    reference = implicit or scfg
+    candidate = (semantic_policy.local_fallback_policy(cfg, reference, skip) if skip else
+                 semantic_policy.local_fallback_candidate(reference))
+    if candidate is None:
+        return None if implicit else scfg
+    alternate = "execution_generation" in payload and _alternate_execution(cfg, scfg, payload)
+    unavailable = implicit is not None or alternate or skip is not None
+    closed = None
+    if token.kind == QC_JOB_KIND:
+        # A local continuation still needs the same proof after Jev recovers.
+        closed = semantic_qc.terminal_skip(db, token, payload, reference)
+        selected = semantic_qc.automatic_judge(db, token, payload, reference, candidate,
+                                               unavailable=unavailable, closed_by=closed)
+    else:
+        selected = semantic_job_run.automatic_judge(
+            db, token, payload, reference, candidate, unavailable=unavailable,
+            implicit_local=scfg if implicit and not alternate else None)
+    if selected is None:
+        return None
+    if not local_judge(selected):
+        # The reconstructed external policy can verify a receipt, never authorize a call.
+        return None if implicit or alternate else selected
+    if semantic_job_run.has_judge_usage(db, token, payload, closed_by=closed):
+        return None
+    generation = payload["execution_generation"] if alternate else runtime.execution_generation(scfg)
+    return {**selected, "_fallback_execution_generation": generation}
+
+
 def _skip_verifiable(ledger, scfg, errors, cfg_path):
     """A skipped external judgment still needs a readable window and usage ledger."""
     if errors:
         return False
-    if not local_judge(scfg):
+    if not local_judge(scfg) or semantic_policy.implicit_jev_policy(scfg):
         try:
+            if scfg["until"] is not None and time.time() >= mcs_util.until_epoch(scfg["until"]):
+                return False
             runtime._jev_window_check(config_path=cfg_path)
             jev_usage_today(ledger)
         except (jev.JevError, ValueError, sqlite3.Error):
@@ -561,7 +605,7 @@ class _ExecutionRepair:
 
     def resolve(self, job, scfg):
         """Return the row to use and its hold reason, if any. A vanished row is skipped."""
-        if not self._stale(job, scfg):
+        if not self._stale(job, scfg) or _alternate_execution(self.cfg, scfg, runtime.parse_payload(job)):
             return job, None
         if time.monotonic() >= self.deadline:
             return job, 'semantic_repair_deferred'
@@ -709,6 +753,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
     if type(max_jobs) is not int or not 1 <= max_jobs <= 32:
         raise ValueError("semantic_max_jobs_invalid")
     scfg, errors, cfg_generation = _drain_config(cfg, result)
+    current_cfg = cfg
     observation_config_changed = False
     out = {"mode": scfg["mode"], "done": 0, "deferred": 0,
            "failed": 0, "left": None, "budget_exhausted": False,
@@ -1025,12 +1070,42 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 else:
                     _defer_note(out, "commit_rejected")
                 continue
-            job_skip, lane_cap = judge.preflight(ledger, scfg, lane, job_skip, out)
-            if job_skip is None and not local_judge(scfg) and cloud_policy.stopped(ledger):
+            try:
+                job_skip, lane_cap = judge.preflight(ledger, scfg, lane, job_skip, out)
+            except (ValueError, sqlite3.Error):
+                result["errors"].append("semantic: jev_skip_unverified")
+                _defer_note(out, "jev_skip_unverified")
+                break
+            if (("_fallback_model" in scfg or (job_skip is None and not local_judge(scfg)))
+                    and cloud_policy.stopped(ledger)):
                 # A standing stop is a hold, never a quality result or a failed attempt.
                 runtime.transition(ledger, token, "defer", retry_in=300)
                 _defer_note(out, "paused")
                 continue
+            try:
+                job_scfg = _job_policy(ledger.db, current_cfg, scfg, token, payload, job_skip)
+            except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
+                job_scfg = None
+            if job_scfg is None:
+                runtime.transition(ledger, token, "defer", retry_in=300)
+                _defer_note(out, "jev_skip_unverified")
+                continue
+            fallback = semantic_policy.automatic_local_job(job_scfg)
+            if fallback and (cloud_only or llm_health["down"] or llm_availability.circuit_open_s(ledger.db)):
+                # Leave it immediately available to a worker with a local model.
+                if cloud_only:
+                    _hold_cloud_job(job, NOT_SENT_BACKOFF_S)
+                _defer_note(out, "local_judge")
+                continue
+            if (job_skip is not None or fallback) and not _skip_verifiable(ledger, scfg, errors, cfg_path):
+                if "semantic: jev_skip_unverified" not in result["errors"]:
+                    result["errors"].append("semantic: jev_skip_unverified")
+                runtime.transition(ledger, token, "defer", retry_in=300)
+                _defer_note(out, "jev_skip_unverified")
+                continue
+            if fallback:
+                jev_client = judge._create(job_scfg)
+                job_skip = None
             if job_skip in JEV_WAIT_SKIPS and waits_for_jev_quota(scfg, lane, job["kind"]):
                 # This job would complete with nothing but a skipped
                 # assessment: leave it due for the next quota window. With no
@@ -1047,20 +1122,15 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 out["floor_skipped"][job["kind"]] = \
                     out["floor_skipped"].get(job["kind"], 0) + 1
                 continue
-            if job_skip is not None and not _skip_verifiable(ledger, scfg, errors, cfg_path):
-                if "semantic: jev_skip_unverified" not in result["errors"]:
-                    result["errors"].append("semantic: jev_skip_unverified")
-                runtime.transition(ledger, token, "defer", retry_in=300)
-                _defer_note(out, "jev_skip_unverified")
-                continue
             job_jev = None if job_skip is not None else jev_client
             reserve_fn = None
-            if (job_jev is not None and not local_judge(scfg)
+            if (job_jev is not None and not local_judge(job_scfg)
                     and getattr(jev_client, "supports_attempt_hooks", False)):
                 reserve_fn = runtime.usage_reserver(
                     ledger, token, kind=KIND_USAGE, model=jev.model_in_use(scfg),
                     project_id=job["project_id"], message_id=job["message_id"],
-                    daily_request_budget=lane_cap, config_path=cfg_path, authorized=judge.qc_authorized)
+                    daily_request_budget=lane_cap, config_path=cfg_path, authorized=judge.qc_authorized,
+                    request_target=semantic_transport.jev_request_target if job["kind"] == JOB_KIND else None)
             reservation = None
             if job['kind'] == JOB_KIND:
                 try:
@@ -1110,7 +1180,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             try:
                 if job["kind"] == QC_JOB_KIND:
                     qc_jev_transport = None
-                    if local_judge(scfg):
+                    if local_judge(job_scfg):
                         # Local judgment is another bounded use of this job's
                         # local-model path. Account its time with the job's
                         # other model calls; it is never Jev-window transport.
@@ -1119,21 +1189,21 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                                 accounting.timed_llm, prompt, job_run_deadline, timeout_cap=timeout,
                                 max_tokens=getattr(job_jev, "max_tokens", None))
                     status = semantic_qc._process_qc_job(
-                        ledger, scfg, job, job_jev, job_run_deadline,
+                        ledger, job_scfg, job, job_jev, job_run_deadline,
                         reserve_fn=reserve_fn, cfg_path=cfg_path,
                         config_generation=cfg_generation,
-                        jev_transport=qc_jev_transport if local_judge(scfg) else jev_transport,
-                        jev_timing=None if local_judge(scfg) else accounting.jev_timing,
+                        jev_transport=qc_jev_transport if local_judge(job_scfg) else jev_transport,
+                        jev_timing=None if local_judge(job_scfg) else accounting.jev_timing,
                         skip_reason=job_skip, lane=lane, diagnostics=diagnostics)
                 else:
                     status = _process_job(
-                        ledger, scfg, job, job_jev, accounting.timed_llm, job_run_deadline,
+                        ledger, job_scfg, job, job_jev, accounting.timed_llm, job_run_deadline,
                         cfg_path=cfg_path,
                         config_generation=cfg_generation,
                         reserve_fn=reserve_fn, lane=lane, diagnostics=diagnostics, shadow_stats=shadow_stats,
                         jev_skip=job_skip,
-                        jev_transport=None if local_judge(scfg) else jev_transport,
-                        jev_timing=None if local_judge(scfg) else accounting.jev_timing,
+                        jev_transport=None if local_judge(job_scfg) else jev_transport,
+                        jev_timing=None if local_judge(job_scfg) else accounting.jev_timing,
                         cloud_transport=partial(run_lock.call, "llm")
                         if cloud_backlog else None, llm_timing=accounting.llm_timing, cloud_only=cloud_only)
             except writer_lock.RunLockLost as e:
@@ -1162,7 +1232,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
             job_progressed = accounting.stop(status)
             status, budget_short = _settle_deferral(
                 accounting, token, reservation, status, scfg, job_progressed, result)
-            used = accounting.record(token, cohort_name, status, scfg, reserve_fn)
+            used = accounting.record(token, cohort_name, status, job_scfg, reserve_fn)
             if status is None:
                 continue
             _record_job_defer(out, status, diagnostics, jev_error=getattr(job_jev, "last_error", None))

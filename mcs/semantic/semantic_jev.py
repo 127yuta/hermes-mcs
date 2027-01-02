@@ -1202,7 +1202,7 @@ def wire_smoke(api_key: str, timeout: float = 30.0) -> dict:
 
 
 def evaluate_chunked(jev_client, state: dict, questions: dict,
-                  deadline: float, limit: int) -> dict:
+                  deadline: float, limit: int, on_progress=None) -> dict:
     """evaluate() with the question set split into
     max_questions_per_request-sized chunks — the configured bound is
     enforced, not just validated (§13.4)."""
@@ -1220,6 +1220,10 @@ def evaluate_chunked(jev_client, state: dict, questions: dict,
                 questions, merged["answers"], getattr(error, "partial_answers", None))
             raise
         merged["answers"].update(out["answers"])
+        if on_progress is not None and i + step < len(keys):
+            # Checkpoint complete pages before the next request. The final
+            # page is committed along with the result by its owner.
+            on_progress(merged["answers"])
     return merged
 
 

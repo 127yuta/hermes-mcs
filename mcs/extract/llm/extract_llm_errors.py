@@ -907,12 +907,16 @@ def _release(ledger, r, lease: float | None):
             if new_decision:
                 start = now
                 until = start + hold_s
+            # A short cloud wait may guide the next local selection on this
+            # ledger. It neither extends the wait nor grants a replacement.
+            walk = job.get("_guard_walk") if job.get("_defer_reason") == "cloud_guard" else None
             held = db.execute(
                 "UPDATE fetch_jobs SET next_try=?,updated_at=?,payload=CASE WHEN ? "
-                "THEN json_set(payload,'$.binding',?) ELSE payload END WHERE kind='extract_claim' "
+                "THEN json_set(payload,'$.binding',?) WHEN ? IS NOT NULL "
+                "THEN json_set(payload,'$.guard_walk',?,'$.guard_source',?) ELSE payload END WHERE kind='extract_claim' "
                 "AND project_id=? AND message_id=? AND next_try=? AND next_try>? "
                 "AND CASE WHEN json_valid(payload) THEN json_extract(payload,'$.owner_token') END IS ?",
-                (until, now, bound, r["_source_binding"], r["project_id"], r["message_id"],
+                (until, now, bound, r["_source_binding"], walk, walk, r["_source_binding"], r["project_id"], r["message_id"],
                  lease, now, token)).rowcount
         if not held:
             if (retry and start is not None and job.get("_cloud_background") and lease > time.time()

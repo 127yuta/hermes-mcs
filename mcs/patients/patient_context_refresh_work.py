@@ -673,7 +673,7 @@ def _work_audit(u):
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
         for key in ("source_quality_state", "quality_state", "quality_hold_key",
-                    "quality_repeats", "quality_reask_at", "quality_refused_sig"):
+                    "quality_repeats", "quality_reask_at", "quality_reask_local", "quality_refused_sig"):
             result.pop(key, None)
         return
     rescan_key = u.rescan_signal_key if u.rescan else None
@@ -711,6 +711,10 @@ def _work_audit(u):
                 u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
                     ledger.db, pid, quality_result, quality_result["fact_ids"])
                     if unresolved else None)
+                if u.source_quality_reask_at is not None:
+                    import semantic_usage_receipts
+                    u.source_quality_reask_local = semantic_usage_receipts.patient_quality_started_judge(
+                        ledger.db, pid, quality_result) == "local"
                 u.source_quality_unknown_held = unresolved and (not unclaimed or u.source_quality_reask_at is not None)
                 u._source_quality_transient_unknown = not unresolved
             except (ValueError, KeyError, TypeError):
@@ -744,4 +748,5 @@ def _work_audit(u):
     result.pop("quality_hold_key", None)
     result.pop("quality_repeats", None)
     result.pop("quality_reask_at", None)
+    result.pop("quality_reask_local", None)
     result.pop("quality_refused_sig", None)

@@ -406,8 +406,8 @@ def _thread_with_an_older_parent(store, cfg, *, status="PASS"):
     """A finished generation-1 thread: a parent three hours old and two newer replies.
 
     Every body is the testkit's BODY, which carries the fixed evidence the
-    stub extractor and summarizer return. Without a judge the same inputs
-    produce verified SKIPPED pairs."""
+    stub extractor and summarizer return. Pin Jev without a key only when
+    creating the legacy SKIPPED pairs."""
     from datetime import datetime, timedelta
     from semantic_testkit import _FakeJev, _message
     from site_time import JST
@@ -416,7 +416,9 @@ def _thread_with_an_older_parent(store, cfg, *, status="PASS"):
     store.save_messages([_message(1, posted_at=parent_at), _message(2, parent=1), _message(3, parent=1)],
                         project_id=1, semantic=True)
     if status == "SKIPPED":
-        with patch.object(_FakeJev, "api_key", "", create=True), patch.object(semantic_jev, "api_key", return_value=None):
+        with (patch.dict(cfg["semantic"], judge="jev"),
+              patch.object(_FakeJev, "api_key", "", create=True),
+              patch.object(semantic_jev, "api_key", return_value=None)):
             _drain(store, cfg)
     else:
         _drain(store, cfg)

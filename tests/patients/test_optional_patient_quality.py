@@ -32,6 +32,7 @@ def _recent_posted_at():
 
 def test_unavailable_jev_records_bound_skip_without_a_pass(quality_owner):
     ledger, clock, cfg, doc, sends, _ = quality_owner
+    cfg['semantic']['judge'] = 'jev'
     cfg['semantic']['daily_request_budget'] = 0
     status, identity = refresh._quality_step(
         ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
@@ -47,6 +48,7 @@ def test_unavailable_jev_records_bound_skip_without_a_pass(quality_owner):
 
 def test_uncertain_prior_request_cannot_be_converted_to_skip(quality_owner):
     ledger, clock, cfg, doc, sends, behavior = quality_owner
+    cfg['semantic']['judge'] = 'jev'
     behavior['timeout'] = True
     status, _ = refresh._quality_step(
         ledger, 1, cfg, '2026-10-17', doc, clock.mono + 600, lambda: True,
@@ -96,6 +98,7 @@ def test_cloud_patient_context_advances_with_bound_skips(runtime, cloud, monkeyp
     from test_patient_context_refresh import seed
 
     ledger, _, _ = runtime
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     monkeypatch.setitem(CFG['semantic'], 'daily_request_budget', 0)
     seed(ledger, body='完全合成の居住記録。')
     for _ in range(30):
@@ -207,6 +210,7 @@ def test_keyless_cloud_keeps_route_identity_and_finishes_same_pipeline(runtime, 
     import patient_context_refresh_state as state
 
     ledger, _, local_calls = runtime
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'provider': provider,
                                          'project_ids': [1], 'routes': ['patient_context']})
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
@@ -246,6 +250,7 @@ def test_missing_jev_key_keeps_cloud_context_and_records_skips(runtime, cloud, m
     from test_patient_context_refresh import seed, step
 
     ledger, _, local_calls = runtime
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *args: None)
     monkeypatch.setattr(semantic_jev, 'JevClient',
                         lambda **kwargs: pytest.fail('missing Jev key must not construct a client'))

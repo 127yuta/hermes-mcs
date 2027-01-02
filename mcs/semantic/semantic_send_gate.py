@@ -6,7 +6,9 @@ import semantic_store
 import semantic_transport
 import json
 import sqlite3
+import time
 from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
+from patient_read_scope import patient_scope_valid
 
 
 
@@ -607,7 +609,7 @@ def _lazy_pair_possible(db, project_id: int, message_id: int, policy: str) -> bo
 
 
 def current_summary(db, project_id: int, message_id: int,
-                     bundle, policy: str, *, fact_source=None):
+                     bundle, policy: str | dict, *, fact_source=None):
     """The newest publishable verified summary whose input is unchanged.
 
     Exact-current generations are preferred by artifact order through the
@@ -615,7 +617,19 @@ def current_summary(db, project_id: int, message_id: int,
     a verified replacement exists. Legacy adoption is bounded to the caller's
     policy fingerprint and the current registry; only the generation side of
     the fingerprint may differ. A callable bundle stays lazy until artifact
-    metadata leaves an enforce-mode verified pair possible."""
+    metadata leaves an enforce-mode verified pair possible. Notification
+    callers pass a resolved policy to check the actual judge; a fingerprint
+    alone never permits adoption from another judge."""
+    scfg = policy if isinstance(policy, dict) else None
+    fallback_audit_id = None
+    if scfg is not None:
+        policy = semantic_policy.policy_fingerprint(scfg)
+        fallback = _fallback_notice_policy(scfg)
+        if fallback is not None:
+            audit = _latest_receipt(db, semantic_policy.KIND_AUDIT, project_id, message_id)
+            if audit is not None and audit["meta"].get("policy_fingerprint") == fallback:
+                policy = fallback
+                fallback_audit_id = audit["artifact_id"]
     if callable(bundle):
         # Cheap metadata rejection stays ahead of the lazy source: when no
         # input-independent verified pair can exist, the costly bundle
@@ -640,6 +654,15 @@ def current_summary(db, project_id: int, message_id: int,
         bundle=bundle, fact_source=fact_source, policy=policy)
     if pair is None:
         return None
+    if fallback_audit_id is not None:
+        if (pair[1]["artifact_id"] != fallback_audit_id
+                or not _fallback_notice_allowed(db, project_id, message_id, bundle, scfg, pair[1])):
+            return None
+    elif scfg is not None and semantic_policy.local_judge(scfg):
+        # A pinned local judge and an automatic local judge can have the
+        # same interpretation hash. A change to a pin cannot adopt the latter.
+        if not _fixed_local_notice(db, project_id, message_id, pair[1]["meta"]):
+            return None
     return pair[0]
 
 
@@ -746,10 +769,45 @@ def _degraded_source_gate(row, in_progress):
         raise _deferred("src_event_unverified", in_progress) from None
 
 
+def _fallback_notice_policy(scfg):
+    """Only the configured automatic legacy judge can have an alternate enforce outcome."""
+    if (scfg["mode"] == scfg["summary_mode"] == "enforce" and scfg.get("fact_source") == "legacy"):
+        local = semantic_policy.local_fallback_candidate(scfg)
+        if local is not None:
+            return semantic_policy.policy_fingerprint(local)
+    return None
+
+
+def _fixed_local_notice(db, project_id, mid, audit_meta):
+    from mcs_queries import iter_artifacts
+    for row in iter_artifacts(db, semantic_policy.KIND_ASSESS, project_id=project_id, message_id=mid, descending=True):
+        try:
+            meta = strict_json(row["meta"])
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            return False
+        if not isinstance(meta, dict):
+            return False
+        if (meta.get("fact_id") is None and meta.get("fingerprint") == audit_meta["fingerprint"]
+                and meta.get("policy_fingerprint") == audit_meta["policy_fingerprint"]):
+            return "fallback_from_policy" not in meta
+    return True  # Existing fixed-judge notices did not require a primary receipt.
+
+
+def _fallback_notice_allowed(db, project_id, mid, bundle, scfg, audit):
+    """An automatic local notice needs the latest PASS and a matching primary judgment."""
+    meta = audit["meta"]
+    if (not patient_scope_valid(db, project_id)
+            or scfg.get("until") is not None and time.time() >= semantic_policy.until_epoch(scfg["until"])
+            or audit["content"].get("status") != "PASS" or meta.get("registry") != semantic_jev.REGISTRY_VERSION
+            or bundle.get("project_id") != project_id or meta["fingerprint"] != bundle.get("source_fingerprint")):
+        return False
+    actual = semantic_store.bundle_policy(db, bundle, scfg, policy=meta["policy_fingerprint"], message_id=mid)
+    return actual is not None and audit["model"] == semantic_jev.model_in_use(actual)
+
+
 def _degraded_summaries_ready(db, project_id, bundle, targets, scfg):
-    policy = semantic_policy.policy_fingerprint(scfg)
-    return bool(targets) and all(current_summary(db, project_id, mid, bundle, policy,
-                                                 fact_source=scfg.get("fact_source")) is not None
+    return bool(targets) and all(current_summary(db, project_id, mid, bundle, scfg,
+                                                fact_source=scfg.get("fact_source")) is not None
                                  for mid in targets)
 
 
@@ -917,8 +975,8 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
     if type(degraded) is not bool:
         raise ValueError("payload_invalid")
     policy = payload.get("policy_fingerprint")
-    if not isinstance(policy, str) \
-            or policy != semantic_policy.policy_fingerprint(scfg):
+    if (not isinstance(policy, str) or (policy != semantic_policy.policy_fingerprint(scfg)
+            and (degraded or policy != _fallback_notice_policy(scfg)))):
         _stale("policy_changed", in_progress)
     fp = payload.get("fingerprint")
     root = payload.get("root_id")
@@ -984,8 +1042,9 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
                        if m["message_id"] == target), None)
         if member is None or member["revision"] != target_revision:
             _stale("stale_generation", in_progress)
-        current = current_summary(db, project_id, target, bundle, policy,
-                                  fact_source=scfg.get("fact_source"))
+        current = current_summary(db, project_id, target, bundle, scfg, fact_source=scfg.get("fact_source"))
+        if current is not None and current["meta"].get("policy_fingerprint") != policy:
+            _stale("policy_changed", in_progress)
         summary_id, summary_hash = payload.get("summary_artifact_id"), payload.get("summary_hash")
         if _summary_superseded(db, project_id, target, summary_id, fp, policy):
             _stale("stale_generation", in_progress)
@@ -1043,9 +1102,7 @@ def _render_state(db, ev, cfg: dict) -> tuple:
             continue
         cur = current_summary(
             db, project_id, mid,
-            lambda r=root, m=mid: semantic_store.thread_bundle(
-                db, project_id, r, [m]),
-            semantic_policy.policy_fingerprint(scfg))
+            lambda r=root, m=mid: semantic_store.thread_bundle(db, project_id, r, [m]), scfg)
         if cur is None or not inline_summary_allowed(db, ev, [mid]):
             continue
         state.append((mid, cur["artifact_id"], cur["meta"]["fingerprint"]))

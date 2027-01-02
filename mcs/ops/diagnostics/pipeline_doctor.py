@@ -464,10 +464,14 @@ def _jev(ledger, cfg, start, now):
         return _row("disabled", "semantic_off")
 
     def read():
-        points, done = [], 0
+        points, done, local_done = [], 0, 0
         for (raw,) in ledger.each(ledger.window("content", "semantic_drain_run", start)):
             run = _json_object(artifact_content.text(raw)) or {}
-            done += _count(run.get("done")) or 0
+            completed = _count(run.get("done")) or 0
+            done += completed
+            local = _count(run.get("local_judge_done"))
+            if local is not None and local <= completed:
+                local_done += local
             left = _count(run.get("left"))  # None: a scoped drain that did not count the backlog
             if left is not None:
                 points.append(left)
@@ -495,12 +499,21 @@ def _jev(ledger, cfg, start, now):
                 excluded += pending
                 continue
             due, waiting = due + now_due, waiting + pending - now_due
-        return points, done, due, waiting, excluded, ledger.jev_stop_reason(now)
+        return points, done, due, waiting, excluded, ledger.jev_stop_reason(now), local_done
     value, stop = ledger.step(read)
     if stop:
         return _row("unknown", stop)
-    points, done, due, waiting, excluded, reason = value
-    return _row(*judge_jev(points, done, due, waiting, reason, excluded), points=[*points, due], completions=done)
+    points, done, due, waiting, excluded, reason, local_done = value
+    # A Jev stop remains visible. Allow only measured local work under a
+    # locally capable policy to move the verdict back to the queue test.
+    local_path = local_done and (semantic_policy.local_judge(scfg) or scfg.get("_fallback_model"))
+    verdict = judge_jev(points, done, due, waiting, None if local_path else reason, excluded)
+    row = _row(*verdict, points=[*points, due], completions=done)
+    if local_done:
+        row["local_judge_done"] = local_done
+        if reason:
+            row["jev_stop"] = reason
+    return row
 
 
 # Per active patient: the latest saved overview and the first post after it (the oldest post it does
@@ -629,8 +642,11 @@ def _lines(report, *, terminal=False):
     yield "総合: " + _OVERALL[report["overall"]]
     for name, row in sorted(report["pipelines"].items(), key=lambda item: _PRIORITY.index(item[1]["verdict"])):
         verdict, reason = row["verdict"], row["reason"]
-        yield f"  {LABELS[name]}: {VERDICTS[verdict]}（{reason}）"
+        label = "意味解析と抽出結果の確認" if row.get("local_judge_done") else LABELS[name]
+        yield f"  {label}: {VERDICTS[verdict]}（{reason}）"
         yield "    " + _REASON_TEXT[reason]
+        if row.get("jev_stop") and row["jev_stop"] != reason:
+            yield f"    Jevは停止中です（{row['jev_stop']}）。" + _REASON_TEXT[row["jev_stop"]]
         if row.get("stopped_providers"):
             yield "    縮退: 一部の利用先が停止中で、残りの利用先へ送信します（" + "、".join(
                 f"{provider_registry.display_name(provider, provider)}: {code}"
@@ -648,6 +664,8 @@ def _lines(report, *, terminal=False):
             counts.append(f"残り {row['remaining_first']}→{row['remaining_last']}件（観測{row['observations']}回）")
         if row["completions"] is not None:
             counts.append(f"完了{row['completions']}件")
+        if row.get("local_judge_done"):
+            counts.append(f"うちローカル判定で完了{row['local_judge_done']}件")
         if row["failures"] is not None:
             counts.append(f"失敗{row['failures']}件")
         if counts:

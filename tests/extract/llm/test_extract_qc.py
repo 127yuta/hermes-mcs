@@ -370,12 +370,12 @@ def test_drain_without_jev_records_skip_and_rechecks_after_recovery(tmp_path):
     db = _ledger(tmp_path)
     db.save_messages([_message()])
     _v2_artifact(db, 1, _hash(db))
-    out = semantic_drain.run_due(db, _cfg(extract_qc="annotate", daily_request_budget=0),
+    out = semantic_drain.run_due(db, _cfg(extract_qc="annotate", daily_request_budget=0, judge="jev"),
                            {"errors": []}, time.monotonic() + 60)
     assert out["done"] == 1
     assert _qc_artifact(db) is None
     assert len(db.artifacts("extract_qc_skipped")) == 1
-    repeated = semantic_drain.run_due(db, _cfg(extract_qc="annotate", daily_request_budget=0),
+    repeated = semantic_drain.run_due(db, _cfg(extract_qc="annotate", daily_request_budget=0, judge="jev"),
                                      {"errors": []}, time.monotonic() + 60)
     assert repeated["done"] == 0 and len(db.artifacts("extract_qc_skipped")) == 1
     client = _FakeJev(noul=0.9, choice="routine")

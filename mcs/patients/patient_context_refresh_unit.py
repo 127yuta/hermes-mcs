@@ -197,6 +197,7 @@ class _Unit:
         self.summary_quality_key = None
         # When a held unknown's unanswered request, or a stopped repair, may be tried once more, if it may.
         self.source_quality_reask_at = None
+        self.source_quality_reask_local = False
         self.write_proof = claim.selected_proof
         self.readiness_state = "verified"
         # Fixed code of the last guard refusal that became patient_context_cloud_not_sent.

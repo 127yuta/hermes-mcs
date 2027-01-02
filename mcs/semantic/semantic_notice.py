@@ -504,11 +504,9 @@ def emit_degraded(ledger, scfg: dict) -> int:
             fp = bundle["source_fingerprint"]
             arrivals = [m["message_id"] for m in bundle["members"]
                         if m["message_id"] in ids]
-            from semantic_send_gate import current_summary
+            from semantic_send_gate import _degraded_summaries_ready
             policy = semantic_policy.policy_fingerprint(scfg)
-            if arrivals and all(current_summary(ledger.db, pid, mid, bundle, policy,
-                                                fact_source=scfg.get("fact_source")) is not None
-                                for mid in arrivals):
+            if _degraded_summaries_ready(ledger.db, pid, bundle, arrivals, scfg):
                 continue
             dkey = payload_hash({"kind": "semantic_notice", "root": root,
                                  "fp": fp, "degraded": 1})
@@ -522,7 +520,7 @@ def emit_degraded(ledger, scfg: dict) -> int:
                 if outbox_has_delivery(ledger.db, dkey):
                     continue
                 from semantic_send_gate import (_SourceUnverified, DeferredSend, FreezeSend, StaleSend,
-                                                _degraded_source_gate, _degraded_summaries_ready, _source_event)
+                                                _degraded_source_gate, _source_event)
                 try:
                     source_row, source = _source_event(ledger.db, pid, ev["event_id"])
                     if source_row is None or source_row["state"] == "suppressed":

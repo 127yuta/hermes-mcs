@@ -10,7 +10,7 @@ import patient_context_refresh_state
 import semantic_jev
 import semantic_runtime
 from test_patient_summary_quality import quality_owner as quality_owner
-from test_patient_context_refresh import runtime as runtime
+from test_patient_context_refresh import runtime as runtime, stub_local_quality
 
 # These tests follow one source through scan, audit and overview in that order.
 pytestmark = pytest.mark.usefixtures('audit_before_overview')
@@ -90,6 +90,7 @@ def test_a_running_local_audit_stops_asking_jev_once_it_is_no_longer_allowed(rev
 
 def test_a_local_audit_under_a_hold_records_the_review_skip(reviewed):
     led, clock, cfg, doc, sends, _behavior, root = reviewed
+    cfg["semantic"]["judge"] = "jev"
     _withdraw(root, cfg)
     status, identity = _step(led, cfg, doc, clock, _local_meta(led))
     assert status == "skipped" and sends == []
@@ -97,3 +98,17 @@ def test_a_local_audit_under_a_hold_records_the_review_skip(reviewed):
     receipt = patient_context_quality_receipts._quality_skip_receipt(led.db, 1, identity, selected, 0.8)
     assert receipt["reason"] == semantic_jev.REVIEW_HELD
     assert not patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+
+
+def test_default_audit_under_a_hold_uses_local_without_sending_to_jev(reviewed, monkeypatch):
+    led, clock, cfg, doc, sends, _behavior, root = reviewed
+    _withdraw(root, cfg)
+    stub_local_quality(monkeypatch)
+    meta = _local_meta(led)
+    assert _step(led, cfg, doc, clock, meta)[0] == "pending"
+    status, identity = _step(led, cfg, doc, clock, meta)
+    assert status == "passed" and not sends
+    assert patient_context_quality_receipts._quality_passed(led.db, 1, identity)
+    usage = led.artifacts("semantic_usage")
+    assert len(usage) == 1 and usage[0]["model"].startswith("local-jev/")
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_SKIP)

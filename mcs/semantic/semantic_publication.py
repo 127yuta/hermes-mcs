@@ -366,11 +366,13 @@ def _reinterpret_loops(ledger, scfg, pid, mid, doc, meta, out) -> None:
     """Loop candidates follow the current projection of the same audited
     document: items it no longer yields stop being current (no model)."""
     from semantic_projection import project_v2_facts
-    if scfg.get("loop_mode", "off") == "off" \
-            or meta.get("policy_fingerprint") != policy_fingerprint(scfg):
+    if scfg.get("loop_mode", "off") == "off" or not meta.get("policy_fingerprint"):
         return
     bundle, _ = _member_bundle(ledger, pid, mid, meta.get("fingerprint"))
     if bundle is None:
+        return
+    scfg = semantic_store.bundle_policy(ledger.db, bundle, scfg, policy=meta["policy_fingerprint"], message_id=mid)
+    if scfg is None:
         return
     from semantic_loops import update_loops
     try:
@@ -735,6 +737,8 @@ def invalidate_projections(db, scfg: dict) -> int:
     policy = policy_fingerprint(scfg)
     off = scfg.get("mode") == "off"
     enabled = not off and scfg.get("fact_source") == "canonical"
+    alternate = semantic_store.alternate_judge(scfg) if enabled else None
+    alternate_policy = policy_fingerprint(alternate) if alternate else None
     def candidate_from(kind_column):
         return f"""
       FROM artifacts a LEFT JOIN messages m ON m.message_id=a.message_id
@@ -786,6 +790,7 @@ def invalidate_projections(db, scfg: dict) -> int:
     # re-evaluate the JSON predicate for every remaining row on each page.
     upper = db.execute("SELECT MAX(artifact_id) FROM artifacts").fetchone()[0] or 0
     bundles = {}
+    alternate_targets = {}
     generation_cache = {}
     expired, revived, expiring_rows, adopted_projects = [], [], [], set()
     cursor = 0
@@ -805,13 +810,24 @@ def invalidate_projections(db, scfg: dict) -> int:
             # These predicates bound source/document I/O only; the pure projection
             # contract below owns the actual keep/expire/revive decision.
             input_matches = False
-            if enabled and meta is not None and meta.get("policy_fingerprint") == policy:
+            expected = policy
+            if (enabled and meta is not None and (meta.get("policy_fingerprint") == policy
+                    or alternate_policy is not None and meta.get("policy_fingerprint") == alternate_policy)):
                 if key not in bundles:
                     bundle = semantic_store.thread_bundle(db, *key)
                     bundles[key] = (bundle["source_fingerprint"],
                                     semantic_store.semantic_input_generation_from_members(
                                         bundle["members"])) if bundle else (None, None)
                 source_fingerprint, current_generation = bundles[key]
+                if (alternate_policy is not None and meta.get("policy_fingerprint") == alternate_policy
+                        and source_fingerprint is not None and meta.get("fingerprint") == source_fingerprint):
+                    target = (*key, row["message_id"])
+                    if target not in alternate_targets:
+                        identity = {"project_id": key[0], "root_id": key[1], "source_fingerprint": source_fingerprint}
+                        alternate_targets[target] = semantic_store.bundle_policy(
+                            db, identity, scfg, policy=alternate_policy, message_id=row["message_id"]) is not None
+                    if alternate_targets[target]:
+                        expected = alternate_policy
                 if source_fingerprint is not None:
                     input_matches = (
                         meta.get("fingerprint") == source_fingerprint
@@ -824,7 +840,7 @@ def invalidate_projections(db, scfg: dict) -> int:
                     doc, _ = reproject_doc(db, row["message_id"], meta)
                     revivable = doc is not None
             action, reason = projection_transition(meta, off=off, enabled=enabled,
-                policy=policy, source_fingerprint=source_fingerprint, revivable=revivable,
+                policy=expected, source_fingerprint=source_fingerprint, revivable=revivable,
                 input_matches=input_matches)
             if action == "keep":
                 continue

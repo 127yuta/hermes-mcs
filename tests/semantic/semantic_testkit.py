@@ -107,6 +107,35 @@ class _FakeJev:
         return {"answers": out, "model": jev.default_model()}
 
 
+class _ReservingJev:
+    """Exercise the send-time reservation and guards before storing synthetic answers.
+
+    Clients without hooks instead report one usage delta *after* the job. That
+    row cannot demonstrate that an earlier receipt settled the final request.
+    """
+    supports_attempt_hooks = True
+
+    def __init__(self, client=None):
+        self.client = client if client is not None else _FakeJev()
+
+    @property
+    def requests_made(self):
+        return self.client.requests_made
+
+    @property
+    def api_key(self):
+        """A keyless wrapped client stays keyless for the drain's send gate."""
+        return getattr(self.client, "api_key", True)
+
+    def evaluate(self, state, questions, deadline, *, before_attempt, after_result, reserve_fn, transport):
+        before_attempt()
+        reserve_fn({"model": jev.default_model(), "state": state, "questions": questions}, 1.0)
+        before_attempt()
+        reply = self.client.evaluate(state, questions, deadline)
+        after_result()
+        return reply
+
+
 def _llm(prompt):
     if "要約器" in prompt:
         return json.dumps({"claims": [{

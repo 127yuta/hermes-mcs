@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "Jevの停止中もローカル判定で完了した件数を確認できるように修正",
+  "summary": "処理の診断で、Jevの停止理由と、投稿の意味解析や抽出結果の確認がこのMacで進んでいるかを分けて表示します。",
+  "upgrade": "追加の操作は不要です。更新前の記録からローカル判定の完了件数を推定することはありません。",
+  "details": [
+    "このMacの判定器から新しい有効な回答を受け取って完了した処理を数えます。再利用や確認の省略だけで終えた処理は含みません。",
+    "Jevが停止中でも、ローカル判定を使える設定で実際に完了した記録があれば、残件数の推移と完了件数から進み具合を判定します。"
+  ],
+  "refs": ["mcs/semantic/semantic_drain_accounting.py", "mcs/ops/diagnostics/pipeline_doctor.py"],
+  "meaning_contract": "unchanged"
+}

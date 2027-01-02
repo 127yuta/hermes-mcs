@@ -205,6 +205,7 @@ def test_failed_cloud_does_not_bypass_local_admission(runtime, cloud):
 def test_local_fallback_does_not_skip_a_preexisting_negative_quality_result(runtime, cloud, monkeypatch):
     import semantic_jev
 
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
     _complete_first_scan(runtime)
@@ -225,6 +226,7 @@ def test_unrelated_quality_failure_does_not_block_local_fallback(runtime, cloud,
     import semantic_jev
     from inference_version import CURRENT_VERSION, VERSION_KEY
 
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, _, local_calls = runtime
     seed(led, body="見出しのない完全合成の居住記録。")
     led.artifact_add(patient_context_refresh_state.QUALITY_FAIL, '{}', project_id=1,
@@ -243,6 +245,7 @@ def test_local_mode_requires_new_quality_pass_after_prior_negative(runtime, clou
     import semantic_jev
     from inference_version import CURRENT_VERSION, VERSION_KEY
 
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, local_calls = runtime
     seed(led, body="完全合成の居住記録です。")
     kind = (patient_context_refresh_state.QUALITY_FAIL if failure_kind == 'summary' else
@@ -288,6 +291,7 @@ def test_summary_negative_does_not_invalidate_source_skip(runtime, cloud, monkey
     import semantic_jev
     from inference_version import CURRENT_VERSION, VERSION_KEY
 
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, _, _ = runtime
     seed(led, body='完全合成の居住記録です。')
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *_: None)
