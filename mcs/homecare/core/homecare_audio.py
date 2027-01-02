@@ -369,7 +369,7 @@ def meeting_refused(db, meeting_id):
     return db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone() is not None
 
 
-def blocker(db, visit, *, starting, today=None):
+def blocker(db, visit, *, starting, today=None, transcription_ready=None):
     """Why this visit may not be recorded now, as a fixed code, or None. Checked on every piece, not only at the start."""
     if not recording_enabled(db):
         return "disabled"
@@ -381,8 +381,11 @@ def blocker(db, visit, *, starting, today=None):
         return "visit_closed"
     if starting and visit["visit_date"] != (today or visits.site_today()):
         return "not_today"
-    if starting and not _transcription_ready(db, visit["patient_id"]):
-        return "transcription_not_ready"
+    if starting:
+        ready = (_transcription_ready(db, visit["patient_id"])
+                 if transcription_ready is None else bool(transcription_ready))
+        if not ready:
+            return "transcription_not_ready"
     return None
 
 
@@ -431,6 +434,26 @@ def meeting_assignment_blocker(attendee_ids, staff_id):
 def _visit_samples(db, visit_id):
     return db.execute("SELECT coalesce(sum(samples),0) FROM visit_audio WHERE visit_id=? AND state<>'deleted'",
                       (visit_id,)).fetchone()[0]
+
+
+def start_refusal(db, visit_id, session_tag, *, now=None):
+    """Why another segment cannot be opened for the visit right now, as the Conflict code, or None. ``now`` is for a
+    reader that has not run ``close_idle``: a recording it would close is not counted."""
+    live, args = ("", ()) if now is None else (" AND updated_at>=?", (now - IDLE_SECONDS,))
+    if db.execute(f"SELECT 1 FROM visit_audio WHERE visit_id=? AND state='recording'{live}",
+                  (visit_id, *args)).fetchone():
+        return "audio_not_allowed"  # another device is recording this visit right now
+    # One sign-in (one device) records one visit or meeting at a time. The other recording is never cut here:
+    # it ends when it is stopped, or after IDLE_SECONDS without a piece (close_idle).
+    if db.execute(
+        "SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' "
+        f"AND (visit_id IS NULL OR visit_id<>?){live}",
+        (session_tag, visit_id, *args),
+    ).fetchone():
+        return "audio_busy"
+    if _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
+        return "audio_too_long"
+    return None
 
 
 def _meeting_samples(db, meeting_id):
@@ -723,17 +746,9 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
             or type(consent_id) is not int or consent_id != holder["consent_id"]):
         raise Conflict("version_conflict")
     close_idle(db, None, now)
-    if db.execute("SELECT 1 FROM visit_audio WHERE visit_id=? AND state='recording'", (visit_id,)).fetchone():
-        raise Conflict("audio_not_allowed")  # another device is recording this visit right now
-    # One sign-in (one device) records one visit or meeting at a time. The other recording is never cut here:
-    # it ends when it is stopped, or after IDLE_SECONDS without a piece (close_idle above).
-    if db.execute(
-        "SELECT 1 FROM visit_audio WHERE session_tag=? AND state='recording' AND (visit_id IS NULL OR visit_id<>?)",
-        (tag, visit_id),
-    ).fetchone():
-        raise Conflict("audio_busy")
-    if _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
-        raise Conflict("audio_too_long")
+    limit = start_refusal(db, visit_id, tag)
+    if limit is not None:
+        raise Conflict(limit)
     key = _allocate_audio_file(db)
     audio_id = db.execute(
         "INSERT INTO visit_audio(visit_id,patient_id,consent_id,actor,visit_date,session_tag,state,storage_key,"
