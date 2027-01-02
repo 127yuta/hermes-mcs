@@ -1,1 +1,13 @@
-{"category": "fixed", "title": "中止した訪問の録音確認のまとめに印を出さない", "summary": "中止した訪問と、原音を消した録音の印の件数と最後の印を、確認の再開のまとめに出しません。個別の印の表示と同じ条件になりました。", "upgrade": "追加操作は不要です。", "meaning_contract": "unchanged", "refs": ["mcs/homecare/core/homecare_transcript_projections.py"]}
+{
+  "category": "fixed",
+  "title": "中止した訪問の録音確認のまとめに印を出さない",
+  "summary": "中止した訪問と、原音を消した録音の印の件数と最後の印を、確認の再開のまとめに出しません。個別の印の表示と同じ条件になりました。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "中止した訪問と原音を消した録音の印を、件数と最後の印の両方から外す"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_transcript_projections.py"
+  ]
+}
