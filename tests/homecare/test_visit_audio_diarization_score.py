@@ -617,3 +617,182 @@ def test_live_speaker_updates_other_shown_utterances_when_a_binding_changes():
     res = score.score_live_speaker(ref, events)
     assert res["final_wrong_count"] == 0
     assert res["correction_delays_sec"] == [0.5]
+
+
+@pytest.mark.parametrize(("spoken", "heard", "check"), [
+    ("合成薬Aは5mgを中止。合成薬Bは5mgを継続", "合成薬Aは5mgを継続。合成薬Bは5mgを中止", "negation_mismatch"),
+    ("合成薬Aは飲んでいません。合成薬Bは飲んでいます", "合成薬Aは飲んでいます。合成薬Bは飲んでいません",
+     "negation_mismatch"),
+    ("合成薬Aは5mg。合成薬Bは10mg", "合成薬Bは5mg。合成薬Aは10mg", "speaker_final_value_mismatch"),
+])
+def test_same_dose_drugs_are_not_interchangeable(spoken, heard, check):
+    words = [{"term": name, "kind": "drug"} for name in ("合成薬A", "合成薬B")]
+    checks, judgment = _checks(
+        [_seg("r1", "A", 0.0, 1.0, spoken, keywords=words)], [_seg("h1", "A", 0.0, 1.0, heard)],
+    )
+    assert checks[check] > 0
+    assert judgment["status"] == "hold"
+
+
+@pytest.mark.parametrize("heard", ["5 mg ではない", "5mg ではない", "5mg では ない", "5　mgではない"])
+def test_spaces_do_not_detach_a_negation_from_its_quantity(heard):
+    checks, _ = _checks([_seg("r1", "A", 0.0, 1.0, "5mgではない")], [_seg("h1", "A", 0.0, 1.0, heard)])
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("残数は1 5mg", [("1", ""), ("5", "mg")]),
+    ("5mg 10mg", [("5", "mg"), ("10", "mg")]),
+    ("5mg B剤", [("5", "mg")]),
+])
+def test_removing_spaces_does_not_join_separate_numbers(text, expected):
+    assert score._parse_speech(text)[0] == [(Decimal(value), unit) for value, unit in expected]
+
+
+def test_a_space_before_iie_still_reads_the_negation():
+    assert sum(score._parse_speech("はい いいえ")[2].values()) == 1
+
+
+_NOT = "ではありません"
+
+
+def _two_drugs(spoken: str) -> list[dict]:
+    words = [{"term": name, "kind": "drug"} for name in ("合成薬A", "合成薬B")]
+    return [_seg("r1", "A", 0.0, 4.0, spoken, keywords=words)]
+
+
+@pytest.mark.parametrize("backchannel", [[], [_seg("b1", "B", 0.8, 1.1, "はい")]])
+def test_split_recognition_segments_keep_the_negation(backchannel):
+    checks, judgment = _checks(
+        [_seg("r1", "A", 0.0, 2.0, "5mg" + _NOT), *backchannel],
+        [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "A", 1.0, 2.0, _NOT), *backchannel],
+    )
+    assert set(checks.values()) == {0}
+    assert not [r for r in judgment["hold_reasons"] if r.startswith("critical_")]
+
+
+@pytest.mark.parametrize(("ref", "hyp"), [
+    # 話者の替わり目。
+    ([_seg("r1", "A", 0.0, 1.0, "5mgですか"), _seg("r2", "B", 1.0, 2.0, _NOT)],
+     [_seg("h1", "A", 0.0, 1.0, "5mgですか"), _seg("h2", "B", 1.0, 2.0, _NOT)]),
+    # 正解の発話の境界。
+    ([_seg("r1", "A", 0.0, 1.0, "5mg"), _seg("r2", "A", 1.0, 2.0, _NOT)],
+     [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "A", 1.0, 2.0, _NOT)]),
+    # 数字どうしは連結しない。
+    ([_seg("r1", "A", 0.0, 2.0, "残数は1、5mg")],
+     [_seg("h1", "A", 0.0, 1.0, "残数は1"), _seg("h2", "A", 1.0, 2.0, "5mg")]),
+])
+def test_recognition_segments_are_not_joined_across_boundaries(ref, hyp):
+    checks, _ = _checks(ref, hyp)
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize(("spoken", "heard"), [
+    ("合成薬Aは5mgです。合成薬Bは中止です", "合成薬Aは5mgで合成薬Bは中止です"),
+    ("合成薬Aは5mg。合成薬Bは中止", "合成薬Aは5mg\n合成薬Bは中止"),
+    ("合成薬Aは10mgです。合成薬Bを5mg飲みます。", "合成薬Aは10mgです。朝に5mg合成薬Bを飲みます。"),
+])
+def test_punctuation_and_word_order_do_not_move_a_drug(spoken, heard):
+    checks, _ = _checks(_two_drugs(spoken), [_seg("h1", "A", 0.0, 4.0, heard)])
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize("text", ["1. 5mg", "1.\n5mg"])
+def test_a_period_and_space_do_not_make_a_decimal(text):
+    assert score._parse_speech(text)[0] == [(Decimal("1"), ""), (Decimal("5"), "mg")]
+
+
+@pytest.mark.parametrize("text", ["お母さん 5mgではない", "お母さん5mgではない"])
+def test_a_space_after_a_noun_ending_in_n_is_not_a_clause_break(text):
+    result = score.score_utterance_recognition(text, text, drug_terms=[])
+    assert result["negation_insertion_opportunities"] == 0
+
+
+def test_a_space_after_a_dialect_negation_is_still_a_clause_break():
+    assert sum(score._parse_speech("飲まん 朝は飲む")[2].values()) == 1
+
+
+@pytest.mark.parametrize(("spoken", "pieces"), [
+    ("朝は5mg、夜は飲んでいません", ["朝は5mg", "夜は飲んでいません"]),
+    ("5mgだよ。飲んでない", ["5mgだよ", "飲んでない"]),
+    # 認識が5mgを否定した。正解の節の長さと偶然そろっても区切らない。
+    ("5mgです。ありません", ["5mgでは", "ありません"]),
+])
+def test_split_recognition_without_punctuation_is_held(spoken, pieces):
+    hyp = [_seg(f"h{i}", "A", i, i + 1, text) for i, text in enumerate(pieces)]
+    checks, _ = _checks([_seg("r1", "A", 0.0, len(pieces), spoken)], hyp)
+    assert checks["negation_mismatch"] >= 1
+
+
+def test_another_speakers_denial_is_not_attached_to_the_dose():
+    checks, _ = _checks(
+        [_seg("r1", "A", 0.0, 2.0, "5mg" + _NOT)],
+        [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "B", 1.0, 2.0, _NOT)],
+    )
+    assert checks["negation_mismatch"] >= 1
+
+
+@pytest.mark.parametrize("spoken", ["-5度", "マイナス5度", "−5度"])
+def test_a_minus_sign_is_part_of_the_value(spoken):
+    checks, _ = _checks([_seg("r1", "A", 0.0, 1.0, spoken)], [_seg("h1", "A", 0.0, 1.0, "5度")])
+    assert checks["speaker_final_value_mismatch"] == 1
+    assert checks["unspoken_quantity"] == 1
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("37度-38度", [("37", "度"), ("38", "度")]),
+    ("1錠-2錠", [("1", "錠"), ("2", "錠")]),
+    ("5-10mg", [("5", ""), ("10", "mg")]),
+    ("2024-5-3", [("2024", ""), ("5", ""), ("3", "")]),
+    ("ビタミンB-12", [("12", "")]),
+    ("今日-5度", [("-5", "度")]),
+    ("37度 -5度", [("37", "度"), ("-5", "度")]),
+    ("37度 - 38度", [("37", "度"), ("38", "度")]),
+])
+def test_a_range_dash_is_not_a_sign(text, expected):
+    assert score._parse_speech(text)[0] == [(Decimal(value), unit) for value, unit in expected]
+
+
+@pytest.mark.parametrize("span", [(1.0, 2.0), (0.0, 3.0)])
+def test_speech_overlapping_an_unscorable_turn_is_kept_on_both_sides(span):
+    ref = [_seg("r1", "A", *span, "5mg"), _seg("r2", "B", 0.0, 3.0, "10mg", scorable=False)]
+    heard = [_seg("h1", "A", *span, "5mg")]
+    assert set(_checks(ref, heard)[0].values()) == {0}
+    # 対象外の話者の声も認識されると、保留の側になる。
+    checks, _ = _checks(ref, [*heard, _seg("h2", "B", 0.0, 3.0, "10mg")])
+    assert checks["unspoken_quantity"] == 1
+
+
+def test_a_rewrite_of_the_notation_counts_as_a_correction():
+    events = [{"shown_at_sec": 1.0, "text": "五錠"}, {"shown_at_sec": 2.0, "text": "5錠"}]
+    result = score.score_partial_stream(0.0, events)
+    assert (result["stable_latency_sec"], result["correction_count"]) == (2.0, 1)
+
+
+def test_a_wrong_value_in_a_turn_overlapping_unscorable_speech_is_held():
+    ref = [_seg("r1", "A", 1.0, 2.0, "5mg"), _seg("r2", "B", 0.0, 3.0, "10mg", scorable=False)]
+    checks, _ = _checks(ref, [_seg("h1", "A", 1.0, 2.0, "50mg"), _seg("h2", "B", 0.0, 3.0, "10mg")])
+    assert checks["speaker_final_value_mismatch"] == 1
+
+
+@pytest.mark.parametrize("unscorable", [
+    [],
+    [_seg("h3", "B", 3.0, 6.0, "50mg")],
+])
+def test_a_wrong_value_overlapping_a_scored_turn_is_never_dropped(unscorable):
+    turns = [_seg("r1", "A", 0.0, 2.0, "5mg"), _seg("r2", "A", 3.0, 5.0 if not unscorable else 6.0, "5mg")]
+    ignored = _seg("r3", "B" if unscorable else None, 3.0, 6.0, "50mg" if unscorable else "", scorable=False)
+    hyp = [_seg("h1", "A", 0.0, 2.0, "5mg"), _seg("h2", "A", 3.0, 6.0, "50mg"), *unscorable]
+    checks, _ = _checks([*turns, ignored], hyp)
+    assert checks["speaker_final_value_mismatch"] >= 1
+
+
+def test_a_blank_display_is_the_same_as_none():
+    events = [{"shown_at_sec": 1.0, "text": "   "}, {"shown_at_sec": 2.0, "text": "5mg"}]
+    assert score.score_partial_stream(0.0, events)["correction_count"] == 0
+
+
+def test_a_dose_split_from_its_denial_after_a_short_reply_is_read_together():
+    hyp = [_seg(f"h{i}", "A", i, i + 1, text) for i, text in enumerate(["はい", "5mg", _NOT])]
+    checks, _ = _checks([_seg("r1", "A", 0.0, 3.0, "はい。5mg" + _NOT)], hyp)
+    assert set(checks.values()) == {0}
