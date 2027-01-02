@@ -1031,6 +1031,20 @@ async function checkResidualJumpFromSheet() {
     const target = counters[1].querySelector('[name="quantity"]');
     assert.ok(document.activeElement === target, "the jump focuses the matching medicine quantity field");
     assert.notEqual(document.activeElement, counters[0].querySelector('[name="quantity"]'), "the other medicine is not focused");
+    // 戻る先は薬の名前ではなく押した行。ページ送りで隠れていれば、その行のページを開く。
+    const back = box.querySelector(".residual-return"), shown = [];
+    sheet.querySelectorAll("tr").forEach(row => {if (row.contains(jumps[1])) row.revealRow = () => shown.push(row);});
+    back.click();
+    assert.equal(shown.length, 1);
+    assert.ok(document.activeElement === jumps[1]);
+    assert.equal(box.querySelector(".residual-return"), null);
+    // 計数の対象にない薬でも、一覧へ移った先から同じ行へ戻れる。
+    for (const counter of counters) counter.dataset.drugKey = "別の薬";
+    jumps[0].click();
+    for (let step = 0; step < 60 && !box.querySelector(".residual-return"); step++) {await runTimers(); await settle();}
+    assert.ok(document.activeElement === box.querySelector("summary"));
+    box.querySelector(".residual-return").click();
+    assert.ok(document.activeElement === jumps[0]);
     record.remove();
   } finally {
     Object.assign(sandbox, old);
@@ -1079,6 +1093,25 @@ async function checkResidualJumpPanes() {
     assert.deepEqual(panes, ["notes"], "the counter is visible before it takes the focus");
     assert.equal(group.children[2].getAttribute("aria-pressed"), "true");
     assert.ok(document.activeElement === quantity);
+    // 押した行へ1操作で戻る。数は入れず、書きもしない。
+    const back = () => box.querySelectorAll(".residual-return");
+    assert.equal(back().length, 1);
+    assert.match(back()[0].getAttribute("aria-label"), /合成薬A.*処方の行へ戻る/);
+    const returned = [], focusJump = jump.focus;
+    jump.focus = function() {returned.push(split.dataset.visitPane); focusJump.call(this);};
+    blocked = true;
+    back()[0].click();
+    assert.deepEqual([split.dataset.visitPane, returned.length, back().length], ["notes", 0, 1], "an unsaved count is not left behind");
+    blocked = false;
+    back()[0].click();
+    assert.deepEqual(returned, ["rx"], "the row is visible before it takes the focus");
+    assert.ok(document.activeElement === jump);
+    assert.equal(back().length, 0);
+    assert.equal(quantity.value, "", "going there and back leaves the medicine uncounted");
+    jump.focus = focusJump;
+    await press();
+    assert.equal(back().length, 1, "only the latest row is offered");
+    panes.length = 1;
     // 広い画面は全部の表示が並ぶので、未保存の入力があっても今まで通り直接移動する。
     split.selectPane("rx");
     group.offsetParent = null;

@@ -781,6 +781,41 @@ function visitPrescriptionChanges(diff, current, form, reload) {
   return box;
 }
 
+// Open whatever hides a part of the visit record: a fold, a prescription tab or another page of medicines.
+function revealInVisitRecord(target, record) {
+  for (let node = target; node && node !== record; node = node.parentElement) {
+    if (node.tagName === "DETAILS" && !node.open) node.open = true;
+    node.reveal?.();
+    node.revealRow?.();
+  }
+}
+function showInVisitRecord(target, record, move) {
+  const split = record.closest(".visit-run-split");
+  const open = () => {
+    revealInVisitRecord(target, record);
+    return move();
+  };
+  return split?.showPaneOf ? split.showPaneOf(target, open) : open();
+}
+// The way back from a counter to the very row that was pressed: the same medicine can be listed in several prescriptions.
+// It reads and writes nothing, so a blank count stays blank and a counted zero stays zero.
+function residualReturn(jump, record, name) {
+  const back = el("button", "処方の行へ戻る", "text-button residual-return", {type: "button",
+    "aria-label": name + "の処方の行へ戻る"});
+  back.onclick = () => {
+    // A prescription read again has new rows. Its selected tab is then the nearest place.
+    const tabs = record.querySelector(".visit-run-rx")?.querySelectorAll(".tab") || [];
+    const target = jump.isConnected ? jump : [...tabs].find(tab => tab.getAttribute("aria-selected") === "true");
+    if (!target) return;
+    return showInVisitRecord(target, record, () => {
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "nearest", inline: "nearest"});
+      back.remove();
+    });
+  };
+  return back;
+}
+
 // Measure complete rows of the same read-only table used for the original prescription.
 // Keep the first visible drug when changing width. A single long instruction can always grow.
 function visitPrescriptionSheet(rx) {
@@ -796,15 +831,14 @@ function visitPrescriptionSheet(rx) {
         const record = jump.closest(".visit-run-record");
         const box = record?.querySelector(".visit-residuals");
         if (!box) return;
-        const split = record.closest(".visit-run-split");
-        if (split?.showPaneOf) return split.showPaneOf(box, () => openCounter(box));
-        return openCounter(box);
+        // 残薬の質問の行など、間にある折りたたみも開かないと数量欄は見えない。
+        return showInVisitRecord(box, record, () => openCounter(box, record));
       }});
-    const openCounter = async box => {
-      // 残薬の質問の行など、間にある折りたたみも開かないと数量欄は見えない。
-      if (!box.open) box.open = true;
-      for (let up = box.parentElement; up; up = up.parentElement)
-        if (up.tagName === "DETAILS" && !up.open) up.open = true;
+    const openCounter = async (box, record) => {
+      const offerReturn = place => {
+        for (const old of box.querySelectorAll(".residual-return")) old.remove();
+        place.after(residualReturn(jump, record, line.drug_name || ""));
+      };
       // 計数欄は詳細を開いてから非同期に読み込まれる。現れるまで待って数量欄へ移動する。
       let found = false;
       for (let waited = 0; waited < 50 && !found; waited++) {
@@ -813,6 +847,7 @@ function visitPrescriptionSheet(rx) {
         const counter = [...box.querySelectorAll(".residual-counter")]
           .find(node => node.dataset.drugKey === key);
         if (counter) {
+          offerReturn(counter);
           const input = counter.querySelector('[name="quantity"]');
           input?.scrollIntoView?.({block: "nearest", inline: "nearest"});
           input?.focus();
@@ -824,8 +859,10 @@ function visitPrescriptionSheet(rx) {
       }
       if (!found) {
         // その薬が直近の処方にないなど計数の対象にない時は、少なくとも計数の一覧自体へ移動する。
-        box.querySelector("summary")?.scrollIntoView?.({block: "nearest"});
-        box.querySelector("summary")?.focus?.();
+        const summary = box.querySelector("summary");
+        offerReturn(summary);
+        summary.scrollIntoView?.({block: "nearest"});
+        summary.focus();
       }
     };
     row.children[row.children.length - 1].append(el("div", null, "rx-residual-jump-cell", jump));
@@ -870,6 +907,7 @@ function visitPrescriptionSheet(rx) {
     const button = step > 0 ? next : previous;
     if (button.disabled) (step > 0 ? previous : next).focus({preventScroll: true});
   }
+  rows.forEach((row, i) => {row.revealRow = () => row.hidden && show(pages.findLastIndex(start => start <= i));});
   previous.onclick = () => move(-1);
   next.onclick = () => move(1);
   const observer = new ResizeObserver(() => {
