@@ -833,6 +833,43 @@ def _busy_calendar(db, registry, working, *, include_done, moving_visit):
     return busy
 
 
+def _cut_patient_condition_rows(row, condition, minutes):
+    """Split one travel-checked window by patient-side blocks, without moving travel into those blocks."""
+    start, end = _minutes_of(row["start"]), _minutes_of(row["end"])
+    spans, cursor = [], start
+    for left, right in sorted(condition.get("blocked", ())):
+        left, right = max(start, left), min(end, right)
+        if right <= left:
+            continue
+        if left > cursor:
+            spans.append((cursor, left))
+        cursor = max(cursor, right)
+    if cursor < end:
+        spans.append((cursor, end))
+    labels = [PATIENT_CONDITION_LABELS[code] for code in sorted(condition.get("reasons", ()))]
+    if not row["feasible"]:
+        blocked = dict(row)
+        blocked["reasons"] = [*row["reasons"], *(label for label in labels if label not in row["reasons"])]
+        return [], blocked
+    rows = []
+    for left, right in spans:
+        piece = dict(row)
+        piece.update(start=clock_text(left), end=clock_text(right), minutes=right - left,
+                     fit_minutes=right - left)
+        if row["headroom_minutes"] is not None:
+            piece["headroom_minutes"] = max(0, row["headroom_minutes"] - (left - start))
+        piece["feasible"] = right - left >= minutes
+        if (left, right) != (start, end):
+            piece["reasons"] = [*row["reasons"], *(label for label in labels if label not in row["reasons"])]
+        rows.append(piece)
+    if any(piece["feasible"] for piece in rows):
+        return [piece for piece in rows if piece["feasible"]], None
+    blocked = dict(row)
+    blocked["feasible"] = False
+    blocked["reasons"] = [*row["reasons"], *(label for label in labels if label not in row["reasons"])]
+    return [], blocked
+
+
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
                include_done=False, include_empty=False, moving_visit=None, patient_id=None,
                position_patient_ids=None):
@@ -881,8 +918,7 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
         availability_row = hours[staff_id]
         windows = []
         for day_text in workdays:
-            patient_day = patient_conditions.get(day_text, {}) if patient_conditions is not None else {}
-            busy = sorted(list(calendar.get((staff_id, day_text), ())) + list(patient_day.get("blocked", ())))
+            busy = sorted(calendar.get((staff_id, day_text), ()))
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and day_text == first.isoformat():
                 cursor = max(cursor, _minutes_of(not_before))
@@ -907,10 +943,10 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 if condition.get("unknown"):
                     row["patient_unknown"] = [PATIENT_CONDITION_LABELS[code] for code in sorted(condition["unknown"])]
                     row["reasons"].extend(row["patient_unknown"])
-                if row["feasible"] and row["minutes"] >= minutes:
-                    checked.append(row)
-                else:
-                    excluded.setdefault(staff_id, []).append(row)
+                pieces, blocked = _cut_patient_condition_rows(row, condition, minutes)
+                checked.extend(pieces)
+                if blocked is not None:
+                    excluded.setdefault(staff_id, []).append(blocked)
             windows = checked
         if windows or include_empty:
             out[staff_id] = windows

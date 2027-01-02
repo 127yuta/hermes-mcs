@@ -357,6 +357,24 @@ def test_patient_conditions_narrow_the_search_and_keep_untimed_external_visits_u
     assert "他の事業所の予定の時刻が未定です" in result["staff"][actor][0]["reasons"]
 
 
+def test_patient_preference_does_not_push_travel_into_the_visit_time(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.01)
+    _office_settings(db, actor, coefficient=1.0)
+    with homecare_store.transaction(db):
+        homecare_preferences.set_tx(db, target, {"preferred_weekdays": "", "preferred_start": "10:00",
+                                                 "preferred_end": "", "avoid_note": ""},
+                                    expected_version=0, actor=actor)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=target)
+    window = result["staff"][actor][0]
+    before = homecare_slot_travel.travel_minutes({"lat": 35.0, "lon": 135.0}, {"lat": 35.0, "lon": 135.01}, 1.0)
+    assert before < 60
+    assert window["start"] == "10:00"  # 9時台に移動できれば、希望開始後へ移動時間を足さない
+    assert window["travel_before"] == before
+
+
 def test_patient_absence_and_another_visit_close_the_patient_side(world):
     db, actor, pid = world
     day = "2026-12-21"
