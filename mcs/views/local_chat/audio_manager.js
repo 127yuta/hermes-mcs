@@ -777,7 +777,7 @@ function buildAudioManagerPanel(options = {}) {
           segment: seg.n,
           offset: nextOffset,
         }, controller ? {signal: controller.signal} : {});
-        if (stopped || !isAlive() || !btn.isConnected) break;
+        if (stopped || !isAlive() || !btn.isConnected || document.visibilityState === "hidden") break;
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
