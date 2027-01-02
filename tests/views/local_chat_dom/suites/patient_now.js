@@ -391,6 +391,15 @@ const checkRoomShapes = () => withRoom({project_ids: [11, 12]}, [null, {project_
   assert.match(content(panel), /患者の状態[\s\S]*（医療者側）[\s\S]*要確認・薬剤の注意（未確認）[\s\S]*3\/10[\s\S]*（患者側）[\s\S]*いまの状態（未確認）/);
   assert.doesNotMatch(content(panel), /記録を表示できませんでした/, "the overview of states stays");
 });
+const checkSubjects = () => withSheet(async view => {
+  const about = async subject => {
+    const row = unlike(now().rows[0], "subject", subject), box = await view.show(brief(now({rows: [row], attention: [unlike(DISAGREE, "subject", subject)]})));
+    return ["薬A", "安静時の腰痛"].map(label => content(rowWith(box, label)).match(/対象 (\S+)/)?.[1] ?? null);
+  };
+  for (const [subject, word] of [["patient", null], ["family", "家族"], ["other", "ほかの人"], ["unknown", "未確認"],
+    ["roommate", "未確認"], ["constructor", "未確認"], ["", "未確認"], [null, "未確認"], [undefined, "未確認"]])
+    assert.deepEqual(await about(subject), [word, word], `subject ${subject}`);
+});
 
 module.exports = [
   collected("patient now examples on the sheet", checkExamples),
@@ -403,6 +412,7 @@ module.exports = [
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
+  collected("patient now names whose record it is", checkSubjects),
   collected("patient now incomplete answers", checkShapes),
   collected("patient now incomplete answers in the MCS records", checkRoomShapes),
 ];

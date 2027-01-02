@@ -32,7 +32,10 @@ function nowWhen(at, precision) {
   if (day === siteToday()) return clock || "今日（時刻不明）";
   return [dayLabel(day), clock].filter(Boolean).join(" ");
 }
-const nowSubject = subject => NOW_SUBJECTS[subject] ? el("span", `対象 ${NOW_SUBJECTS[subject]}`, "hc-quiet") : null;
+// A word the screen does not know is never dropped, and never taken for one it knows.
+const nowWord = (words, key, other) => Object.hasOwn(words, key) ? words[key] : other;
+// Only the patient's own record goes without a mark.
+const nowSubject = subject => subject === "patient" ? null : el("span", `対象 ${nowWord(NOW_SUBJECTS, subject, "未確認")}`, "hc-quiet");
 // One matter can need attention for several reasons at once. They share a row and each one stays named.
 function nowConcerns(attention) {
   const found = new Map();
