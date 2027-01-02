@@ -754,3 +754,55 @@ def test_homecare_leaves_realtime_capacity_even_at_night(tmp_path, monkeypatch):
             assert {one, two} == {1, 2}
             with local_llm._request_turn(time.monotonic() + 0.02, 0, 0) as blocked:
                 assert blocked is None
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+def test_observe_counts_a_shared_turn_as_one_slot(tmp_path, monkeypatch, realtime):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    with turn(tmp_path, realtime=realtime) as slot:
+        state = schedule.observe(tmp_path)
+        assert state == {"legacy_exclusive": False, "occupied": frozenset({slot}), "rt_waiting": False}
+    assert schedule.observe(tmp_path)["occupied"] == frozenset()
+
+
+def test_observe_tells_waiting_realtime_and_old_exclusive_worker_apart(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    chosen = []
+
+    def wait_for_realtime():
+        with turn(tmp_path, realtime=True, seconds=4) as slot:
+            chosen.append(slot)
+
+    with turn(tmp_path, realtime=True) as running:
+        waiter = threading.Thread(target=wait_for_realtime)
+        waiter.start()
+        limit = time.monotonic() + 3
+        while not schedule.observe(tmp_path)["rt_waiting"] and time.monotonic() < limit:
+            time.sleep(0.01)
+        state = schedule.observe(tmp_path)
+        assert state["occupied"] == frozenset({running}) and state["rt_waiting"]
+    waiter.join(5)
+    assert not waiter.is_alive() and chosen and chosen[0] is not None
+
+    fd = schedule._open(tmp_path, "llm_turn.lock")
+    try:
+        assert schedule._try(fd)
+        assert schedule.observe(tmp_path)["legacy_exclusive"]
+    finally:
+        os.close(fd)
+
+
+def test_observe_is_read_only_and_undecidable_when_allocation_is_held(tmp_path, monkeypatch):
+    root = tmp_path / "locks"
+    root.mkdir()
+    assert schedule.observe(root) == {
+        "legacy_exclusive": False, "occupied": frozenset(), "rt_waiting": False}
+    assert list(root.iterdir()) == []
+    monkeypatch.setattr(schedule, "OBSERVE_WAIT_S", 0.02)
+    gate = schedule._open(root, "llm_schedule.lock")
+    try:
+        assert schedule._try(gate)
+        with pytest.raises(OSError):
+            schedule.observe(root)
+    finally:
+        os.close(gate)

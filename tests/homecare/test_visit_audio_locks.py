@@ -615,3 +615,49 @@ def test_deferral_token_registry_prevents_duplicate_resume(tmp_path):
     assert launch_token_2 is not None
     assert registry.complete("audio:42:v1", launch_token_2) is True
     assert registry.get("audio:42:v1") is None
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+def test_probe_allows_audio_job_while_one_normal_turn_runs(tmp_path, monkeypatch, realtime):
+    import homecare_audio_pipeline as pipeline
+    import llm_slot_schedule as schedule
+
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(mode=0o700)
+    os.chmod(data_dir, 0o700)
+
+    def probe():
+        return pipeline._probe_llm_slot_locks(data_dir, tmp_path)
+
+    def check(operation):
+        return locks.check_llm_protection(
+            operation, switch_dir_present=False, admission_enabled=False, llm_probe=probe)
+
+    with schedule.turn(data_dir, realtime=realtime, preferred=1,
+                       deadline=time.monotonic() + 2) as slot:
+        assert slot is not None
+        assert (probe()["occupied_slots"], probe()["reason"]) == (1, "slots_occupied")
+        assert check("audio_job") is None
+        assert check("audio_compare") == locks.DEFER_LLM_BUSY
+        assert check("audio_switch") == locks.DEFER_LLM_BUSY
+        with schedule.turn(data_dir, realtime=False, preferred=2,
+                           deadline=time.monotonic() + 2) as second:
+            assert second is not None
+            assert check("audio_job") == locks.DEFER_LLM_BUSY
+    assert (probe()["occupied_slots"], probe()["reason"]) == (0, "idle")
+    assert check("audio_compare") is None
+
+    old = _hold_flock_in_subprocess(data_dir / "llm_turn.lock")
+    try:
+        assert probe()["reason"] == "legacy_exclusive"
+        assert check("audio_job") == locks.DEFER_LLM_BUSY
+    finally:
+        _release_subprocess(old)
+
+
+def test_probe_rt_waiting_defers_audio(tmp_path):
+    assert locks.check_llm_protection(
+        "audio_job", switch_dir_present=False, admission_enabled=False,
+        llm_probe=lambda: {"busy": False, "rt_waiting": True},
+    ) == locks.DEFER_LLM_BUSY

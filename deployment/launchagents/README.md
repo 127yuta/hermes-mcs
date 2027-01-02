@@ -170,6 +170,8 @@ llama-server は `-c 49152 -np 3`（各枠16384 tokens）。`id_slot` は0〜2�
 
 各要求は`data/llm_slot_0.lock`〜`llm_slot_2.lock`のうち1つを保持する。
 新着の待機は`llm_realtime.lock`、短い割当処理は`llm_schedule.lock`で調整する。
+枠を待っている新着は`llm_realtime_waiting.lock`を枠が決まるまで保持し、訪問録音の実行判定は実行中の新着と区別する。
+判定は読取専用で、旧workerの排他保持、枠の占有、新着の待ちを分け、確認できない場合は音声処理を保留する。
 既存の`llm_turn.lock`は共有保持し、旧workerの排他保持が終わるまで新方式を開始しない。
 同じMCS rootを使う新方式の要求同士では、同一物理枠へ同時送信しない。
 任意の外部クライアントや別rootまでこの排他で制御できるとはみなさない。

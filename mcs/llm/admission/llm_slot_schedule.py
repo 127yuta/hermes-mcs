@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import time
 
 import safe_io
@@ -24,6 +25,8 @@ POLL_S = 0.05
 # call that lands on it a full timeout and an attempt.
 STUCK_TRIP = 2
 COOL_S = 120.0
+# How long an observer waits for an allocation in progress before it gives up.
+OBSERVE_WAIT_S = 0.25
 
 
 def night() -> bool:
@@ -130,6 +133,72 @@ def _cooling(directory) -> set:
 
 
 @contextmanager
+def _observing(path, operation):
+    """Try *operation* on an existing lock file without creating or writing it.
+
+    Yields True when another holder blocks it. A missing file yields False;
+    an untrusted one raises ``OSError``.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise OSError("llm_slot_lock_untrusted")
+        try:
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield True
+        else:
+            yield False
+    finally:
+        os.close(fd)
+
+
+def _held(path, operation) -> bool:
+    with _observing(path, operation) as held:
+        return held
+
+
+def observe(directory) -> dict:
+    """Read one lock directory for a caller that must not take capacity.
+
+    Returns ``legacy_exclusive`` (an old worker owns the whole turn; the
+    other values are then not read), ``occupied`` (held or cooling slots)
+    and ``rt_waiting``. Reads follow ``turn``'s order under the allocation
+    gate. Anything undecidable raises ``OSError``.
+    """
+    root = Path(directory)
+    # Current turns share this lock; only an old worker holds it exclusively.
+    if _held(root / "llm_turn.lock", fcntl.LOCK_SH):
+        return {"legacy_exclusive": True, "occupied": frozenset(), "rt_waiting": False}
+    deadline = time.monotonic() + OBSERVE_WAIT_S
+    while True:
+        with _observing(root / "llm_schedule.lock", fcntl.LOCK_EX) as allocating:
+            if not allocating:
+                occupied = {slot for slot in SLOTS
+                            if _held(root / f"llm_slot_{slot}.lock", fcntl.LOCK_SH)}
+                active = _held(root / "llm_realtime_active.lock", fcntl.LOCK_SH)
+                intent = _held(root / "llm_realtime.lock", fcntl.LOCK_EX)
+                queued = _held(root / "llm_realtime_waiting.lock", fcntl.LOCK_EX)
+                # An active RT always owns a slot and its intent.
+                if active and not (occupied and intent):
+                    raise OSError("llm_slot_observation_inconsistent")
+                # A turn without the waiting marker (older code) still shows
+                # as intent without an active RT.
+                return {"legacy_exclusive": False,
+                        "occupied": frozenset(occupied | _cooling(root)),
+                        "rt_waiting": queued or (intent and not active)}
+        if time.monotonic() >= deadline:
+            raise OSError("llm_slot_observation_contended")
+        time.sleep(0.01)
+
+
+@contextmanager
 def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots=None,
          legacy_path=None, reserve_realtime=False):
     """Hold one physical slot until the existing transport finishes its turn.
@@ -143,7 +212,7 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     if observer is not None:
         started = time.monotonic()
     gate = _open(directory, "llm_schedule.lock")
-    intent = active = legacy = slot_fd = None
+    intent = active = legacy = slot_fd = queued = None
     chosen = None
     try:
         intent = _open(directory, "llm_realtime.lock")
@@ -152,6 +221,10 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
         legacy = _open(path.parent, path.name)
         if realtime:
             fcntl.flock(intent, fcntl.LOCK_SH)
+            # Held only until a slot is chosen, so an observer can tell a
+            # waiting RT from the running one that shares the intent lock.
+            queued = _open(directory, "llm_realtime_waiting.lock")
+            fcntl.flock(queued, fcntl.LOCK_SH)
         while deadline is None or time.monotonic() + min_s < deadline:
             try:
                 # Drain an old worker's exclusive turn; new physical turns coexist.
@@ -186,6 +259,9 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                                        if slot in allowed and slot in free and slot not in unavailable), None)
                     if chosen is not None:
                         slot_fd = free.pop(chosen)
+                        if queued is not None:
+                            os.close(queued)
+                            queued = None
                 finally:
                     if not realtime or chosen is None:
                         fcntl.flock(active, fcntl.LOCK_UN)
@@ -206,6 +282,8 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     finally:
         # Drop active RT before freeing its slot. Waiting RT intent remains
         # held, so BG cannot mistake the newly free slot for an active RT's spare.
+        if queued is not None:
+            os.close(queued)
         if active is not None:
             os.close(active)
         if slot_fd is not None:
