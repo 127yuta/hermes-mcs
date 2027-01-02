@@ -122,6 +122,18 @@ def test_times_taken_as_needed_are_two_doses_only_hours_apart(first, second, apa
     assert (use["text"], before is not None) == ("使用あり", apart) and (_reasons(now) == []) is apart
 
 
+@pytest.mark.parametrize("retold", [
+    "本日13時、家族より。今朝は頓服の合成薬Aを{}服用しました。", "本日13時、家族より。今朝頓服の合成薬Aを{}服用しました。",
+    "本日13時、朝の頓服の合成薬Aを{}服用しました。"])
+def test_a_dose_taken_as_needed_that_is_told_again_later_is_not_another_dose(retold):
+    first = "本日8時、頓服の合成薬Aを{}服用しました。"
+    now = _now(_amount(1, first.format("1錠"), "1錠", hours=14), _amount(2, retold.format("2錠"), "2錠", hours=15))
+    assert _rows_of(now, "実際の服用量") == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    now = _now(_use(1, first.format(""), hours=14), _use(2, retold.format(""), hours=15))
+    assert _rows_of(now, "使用") == [({"text": "使用あり", "observed_at": "2026-10-15", "precision": "day", "refs": ["fact-1", "fact-2"]}, None)]
+    assert now["attention"] == []
+
+
 def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():
     morning = _use(1, "本日8時、朝の合成薬Aを服用しました。"), _use(2, "本日8時30分、朝の合成薬Aは服用していません。")
     for later in (_use(3, "本日12時、昼の合成薬Aを服用しました。", hours=11), _use(3, TOOK, day=1)):

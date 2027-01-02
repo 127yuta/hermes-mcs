@@ -170,14 +170,15 @@ def sites(text):
 def doses(text, drugs, *, taken):
     """(the doses of the day a folded text names, the minutes of the day at which it was ``taken`` as needed).
 
-    The time beside a denial may be when it was noticed, so it tells no dose."""
+    The time beside a denial may be when it was noticed, so it tells no dose. Nor does one beside another
+    word of the day: 「13時、家族より。今朝頓服を…」 was told at that time."""
     as_needed = "頓服" in text
     for drug in sorted(drugs, key=len, reverse=True):
         text = text.replace(drug.translate(FOLD), "薬")
     found, times = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}, ()
     if not _NOT_A_DOSE.search(text):
         found.update(word for hit in _BARE_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]])
-        if as_needed and taken:
+        if as_needed and taken and not re.search(r"[朝昼夕夜晩]", _CLOCK.sub("", text)):
             times = {when[0] * 60 + when[1] for hit in _CLOCK.finditer(text) if (when := _hour(hit))}
     return frozenset(found), frozenset(times)
 
@@ -185,11 +186,11 @@ def doses(text, drugs, *, taken):
 def different_doses(one, other):
     """Whether both reports name their dose and none is the same.
 
-    Two clock times alone show it only for a drug taken as needed, in two parts of the day and hours apart:
-    10:50 and 11:00 may be one dose."""
+    Two clock times show it only where neither names a dose, for a drug taken as needed, in two parts of the day
+    and hours apart: 10:50 and 11:00 may be one dose, and 「13時、今朝の頓服は…」 may tell of the one of eight."""
     (named, times), (others, other_times) = one, other
-    if named and others:
-        return not named & others
+    if named or others:
+        return bool(named and others) and not named & others
     return bool(times and other_times) and all(
         abs(a - b) >= _DOSE_GAP and _part_of_day(a) != _part_of_day(b) for a in times for b in other_times)
 
