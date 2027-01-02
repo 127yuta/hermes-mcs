@@ -754,3 +754,77 @@ def test_homecare_leaves_realtime_capacity_even_at_night(tmp_path, monkeypatch):
             assert {one, two} == {1, 2}
             with local_llm._request_turn(time.monotonic() + 0.02, 0, 0) as blocked:
                 assert blocked is None
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+def test_observe_counts_a_shared_turn_as_one_slot(tmp_path, monkeypatch, realtime):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    with turn(tmp_path, realtime=realtime) as slot:
+        state = schedule.observe(tmp_path)
+        # A running RT may hide another one waiting, so it counts as waiting.
+        assert state == {"legacy_exclusive": False, "occupied": frozenset({slot}),
+                         "rt_waiting": realtime}
+    assert schedule.observe(tmp_path)["occupied"] == frozenset()
+
+
+def test_observe_tells_waiting_realtime_and_old_exclusive_worker_apart(tmp_path):
+    # A waiting RT holds the intent lock and no active lock yet.
+    os.close(schedule._open(tmp_path, "llm_schedule.lock"))
+    intent = schedule._open(tmp_path, "llm_realtime.lock")
+    try:
+        fcntl.flock(intent, fcntl.LOCK_SH)
+        assert schedule.observe(tmp_path) == {
+            "legacy_exclusive": False, "occupied": frozenset(), "rt_waiting": True}
+    finally:
+        os.close(intent)
+
+    fd = schedule._open(tmp_path, "llm_turn.lock")
+    try:
+        assert schedule._try(fd)
+        assert schedule.observe(tmp_path)["legacy_exclusive"]
+    finally:
+        os.close(fd)
+
+
+def test_observe_is_read_only_and_undecidable_when_allocation_is_held(tmp_path, monkeypatch):
+    root = tmp_path / "locks"
+    root.mkdir()
+    assert schedule.observe(root) == {
+        "legacy_exclusive": False, "occupied": frozenset(), "rt_waiting": False}
+    assert list(root.iterdir()) == []
+    monkeypatch.setattr(schedule, "OBSERVE_WAIT_S", 0.02)
+    gate = schedule._open(root, "llm_schedule.lock")
+    try:
+        assert schedule._try(gate)
+        with pytest.raises(OSError):
+            schedule.observe(root)
+    finally:
+        os.close(gate)
+
+
+@pytest.mark.parametrize("name", ["llm_slot_0.lock", "llm_realtime_active.lock", "llm_realtime.lock"])
+def test_observe_without_a_gate_never_locks_the_other_files(tmp_path, monkeypatch, name):
+    os.close(schedule._open(tmp_path, name))
+
+    def refuse(*_args):
+        pytest.fail("locked without the allocation gate")
+
+    monkeypatch.setattr(schedule.fcntl, "flock", refuse)
+    with pytest.raises(OSError):
+        schedule.observe(tmp_path)
+
+
+def test_observe_counts_cooling_slots_and_rejects_an_orphan_active_lock(tmp_path):
+    schedule.mark_stuck(tmp_path, 1)
+    schedule.mark_stuck(tmp_path, 1)
+    assert schedule.observe(tmp_path)["occupied"] == frozenset({1})
+    os.close(schedule._open(tmp_path, "llm_schedule.lock"))
+    assert schedule.observe(tmp_path)["occupied"] == frozenset({1})
+
+    active = schedule._open(tmp_path, "llm_realtime_active.lock")
+    try:
+        assert schedule._try(active)
+        with pytest.raises(OSError):
+            schedule.observe(tmp_path)
+    finally:
+        os.close(active)

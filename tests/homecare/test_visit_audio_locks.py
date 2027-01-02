@@ -1,6 +1,7 @@
 """訪問録音のホスト排他・競合表・ロック順序・4構成保護・保留解除トークンを検証する。"""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -615,3 +616,112 @@ def test_deferral_token_registry_prevents_duplicate_resume(tmp_path):
     assert launch_token_2 is not None
     assert registry.complete("audio:42:v1", launch_token_2) is True
     assert registry.get("audio:42:v1") is None
+
+
+def _lock_dir(path: Path) -> Path:
+    path.mkdir(mode=0o700, parents=True)
+    os.chmod(path, 0o700)
+    return path
+
+
+def _probe_check(data_dir: Path, runtime_home: Path, operation: str = "audio_job"):
+    import homecare_audio_pipeline as pipeline
+
+    return locks.check_llm_protection(
+        operation, switch_dir_present=False, admission_enabled=False,
+        llm_probe=lambda: pipeline._probe_llm_slot_locks(data_dir, runtime_home))
+
+
+@pytest.mark.parametrize("realtime", [False, True])
+def test_probe_counts_one_turn_and_defers_while_realtime_runs(tmp_path, monkeypatch, realtime):
+    import homecare_audio_pipeline as pipeline
+    import llm_slot_schedule as schedule
+
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    data_dir = _lock_dir(tmp_path / "data")
+
+    def probe():
+        return pipeline._probe_llm_slot_locks(data_dir, tmp_path)
+
+    with schedule.turn(data_dir, realtime=realtime, preferred=1,
+                       deadline=time.monotonic() + 2) as slot:
+        assert slot is not None
+        assert probe()["occupied_slots"] == 1
+        assert probe()["reason"] == ("rt_waiting" if realtime else "slots_occupied")
+        expected = locks.DEFER_LLM_BUSY if realtime else None
+        assert _probe_check(data_dir, tmp_path) == expected
+        assert _probe_check(data_dir, tmp_path, "audio_compare") == locks.DEFER_LLM_BUSY
+        assert _probe_check(data_dir, tmp_path, "audio_switch") == locks.DEFER_LLM_BUSY
+        with schedule.turn(data_dir, realtime=False, preferred=2,
+                           deadline=time.monotonic() + 2) as second:
+            assert second is not None
+            assert _probe_check(data_dir, tmp_path) == locks.DEFER_LLM_BUSY
+    assert (probe()["occupied_slots"], probe()["reason"]) == (0, "idle")
+    assert _probe_check(data_dir, tmp_path, "audio_compare") is None
+
+    old = _hold_flock_in_subprocess(data_dir / "llm_turn.lock")
+    try:
+        assert probe()["reason"] == "legacy_exclusive"
+        assert _probe_check(data_dir, tmp_path) == locks.DEFER_LLM_BUSY
+    finally:
+        _release_subprocess(old)
+
+
+def test_probe_reads_three_slots_waiting_realtime_and_sums_directories(tmp_path):
+    import homecare_audio_pipeline as pipeline
+
+    home_data = _lock_dir(tmp_path / "data")
+    other = _lock_dir(tmp_path / "other")
+    for directory in (home_data, other):
+        (directory / "llm_schedule.lock").touch(mode=0o600)
+    held = []
+    try:
+        for directory in (home_data, other):
+            held.append(_hold_flock_in_subprocess(directory / "llm_slot_0.lock"))
+        probed = pipeline._probe_llm_slot_locks(other, tmp_path)
+        assert (probed["occupied_slots"], probed["reason"]) == (2, "slots_occupied")
+        for slot in (1, 2):
+            held.append(_hold_flock_in_subprocess(home_data / f"llm_slot_{slot}.lock"))
+        assert pipeline._probe_llm_slot_locks(home_data, tmp_path)["reason"] == "slots_full"
+    finally:
+        for proc in held:
+            _release_subprocess(proc)
+
+    intent = os.open(home_data / "llm_realtime.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(intent, fcntl.LOCK_SH)
+        assert pipeline._probe_llm_slot_locks(home_data, tmp_path)["reason"] == "rt_waiting"
+        assert _probe_check(home_data, tmp_path) == locks.DEFER_LLM_BUSY
+    finally:
+        os.close(intent)
+
+
+@pytest.mark.parametrize("name, fault", [
+    ("llm_slot_0.lock", "mode"),
+    ("llm_slot_0.lock", "hardlink"),
+    ("llm_schedule.lock", "symlink"),
+    ("llm_turn.lock", "symlink"),
+])
+def test_probe_fails_closed_on_an_untrusted_lock_file(tmp_path, name, fault):
+    data_dir = _lock_dir(tmp_path / "data")
+    (data_dir / "llm_schedule.lock").touch(mode=0o600)
+    target = data_dir / name
+    if fault == "symlink":
+        real = tmp_path / "real.lock"
+        real.touch(mode=0o600)
+        target.unlink(missing_ok=True)
+        target.symlink_to(real)
+    else:
+        target.touch(mode=0o600)
+        if fault == "mode":
+            os.chmod(target, 0o644)
+        else:
+            os.link(target, tmp_path / "second-link")
+    assert _probe_check(data_dir, tmp_path) == locks.DEFER_UNVERIFIABLE
+
+
+def test_probe_rt_waiting_defers_audio(tmp_path):
+    assert locks.check_llm_protection(
+        "audio_job", switch_dir_present=False, admission_enabled=False,
+        llm_probe=lambda: {"busy": False, "rt_waiting": True},
+    ) == locks.DEFER_LLM_BUSY

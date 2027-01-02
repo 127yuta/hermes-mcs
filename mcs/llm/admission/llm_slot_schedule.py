@@ -8,6 +8,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import stat
 import time
 
 import safe_io
@@ -24,6 +25,8 @@ POLL_S = 0.05
 # call that lands on it a full timeout and an attempt.
 STUCK_TRIP = 2
 COOL_S = 120.0
+# How long an observer waits for an allocation in progress before it gives up.
+OBSERVE_WAIT_S = 0.25
 
 
 def night() -> bool:
@@ -127,6 +130,83 @@ def _cooling(directory) -> set:
         if streak >= STUCK_TRIP and finite_number(until) and now < until <= now + COOL_S:
             out.add(slot)
     return out
+
+
+@contextmanager
+def _observing(path, operation):
+    """Try *operation* on an existing lock file without creating or writing it.
+
+    Yields True when another holder blocks it. A missing file yields False;
+    an untrusted one raises ``OSError``.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or info.st_mode & 0o077):
+            raise OSError("llm_slot_lock_untrusted")
+        try:
+            fcntl.flock(fd, operation | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield True
+        else:
+            yield False
+    finally:
+        os.close(fd)
+
+
+def _held(path, operation) -> bool:
+    with _observing(path, operation) as held:
+        return held
+
+
+def observe(directory) -> dict:
+    """Read one lock directory for a caller that must not take capacity.
+
+    Returns ``legacy_exclusive`` (an old worker owns the whole turn; the
+    other values are then not read), ``occupied`` (held or cooling slots)
+    and ``rt_waiting``. Reads follow ``turn``'s order under the allocation
+    gate, so ``turn`` never mistakes a probe for a holder; without a gate
+    file no slot or realtime lock is touched. Anything undecidable raises
+    ``OSError``. ``rt_waiting`` is also true while an RT runs, because
+    another one waiting behind it cannot be told apart.
+    """
+    root = Path(directory)
+    # Current turns share this lock; only an old worker holds it exclusively.
+    if _held(root / "llm_turn.lock", fcntl.LOCK_SH):
+        return {"legacy_exclusive": True, "occupied": frozenset(), "rt_waiting": False}
+    gate = root / "llm_schedule.lock"
+    if not os.path.lexists(gate):
+        # turn() creates the gate first, so other lock files without it mean
+        # the directory cannot be read without racing an allocation.
+        names = ("llm_realtime_active.lock", "llm_realtime.lock",
+                 *(f"llm_slot_{slot}.lock" for slot in SLOTS))
+        if any(os.path.lexists(root / name) for name in names):
+            raise OSError("llm_slot_observation_inconsistent")
+        return {"legacy_exclusive": False, "occupied": frozenset(_cooling(root)),
+                "rt_waiting": False}
+    deadline = time.monotonic() + OBSERVE_WAIT_S
+    while True:
+        with _observing(gate, fcntl.LOCK_EX) as allocating:
+            if not allocating:
+                occupied = {slot for slot in SLOTS
+                            if _held(root / f"llm_slot_{slot}.lock", fcntl.LOCK_SH)}
+                active = _held(root / "llm_realtime_active.lock", fcntl.LOCK_SH)
+                intent = _held(root / "llm_realtime.lock", fcntl.LOCK_EX)
+                # An active RT always owns a slot and its intent.
+                if active and not (occupied and intent):
+                    raise OSError("llm_slot_observation_inconsistent")
+                break
+        if time.monotonic() >= deadline:
+            raise OSError("llm_slot_observation_contended")
+        time.sleep(0.01)
+    # Health files are read after the gate is released.
+    return {"legacy_exclusive": False, "occupied": frozenset(occupied | _cooling(root)),
+            "rt_waiting": intent}
 
 
 @contextmanager

@@ -77,7 +77,7 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 ## 判定表と暫定目標
 
-各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリ圧（`memory_pressure_level`）、swap 差（`swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
+各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリと swap の状態（下の「採用判定に使う記録書式」の項目。旧版との比較用の記録では `memory_pressure_level` と `swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
 
 | 判定項目 | 暫定目標・条件 | 実測値 | 判定 |
 | --- | --- | --- | --- |
@@ -90,6 +90,26 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 | 否定（`negation`） | 分母定義あり、重大誤り 0 件、欠測 0 件 | 未実測 | 未判定 |
 
 重要発言の 3 区分では分母定義（`denominator_definition`）を明記し、途中中断や未完了の例も分母に含めます。
+
+## 採用判定に使う記録書式（schema 2、#2117）
+
+採用判定（`review_ready`）は `schema_version: 2` の記録だけが対象です。`schema_version: 1` は旧版との比較表を作るための書式で、必ず保留になります。
+
+記録の全体で、測定前に次を決めます。決まっていない記録は保留します。
+
+- `criteria`: 最古待ち時間の上限 `max_oldest_queue_wait_seconds` と、決めた時刻 `defined_at`（`measured_at` 以前）。上限の値はまだ決まっていません。
+- `target_conditions`: 採用する条件。`terminals`、`concurrent_speech_ratio`、`speaker_count`、`engine_version`、`send_interval_ms`、`speculative`（先行処理）、`separation`（分離方式）、`admission`（`admission_on` / `admission_off`）、`llm_model`、`llm_quantization`、`llm_context_tokens`、`llm_occupied_slots`、`actual_device`
+
+各測定には次を記録します。
+
+- `test_kind`: `normal` か `overload`。過負荷試験は通常性能の合格に数えません。過負荷でも、重大な誤帰属と原音の欠けは保留します。
+- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目、通常業務単独は `llm_model`・`llm_quantization`・`llm_context_tokens`・`admission` が `target_conditions` と完全に一致する必要があります。
+- `actual_device` は、選んだ候補では `target_conditions` と一致する必要があります。候補を選んでいない場合、一致しない候補は合格に数えません。
+- `llm_generation_overlap_seconds`: 音声処理と通常 LLM の生成が実際に重なった秒数。同居で0なら保留します（モデルの常駐だけの測定は数えません）。
+- `min_headroom_bytes`、`max_pressure_level`（1・2・4）、`max_swap_delta_bytes`（開始時との差の最大）、`resource_observation_failures`。空き2GiB未満、圧迫度が1を超える、swap 増が256MiBを超える、観測失敗のいずれかで保留します。schema 1 の `memory_pressure_level`・`swap_delta_mb` を混ぜると保留します。
+- `terminal_results`: 端末ごとの `completed`、`degraded`、`deadline_exceeded`、`critical_misattributions`、`source_audio_gaps`。台数分が必要で、1台の失敗でも保留します。
+
+結果には、使った閾値 `thresholds`、分母 `denominators`（測定数・端末数・不合格の端末数）、保留理由 `reasons` を返します。
 
 ## 採用保留・本番見送り条件
 

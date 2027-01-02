@@ -2159,105 +2159,56 @@ def _resolve_host_admission_config(runtime_home: Path) -> tuple[bool, Path | Non
 
 
 def _probe_llm_slot_locks(data_dir: Path, runtime_home: Path) -> dict[str, Any] | None:
-    """admission 無効時に llm_slot_*.lock / llm_turn.lock を非破壊・O_NOFOLLOW で観測する。
+    """admission 無効時に通常 LLM のロックを非破壊で観測する。
 
-    ディレクトリやロックファイルに symlink・権限不備・読取不能があれば None を返してフェイルクローズする。
+    現行処理の共有保持、旧版の専有、物理枠、リアルタイム待ちを区別して理由と占有数だけを返す。
+    ディレクトリやロックファイルの不備と観測の不整合は None を返してフェイルクローズする。
+    ``reason`` は idle / slots_occupied / slots_full / rt_waiting / legacy_exclusive。
+    rt_waiting は新着の待ちあり、または新着の実行中で待ちの有無が分からない状態。
     """
-    import fcntl
     import llm_slot_schedule
 
     total_slots = len(llm_slot_schedule.SLOTS)
-    if total_slots < 1:
-        return None
-
-    candidate_dirs: list[Path] = []
-    seen: set[str] = set()
-    for d in (runtime_home / "data", data_dir):
-        if d.is_symlink():
-            return None
-        key = os.path.abspath(str(d))
-        if key not in seen:
-            seen.add(key)
-            candidate_dirs.append(d)
-
-    occupied_slots: set[int] = set()
-    legacy_turn_busy = False
-
-    for d in candidate_dirs:
-        if not d.exists():
-            continue
+    occupied = 0
+    legacy = rt_waiting = False
+    seen: set[tuple[int, int]] = set()
+    for directory in (runtime_home / "data", data_dir):
         try:
-            dir_info = os.lstat(d)
-        except OSError:
-            return None
-        if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid() or dir_info.st_mode & 0o022:
-            return None
-
-        for slot in llm_slot_schedule.SLOTS:
-            lock_path = d / f"llm_slot_{slot}.lock"
-            if lock_path.is_symlink():
-                return None
-            try:
-                fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                return None
-            try:
-                info = os.fstat(fd)
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_nlink != 1
-                    or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077
-                ):
-                    return None
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    occupied_slots.add(slot)
-                else:
-                    with suppress(OSError):
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                return None
-            finally:
-                with suppress(OSError):
-                    os.close(fd)
-
-        turn_path = d / "llm_turn.lock"
-        if turn_path.is_symlink():
-            return None
-        try:
-            tfd = os.open(turn_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            info = os.lstat(directory)
         except FileNotFoundError:
-            tfd = None
+            continue
         except OSError:
             return None
-        if tfd is not None:
-            try:
-                info = os.fstat(tfd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                    return None
-                try:
-                    fcntl.flock(tfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    legacy_turn_busy = True
-                else:
-                    with suppress(OSError):
-                        fcntl.flock(tfd, fcntl.LOCK_UN)
-            except OSError:
-                return None
-            finally:
-                with suppress(OSError):
-                    os.close(tfd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            return None
+        if (info.st_dev, info.st_ino) in seen:
+            continue
+        seen.add((info.st_dev, info.st_ino))
+        try:
+            state = llm_slot_schedule.observe(directory)
+        except OSError:
+            return None
+        legacy = legacy or state["legacy_exclusive"]
+        rt_waiting = rt_waiting or state["rt_waiting"]
+        # 別のディレクトリの同じ枠番号は別の要求として数える。
+        occupied += len(state["occupied"])
 
-    occupied = total_slots if legacy_turn_busy else len(occupied_slots)
+    occupied = total_slots if legacy else min(total_slots, occupied)
+    if legacy:
+        reason = "legacy_exclusive"
+    elif rt_waiting:
+        reason = "rt_waiting"
+    elif occupied >= total_slots:
+        reason = "slots_full"
+    else:
+        reason = "slots_occupied" if occupied else "idle"
     return {
-        "idle": occupied == 0,
-        "busy": legacy_turn_busy or occupied >= total_slots,
+        "idle": reason == "idle",
+        "busy": reason in ("legacy_exclusive", "rt_waiting", "slots_full"),
         "total_slots": total_slots,
         "occupied_slots": occupied,
+        "rt_waiting": rt_waiting,
+        "reason": reason,
     }
 
 
@@ -2271,7 +2222,8 @@ def default_host_lock_context(
     """本番 Worker・構成切替の既定ホスト排他コンテキストを返す。
 
     - admission 有効時: llm_admission.db を読み取り専用で検証し、未読取・閉鎖・待機ありは保留する。
-    - admission 無効時: llm_slot_*.lock / llm_turn.lock を非破壊観測し、空き枠保護とフェイルクローズを両立する。
+    - admission 無効時: llm_slot_schedule.observe でロックを作成・変更せずに観測し、旧版の専有・空き枠・
+      新着の待ち（実行中を含む）を確認できないときは保留する。
     """
     home_path = Path(runtime_home)
     data_path = Path(data_dir)
