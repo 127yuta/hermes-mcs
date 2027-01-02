@@ -43,6 +43,7 @@ import homecare_store as store  # noqa: E402
 import homecare_team as team  # noqa: E402
 import local_chat_homecare as http  # noqa: E402
 import homecare_transcript_curation as curation  # noqa: E402
+import homecare_transcript_projections as projections  # noqa: E402
 import homecare_transcription as transcription  # noqa: E402
 import homecare_transcription_engine as engine  # noqa: E402
 import homecare_visits as visits  # noqa: E402
@@ -723,6 +724,13 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
             },
         )
 
+        # 担当者本人の確認状態を1件保存する
+        with transaction(db):
+            projections.set_review_state_tx(
+                db, staff_id=admin, patient_id=p1, visit_id=v1["visit_id"], audio_id=seg_v1["audio_id"],
+                transcript_version=1, state="reviewed", expected_version=0, actor_context=_session(admin, TAG_A),
+            )
+
         team.assign(db, reg, p1, admin, "pharmacy.primary_pharmacist", expected_assignments=[], actor=admin)
         audit_count_before_manager = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
         # 全体一覧（allowed=None）
@@ -770,7 +778,11 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
 
         # context / query 絞り込み
         # サインインの無い一覧には、職員個人の確認状態を混ぜない。
-        unsigned = manager.list_recordings(db, registry=reg, allowed=None, inference_runs=live_runs)
+        def review_states(result):
+            return {item["audio_id"]: item["review_state"] for item in result["items"]}
+
+        assert review_states(all_res)[seg_v1["audio_id"]] == "reviewed"
+        unsigned = manager.list_recordings(db, registry=reg, allowed=None, actor=admin, inference_runs=live_runs)
         assert {item["review_state"] for item in unsigned["items"]} == {"unreviewed"}
 
         only_meetings = manager.list_recordings(

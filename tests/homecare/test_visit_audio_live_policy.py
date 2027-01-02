@@ -377,6 +377,22 @@ def test_the_callers_readiness_is_used_without_reading_the_configuration_again(w
     assert codes(world.decide(transcription_ready=False)) == ("transcription_not_ready",) * 5
 
 
+def test_a_sign_in_that_expires_during_the_readiness_check_is_refused(world, monkeypatch):
+    clock = [time.time()]
+    session_id = world.db.execute(
+        "INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at) "
+        "VALUES(?,?,'synthetic@example.invalid',1,?)", ("e" * 64, world.actor, clock[0] + 10)).lastrowid
+
+    def slow_ready(db, **kwargs):
+        clock[0] += 60
+        return True
+
+    monkeypatch.setattr(policy.time, "time", lambda: clock[0])
+    monkeypatch.setattr(homecare_transcription, "ready", slow_ready)
+    context = {**session(world.actor), "session_id": session_id}
+    assert codes(world.decide(actor_context=context)) == ("auth_required",) * 5
+
+
 def test_inside_a_transaction_the_caller_must_bring_the_readiness(world, monkeypatch):
     def unread(db, **kwargs):
         raise AssertionError("configuration read while a transaction is open")
