@@ -1,12 +1,13 @@
 """患者のいま: 項目ごとの直近の有効値・比較できる前回値・要確認・予定を返す読取り専用の投影。
 
-It only narrows what ``patient_state_items`` settled: a conflicting, undated or unconfirmed record is
+It only narrows what ``patient_state_occasions`` settled: a conflicting, undated or unconfirmed record is
 never made current here, whatever the words say. Nothing is stored, generated or sent."""
 from datetime import datetime
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import FOLD, normalize_occurrences
+from patient_state_events import FOLD
 from patient_state_items import _CORRECTING, ITEMS, same_matter
+from patient_state_occasions import settle
 from site_time import JST
 
 # The screen that reads ``now`` is enabled in a later change. Until then no response has the key.
@@ -56,16 +57,25 @@ def _label(row, item_labels):
 
 
 class _Evidence:
-    """The opaque keys a part of the answer cites, with the posts that quote the same record."""
+    """The opaque keys a part of the answer cites, with the posts that quote the same record.
 
-    def __init__(self, occurrences, sources):
-        self.sources, self.used, self.quoting = sources, {}, {}
+    A corrected record is cited by its newest version, the one that gives the value."""
+
+    def __init__(self, occurrences, sources, versions):
+        self.sources, self.used, self.quoting, self.versions = sources, {}, {}, versions
         for row in occurrences:
             if row["repeats"]:
                 self.quoting.setdefault(row["repeats"], []).append(row["fact_id"])
 
     def cite(self, *fact_ids):
-        refs = list(dict.fromkeys(ref for fid in fact_ids for ref in (fid, *self.quoting.get(fid, ()))))
+        return self._use(ref for fid in fact_ids for ref in (self.versions.get(fid, (fid,))[-1], *self.quoting.get(fid, ())))
+
+    def chain(self, *fact_ids):
+        """Every version of the corrected ones among the records, from the first to the newest."""
+        return self._use(ref for fid in fact_ids for ref in self.versions.get(fid, ()))
+
+    def _use(self, refs):
+        refs = list(dict.fromkeys(refs))
         self.used.update((ref, self.sources.get(ref)) for ref in refs)
         return refs
 
@@ -73,7 +83,9 @@ class _Evidence:
 def _observation(rows, evidence):
     exact = all(row["precision"] == "minute" for row in rows)
     return {"text": rows[0]["value"], "observed_at": rows[0]["at"] if exact else rows[0]["at"][:10],
-            "precision": "minute" if exact else "day", "refs": evidence.cite(*(row["fact_id"] for row in rows))}
+            "precision": "minute" if exact else "day", "refs": evidence.cite(*(row["fact_id"] for row in rows)),
+            **({"corrected": True, "correction_refs": chain}
+               if (chain := evidence.chain(*(row["fact_id"] for row in rows))) else {})}
 
 
 def _comparison(last, previous, undecided):
@@ -233,13 +245,14 @@ def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_la
     gone = {"reason": "invalidated", "item": None, "label": "編集・削除された記録", "subject": "unknown", "refs": []}
     if assessed is None:
         return {**result, "attention": [gone] if outdated else []}
-    occurrences = normalize_occurrences(assessed["reports"], bodies=assessed["bodies"])
-    evidence = _Evidence(occurrences, assessed["sources"])
+    assessed, occurrences, versions = settle(assessed)
+    evidence = _Evidence(occurrences, assessed["sources"], versions)
     bound = {r["source_fact_id"] for r in assessed["relations"] if r["type"] in ("corrects", "retracts")}
     corrections = [r for r in (*assessed["reports"], *assessed["lost"]) if r["fact"]["id"] not in bound and _corrects(r["fact"])]
     series = {}
     for row in occurrences:
-        if row["item"] and row["state"] != "plan" and row["axis"] != "unread" and not row["repeats"] and _about_patient(row["subject"], row["item"]):
+        asks = row["report"]["apart"] and row["state"] != "history"   # it says nothing of the value
+        if row["item"] and row["state"] != "plan" and not asks and row["axis"] != "unread" and not row["repeats"] and _about_patient(row["subject"], row["item"]):
             series.setdefault(row["series"], []).append(row)
     rows, unsettled = [], []
     for members in series.values():

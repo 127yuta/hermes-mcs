@@ -259,10 +259,7 @@ def _settle(reports, bound):
 
     matters, categories = {}, {}
     for report in reports:
-        fact = report["fact"]
-        report["day"] = _day(fact.get("temporal") or {}) if report["past"] is None else None
-        report["matter"] = patient_context_projection.dependency_entity(fact)
-        subject = report["subject"]
+        fact, subject = report["fact"], report["subject"]
         matters.setdefault((fact["category"], report["matter"], subject), []).append(report)
         if fact["id"] not in bound and _CORRECTING.search(fact.get("evidence") or ""):
             categories.setdefault((fact["category"], subject), []).append(report)
@@ -350,29 +347,55 @@ def assess(facts, *, bodies=None, dependency_losses=(), invalidated=(), symptoms
     Each keeps its fact, so the quoted position and the time axes stay available to a reader
     that needs more than a day. ``doubted`` marks a state only a later open record took back.
     A report that quotes an earlier record is history to the shared projection, so the day it was
-    posted never stands in for the day it was observed."""
+    posted never stands in for the day it was observed. ``taken_back`` has the replaced reports and
+    ``read`` what ``reassess`` starts from."""
     bodies = bodies or {}
     facts = [_timed(fact) for fact in facts]
     past = {fact["id"]: past_reference(fact, bodies.get(fact.get("message_id"))) for fact in facts}
-    facts = [{**fact, "historical": True} if past[fact["id"]] is not None else fact for fact in facts]
-    projection = patient_context_projection.project(facts, dependency_losses=dependency_losses)
+    return _assess({"facts": facts, "past": past, "bodies": bodies, "dependency_losses": dependency_losses,
+                    "invalidated": invalidated, "symptoms": symptoms})
+
+
+def reassess(assessed, *, changed, omitted, apart) -> dict:
+    """``assess`` once more, for a reader that told observations of one day apart.
+
+    ``changed`` has the facts read differently, ``omitted`` the ids that are no report of their own any
+    more, and ``apart`` the states of reports that are about another moment or state nothing: they take no
+    part in settling the others. The rest passes every check of ``assess``, and ``assessed`` stays as it is."""
+    read = assessed["read"]
+    return _assess({**read, "facts": [changed.get(fact["id"], fact) for fact in read["facts"]]},
+                   omitted=omitted, apart=apart)
+
+
+def _assess(read, *, omitted=frozenset(), apart=None):
+    past, bodies, apart = read["past"], read["bodies"], apart or {}
+    facts = [{**fact, "historical": True} if past[fact["id"]] is not None or fact["id"] in apart or fact["id"] in omitted
+             else fact for fact in read["facts"]]
+    projection = patient_context_projection.project(facts, dependency_losses=read["dependency_losses"])
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     revisions = [r for r in projection["relations"] if r["type"] in ("corrects", "retracts")]
     replaced = {relation["target_fact_id"] for relation in revisions}
-    reports = []
+    reports, taken_back = [], []
     for fact in facts:
-        if fact["id"] not in replaced:
-            subject, earlier = _subject(fact, bodies.get(fact.get("message_id"))), past[fact["id"]]
-            reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms),
-                            "state": _state(fact, buckets[fact["id"]], earlier)})
-    _settle(reports, {relation["source_fact_id"] for relation in revisions})
+        fid, temporal = fact["id"], fact.get("temporal") or {}
+        if fid in omitted:
+            continue
+        subject = _subject(fact, bodies.get(fact.get("message_id")))
+        (taken_back if fid in replaced else reports).append({
+            "fact": fact, "past": past[fid], "subject": subject, "keys": _item_keys(fact, subject, symptoms=read["symptoms"]),
+            "state": apart.get(fid) or _state(fact, buckets[fid], past[fid]), "apart": fid in apart,
+            "day": _day(temporal) if past[fid] is None else None,
+            "matter": patient_context_projection.dependency_entity(fact)})
+    together = [report for report in reports if not report["apart"]]
+    _settle(together, {relation["source_fact_id"] for relation in revisions})
     # A missing or partially analysed observation cannot promote an older one to the current state.
     # Keep only its scope for comparison. Neither its excerpt nor its attributes leave this function.
     for report in reports:
         if report["fact"].get("extraction_partial"):
             report["state"] = "unconfirmed"
-    lost = _doubt(reports, invalidated, symptoms=symptoms)
-    return {"reports": reports, "lost": lost, "relations": projection["relations"], "replaced": len(replaced)}
+    lost = _doubt(together, read["invalidated"], symptoms=read["symptoms"])
+    return {"reports": reports, "lost": lost, "relations": projection["relations"], "replaced": len(replaced),
+            "taken_back": taken_back, "read": read}
 
 
 def item_rows(assessed, *, bodies=None, professions=None) -> dict:

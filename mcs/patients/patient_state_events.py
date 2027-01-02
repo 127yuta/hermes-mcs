@@ -49,24 +49,27 @@ _VALUES = {
                                   r"(?!\s*(?:→|⇒|から|[/点以未程mc]))", re.I)),),
     "nutrition": (("intake", re.compile(rf"(?P<v>完食|全量|半量|欠食|絶食|(?<![\d~])\d(?:~\d)?割{_ROUND}"
                                    rf"|(?<![\d/])\d/\d(?:量|程度|ほど|くらい)|{_NUM}%{_ROUND})")),
-                  ("fluid", re.compile(rf"(?P<v>{_AMOUNT}(?:ml|cc|L){_ROUND})", re.I))),
+                  ("fluid", re.compile(rf"(?P<v>{_AMOUNT}[ 　]?(?:ml|cc|L){_ROUND})", re.I))),
     "excretion": (("absence", re.compile(r"(?P<v>(?<!\d)\d+日間[^\d]{0,6}(?:なし|ない|ありません))"
                                           r"|(?:排便|便通)[がはも]?(?P<w>\d+日(?:なし|ない|ありません))")),
                   ("count", re.compile(rf"(?P<v>{_AMOUNT}回{_ROUND})")),
-                  ("volume", re.compile(rf"(?P<v>{_AMOUNT}(?:ml|cc){_ROUND})", re.I)),
+                  ("volume", re.compile(rf"(?P<v>{_AMOUNT}[ 　]?(?:ml|cc){_ROUND})", re.I)),
                   ("presence", re.compile(r"(?:排便|便通|排尿)[はがも]?(?P<v>あり(?!ません)|なし|ありません)"))),
     "sleep": (("duration", re.compile(rf"(?P<v>{_AMOUNT}時間(?:半)?{_ROUND})(?!おき|ごと|前|後|半)")),
               ("awakenings", re.compile(rf"覚醒\D{{0,3}}(?P<v>{_AMOUNT}回{_ROUND})|(?P<w>{_AMOUNT}回{_ROUND})\D{{0,4}}覚醒"))),
     "mobility": (("level", _LEVEL),), "assistance": (("level", _LEVEL),),
 }
 # A limit, an order, a usual or compared amount, or a negated one is not what was observed.
-_NOT_MEASURED = re.compile(r"目標|制限|指示|予定|(?<!介助)(?<!介助が)(?<!見守り)(?<!見守りが)必要|不要|なし|拒否|ように|前回|普段|通常|以前|まで|できず|せず|ではな|じゃな|ない|ません")
+_NOT_MEASURED = re.compile(r"目標|制限|指示|予定|(?<!介助)(?<!介助が)(?<!見守り)(?<!見守りが)必要|不要|なし|拒否|ように|前回|普段|通常|以前|(?<![時分半\d朝昼夕晩夜日])まで|できず|せず|ではな|じゃな|ない|ません")
 _DENIED = re.compile(r"ない|ませ|未|ず|拒否|忘れ|なし|なかった")
 _USE = re.compile(r"服用|内服|使用|投与|飲|貼|塗|吸入|点眼|注射")
 # What a difference needs to be stated before two values of this attribute are comparable.
 _NEEDS = {"score": ("condition", "scale"), "intake": ("meal",), "level": ("action",), "duration": ("sleep",),
           "awakenings": ("sleep",), "volume": ("elimination",), "count": ("elimination", "window"), "fluid": ("window",),
           "actual_dose": ("basis",)}
+# The span an amount was counted over, as it is written. A value over a span is no single moment's.
+_EXTENT = re.compile(r"(?:午前|午後)?\d{1,2}(?:時(?:半|\d{1,2}分)?|:\d{2})\s*(?:まで|から|以降|以後|時点|[~\-−ー–])"
+                     r"|午前中|日中|1日(?!\d*回)|24時間|終日|累計|合計|総量")
 _SOME_DAYS = re.compile(r"\d日")
 _WINDOW = re.compile(r"1日|24時間|終日")
 _UNIT = re.compile(r"(?:ml|cc|l|mm|cm|%)", re.I)
@@ -81,6 +84,12 @@ def series_key(project_id, subject, item, axis, drugs_or_symptoms, conditions) -
     """What makes two observations the same thing seen twice. A digest, so no name or value is in it."""
     return payload_hash(["patient-now-series/1", project_id, subject, item, axis, sorted(drugs_or_symptoms),
                          sorted((key, value) for key, value in conditions.items() if value)])
+
+
+def extent(text):
+    """The spans named in a folded text, one spelling for each."""
+    return frozenset(re.sub(r"\s|(?<=\d):00", lambda m: "時" if m[0] == ":00" else "", hit.group())
+                     for hit in _EXTENT.finditer(text))
 
 
 def _clock(hit, text, planned):
@@ -297,14 +306,16 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
         missing.append("value")
     state = report["state"]
     posted = fact.get("posted_at_ts")
-    if (moment["precision"] == "minute" and state not in ("plan", "conflicting") and posted is not None
-            and datetime.fromisoformat(moment["at"]).timestamp() > posted):
+    early = (moment["precision"] == "minute" and posted is not None
+             and datetime.fromisoformat(moment["at"]).timestamp() > posted)
+    if early and state not in ("plan", "conflicting"):
         state = "unconfirmed"   # nothing can have been observed after it was posted
     named = names(fact)
     series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
-    return {"series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
+    return {"extent": extent(reading.text), "unclear": [kind for kind, (_, open_) in marks.items() if open_],
+            "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,
             "event_id": payload_hash([series, moment["at"] or evidence]), "evidence_id": evidence,
-            "fact_id": fact["id"], "repeats": repeats, "report": report}
+            "fact_id": fact["id"], "repeats": repeats, "report": report, "early": early}

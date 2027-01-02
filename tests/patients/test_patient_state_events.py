@@ -102,6 +102,13 @@ def test_a_limit_a_denied_amount_or_a_change_is_not_read_as_the_value(category, 
         assert row["value"] in (None, "あり")
 
 
+@pytest.mark.parametrize("text,value", [
+    ("本日11時までの飲水は400 mL。", "400 mL"), ("本日11:00までの飲水は400mL。", "400mL"), ("本日、水分は400 mLまで。", None)])
+def test_the_end_of_a_span_is_not_a_limit_of_the_amount(text, value):
+    row, = _one("nutrition", text)
+    assert row["value"] == value and row["precision"] == "day"
+
+
 def test_an_order_an_actual_use_and_a_nonuse_are_different_assertions():
     plan, = _one("medications", "明日8時に合成薬Aを服用予定です。", DRUG_A)
     used, = _one("medications", "本日8時、合成薬Aを服用しました。", DRUG_A)
