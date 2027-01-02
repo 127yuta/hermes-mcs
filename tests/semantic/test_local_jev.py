@@ -430,6 +430,56 @@ def test_local_switch_never_overrides_an_existing_hold(tmp_path, monkeypatch, ho
         db.close()
 
 
+@pytest.mark.parametrize("later_reservation", [False, True])
+def test_requeued_qc_distinguishes_closed_skips_from_a_later_reservation(tmp_path, monkeypatch, later_reservation):
+    """An unavailable service may have closed several attempts on the same extraction."""
+    import semantic_qc
+    from semantic_testkit import _ReservingJev, _patient
+
+    db = _ledger(tmp_path)
+    try:
+        _patient(db)
+        db.save_messages([_message()])
+        _v2_artifact(db, 1, _hash(db))
+        clock = time.time()
+        monkeypatch.setattr(time, "time", lambda: clock)
+        monkeypatch.setattr(jev, "api_key", lambda *a, **kw: None)
+
+        def run(cfg, client):
+            cfg["semantic"].update(summary_mode="off", loop_mode="off")
+            return semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                          jev_client=client, llm_fn=_local_judge_llm)
+
+        for _ in range(2):
+            original = _ReservingJev(_FakeJev(error=jev.JevError("payment_required", "http_402", status=402)))
+            out = run(_cfg("assist", extract_qc="annotate", judge="jev"), original)
+            assert original.requests_made == 1 and out["jev_skipped"] == {"service_unavailable": 1}
+            clock += 26 * 3600
+        # The work was queued while Jev was available, then its budget ran out.
+        assert semantic_qc._qc_seed(db, clock) == 1
+        assert len(db.artifacts("extract_qc_skipped")) == len(db.artifacts("semantic_usage")) == 2
+        if later_reservation:
+            with db.db:
+                db.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,created_at) "
+                              "SELECT kind,project_id,message_id,content,model,meta,? FROM artifacts "
+                              "WHERE kind='semantic_usage' ORDER BY artifact_id DESC LIMIT 1", (clock,))
+
+        def evidence():
+            return [tuple(r) for r in db.db.execute(
+                "SELECT * FROM artifacts WHERE kind IN ('semantic_usage','extract_qc_skipped') ORDER BY artifact_id")]
+
+        before = evidence()
+        client = _ReservingJev()
+        cfg = _cfg("assist", extract_qc="annotate", budget=0)
+        out = run(cfg, client)
+        assert out.get("local_judge_done", 0) == int(not later_reservation)
+        assert out["done"] == len(db.artifacts("extract_qc")) == int(not later_reservation)
+        assert run(cfg, client)["done"] == 0
+        assert not client.requests_made and evidence() == before
+    finally:
+        db.close()
+
+
 @pytest.mark.parametrize("implicit", [False, True])
 def test_partial_external_qc_is_not_consumed_by_a_local_judge(tmp_path, monkeypatch, implicit):
     import semantic_qc

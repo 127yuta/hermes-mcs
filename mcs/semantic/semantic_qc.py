@@ -56,48 +56,56 @@ QC_REALTIME_MAX_AGE_S = 60 * 86400
 
 def skipped_current(db, project_id, message_id, source_id, source_hash, version, scfg):
     """A skip is usable only for this extraction and without a known QC objection."""
-    rows = db.execute("SELECT content,meta FROM artifacts WHERE kind='extract_qc_skipped' "
+    return _verified_skip_id(db, project_id, message_id, source_id, source_hash, version, scfg,
+                             answerless=False) is not None
+
+
+def _verified_skip_id(db, project_id, message_id, source_id, source_hash, version, scfg, *, answerless):
+    """Validate the bounded history once. A change of judge also requires no partial answers."""
+    rows = db.execute("SELECT content,meta,artifact_id FROM artifacts WHERE kind='extract_qc_skipped' "
                       "AND project_id=? AND message_id=? ORDER BY artifact_id DESC LIMIT 1025",
                       (project_id, message_id)).fetchall()
     source = db.execute("SELECT content FROM artifacts WHERE artifact_id=? AND kind='extract_llm' "
                         "AND project_id=? AND message_id=?", (source_id, project_id, message_id)).fetchone()
     if not rows or len(rows) > 1024 or source is None:
-        return False
+        return None
     try:
         extraction = strict_json(source[0])
-        matched = False
+        latest = None
         for row in rows:
             content, meta = strict_json(row[0]), strict_json(row[1])
             if not isinstance(meta, dict) or not is_current(meta):
-                return False
+                return None
             if meta.get("hash") != source_hash or meta.get("source_artifact_id") != source_id:
                 continue
-            matched = True
-            if not isinstance(content, dict):
-                return False
+            if answerless and (type(meta["source_artifact_id"]) is not int or "fallback_from_policy" in meta):
+                return None
+            latest = latest or row[2]
+            if not isinstance(content, dict) or (answerless and content.keys() != {"status", "reason"}):
+                return None
             questions, _, _ = recorded_questions(extraction, content)
             if (content.get("status") != "SKIPPED"
                     or content.get("reason") not in jev.SKIP_REASONS
                     or type(meta.get("extract_version")) is not int or meta["extract_version"] != version):
-                return False
+                return None
             partial = content.get("partial_answers", {})
             if not isinstance(partial, dict) or set(partial) - set(questions):
-                return False
+                return None
             for qid, answer in partial.items():
                 if not isinstance(answer, dict) or answer.get("type") != questions[qid].get("type"):
-                    return False
+                    return None
                 if answer["type"] == "noul":
                     value = answer.get("noul")
                     if type(value) not in (int, float) or not math.isfinite(value) or not scfg["match_threshold"] <= value <= 1:
-                        return False
+                        return None
                 elif (qid != "urg" or answer.get("choice") != extraction.get("urgency")
                       or type(answer.get("confidence")) not in (int, float)
                       or not math.isfinite(answer["confidence"])
                       or not scfg["match_threshold"] <= answer["confidence"] <= 1):
-                    return False
-        return matched
+                    return None
+        return latest
     except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
-        return False
+        return None
 
 
 def qc_scope_sql(now: float, msg: str = "m") -> tuple[str, tuple]:
@@ -446,8 +454,29 @@ def _qc_input(db, job, now, *, scfg=None) -> _QCInput | None:
     return _QCInput(art, ex, questions, layout, state, binding, answered)
 
 
-def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
-    """Keep each extraction on its first judge, including a prior quota wait."""
+def terminal_skip(db, token, payload, scfg):
+    """Return the last answerless skip for this requeued extraction, never for unfinished work."""
+    import extract_llm
+    version = extract_llm.EXTRACT_VERSION
+    pid, mid = token.project_id, token.message_id
+    if (token.state != "pending" or type(payload.get("ver")) is not int or payload["ver"] != version
+            or type(payload.get("source_artifact_id")) is not int):
+        return None
+    source = db.execute(
+        "SELECT m.content_hash,a.artifact_id FROM messages m JOIN artifacts a "
+        f"ON a.artifact_id={qc_source_id(version=version)} WHERE m.project_id=? AND m.message_id=? "
+        "AND EXISTS (SELECT 1 FROM artifacts s WHERE s.project_id=m.project_id AND s.message_id=m.message_id "
+        "AND s.kind='extract_qc_skipped')", (pid, mid)).fetchone()
+    if source is None or payload.get("hash") != source[0] or payload["source_artifact_id"] != source[1]:
+        return None
+    return _verified_skip_id(db, pid, mid, source[1], source[0], version, scfg, answerless=True)
+
+
+def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, closed_by=None):
+    """Keep each extraction on its first judge, including a prior quota wait.
+
+    A terminal skip without any answer leaves no judge to keep.
+    """
     pid, mid = token.project_id, token.message_id
     rows = db.execute("SELECT artifact_id,kind,model,meta FROM artifacts WHERE project_id=? AND message_id=? "
                       "AND (kind=? OR (? AND kind IN (?,?))) ORDER BY artifact_id DESC",
@@ -470,6 +499,8 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
                     or any(meta.get(k) != v for k, v in judge_meta(candidate).items())):
                 return None
             return {**candidate, "_qc_started": row["artifact_id"]}
+        if row["kind"] == "extract_qc_skipped" and closed_by is not None:
+            continue
         # In particular, never replace partial external answers with a skip.
         return None if unavailable else scfg
     if not unavailable:

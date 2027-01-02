@@ -517,8 +517,12 @@ def _job_policy(db, cfg, scfg, token, payload, skip):
         return None if implicit else scfg
     alternate = "execution_generation" in payload and _alternate_execution(cfg, scfg, payload)
     unavailable = implicit is not None or alternate or skip is not None
+    closed = None
     if token.kind == QC_JOB_KIND:
-        selected = semantic_qc.automatic_judge(db, token, payload, reference, candidate, unavailable=unavailable)
+        # A local continuation still needs the same proof after Jev recovers.
+        closed = semantic_qc.terminal_skip(db, token, payload, reference)
+        selected = semantic_qc.automatic_judge(db, token, payload, reference, candidate,
+                                               unavailable=unavailable, closed_by=closed)
     else:
         selected = semantic_job_run.automatic_judge(
             db, token, payload, reference, candidate, unavailable=unavailable,
@@ -528,7 +532,7 @@ def _job_policy(db, cfg, scfg, token, payload, skip):
     if not local_judge(selected):
         # The reconstructed external policy can verify a receipt, never authorize a call.
         return None if implicit or alternate else selected
-    if semantic_job_run.has_judge_usage(db, token, payload):
+    if semantic_job_run.has_judge_usage(db, token, payload, closed_by=closed):
         return None
     generation = payload["execution_generation"] if alternate else runtime.execution_generation(scfg)
     return {**selected, "_fallback_execution_generation": generation}

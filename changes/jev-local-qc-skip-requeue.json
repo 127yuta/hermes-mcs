@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "Jevで見送った抽出結果の確認を、Jevが使えない間もこのMacで進める",
+  "summary": "Jevの障害で見送った抽出結果の確認が、その後の支払い拒否や鍵の削除でJevが使えなくなると保留のまま残り、その患者の患者コンテキストが更新されないことがありました。回答が1件も保存されていない見送りに限り、既定の自動切り替えでこのMacの判定に回します。",
+  "upgrade": "追加操作は不要です。再登録済みの確認は待機期限を過ぎた後の巡回で再開できます。`semantic.judge` を明示した設定と `semantic.mode: off` の動作は変わりません。",
+  "details": [
+    "見送り前の送信の記録は消さず、1日の送信数にも数えたままにします。Jevへ送り直すことはありません。",
+    "Jevの回答が一部でも保存されている確認、見送りより後に送信の記録がある確認、読み取れない送信の記録がある確認、送信停止中の確認は、これまでどおり保留します。",
+    "このMacで始めた確認は、Jevが復旧した後もこのMacで続けます。"
+  ],
+  "refs": ["mcs/semantic/semantic_qc.py", "mcs/semantic/semantic_job_run.py", "mcs/semantic/semantic_drain.py"],
+  "meaning_contract": "unchanged"
+}

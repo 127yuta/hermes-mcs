@@ -33,9 +33,9 @@ def _fact_kind(scfg) -> str:
     return KIND_FACTS_V2 if scfg.get("fact_source", "legacy") == "canonical" else KIND_FACTS
 
 
-def has_judge_usage(db, token, payload, *, after_bundle=None):
+def has_judge_usage(db, token, payload, *, after_bundle=None, closed_by=None):
     """Require no outstanding send for this work, including across re-seeds."""
-    usage = _judge_usage_id(db, token, payload, after_bundle=after_bundle)
+    usage = _judge_usage_id(db, token, payload, after_bundle=after_bundle, closed_by=closed_by)
     if usage is None:
         return False
     if token.kind != semantic_policy.JOB_KIND or (after_bundle is not None and usage > after_bundle):
@@ -43,8 +43,12 @@ def has_judge_usage(db, token, payload, *, after_bundle=None):
     return not _settled_previous_registry(db, token, payload, usage)
 
 
-def _judge_usage_id(db, token, payload, *, after_bundle=None, reservations_only=False):
-    """Latest relevant reservation, including an unreadable one that cannot be ruled out."""
+def _judge_usage_id(db, token, payload, *, after_bundle=None, reservations_only=False, closed_by=None):
+    """Latest relevant reservation, including an unreadable one that cannot be ruled out.
+
+    ``closed_by`` is the terminal QC skip of this extraction. Sends reserved
+    before it ended with it: they stay counted and no longer hold the job.
+    """
     # A reservation can survive an interrupted send with no answers and zero
     # attempts. A different job (QC vs semantic) may own the same message.
     for row in db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
@@ -67,6 +71,12 @@ def _judge_usage_id(db, token, payload, *, after_bundle=None, reservations_only=
             if after_bundle is not None and row["artifact_id"] > after_bundle:
                 return row["artifact_id"]
             generation = meta.get("generation")
+            if (closed_by is not None and row["artifact_id"] < closed_by and generation == token.generation
+                    and type(meta.get("job_id")) is int and type(content.get("job_id")) is int
+                    and content.keys() == {"job_id", "reserved"} and content.get("reserved") is True
+                    and meta.get("reserved") is True and type(meta.get("jev_requests")) is int
+                    and meta["jev_requests"] == 1):
+                continue
             if (not isinstance(generation, str) or not generation or generation == token.generation
                     or "stale_execution_generation" in payload.get("reprocess_reasons", ())):
                 return row["artifact_id"]
