@@ -273,13 +273,13 @@ def _read_online_meetings(db, params, ctx):
     return {"items": homecare_online_meetings.of_day(db, params["day"], patient_id=params.get("patient"))}
 
 
-def _write_online_meeting_record(db, body, ctx):
+def _write_online_meeting_record(db, body, op, ctx):
     return {"meeting_id": homecare_online_meetings.record(
         db, body["patient_id"], body["day"], start_time=body.get("start_time"),
         end_time=body.get("end_time"), link=body.get("link"), note=body.get("note"), now=ctx.now)}
 
 
-def _write_online_meeting_cancel(db, body, ctx):
+def _write_online_meeting_cancel(db, body, op, ctx):
     homecare_online_meetings.cancel(db, body["meeting_id"], now=ctx.now)
     return {"cancelled": True}
 
@@ -293,7 +293,7 @@ def _read_notice_drafts(db, params, ctx):
     return {"items": items}
 
 
-def _write_notice_generate(db, body, ctx):
+def _write_notice_generate(db, body, op, ctx):
     return homecare_notice_drafts.generate(
         db, body["patient_id"], body["day"], notified=body.get("notified"),
         current=body["current"], office_name=body["office_name"],
@@ -301,19 +301,19 @@ def _write_notice_generate(db, body, ctx):
         link_generation=body.get("link_generation"))
 
 
-def _write_notice_draft_edit(db, body, ctx):
+def _write_notice_draft_edit(db, body, op, ctx):
     return homecare_notice_drafts.edit_tx(db, body["draft_id"], body["text"],
                                           actor=body.get("actor"), now=ctx.now)
 
 
-def _write_notice_draft_approve(db, body, ctx):
+def _write_notice_draft_approve(db, body, op, ctx):
     if not body.get("reason"):
         raise ValueError("bad_request")
     return homecare_notice_drafts.approve_tx(db, body["draft_id"], approver=body.get("actor") or "unknown",
                                              reason=body["reason"], expires_at=body.get("expires_at"), now=ctx.now)
 
 
-def _write_notice_draft_cancel(db, body, ctx):
+def _write_notice_draft_cancel(db, body, op, ctx):
     return homecare_notice_drafts.cancel_tx(db, body["draft_id"], now=ctx.now)
 
 
@@ -326,7 +326,7 @@ def _read_reply_drafts(db, params, ctx):
     return {"items": items}
 
 
-def _write_reply_create(db, body, ctx):
+def _write_reply_create(db, body, op, ctx):
     return homecare_reply_drafts.create_tx(
         db, body["patient_id"], body["project_id"], body["parent_post"],
         body["parent_version"], body["text"],
@@ -334,18 +334,18 @@ def _write_reply_create(db, body, ctx):
         link_generation=body.get("link_generation"))
 
 
-def _write_reply_edit(db, body, ctx):
+def _write_reply_edit(db, body, op, ctx):
     return homecare_reply_drafts.edit_tx(db, body["reply_id"], body["text"], now=ctx.now)
 
 
-def _write_reply_approve(db, body, ctx):
+def _write_reply_approve(db, body, op, ctx):
     if not body.get("reason"):
         raise ValueError("bad_request")
     return homecare_reply_drafts.approve_tx(db, body["reply_id"], approver=body.get("actor") or "unknown",
                                             reason=body["reason"], now=ctx.now)
 
 
-def _write_reply_cancel(db, body, ctx):
+def _write_reply_cancel(db, body, op, ctx):
     return homecare_reply_drafts.cancel_tx(db, body["reply_id"], now=ctx.now)
 
 
@@ -1949,7 +1949,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts, sheet_reader=sheet_reader,
                                         professional_posts=professional_posts, care_events=care_events,
-                                        used_receipt=used_receipt)
+                                        used_receipt=used_receipt, now=time.time())
 
         scoped = allowed is not None and op not in _LINK_WRITES
 

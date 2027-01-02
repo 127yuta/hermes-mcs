@@ -28,3 +28,23 @@ def test_no_mixing_in_visit_counts(db):
     proof = om.verify_no_visit_mixing(db, "2026-06-01")
     assert proof["online_meetings"] == 1 and proof["visits"] == 0
     assert "訪問ではありません" in proof["note"]
+
+
+def test_api_record_and_cancel_use_registered_write_routes(db):
+    import homecare_api
+    import homecare_catalog
+
+    db.execute("INSERT INTO patients(patient_id, name, phone, created_at, updated_at) VALUES(1, '患者', '000', 0, 0)")
+    db.execute("INSERT INTO staff(staff_id, name, created_at, updated_at) VALUES(1, '職員', 0, 0)")
+    registry = homecare_catalog.registry(["pharmacy"])
+    made = homecare_api.write(db, "online-meeting.record",
+                              {"patient_id": 1, "day": "2026-06-01", "start_time": "10:00", "actor": 1},
+                              registry=registry, allowed=None)
+    assert made["meeting_id"]
+    created = db.execute("SELECT created_at FROM online_meetings WHERE meeting_id=?",
+                         (made["meeting_id"],)).fetchone()[0]
+    assert created > 0
+    out = homecare_api.write(db, "online-meeting.cancel", {"meeting_id": made["meeting_id"], "actor": 1},
+                             registry=registry, allowed=None)
+    assert out["cancelled"] is True
+    assert om.of_day(db, "2026-06-01") == []

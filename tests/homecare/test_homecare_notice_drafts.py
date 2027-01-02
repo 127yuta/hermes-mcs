@@ -74,6 +74,19 @@ def test_approval_binding_and_double_submit(db):
     assert first["receipt_id"]
 
 
+def test_approved_but_unsent_notice_can_be_cancelled(db):
+    _patient(db)
+    _gen(db)
+    draft = nd.list_drafts(db)[0]
+    receipt = nd.approve_tx(db, draft["draft_id"], approver="s1", reason="r", now=200.0)
+    out = nd.cancel_tx(db, draft["draft_id"], now=210.0)
+    assert out["cancelled"] is True
+    assert db.execute("SELECT state FROM notice_drafts WHERE draft_id=?",
+                      (draft["draft_id"],)).fetchone()["state"] == "cancelled"
+    assert db.execute("SELECT state FROM notice_receipts WHERE receipt_id=?",
+                      (receipt["receipt_id"],)).fetchone()["state"] == "cancelled"
+
+
 def test_stale_approval_listed_after_version_change(db):
     _patient(db)
     _gen(db, version=3)
@@ -106,6 +119,24 @@ def test_basis_unknown_creates_nothing(db):
                       office_name="合成薬局", schedule_version=3, now=100.0)
     assert out["drafted"] is False and out["reason"] == "basis_unknown"
     assert nd.list_drafts(db) == []
+
+
+def test_api_cancel_uses_the_registered_write_route(db):
+    import homecare_api
+    import homecare_catalog
+
+    _patient(db)
+    _gen(db)
+    draft = nd.list_drafts(db)[0]
+    registry = homecare_catalog.registry(["pharmacy"])
+    approved = homecare_api.write(db, "notice-draft.approve",
+                                  {"draft_id": draft["draft_id"], "actor": 9, "reason": "内容を確認"},
+                                  registry=registry, allowed=None)
+    assert approved["receipt_id"]
+    out = homecare_api.write(db, "notice-draft.cancel", {"draft_id": draft["draft_id"], "actor": 9},
+                             registry=registry, allowed=None)
+    assert out["cancelled"] is True
+    assert nd.list_drafts(db, states=("cancelled",))[0]["draft_id"] == draft["draft_id"]
 
 
 def test_routes_registered():

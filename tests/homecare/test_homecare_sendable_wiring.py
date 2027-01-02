@@ -2,6 +2,7 @@
 import homecare_catalog
 import homecare_links as links
 import homecare_notice_drafts as notices
+import homecare_reply_drafts as replies
 import homecare_outbound_sender as sender_mod
 import homecare_records as records
 
@@ -73,3 +74,45 @@ def test_unbound_generation_refuses(db, tmp_path):
     out = sender_mod.run_once(db, lambda r: "ok", str(tmp_path / "w"), cfg=CFG_ON, now=200.0,
                               checkers=sender_mod.sendable_checker(db, [ROOM]))
     assert out[0]["sent"] is False and "世代" in out[0]["refused"]
+
+
+def test_same_room_lost_response_room_change_and_internal_reference(db, tmp_path):
+    """同じ部屋で、内部参考案の送信0・手書き返信の応答消失・部屋変更を通す。"""
+    actor, pid = _world(db)
+    links.link(db, pid, 55, actor=actor)
+    generation = links.history_heads(db, patient_id=pid)[pid]
+    notice_receipt = _approved_notice(db, pid, generation)
+    try:
+        replies.create_tx(db, pid, 55, "post-ref", 2, "内部参考の案", machine_generated=True,
+                          link_generation=generation, now=100.0)
+        assert False
+    except ValueError as e:
+        assert str(e) == "approval_required"
+    assert db.execute("SELECT COUNT(*) c FROM reply_receipts").fetchone()["c"] == 0
+
+    first = replies.create_tx(db, pid, 55, "post-1", 2, "承知しました",
+                              link_generation=generation, now=101.0)["reply_id"]
+    first_receipt = replies.approve_tx(db, first, approver="s1", reason="r", now=111.0)
+    calls = []
+    def stub(receipt):
+        calls.append(receipt["receipt_id"])
+        return "lost" if receipt["receipt_id"] == first_receipt["receipt_id"] else "ok"
+    out = sender_mod.run_once(db, stub, str(tmp_path / "w"), cfg=CFG_ON, now=200.0,
+                              checkers=sender_mod.sendable_checker(db, [ROOM]))
+    assert calls == [notice_receipt["receipt_id"], first_receipt["receipt_id"]]
+    assert {row["result"] for row in out} == {"渡した", "不明"}
+    assert db.execute("SELECT state FROM reply_receipts WHERE receipt_id=?",
+                      (first_receipt["receipt_id"],)).fetchone()["state"] == "unknown"
+    review = sender_mod.reconcile(db, lambda receipt: None, str(tmp_path / "w"), now=210.0)["review"]
+    assert [row["receipt_id"] for row in review] == [first_receipt["receipt_id"]]
+
+    second = replies.create_tx(db, pid, 55, "post-2", 2, "確認して連絡します",
+                               link_generation=generation, now=211.0)["reply_id"]
+    replies.approve_tx(db, second, approver="s1", reason="r", now=212.0)
+    links.unlink(db, pid, 55, actor=actor)
+    calls.clear()
+    out = sender_mod.run_once(db, stub, str(tmp_path / "w"), cfg=CFG_ON, now=220.0,
+                              checkers=sender_mod.sendable_checker(db, [ROOM]))
+    assert calls == [], "応答不明と部屋変更後の古い承認は送り直さない"
+    assert any(row.get("refused") and "古い下書き" in row["refused"] for row in out)
+    assert db.execute("SELECT COUNT(*) c FROM reply_drafts WHERE body LIKE '内部参考%'").fetchone()["c"] == 0
