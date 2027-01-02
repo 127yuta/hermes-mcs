@@ -93,7 +93,7 @@
   --list-top: 0px;
   --list-height: auto;
   --name-height: var(--head-h);
-  --patient-tabs-prefix: 0px;
+  --patient-place-prefix: 0px;
   --patient-heading: var(--name-height);
   --aside-w: min(30vw, clamp(19rem, 25vw, 25rem));
   --bar-h: max(58px, calc(20px + 2.25rem));
@@ -673,9 +673,11 @@ body[data-mode="collab"] .tab .icon { width: 17px; height: 17px; }
   body[data-mode="collab"] .tab { flex: 1 0 auto; padding-inline: 5px; min-height: var(--size-44); }
   body[data-mode="collab"] .tab .icon { display: none; }
 }
-.patient-tabs { position: relative; }
-.patient-tabs .tab { min-width: var(--size-44); }
-.page-sub.pinned { position: sticky; top: calc(var(--name-height) - var(--patient-tabs-prefix)); z-index: 9; }
+/* The patient's ways into work, or a work screen's name and way back. */
+.patient-place { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-6); min-width: 0; }
+.patient-place > .button { min-width: var(--size-44); }
+@media (pointer: coarse) { .patient-place > .button { min-height: var(--size-44); } }
+.page-sub.pinned { position: sticky; top: calc(var(--name-height) - var(--patient-place-prefix)); z-index: 9; }
 #patient-chips:not(:empty) { display: contents; }
 body[data-view="mcs"] .page-sub { max-height: 22dvh; overflow-y: auto; }
 body[data-view="mcs"] .workspace > :not(.content) { flex-shrink: 0; }
@@ -910,15 +912,14 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   :root { --bar-h: 52px; }
   .hc-modes { padding-block: 2px calc(2px + env(safe-area-inset-bottom)); }
   .page-head .button, .board-options > summary { min-width: var(--size-44); min-height: var(--size-44); }
-  .heading-actions:has(> .patient-tabs) { flex: 1 1 8rem; }
-  .page-sub:has(.patient-tabs) > .page-meta { flex-basis: 100%; }
+  .heading-actions:has(> .patient-place) { flex: 1 1 8rem; }
+  .page-sub:has(.patient-place) > .page-meta { flex-basis: 100%; }
   .page-head #patient-edit > span, .page-head #refresh-label {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
   .page-head #refresh .icon { display: block; }
   .page-head #board-expand .icon { display: none; }
   .page-head #board-expand { padding-inline: 5px; }
-  .page-sub .patient-tabs .tab { padding-inline: 7px; }
 }
 @container app-bar (max-width: 31rem) {
   .app-bar:has(#viewer-tools:not([hidden])) .brand span { display: none; }
@@ -1093,16 +1094,16 @@ body:has([aria-modal="true"]) { overflow: hidden; }
 /* A short landscape list needs its rows more than a second full-width bar.
    The title, list access, update and expand remain in the same DOM order. */
 @media (min-width: 35rem) and (max-width: 699px) and (max-height: 22rem) {
-  body:not([data-view="mcs"], [data-mode="chats"]) .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-tabs, .heading-actions > .dispensing-toolbar)) {
+  body:not([data-view="mcs"], [data-mode="chats"]) .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-place, .heading-actions > .dispensing-toolbar)) {
     display: grid; grid-template-columns: calc(4rem + var(--space-4)) minmax(0, 1fr);
     grid-template-rows: repeat(4, auto) minmax(0, 1fr);
   }
-  .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-tabs, .heading-actions > .dispensing-toolbar)) > .page-head {
+  .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-place, .heading-actions > .dispensing-toolbar)) > .page-head {
     grid-column: 1; grid-row: 1 / -1; align-self: start; flex-direction: column; flex-wrap: nowrap;
     gap: var(--space-4); padding: var(--space-2); max-height: calc(100dvh - var(--head-top));
     overflow-wrap: anywhere;
   }
-  .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-tabs, .heading-actions > .dispensing-toolbar)) > .content { grid-column: 2; grid-row: -2; }
+  .workspace:has(.directory, .day-nav, .dispensing-board):not(:has(.patient-place, .heading-actions > .dispensing-toolbar)) > .content { grid-column: 2; grid-row: -2; }
   @container patient-bar (width < 5rem) {
     .page-head .button { min-width: var(--size-44); max-width: 100%; padding-inline: var(--space-2); white-space: normal; }
     .page-head .page-title { justify-content: center; text-align: center; text-wrap: balance; }
@@ -1111,28 +1112,27 @@ body:has([aria-modal="true"]) { overflow: hidden; }
   }
 }
 /* Compare the available width with the actual root text size, including text zoom. */
-body:not([data-view="mcs"]):has(> .workspace :is(.patient-tabs, .heading-actions > .dispensing-toolbar)) { container: patient-layout / inline-size; }
+body:not([data-view="mcs"]):has(> .workspace :is(.patient-place, .heading-actions > .dispensing-toolbar)) { container: patient-layout / inline-size; }
 @container patient-layout (min-width: 35rem) {
-  body:not([data-view="mcs"]) .workspace:has(.patient-tabs) {
+  body:not([data-view="mcs"]) .workspace:has(.patient-place) {
     /* Keep the patient ID row above its 19rem wrapping threshold plus both insets. */
     display: grid; grid-template-columns: minmax(calc(19rem + 2 * var(--space-6)), 1fr) minmax(0, auto);
     grid-template-rows: repeat(4, auto) minmax(0, 1fr);
   }
-  .workspace:has(.patient-tabs) > .page-head {
+  .workspace:has(.patient-place) > .page-head {
     gap: 0 var(--space-4); padding: var(--space-2) var(--space-6);
     border-bottom: 1px solid var(--line);
   }
-  .workspace:has(.patient-tabs) > .page-sub {
+  .workspace:has(.patient-place) > .page-sub {
     grid-column: 2; max-width: 50vw; min-width: 0; gap: 0 var(--space-4); padding: var(--space-2);
   }
-  .workspace:has(.patient-tabs) > :not(.page-head, .page-sub) { grid-column: 1 / -1; }
-  .workspace:has(.patient-tabs) > .content { grid-row: -2; }
-  .workspace:has(.patient-tabs) .patient-tabs .tab { padding-inline: var(--space-6); }
-  .workspace:has(.patient-tabs) .page-title { gap: 0 var(--space-6); }
-  .workspace:has(.patient-tabs) .page-meta { text-wrap: balance; }
-  .workspace:has(.patient-tabs) .page-head > .button { padding-inline: var(--space-6); }
+  .workspace:has(.patient-place) > :not(.page-head, .page-sub) { grid-column: 1 / -1; }
+  .workspace:has(.patient-place) > .content { grid-row: -2; }
+  .workspace:has(.patient-place) .page-title { gap: 0 var(--space-6); }
+  .workspace:has(.patient-place) .page-meta { text-wrap: balance; }
+  .workspace:has(.patient-place) .page-head > .button { padding-inline: var(--space-6); }
   @media (max-width: 699px), (max-height: 600px) {
-    .workspace:has(.patient-tabs) .page-sub { position: sticky; top: var(--head-top); z-index: 9; }
+    .workspace:has(.patient-place) .page-sub { position: sticky; top: var(--head-top); z-index: 9; }
   }
 }
 @container patient-bar (max-width: 25rem) {

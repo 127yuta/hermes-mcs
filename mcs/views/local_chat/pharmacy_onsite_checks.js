@@ -545,9 +545,9 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     if (!panel.onsiteItems) return null;
     return panel.onsiteItems.filter(row => onsiteGroup(row) === "現地で確認");
   };
-  // #1979 終了前のお知らせから、最初の未解決の現地用件へ移動する。
-  panel.focusPending = () => {
-    const row = panel.onsitePending()?.[0];
+  // #1979 終了前のお知らせから、選んだ未解決の現地用件へ移動する。
+  panel.focusPending = key => {
+    const row = panel.onsitePending()?.find(item => item.key === key);
     const line = row && displayed.get(row.key);
     const target = line?.querySelector("summary") || line;
     if (!target) return false;

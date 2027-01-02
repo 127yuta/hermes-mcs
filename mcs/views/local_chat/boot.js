@@ -60,6 +60,7 @@ for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, e
   if (!event.target.closest(".hc-create")) closeCreateMenu();
   if (!event.target.closest(".hc-bar-help")) closeDetailsMenu($("hc-bar-help").firstElementChild);
   if (!event.target.closest(".hc-account")) closeAccountMenu();
+  if (!event.target.closest("#record-index:not(.rail)")) closeRecordIndex();
   if (!event.target.closest(".viewer-account")) closeViewerMenu();
 });
 // Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
@@ -67,6 +68,10 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
+function closeRecordIndex() {
+  const index = $("record-index");
+  if (!index.classList.contains("rail")) index.open = false;
+}
 function togglePatientContext({expand = false} = {}) {
   const context = $("patient-context");
   const details = context.querySelector(".context-records");
@@ -105,14 +110,30 @@ function placeRecordTools() {
   }
   // Reparenting a form normally clears focus. Preserve the edit and the caret on rotation.
   if (hadFocus) {
-    const next = active.getClientRects().length ? active : $("all-views");
+    const next = active.getClientRects().length ? active : compactHeader?.matches ? $("record-index").querySelector("summary") : input;
     next.focus();
     if (next === input && selection) input.setSelectionRange(...selection);
   }
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
-// Keep a single scope picker and tab strip across changes of screen and width.
+// One index of records: beside the record while it fits, behind its current name in the toolbar otherwise.
+const wideRecords = globalThis.matchMedia?.("(min-width: 700px)");
+function placeRecordIndex() {
+  const index = $("record-index"), bar = $("view-bar");
+  if (!bar.clientWidth) return;
+  const rail = Boolean(wideRecords?.matches) && bar.clientWidth > 40 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+  if (index.classList.contains("rail") === rail) return;
+  const restore = holdFocus(index);
+  index.classList.toggle("rail", rail);
+  index.open = rail;
+  (rail ? $("content") : bar).prepend(index);
+  restore(index.querySelector(rail ? "[aria-current]" : "summary"));
+}
+if (globalThis.ResizeObserver) new ResizeObserver(placeRecordIndex).observe($("view-bar"));
+// Beside the record the index has no name to press, so Escape leaves it open and goes on to the page.
+bindDisclosureEscape($("record-index"), $("record-index"), () => !$("record-index").classList.contains("rail"));
+// Keep a single scope picker across changes of screen and width.
 const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
   if (!wideBoard) return;
@@ -206,9 +227,9 @@ if (globalThis.ResizeObserver) {
     // the separate fixed bar covers the bottom of the document.
     const navHeight = getComputedStyle(nav).position === "fixed" ? nav.offsetHeight : 0;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
-    const tabs = sub.querySelector(".patient-tabs");
+    const place = sub.querySelector(".patient-place");
     const panel = $("timeline-panel");
-    for (const strip of [tabs, sub.querySelector(".collab-tabs"), panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+    for (const strip of [sub.querySelector(".collab-tabs"), panel.querySelector(".day-staff .tabs")]) {
       if (!strip) continue;
       if (strip.scrollWidth > strip.clientWidth) {
         const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
@@ -216,9 +237,9 @@ if (globalThis.ResizeObserver) {
       }
       strip.updateSelectionLabel?.();
     }
-    // Keep just the patient tabs below the name. The demographics above them
+    // Keep just the patient's entries below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.
-    const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
+    const prefix = place ? Math.max(0, Math.round(place.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
     // Text-only zoom can move the focused row without a window resize.
@@ -236,8 +257,8 @@ if (globalThis.ResizeObserver) {
     // On phones keep search and compose within reach only if at least half the
     // visible screen is left for the record. Count both rows of a wrapped header.
     const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
-    const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const besideName = tabs && getComputedStyle(sub).gridColumnStart === "2";
+    const controls = reading && (compact || tablet) ? bar : place && (compact || innerHeight <= 600) ? sub : null;
+    const besideName = place && getComputedStyle(sub).gridColumnStart === "2";
     const height = besideName ? 0 : controls ? controls.offsetHeight - prefix : 0;
     const viewport = globalThis.visualViewport;
     const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
@@ -271,7 +292,7 @@ if (globalThis.ResizeObserver) {
     if (body.classList.contains("pin-site") !== Boolean(stuck)) {
       keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
     }
-    setHeight("--patient-tabs-prefix", prefix);
+    setHeight("--patient-place-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
       innerHeight - navHeight - stuck - heading - toolsHeight >= Math.max(160, 8 * font));

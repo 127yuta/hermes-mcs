@@ -863,6 +863,26 @@ hcNav.openNewHcPatient = function() {
 hcNav.defaultPatientTab = function() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 };
+// The turn on screen also names its reader. Another patient, operator, range or snapshot
+// cannot inherit the heading or the work selected in it.
+function chartReader(patientId) {
+  const {mode, scopeResolved, user, actor} = hc;
+  return {patientId, mode, scopeResolved, user, actor, generation: state.generation};
+}
+function sameChart(patientId) {
+  const shown = hc.patientTurn?.reader, now = chartReader(patientId);
+  return Boolean(shown) && !closingSession && Object.keys(now).every(key => shown[key] === now[key]);
+}
+function showChartTurn(patientId, turn, project = null) {
+  turn.reader = chartReader(patientId);
+  turn.project = project;
+  hc.patientTurn = turn;
+}
+// What the reader selected (a visit, a prescription) follows them between the screens of one patient.
+function chartWork() {
+  const turn = hc.patientTurn, work = turn?.() && turn.workTarget;
+  return work ? {...work, section: ""} : null;
+}
 hcNav.invalidatePatient = function() {
   closePrintSheet();
   hcViewReads.cancel();
@@ -884,7 +904,7 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
     workTarget = {...workTarget, section: parent, patient: patientId, current: careScopeGuard()};
   }
   const current = hcScreen();
-  // Keep the selection within this patient's tabs, outside the URL and other charts.
+  // Keep the selection within this patient's screens, outside the URL and other charts.
   if (workTarget?.patient === patientId && workTarget.current()) current.workTarget = workTarget;
   if (patientId !== hc.patient) hc.chartOrigin = null;
   keepPrevisitPlace(patientId);
@@ -912,13 +932,17 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   if (patientId == null) return newPatient(current);
   if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
   // Keep navigation usable on the same chart. Drop the old content and all
-  // actions tied to a particular response, even when the tab strip survives.
+  // actions tied to a particular response, even when the heading survives. Posts need a verified room first.
   const listed = ledgerPatients().find(row => row.patient_id === patientId);
-  const strip = $("heading-actions").firstElementChild;
-  const keep = strip?.selectPatientTab?.(patientId, tab);
-  if (keep) strip.patientTurn = current;
+  const project = hc.patientTurn?.project ?? null;
+  const keep = sameChart(patientId) && (tab !== "timeline" || project) && patientPlaces(tab, project).some(([key]) => key === tab);
+  const refocus = holdFocus($("heading-actions"));
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
-  shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
+  shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [patientPlace(patientId, tab, project)] : [], `患者ID ${patientId}`);
+  if (keep) {
+    showChartTurn(patientId, current, project);
+    refocus(patientPlaceHeading());
+  }
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   current.reloadForActor = () => showHcPatient(patientId, tab, section, onShown);
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
@@ -928,9 +952,10 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
     if (!hc.patientIdentity) {
-      const retained = patientTabs(patientId, tab);
-      retained.patientTurn = current;
-      shell.heading(listed?.name || "患者", "患者情報", [], [retained], `患者ID ${patientId}`);
+      // The room was verified for this same reader. Opening it verifies the link again.
+      const room = keep ? project : null;
+      shell.heading(listed?.name || "患者", "患者情報", [], [patientPlace(patientId, tab, room)], `患者ID ${patientId}`);
+      showChartTurn(patientId, current, room);
     }
     // Retrying just this tab would reject the same snapshot again. A server refusal or a late reply can still be retried.
     if (tab === "timeline" && requested && requested === state.generation &&
@@ -980,12 +1005,13 @@ hcNav.openPatientTab = function(patientId, tab, section = "", workTarget = null,
   return showHcPatient(patientId, tab, section, onShown, null, workTarget);
 };
 hcNav.focusPatientTab = function(tab) {
-  const active = $("heading-actions").querySelector(".tab[aria-selected=true]");
+  const active = patientPlaceHeading();
   if (document.activeElement !== document.body && document.activeElement !== active) return;
   const retry = hc.page?.querySelector(":scope > .read-problem > button");
-  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : active);
+  // The profile editor settles its own focus, on the part to edit (patientEditor).
+  const target = retry || (tab === "profile" ? null : active);
   if (!target) return;
-  // On a short screen the tabs can scroll away when the latest post opens.
+  // On a short screen the heading can scroll away when the latest post opens.
   const last = tab === "timeline" && $("timeline").lastElementChild;
   if (last && target.getBoundingClientRect?.().bottom <= 0) return focusPostStart(last);
   target.focus({preventScroll: true});
@@ -993,45 +1019,35 @@ hcNav.focusPatientTab = function(tab) {
     target.scrollIntoView({block: "nearest", inline: "nearest"});
   }
 };
-hcNav.patientTabs = function(patientId, tab, projectId = null) {
+// Every screen of one patient, under the keys that links, notices, visits and modules already use.
+// The same list names the way in from the patient and the heading of the screen it opens.
+function patientPlaces(tab, projectId = null) {
   const modules = modulePatientTabs().map(([key, label]) => [key, label]);
-  const items = [
+  return [
     ...modules.filter(([key]) => key === hc.mode),
     ["sheet", "患者情報"],
     ...(projectId || tab === "timeline" ? [["timeline", "MCS投稿"]] : []),
     ["visits", "訪問・業務"], ["edit", "登録内容"],
     ...modules.filter(([key]) => key !== hc.mode),
   ];
-  const existing = $("heading-actions").firstElementChild;
-  if (existing?.selectPatientTab?.(patientId, tab, items)) return existing;
-  const strip = tabs(items, tab, key => {
-    if (key === tab) return;
-    const turn = strip.patientTurn;
-    const work = turn?.() && turn.workTarget;
-    return openPatientTab(patientId, key, "", work ? {...work, section: ""} : null);
-  }, {label: "患者情報の切り替え"});
-  const {mode, scopeResolved, user, actor} = hc, generation = state.generation;
-  strip.selectPatientTab = (id, next, choices) => {
-    if (id !== patientId || mode !== hc.mode || scopeResolved !== hc.scopeResolved || user !== hc.user ||
-        actor !== hc.actor || generation !== state.generation || closingSession || !items.some(([key]) => key === next)) return false;
-    // A newly verified room or a change in available modules can change the
-    // tab set. Never preserve a link that the current response no longer offers.
-    if (choices && (items.length !== choices.length ||
-        items.some(([key, label], i) => key !== choices[i][0] || label !== choices[i][1]))) return false;
-    if (tab !== next) {
-      tab = next;
-      items.forEach(([key], i) => {
-        const button = strip.children[i];
-        button.setAttribute("aria-selected", String(key === tab));
-        button.tabIndex = key === tab ? 0 : -1;
-      });
-    }
-    return true;
-  };
-  strip.classList.add("patient-tabs");
-  strip.addEventListener("focusin", event => revealTab(strip, event.target, 8));
-  return strip;
 }
+// The patient's own screen leads straight to each kind of work. A work screen names itself and leads back.
+function patientPlace(patientId, tab, projectId = null) {
+  const places = patientPlaces(tab, projectId), shows = JSON.stringify(tab === "sheet" ? places : tab);
+  // The same heading stays in place while its records are read, so it keeps keyboard focus.
+  const existing = $("heading-actions").firstElementChild;
+  if (existing?.shows === shows && sameChart(patientId)) return existing;
+  const open = key => openPatientTab(patientId, key, "", chartWork());
+  const place = tab === "sheet"
+    ? el("nav", null, "patient-place", {"aria-label": "この患者の業務を開く"}, places.filter(([key]) => key !== tab)
+      .map(([key, label]) => el("button", label, "button", {type: "button", onclick: () => open(key)})))
+    : el("div", null, "patient-place",
+      el("h2", places.find(([key]) => key === tab)?.[1] || "患者情報", "profile-heading", {tabIndex: -1}),
+      el("button", "患者情報へ戻る", "button", {type: "button", onclick: () => open("sheet")}));
+  place.shows = shows;
+  return place;
+}
+const patientPlaceHeading = () => $("heading-actions").querySelector(".profile-heading") || $("patient-name");
 hcNav.patientHeading = function(patient, tab, projectId = null) {
   // Prescription history reads the same cautions and version as this patient's heading.
   const {patient_id, name, version, caution_note, allergies_digest} = patient;
@@ -1067,7 +1083,9 @@ hcNav.patientHeading = function(patient, tab, projectId = null) {
     toggle.replaceChildren(icon("more"), el("span", "患者の操作", "sr-only"));
     chips.push(menu);
   }
-  shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `患者ID ${patient.patient_id}`);
+  const turn = hc.patientTurn;
+  shell.heading(patient.name, meta, chips, [patientPlace(patient.patient_id, tab, projectId)], `患者ID ${patient.patient_id}`);
+  if (turn) showChartTurn(patient.patient_id, turn, projectId);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
     const edit = $("patient-edit");
     edit.hidden = false;
@@ -1170,9 +1188,8 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
   const room = ids.length && ids.every(scopeAllowsProject) ? data.mcs : null;
   if (tab === "profile" && !hcNav.profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
+  hc.patientTurn = current;
   patientHeading(data.patient, tab, room?.project_id);
-  const strip = $("heading-actions").firstElementChild;
-  if (strip?.selectPatientTab) strip.patientTurn = current;
   if (tab === "timeline") return showPatientTimeline(patientId, room, current, data.timeline);
   if (tab === "sheet") return hcNav.drawSheet(data, current, pending, fullSheet);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];

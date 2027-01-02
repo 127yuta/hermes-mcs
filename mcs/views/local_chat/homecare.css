@@ -1051,6 +1051,15 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 
 /* ---------- 訪問時の情報 ---------- */
 .hc-sheet { grid-template-columns: minmax(0, 1fr); }
+.sheet-main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: var(--space-6) var(--space-12); align-items: start; }
+.sheet-state { display: grid; gap: var(--space-6); min-width: 0; }
+.sheet-state:not(:has(> :not([hidden]))) { display: none; }
+.patient-now { min-width: 0; overflow-wrap: anywhere; }
+.patient-now .text-button { min-block-size: var(--control); }
+.now-fixed { padding: var(--space-8) 0; border-top: 1px solid var(--line); }
+.now-source { min-width: 0; padding: var(--space-8) var(--space-12); background: var(--bg-soft); }
+.now-source p { margin: 0; }
+.now-actions { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
 .sheet-jumps { display: flex; flex-wrap: wrap; gap: var(--space-6); }
 .sheet-jumps button { min-height: var(--size-36); padding-inline: 11px; }
 @media (pointer: coarse) { .sheet-jumps button { min-height: var(--size-44); } }
@@ -1087,6 +1096,8 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 @container sheet-overview (577px <= width < 866px) {
   .sheet-overview > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+.sheet-updates .ledger-links { grid-template-columns: minmax(0, 1fr); padding: 0; }
+.sheet-updates .ledger-group { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .sheet-related, .sheet-tools, .sheet-updates {
   display: grid; align-items: start; min-width: 0; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
 }
@@ -1723,12 +1734,11 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
   #heading-actions .tabs:has(.tab:nth-child(4)) .tab { padding-inline: var(--space-4); }
 }
 @media (max-width: 459px) {
-  #heading-actions:has(.tab:nth-child(5)):not(:has(.patient-tabs)) { flex: 1 0 100%; }
+  #heading-actions:has(.tab:nth-child(5)) { flex: 1 0 100%; }
   #heading-actions .tabs:has(.tab:nth-child(5)) { width: 100%; }
-  #heading-actions .tabs:not(.patient-tabs):has(.tab:nth-child(5)) .tab {
+  #heading-actions .tabs:has(.tab:nth-child(5)) .tab {
     flex: 1 1 0; padding: 5px var(--space-2); white-space: normal; text-wrap: balance; line-height: 1.4;
   }
-  #heading-actions .patient-tabs:has(.tab:nth-child(5)) .tab { padding-inline: var(--space-4); }
 }
 .visit-history-filter, .visit-history-date { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
 .visit-records td { overflow-wrap: anywhere; white-space: normal; }
@@ -3221,9 +3231,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   }
 }
 @media screen and (min-width: 40rem) and (max-width: 899px) and (max-height: 480px) {
-  /* The heading and pinned tabs share a row. Scrolling for both heights
+  /* The heading and the pinned patient entries share a row. Scrolling for both heights
      would push the active dose behind the bottom navigation. */
-  :root:has(.workspace > .page-sub.pinned .patient-tabs):has(.rx-workspace) {
+  :root:has(.workspace > .page-sub.pinned .patient-place):has(.rx-workspace) {
     scroll-padding-block-start: max(var(--name-height), var(--patient-heading) - var(--name-height));
   }
   /* A draft notice can appear above the table while typing. */
@@ -6528,7 +6538,6 @@ body:has(> .visit-audio-band:not([hidden])) :is(main, .workspace),
 body:has(> .visit-audio-band:not([hidden])) :is(.patient-create, .hc-form:has(> .patient-create-actions), .profile-fields, .hc-memo, .visit-run) :is(input, textarea, select, summary, button) {
   scroll-margin-block-end: var(--space-4);
 }
-body:has(> .visit-audio-band:not([hidden])) .profile-tabs.tabs { position: static; }
 body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea, select, summary) {
   scroll-margin-block: var(--space-4);
 }

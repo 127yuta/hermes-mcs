@@ -838,7 +838,7 @@ function recordWrite(kind, record, values, extra = {}, idField = null) {
 }
 
 function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, additions = [], arrange = null,
-  prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null} = {}) {
+  prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null, openProblem = false} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const initial = record || defaults;
@@ -850,6 +850,13 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   });
   const jump = arrange ? el("button", null, "text-button form-problem-jump", {type: "button", hidden: true}) : null;
   const problems = formProblems(form, jump);
+  // With ``openProblem`` a long form, whose refused field can be inside a closed part far from the save button, opens the
+  // first one and moves there; the summary keeps the full list. While a lost create waits for its resend the fields are locked, so stay above.
+  const showProblems = issues => {
+    if (!problems.show(issues)) return false;
+    if (openProblem && !pendingCreate) jump?.click();
+    return true;
+  };
   form.append(problems.summary);
   if (groups) for (const [title, fields] of groups) {
     const set = el("fieldset", null, "hc-group"), grid = el("div", null, "hc-group-fields");
@@ -912,7 +919,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     const values = resend ? null : {...formValues(form, spec), ...(creating ? fixed : {})};
     if (!resend && editors.length) {
       const issues = editors.flatMap(editor => editor.collect(form, values));
-      if (problems.show(issues)) return;
+      if (showProblems(issues)) return;
     }
     const fields = [...form.children].filter(node => node !== save && node !== message && node !== actions && node !== problems.summary);
     const lock = busy => {
@@ -962,7 +969,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
         try {way = await onConflict();} finally {save.disabled = false;}
       }
       const issues = editors.flatMap(editor => editor.problems?.(error) || []);
-      if (problems.show(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
+      if (showProblems(issues.length ? issues : recordProblems(form, spec, error, keypersons))) message.textContent = "";
       else if (way?.matches?.(".draft-refresh")) {
         // Only reading again helps: the focus goes to that button, unless the reader has moved on.
         if (document.activeElement === document.body || form.contains(document.activeElement)) {

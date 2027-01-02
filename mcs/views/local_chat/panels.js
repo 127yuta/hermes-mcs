@@ -1,11 +1,17 @@
 "use strict";
-// Patient views: section tabs, panels, the side status rail, search and the registered-data views.
+// Patient views: the index of records, panels, the side status rail, search and the registered-data views.
+// A sheet drawn before the list arrives, or after the read failed, draws its entries again from the result.
 async function loadSections() {
+  state.sectionsFailed = false;
   try {
     const data = await api("sections");
     state.sections = [["", "タイムライン"], ...data.items.map(item => [item.key, item.label]), ["registered", "MCS登録データ"]];
     viewTabs();
-  } catch (error) {fail(error);}
+  } catch (error) {
+    state.sectionsFailed = true;
+    fail(error);
+  }
+  hc.page?.querySelector(".sheet-records")?.refresh();
 }
 const searchTab = "@search", requestsTab = "@requests";
 function stopPostSearch() {
@@ -31,7 +37,7 @@ function showView(key, {registeredAt = null} = {}) {
     clearSearchError();
     if (key === "" && (state.query || $("message-search").value)) clearPostSearch();
     else {
-      // Switching tabs cancels the debounce. Keep the latest committed filter for the results tab.
+      // Opening another record cancels the debounce. Keep the latest committed filter for the results.
       if (!livePostSearch.composing()) setPostQuery($("message-search").value.trim());
       setSearchOpen(key === searchTab);
     }
@@ -39,73 +45,43 @@ function showView(key, {registeredAt = null} = {}) {
     state.panelPage = 0; closeDetail(); return loadMain(null, {registeredAt});
   });
 }
-function viewTabs() {
+// The kinds of record of one room, as the server lists them. The sheet offers the same list without the search.
+function recordLinks(sections, onPick, current = null, name = "患者の記録") {
+  const links = el("div", null, "ledger-group", sections.map(([key, label]) => el("button", label, "ledger-link",
+    {type: "button", "data-view": key, onclick: () => onPick(key), ...(key === current ? {"aria-current": "true"} : {})})));
+  return el("nav", null, "ledger-links", {"aria-label": name}, links);
+}
+function recordSections() {
   const sections = state.sections.slice();
-  if (state.project && opsAvailable()) sections.splice(1, 0, [requestsTab, "依頼一覧"]);
+  if (opsAvailable()) sections.splice(1, 0, [requestsTab, "依頼一覧"]);
+  return sections;
+}
+function viewTabs() {
+  const sections = state.project ? recordSections() : state.sections.slice();
   if (state.query) sections.splice(1, 0, [searchTab, "検索結果"]);
   const current = state.panel || (state.query ? searchTab : "");
-  const strip = tabs(sections, current, showView, {label: "患者の記録", controls: "view-content"});
-  const restore = holdFocus($("view-tabs"));
-  strip.addEventListener("focusin", event => revealTab(strip, event.target));
-  if (state.project) {
-    const section = sections.find(([key]) => key === current);
-    $("view-content").setAttribute("role", "tabpanel");
-    $("view-content").setAttribute("aria-label", section?.[1] || "患者の記録");
-  }
-  const picker = $("all-views");
-  picker.replaceChildren(...sections.map(([key, name]) => new Option(name, key)));
-  picker.value = current;
-  picker.onchange = () => {
-    const key = picker.value;
-    picker.value = current;  // viewTabs commits the selection only after any draft check.
+  const label = sections.find(([key]) => key === current)?.[1] || "患者の記録";
+  const index = $("record-index");
+  const toggle = el("summary", null, "", icon("list"), el("span", "表示中", "sr-only"), el("span", label), icon("chevron"),
+    {title: "表示する記録を選ぶ"});
+  const links = recordLinks(sections, key => {
+    if (!index.classList.contains("rail")) index.open = false;
     return showView(key);
-  };
-  $("view-tabs").replaceChildren(strip, shiftTabs(strip, -1), shiftTabs(strip, 1));
-  // The row scrolls sideways; a vertical wheel scrolls it too, and fades mark the sides with hidden tabs.
-  strip.onscroll = tabFades;
-  strip.onwheel = event => {
-    if (event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX) || strip.scrollWidth <= strip.clientWidth) return;
-    if (event.deltaY < 0 ? strip.scrollLeft <= 0 : strip.scrollLeft + strip.clientWidth >= strip.scrollWidth) return;
-    strip.scrollLeft += event.deltaY; event.preventDefault();
-  };
-  // The chosen tab is scrolled into the row (never the page) and keeps keyboard focus across the rebuild.
-  const selected = strip.children[sections.findIndex(([key]) => key === current)];
-  if (selected) revealTab(strip, selected);
-  tabFades();
-  restore(selected);
+  }, current);
+  if (state.project) {
+    $("view-content").setAttribute("role", "region");
+    $("view-content").setAttribute("aria-label", label);
+  }
+  // The chosen kind keeps keyboard focus across the rebuild: on the list beside the record, or on the closed index.
+  const restore = holdFocus(index);
+  index.replaceChildren(toggle, links);
+  restore(index.classList.contains("rail") ? links.querySelector("[aria-current]") : toggle);
 }
-const tabFadeWidth = 40;
-function shiftTabs(strip, direction) {
-  const back = direction < 0;
-  const button = el("button", null, back ? "tab-shift tab-back" : "tab-shift tab-forward", icon("chevron"));
-  button.type = "button";
-  button.setAttribute("aria-label", back ? "左に隠れたタブを表示" : "右に隠れたタブを表示");
-  button.onclick = () => {
-    const edge = strip.scrollWidth - strip.clientWidth;
-    const step = Math.max(tabFadeWidth, strip.clientWidth - 2 * tabFadeWidth);
-    strip.scrollLeft = Math.min(edge, Math.max(0, strip.scrollLeft + direction * step));
-    // At the end this button disappears. Keep keyboard focus on a visible tab,
-    // leaving the patient and the current panel unchanged until activation.
-    if (document.activeElement === button && (back ? strip.scrollLeft < 2 : edge - strip.scrollLeft < 2)) {
-      (back ? strip.firstElementChild : strip.lastElementChild)?.focus({preventScroll: true});
-    }
-    tabFades();
-  };
-  return button;
-}
-function revealTab(strip, tab, margin = tabFadeWidth) {
+function revealTab(strip, tab, margin) {
   const start = tab.offsetLeft - margin, end = tab.offsetLeft + tab.offsetWidth + margin - strip.clientWidth;
   if (strip.scrollLeft > start) strip.scrollLeft = Math.max(0, start);
   else if (strip.scrollLeft < end) strip.scrollLeft = end;
 }
-function tabFades() {
-  const box = $("view-tabs"), strip = box.firstElementChild;
-  const hidden = strip ? strip.scrollWidth - strip.clientWidth : 0;
-  box.classList.toggle("fade-start", hidden > 1 && strip.scrollLeft > 1);
-  box.classList.toggle("fade-end", hidden > 1 && strip.scrollLeft < hidden - 1);
-}
-// Width changes (window, rail, returning to the MCS screens) change which tabs are hidden.
-if (globalThis.ResizeObserver) new ResizeObserver(tabFades).observe($("view-tabs"));
 // On a phone the page itself scrolls. Put the result just below the sticky patient heading.
 function showPanelStart() {
   const panel = $("timeline-panel"), scroll = scroller();
@@ -113,7 +89,7 @@ function showPanelStart() {
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
 function loadMain(firstPage = null, {live = false, registeredAt = null} = {}) {
-  // A chosen tab wins; without one, a post search shows its results instead of the timeline.
+  // A chosen record wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
   stopPostSearch();
   viewTabs();
@@ -294,7 +270,7 @@ function openPostButton(message, hit = null, room = "", openRow = null) {
   open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
   if (openRow) {
     open.dataset.post = rowPost(hit);
-    open.onclick = () => openRow(hit);
+    open.onclick = () => openRow(hit, open);
     return open;
   }
   open.setAttribute("aria-controls", "detail");
@@ -428,6 +404,10 @@ async function loadPanel(follow = false, registeredAt = null, history = null, re
       state.panelPage = history.page;
       return loadPanel(true, null, null, history.item);
     }}));
+    if (stateItem === "overview" && !view.page) {
+      const now = patientNow(data, {channel: currentChannel(), live: current, read: patientApi, sheet: null, signal, render: renderPanel});
+      for (const part of now.reverse()) panel.querySelector("h2").after(part);
+    }
     show(panel);
     if (returnItem && document.activeElement === panel.querySelector("h2"))
       panel.querySelector(`[data-history="${returnItem}"]`)?.focus();

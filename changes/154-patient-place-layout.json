@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者画面の常設タブの撤去に合わせて表示指定を整理",
+  "summary": "患者画面の常設タブをなくした後も、狭い画面では患者名を1段目、操作のボタンを2段目に置きます。公開済みの版と同じ並びです。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["なくなったタブだけを対象にしていた表示指定とフォーカス処理を取り除きました。患者情報の編集を開いたときに最初の項目へ移る動作は変わりません。"],
+  "refs": ["mcs/views/local_chat/patient_profile.css", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/boot.js"]
+}

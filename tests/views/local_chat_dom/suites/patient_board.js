@@ -1597,6 +1597,8 @@ async function checkLedgerTimeline() {
   await checkPatientLoadOperator(patient);
   await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
+  await checkPatientRoutes(patient);
+  await checkPatientRoutesThroughSheet(patient);
 }
 
 function sheetReads(reply) {
@@ -2141,32 +2143,40 @@ async function checkChartTabSwitch(patient) {
       return Promise.resolve({patient, mcs, timeline: {...mcs, items: [row]}});
     };
     await run('showHcPatient(1, "timeline")');
-    const strip = bar.firstElementChild, sheet = button(strip, "患者情報"), posts = button(strip, "MCS投稿");
-    sheet.focus();
-    const waiting = sheet.onclick();
-    assert.equal(strip, bar.firstElementChild, "a slow tab does not replace the navigation");
-    assert.equal(sheet.getAttribute("aria-selected"), "true");
-    assert.equal(sheet.tabIndex, 0);
-    assert.equal(posts.tabIndex, -1);
+    assert.equal(bar.querySelector("h2").textContent, "MCS投稿");
+    assert.equal(bar.querySelectorAll("button").length, 1, "a work screen leads back to the patient");
+    const back = button(bar, "患者情報へ戻る");
+    back.focus();
+    const waiting = back.onclick();
+    const entries = bar.firstElementChild;
+    assert.deepEqual(entries.querySelectorAll("button").map(node => node.textContent), ["MCS投稿", "訪問・業務", "登録内容"],
+      "the verified room keeps its entry while the patient's records are read");
+    assert.equal(entries.querySelector("[role=tab], [aria-selected]"), null);
+    assert.equal(document.activeElement, byId("patient-name"), "focus stays with the patient during a slow read");
     assert.equal(timeline.children.length, 0);
     assert.equal(button(byId("patient-chips"), "投稿を検索"), null);
     assert.equal(signal.aborted, false);
     result = 2;
+    const posts = button(entries, "MCS投稿");
     posts.focus();
     const newer = posts.onclick();
-    assert.ok(signal.aborted, "changing tabs cancels the previous patient read");
+    const place = bar.firstElementChild, title = bar.querySelector("h2");
+    assert.equal(document.activeElement, title);
+    assert.ok(signal.aborted, "opening work cancels the previous patient read");
     await newer;
     // A response may have won the race with abort. It still cannot redraw or refocus.
     late({patient: {...patient, name: "古い合成名"}}); await waiting;
-    assert.equal(bar.firstElementChild, strip);
-    assert.equal(document.activeElement, posts);
-    assert.equal(posts.getAttribute("aria-selected"), "true");
+    assert.equal(bar.firstElementChild, place, "a slow read does not replace the heading");
+    assert.equal(document.activeElement, title);
+    assert.equal(title.textContent, "MCS投稿");
     assert.match(content(timeline), /合成の投稿 2/);
     assert.doesNotMatch(content(byId("patient-name")), /古い合成名/);
-    run("patientHeading")(patient, "visits", null);
-    assert.equal(button(bar, "MCS投稿"), null, "losing a room removes its tab");
+    run("patientHeading")(patient, "sheet", 101);
+    assert.ok(button(bar, "MCS投稿"));
+    run("patientHeading")(patient, "sheet", null);
+    assert.equal(button(bar, "MCS投稿"), null, "losing a room removes its entry");
     const changed = run('showHcPatient(2, "sheet")');
-    assert.equal(bar.children.length, 0, "a different patient cannot inherit the previous tabs");
+    assert.equal(bar.children.length, 0, "a different patient cannot inherit the previous entries");
     assert.doesNotMatch(content(byId("patient-name")), /合成 花子/);
     byId("patients-toggle").click();
     byId("patient-search").focus();
@@ -2215,8 +2225,8 @@ async function checkSheetPost(patient) {
     // The same signed-in reader must open the sheet, the reply and its attachment.
     Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await run('showHcPatient(1, "timeline")');
-    assert.ok(button(byId("heading-actions"), "患者情報"));
-    assert.ok(button(byId("heading-actions"), "MCS投稿"));
+    assert.ok(button(byId("heading-actions"), "患者情報へ戻る"));
+    assert.equal(byId("heading-actions").querySelector("h2").textContent, "MCS投稿");
     assert.ok(button(byId("patient-chips"), "患者背景"));
     assert.ok(button(byId("patient-chips"), "投稿を検索"));
     const opener = button(timeline, "詳細・返信");
@@ -2432,7 +2442,147 @@ async function exerciseModulePatientTab(run, main) {
   await retry.onclick();
   assert.equal(run("hc.view"), view, "a previous error cannot reopen a tab");
   assert.match(content(main), /職種の記録[\s\S]*合成 花子/);
-  assert.equal(actions.querySelector(".tab").textContent, "職種の記録");
+  assert.equal(actions.querySelector("h2").textContent, "職種の記録");
+}
+// Each way into a patient's work, with or without a room, an occupation module and permission to write.
+async function checkPatientRoutes(patient) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), bar = document.getElementById("heading-actions");
+  const before = {...home}, api = sandbox.api, reads = [];
+  const entries = () => bar.querySelectorAll("button").map(node => node.textContent);
+  const module = {key: "synthetic.work", label: "職種の記録", render: () => sandbox.el("section", "職種の本文")};
+  const room = {project_id: 101}, work = {patient: 1, visit: 30, prescription: 23, section: "records", current: () => true};
+  try {
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, {...params}]);
+      if (kind === "hc/sheet-timeline") return {patient, mcs: room, timeline: {...room, items: []}};
+      if (kind === "hc/patient") return {patient, mcs: room, team: []};
+      throw Error("合成の取得失敗");
+    };
+    Object.assign(home, {mode: "patients", patientView: "unified", enabled: true, readOnly: false,
+      meta: {...home.meta, modules: [{name: "synthetic"}]}, modules: {synthetic: {patientTab: module}}});
+    for (const readOnly of [false, true]) {
+      home.readOnly = readOnly;
+      for (const [label, route, flag] of [["MCS投稿", "hc/sheet-timeline"], ["訪問・業務", "hc/patient", "visits"],
+        ["登録内容", "hc/patient", "register"], ["職種の記録", "hc/patient"]]) {
+        await sandbox.showHcPatient(1, "timeline", "", null, null, work);
+        await button(bar, "患者情報へ戻る").onclick();
+        // The patient's own record could not be read. Every other kind of work is still one press away.
+        assert.deepEqual(entries(), ["MCS投稿", "訪問・業務", "登録内容", "職種の記録"]);
+        reads.length = 0;
+        await button(bar, label).onclick();
+        const [kind, params] = reads[0];
+        assert.deepEqual([kind, params.patient], [route, 1]);
+        if (flag) assert.equal(params[flag], "1");
+        assert.equal(bar.querySelector("h2").textContent, label);
+        const {visit, prescription, section} = home.patientTurn.workTarget;
+        assert.deepEqual([visit, prescription, section], [30, 23, ""], "the selected work follows the reader");
+      }
+    }
+    // Until a room is verified, the posts do not name the screen.
+    run("showChartTurn")(1, run("hcTurn")(), null);
+    bar.replaceChildren();
+    const unverified = sandbox.showHcPatient(1, "timeline");
+    assert.equal(bar.querySelector("h2"), null);
+    await unverified;
+    assert.equal(bar.querySelector("h2").textContent, "MCS投稿");
+    run("showChartTurn")(1, run("hcTurn")(), 101);
+    const verified = sandbox.showHcPatient(1, "timeline");
+    assert.equal(bar.querySelector("h2").textContent, "MCS投稿", "a verified room keeps its heading while reading");
+    await verified;
+    home.modules = {};
+    run("patientHeading")(patient, "sheet", null);
+    assert.deepEqual(entries(), ["訪問・業務", "登録内容"], "no room and no module add no entry");
+    // A screen that belongs to the occupation opens there and keeps its own way in.
+    Object.assign(home, {mode: module.key, modules: {synthetic: {patientTab: module}}});
+    await sandbox.showHcPatient(1);
+    assert.equal(bar.querySelector("h2").textContent, "職種の記録");
+    await button(bar, "患者情報へ戻る").onclick();
+    assert.equal(home.mode, module.key, "leaving the record does not move a draft to another screen");
+    assert.equal(entries()[0], "職種の記録");
+    // Another operator never inherits the work or the heading of the previous one.
+    await sandbox.showHcPatient(1, "visits", "", null, null, work);
+    home.actor = 99;
+    const switched = sandbox.showHcPatient(1, "visits");
+    assert.equal(bar.children.length, 0);
+    await switched;
+    assert.equal(home.patientTurn.workTarget, undefined);
+  } finally {
+    run("stopPatientReads()");
+    sandbox.api = api;
+    Object.assign(home, before);
+  }
+}
+// The selected visit and prescription also pass through a patient sheet that was read and drawn.
+async function checkPatientRoutesThroughSheet(patient) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), bar = document.getElementById("heading-actions");
+  const before = {...home}, api = sandbox.api, query = document.querySelector, reads = [];
+  const room = {project_id: 101}, chart = {...patient, version: 2, conditions: [], keypersons: []};
+  const module = {key: "synthetic.work", label: "職種の記録", render: () => sandbox.el("section", "職種の本文")};
+  const work = {patient: 1, visit: 30, prescription: 23, section: "records", current: () => true};
+  const selected = () => {
+    const {visit, prescription, section} = home.patientTurn.workTarget || {};
+    return [visit, prescription, section];
+  };
+  try {
+    document.querySelector = () => null;
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, {...params}]);
+      if (kind === "hc/sheet-timeline") return {patient: chart, mcs: room, timeline: {...room, items: []}};
+      if (kind === "hc/patient") return {patient: chart, mcs: room, team: []};
+      if (kind === "hc/sheet") return {patient: chart, mcs: room, sheet_revision: "61:2026-12-20",
+        ...(params.part === "overview" ? {profile_sections: []} :
+          {team: [], next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}})};
+      throw Error("合成の取得失敗");
+    };
+    Object.assign(home, {mode: "patients", patientView: "unified", enabled: true, readOnly: false,
+      meta: {...home.meta, modules: [{name: "synthetic"}]}, modules: {synthetic: {patientTab: module}}});
+    const fromHeading = label => button(bar, label), fromCard = label => button(home.page.querySelector(".sheet-overview"), label);
+    for (const [label, entry, route] of [["MCS投稿", fromHeading, "hc/sheet-timeline"], ["訪問・業務", fromHeading, "hc/patient"],
+      ["登録内容", fromHeading, "hc/patient"], ["職種の記録", fromHeading, "hc/patient"], ["訪問・業務", fromCard, "hc/patient"]]) {
+      await sandbox.showHcPatient(1, "timeline", "", null, null, work);
+      await button(bar, "患者情報へ戻る").onclick();
+      assert.ok(home.page.querySelector(".sheet-related"), "the whole sheet was read");
+      assert.deepEqual(selected(), [30, 23, ""], "the sheet keeps the selected work");
+      reads.length = 0;
+      await entry(label).onclick();
+      assert.deepEqual([reads[0][0], reads[0][1].patient], [route, 1]);
+      assert.equal(bar.querySelector("h2").textContent, label);
+      assert.deepEqual(selected(), [30, 23, ""], `${label} opens with the selected work`);
+    }
+    // Another operator's sheet starts without it.
+    await sandbox.showHcPatient(1, "timeline", "", null, null, work);
+    home.actor = 99;
+    await sandbox.showHcPatient(1, "sheet");
+    assert.ok(home.page.querySelector(".sheet-related"));
+    assert.equal(home.patientTurn.workTarget, undefined);
+    await fromCard("訪問・業務").onclick();
+    assert.equal(home.patientTurn.workTarget, undefined);
+  } finally {
+    run("stopPatientReads()");
+    document.querySelector = query;
+    sandbox.api = api;
+    Object.assign(home, before);
+  }
+}
+function checkPatientLinks() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const read = query => {
+    const {screen, options} = run("hashScreenRequest")(new URLSearchParams(query));
+    return [screen, options.view, options.patient, options.project, options.tab, options.month, Boolean(options.invalidTarget)];
+  };
+  try {
+    Object.assign(home, {enabled: true, mode: "patients"});
+    for (const [query, expected] of [
+      ["screen=patients&patient=4", ["patients", "unified", 4, undefined, undefined, undefined, false]],
+      ["patient=4&screen=patients&tab=visits&month=2026-12", ["patients", "unified", 4, undefined, "visits", "2026-12", false]],
+      ["screen=patients&patient=4&tab=visits&month=bad", ["patients", "unified", 4, undefined, undefined, undefined, false]],
+      ["project=101", ["patients", "mcs", undefined, 101, undefined, undefined, false]],
+      ["screen=patients&project=101", ["patients", "mcs", undefined, 101, undefined, undefined, false]],
+      ["mode=mcs&project=101", ["patients", "mcs", undefined, 101, undefined, undefined, false]],
+      ["screen=patients&patient=4&project=101", ["patients", "mcs", undefined, undefined, undefined, undefined, true]],
+      ["item=broken", ["patients", "mcs", undefined, undefined, undefined, undefined, true]],
+    ]) assert.deepEqual(read(query), expected, query);
+  } finally {Object.assign(home, before);}
 }
 
 // Two prescriptions of one day, source, prescriber and length share every word of their heading.
@@ -3048,6 +3198,7 @@ module.exports = [
   direct(checkLedgerTimeline),
   direct(checkPatientChannel),
   direct(checkModulePatientTab),
+  direct(checkPatientLinks),
   whenPharmacy(collected("再読込した患者シートの処方は番号と版で開閉を戻し、別の行へ移さない", checkSheetRecords)),
   collected("V5-10 変更履歴は内部の値を出さず、訪問の予定日と変更した日時を区別する", checkHistoryWording),
   collected("V5-10 患者の履歴の行から訪問の履歴、まとめ操作の順にたどる", checkHistoryPath),

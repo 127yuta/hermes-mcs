@@ -24,6 +24,7 @@ const shell = {
     $("view-content").removeAttribute("aria-label");
   },
   heading(title, meta = "", chips = [], actions = [], identity = "") {
+    hc.patientTurn = null; // A chart claims its heading again after drawing it.
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
     $("patient-id").textContent = identity;
     $("patient-edit").hidden = true;
@@ -712,11 +713,10 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
   if (linked?.target === "context") togglePatientContext();
-  if (linked?.target === "states") return showView("states");
   if (linked?.target === "search") {
     setSearchOpen(true);
     $("message-search").focus();
-  }
+  } else if (linked?.target && linked.target !== "context") return showView(linked.target);
 }
 function fetchStateLabel(state) {
   const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
@@ -832,9 +832,9 @@ function restoreReadingAnchor(anchor) {
     const area = scroller(), next = item.getBoundingClientRect();
     area.scrollTop += next.top - readingEdge(area) - (fraction ? fraction * next.height : offset);
   }
-  // If tabs no longer fit above the text, keep keyboard navigation at the
+  // If the heading no longer fits above the text, keep keyboard navigation at the
   // visible article or section instead of leaving focus offscreen.
-  if (focus?.closest(".patient-tabs") && focus.getBoundingClientRect().bottom <= 0) {
+  if (focus?.closest(".patient-place") && focus.getBoundingClientRect().bottom <= 0) {
     item.tabIndex = -1;
     item.focus({preventScroll: true});
   }
@@ -860,7 +860,7 @@ function replacePatientInfo(target, ...nodes) {
   keepReadingPosition(() => target.replaceChildren(...nodes));
 }
 async function loadCounts(initial = null) {
-  // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
+  // Heading counts for the open patient: open signals and reply checks, each a way into its record.
   const project = state.project, box = state.countBox;
   const {signal, current} = sectionReads.counts.begin(() => project === state.project && box.isConnected);
   try {

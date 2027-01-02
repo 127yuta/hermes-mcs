@@ -606,7 +606,6 @@ function openNewHcPatient(...args) {return hcNav.openNewHcPatient(...args);}
 function defaultPatientTab(...args) {return hcNav.defaultPatientTab(...args);}
 function modulePatientTabs(...args) {return hcNav.modulePatientTabs(...args);}
 function focusPatientTab(...args) {return hcNav.focusPatientTab(...args);}
-function patientTabs(...args) {return hcNav.patientTabs(...args);}
 function loadNotification(...args) {return hcNav.loadNotification(...args);}
 function refreshNavBadges(...args) {return hcNav.refreshNavBadges(...args);}
 function invalidateNavBadges(...args) {return hcNav.invalidateNavBadges(...args);}

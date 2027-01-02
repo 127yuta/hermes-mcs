@@ -898,10 +898,10 @@ async function checkChatRequestDraft() {
     preserved();
     await run('showView("")');
     preserved();
-    const picker = byId("all-views");
-    picker.value = "";
-    await picker.onchange();
-    assert.equal(picker.value, "@requests");
+    const chosen = () => byId("record-index").querySelectorAll(".ledger-link")
+      .filter(node => node["aria-current"]).map(node => node.dataset.view);
+    await byId("record-index").querySelectorAll(".ledger-link")[0].onclick();
+    assert.deepEqual(chosen(), ["@requests"], "the index follows the draft check, not the press");
     preserved();
     byId("message-search").value = "合成検索";
     await run('searchPosts("合成検索", true)');

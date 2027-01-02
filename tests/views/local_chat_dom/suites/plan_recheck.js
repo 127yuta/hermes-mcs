@@ -311,7 +311,7 @@ async function checkPaperDestinations() {
         finish();
         await original;
         assert.deepEqual(requests.map(q => [q.actor, q.register_entry, q.register_focus]), [[1, section, "work"], [2, section, "work"]]);
-        const selected = document.getElementById("heading-actions").firstElementChild.patientTurn.workTarget;
+        const selected = hc.patientTurn.workTarget;
         assert.equal(selected.section, section);
         assert.ok(selected.current() && !selected.visit && !selected.reportReturn);
       }

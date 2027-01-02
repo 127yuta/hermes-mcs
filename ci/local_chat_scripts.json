@@ -313,7 +313,6 @@
     "patientReadDenied",
     "patientRef",
     "patientScopeDenied",
-    "patientTabs",
     "patientWriteGuard",
     "personText",
     "pickList",
@@ -742,6 +741,50 @@
    }
   },
   {
+   "name": "patient_now.js",
+   "provides": [
+    "NOW_MISSING",
+    "NOW_PENDING",
+    "NOW_REASONS",
+    "NOW_SUBJECTS",
+    "nowConcern",
+    "nowConcerns",
+    "nowPlan",
+    "nowState",
+    "nowSubject",
+    "nowWhen",
+    "patientNow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "card",
+     "chip",
+     "el",
+     "fail",
+     "panelReads",
+     "postTime",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "dayLabel",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "channelIds",
+     "patientApi",
+     "roomSource",
+     "sameChannel"
+    ],
+    "app.js": [
+     "openDetail",
+     "postBody",
+     "readEvidence"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "panels.js",
    "provides": [
     "addSourceResults",
@@ -760,6 +803,8 @@
     "panelItem",
     "panelNotes",
     "postLookupReads",
+    "recordLinks",
+    "recordSections",
     "referenceParts",
     "referenceText",
     "registeredCard",
@@ -783,7 +828,6 @@
     "searchTab",
     "senderMatches",
     "setPostQuery",
-    "shiftTabs",
     "showMeds",
     "showPanelStart",
     "showSenderMatches",
@@ -798,8 +842,6 @@
     "stopPostSearch",
     "syncSearchEmpty",
     "syncSearchSteps",
-    "tabFadeWidth",
-    "tabFades",
     "unfetchedValues",
     "unsearchedNote",
     "viewTabs",
@@ -819,16 +861,17 @@
      "plainRow",
      "postTime",
      "readProblem",
-     "rowTable",
-     "tabs"
+     "rowTable"
     ],
     "homecare_registry.js": [
-     "closingSession"
+     "closingSession",
+     "hc"
     ],
     "app_runtime.js": [
      "acquisitionLabel",
      "api",
      "combineSignals",
+     "currentChannel",
      "inCurrentChannel",
      "patientApi",
      "roomSource",
@@ -850,6 +893,9 @@
      "preserveFollowing",
      "readEvidence",
      "shell"
+    ],
+    "patient_now.js": [
+     "patientNow"
     ],
     "ops.js": [
      "leaveRequestPage",
@@ -1015,11 +1061,13 @@
     "closeCreateMenu",
     "closeDetailsMenu",
     "closeOtherMenu",
+    "closeRecordIndex",
     "closeViewerMenu",
     "compactHeader",
     "livePatientSearch",
     "livePostSearch",
     "placeBoardControls",
+    "placeRecordIndex",
     "placeRecordTools",
     "previewMcsPatients",
     "previewPatientSearch",
@@ -1030,7 +1078,8 @@
     "showHeading",
     "togglePatientContext",
     "touchTablet",
-    "wideBoard"
+    "wideBoard",
+    "wideRecords"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1040,6 +1089,7 @@
      "bindDisclosureEscape",
      "el",
      "helpSequence",
+     "holdFocus",
      "icon"
     ],
     "homecare_registry.js": [
@@ -1660,8 +1710,7 @@
      "icon",
      "kv",
      "readProblem",
-     "shortDate",
-     "tabbedPanels"
+     "shortDate"
     ],
     "homecare_registry.js": [
      "PATIENT_FORM",
@@ -1685,9 +1734,6 @@
     ],
     "app.js": [
      "shell"
-    ],
-    "panels.js": [
-     "revealTab"
     ],
     "record_forms.js": [
      "field",
@@ -5333,6 +5379,8 @@
     "boardRoomIds",
     "boardRow",
     "boardSource",
+    "chartReader",
+    "chartWork",
     "compactAppBar",
     "currentScreenHash",
     "defaultScreenKey",
@@ -5365,6 +5413,9 @@
     "patientDirectoryIndex",
     "patientListTransition",
     "patientOutlook",
+    "patientPlace",
+    "patientPlaceHeading",
+    "patientPlaces",
     "patientSections",
     "pendingBadges",
     "pendingDirectoryFilter",
@@ -5384,10 +5435,12 @@
     "reviewKey",
     "reviewNotes",
     "sameAssignments",
+    "sameChart",
     "scopeLeaveReviews",
     "scopeNote",
     "screenListKind",
     "screenRequest",
+    "showChartTurn",
     "showDirectory",
     "showOutsideUrgent",
     "showPatientBoard",
@@ -5429,7 +5482,6 @@
      "rowTable",
      "setModal",
      "shortDate",
-     "tabs",
      "visibleListAnchor",
      "watchActionFocus"
     ],
@@ -5500,7 +5552,6 @@
      "openRoomInfo",
      "patientHeading",
      "patientScopeDenied",
-     "patientTabs",
      "pickList",
      "readLinkedPost",
      "refreshAfterWrite",
@@ -5591,8 +5642,7 @@
     "panels.js": [
      "loadSections",
      "loadSideStatus",
-     "openPost",
-     "revealTab"
+     "openPost"
     ],
     "ops.js": [
      "opsAvailable"
@@ -5787,14 +5837,18 @@
     "completeSheet",
     "contactPairs",
     "drawSheet",
+    "drawSheetNow",
     "historyCard",
     "latestPost",
     "latestPosts",
+    "linkedNow",
     "markCarryover",
     "mcsCard",
     "mcsRoomNotices",
     "memberReviewLink",
     "nameSheetRecords",
+    "nowOffered",
+    "nowPlace",
     "openCarryovers",
     "patientReader",
     "preferredContact",
@@ -5816,9 +5870,11 @@
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",
+    "sheetNowNotice",
     "sheetOverview",
     "sheetRecordRows",
     "sheetStamp",
+    "showSheetNow",
     "validSheetBriefPanel",
     "visitChangeValue",
     "visitHistory",
@@ -5831,10 +5887,12 @@
      "actionHelp",
      "card",
      "chip",
+     "clearPageError",
      "connection",
      "el",
      "fail",
      "fmt",
+     "holdFocus",
      "icon",
      "kv",
      "panelReads",
@@ -5845,6 +5903,7 @@
      "CONTACTS",
      "VISIT_STATUS",
      "appendConfirmedTime",
+     "canFocusCareTarget",
      "careScopeGuard",
      "closingSession",
      "dayLabel",
@@ -5867,6 +5926,7 @@
      "openPatientTab",
      "patientReadDenied",
      "patientScopeDenied",
+     "readLinkedPost",
      "readPatientRoom",
      "refreshNavBadges",
      "roleLabel",
@@ -5894,16 +5954,24 @@
      "scopeParams",
      "scroller",
      "startPatientReads",
+     "state",
      "usePendingSnapshot"
     ],
     "app.js": [
      "chronological",
      "closeDetail",
      "postBody",
+     "preserveFollowing",
      "shell"
     ],
+    "patient_now.js": [
+     "patientNow"
+    ],
     "panels.js": [
+     "loadSections",
      "panelNotes",
+     "recordLinks",
+     "recordSections",
      "renderPanel",
      "rowPost",
      "shownCount"
@@ -10932,6 +11000,7 @@
     "stateDetails",
     "stateEdition",
     "stateMethods",
+    "stateOverviewTimes",
     "stateReferenceInvalid",
     "stateResolutions",
     "stateRoles",
@@ -11048,8 +11117,11 @@
     "previsitRequests",
     "previsitResiduals",
     "previsitReview",
+    "residualReturn",
+    "revealInVisitRecord",
     "rxFollowupReference",
     "rxVisitFollowups",
+    "showInVisitRecord",
     "supplyCorrections",
     "supplyCount",
     "supplyDay",
@@ -12098,6 +12170,7 @@
   {
    "name": "pharmacy_report_set.js",
    "provides": [
+    "VISIT_REPORT_SET_OUTPUT",
     "VISIT_REPORT_SET_STAGES",
     "refreshVisitReportHistory",
     "visitReportProvisions",
@@ -12106,7 +12179,9 @@
     "visitReportSet",
     "visitReportSetIssues",
     "visitReportSetName",
+    "visitReportSetNotices",
     "visitReportSetReasons",
+    "visitReportSetReversed",
     "visitReportSetStage"
    ],
    "needs": {

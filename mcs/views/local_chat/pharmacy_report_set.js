@@ -4,11 +4,22 @@
 // stop reasons from the document itself. Each confirm and each provision is its own transaction, sent one after the
 // other: a refusal keeps what was done, and a lost answer stops the run until the set is read again.
 const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
+// Events of this edition remain while no provision stands: every one of them was reversed.
+const visitReportSetReversed = row => row.status === "confirmed" && !row.provided_on && !row.recorded_provided_on &&
+  row.provision_events > 0;
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
   if (row.recorded_provided_on) return `提供日の確認が必要（${row.recorded_provided_on}）`;
+  if (visitReportSetReversed(row)) return "提供の記録は打ち消し済み";
   return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
+}
+// What the ledger still lacks for a confirmed edition. A reversed provision was recorded, so only the output can be missing.
+const VISIT_REPORT_SET_OUTPUT = {output: "", previous_output: "訂正後の版の出力の記録が見つかりません",
+  unrecorded: "出力の記録が見つかりません"};
+function visitReportSetNotices(row) {
+  const text = visitReportSetReversed(row) ? VISIT_REPORT_SET_OUTPUT[row.state] ?? row.message : row.message;
+  return text ? [text] : [];
 }
 function visitReportSetName(row) {
   const name = row.recipient || (row.organization_id ? `事業所ID ${row.organization_id}` : "宛先の名称未入力");
@@ -105,6 +116,39 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
     reads.cancel();
     uncertain = {documentId, op};
     showTools(false);
+    const item = [...list.children].find(node => node.dataset.documentId === String(documentId));
+    if (!item) return;
+    const provided = op === "document.provided";
+    item.showStage(provided ? "提供の記録は結果不明" : "確定は結果不明");
+    if (provided) item.append(...provisionHistory(documentId, item));
+  }
+  // What the ledger already holds for the unanswered recipient. It only reads: nothing is sent again from here.
+  function provisionHistory(documentId, item) {
+    const holder = el("div", null, "visit-report-history", {role: "group", tabIndex: -1, "aria-label": "提供の記録"});
+    const scope = careScopeGuard(), name = item.querySelector("strong").textContent;
+    const current = () => valid() && scope() && holder.isConnected;
+    const load = async () => {
+      if (!current() || open.disabled) return;
+      open.disabled = true;
+      holder.replaceChildren(el("p", "提供の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+      try {
+        const data = await api("hc/document-provisions", {id: documentId});
+        if (!current()) return;
+        if (!Array.isArray(data?.provisions) || !data.methods || typeof data.methods !== "object" ||
+            data.provisions.some(row => row.document_id !== documentId)) throw new Error("提供の記録を照合できませんでした。");
+        holder.replaceChildren(data.provisions.length ? el("ul", null, "document-provision-list", data.provisions.map(row =>
+          el("li", [row.provided_on, data.methods[row.method] || row.method, `確定 第${row.confirmed_version}版`,
+            row.reverses != null ? "打ち消しの記録" : row.reversed ? "打ち消し済み" : ""].filter(Boolean).join(" ・ ")))) :
+          el("p", "提供の記録は見つかりません。「画面を更新する」で最新の状態を確かめてから続けてください。", "hc-quiet"));
+        holder.focus();
+      } catch (error) {
+        if (!current() || onReadError(error)) return;
+        holder.replaceChildren(readProblem("提供の記録を読み込めませんでした。", error, load));
+      } finally {open.disabled = false;}
+    };
+    const open = el("button", "提供の記録を確かめる", "text-button", {type: "button",
+      "aria-label": `${name}の提供の記録を確かめる`, onclick: load});
+    return [open, holder];
   }
   const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown, onReadError});
   const matches = (record, row) => record?.document_id === row.document_id && record.patient_id === patientId &&
@@ -198,11 +242,15 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
       const record = drafts.get(row.document_id);
       const version = row.confirmed_version > 0 ?
         `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
-      const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
+      const reasons = row.status === "confirmed" ? visitReportSetNotices(row) : visitReportSetReasons(row, record);
+      const stage = el("span");
+      const showStage = text => {stage.textContent = `${text} ・ ${version} ・ 文書 ${row.document_id}`;};
+      showStage(visitReportSetStage(row));
       const item = el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
-        el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),
+        el("strong", visitReportSetName(row)), stage,
         ...(row.report_copied_on ? [el("p", "この版を薬歴へ写した記録 " + row.report_copied_on, "hc-quiet")] : []),
         ...reasons.map(text => el("p", text, "hc-caution")));
+      item.showStage = showStage;
       // #1981 確定を止めている文書は、その理由の行から直接開いて直し、閉じれば同じ訪問の宛先一覧へ戻る。
       if (reasons.length && row.status !== "confirmed") {
         const opener = el("button", "開いて直す", "text-button", {type: "button",

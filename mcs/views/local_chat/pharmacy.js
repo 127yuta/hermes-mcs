@@ -718,6 +718,8 @@ hc.registerModule("pharmacy", {
       pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
   },
   stateReview: pharmacyStateReview,
+  // The register section to open beside an item of 患者のいま.
+  stateLinks: Object.fromEntries(["medication", "pain", "sleep", "excretion"].map(item => [item, [["drug-timeline", "薬の年表を見る"]]])),
   stateBrief: pharmacyStateBrief,
   deferBriefDigest,
   onsiteChecks: pharmacyOnsiteChecks,

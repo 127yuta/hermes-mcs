@@ -760,7 +760,7 @@ async function checkTodayPrescriptionReturn() {
           h.answers[route] = answer;
           if (outcome === "stale") state.generation = "new-publication";
           if (outcome === "changed-work") {
-            const turn = document.getElementById("heading-actions").firstElementChild.patientTurn;
+            const turn = home.patientTurn;
             turn.workTarget = {...turn.workTarget, prescription: 1};
           }
           await retry();

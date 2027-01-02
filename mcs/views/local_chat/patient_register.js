@@ -191,7 +191,7 @@ function focusRegisterSection(section, target = section?.querySelector("h3")) {
   target.addEventListener("blur", stop, options);
   observer?.observe(register);
 }
-function registerIndex(groups, workSection = "", prepare = null) {
+function registerIndex(groups, workSection = "", prepare = null, subject = "登録内容") {
   const page = el("div", null, "hc-register");
   const focused = workSection && groups.flatMap(([, entries]) => entries)
     .find(section => section.dataset.registerSection === workSection);
@@ -236,8 +236,8 @@ function registerIndex(groups, workSection = "", prepare = null) {
     revealAll(focused.parentNode);
   }});
   const menu = el("details", null, "ledger-index");
-  const rows = el("nav", null, "ledger-links", {"aria-label": "登録内容の目次"});
-  const toggle = el("summary", null, "", icon("list"), el("span", "登録内容の目次"));
+  const rows = el("nav", null, "ledger-links", {"aria-label": subject + "の目次"});
+  const toggle = el("summary", null, "", icon("list"), el("span", subject + "の目次"));
   menu.append(toggle, rows); page.append(menu);
   let size = 0;
   const returnToIndex = () => {
@@ -523,5 +523,6 @@ function registerView(patientId, data, current) {
   return page;
 }
 hcNav.focusRegisterSection = (...args) => focusRegisterSection(...args);
+hcNav.registerIndex = (...args) => registerIndex(...args);
 hcNav.registerReader = (...args) => registerReader(...args);
 hcNav.registerView = (...args) => registerView(...args);

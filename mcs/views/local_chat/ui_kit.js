@@ -113,9 +113,10 @@ function boardTools(label, ...controls) {
   bindDisclosureEscape(tools);
   return tools;
 }
-function bindDisclosureEscape(tools, scope = tools) {
+// ``closes`` says whether the disclosure can be closed now: one laid out without its summary could not be opened again.
+function bindDisclosureEscape(tools, scope = tools, closes = () => true) {
   scope.addEventListener("keydown", event => {
-    if (!tools.open || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+    if (!tools.open || !closes() || event.key !== "Escape" || event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
         tools.checkVisibility?.() === false) return;
     event.preventDefault();
     event.stopPropagation();

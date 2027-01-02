@@ -28,16 +28,16 @@
 /* The chart uses grid while editing is available and flex in read-only mode.
    Keep the same identity row in both when the controls would squeeze the ID. */
 @container patient-bar (width < 19rem) {
-  :is(body[data-mode="patients"], .workspace:has(.patient-tabs)) .page-head:has(#patient-id:not(:empty)) > .page-title {
+  :is(body[data-mode="patients"], .workspace:has(.patient-place)) .page-head:has(#patient-id:not(:empty)) > .page-title {
     grid-area: 1 / 1 / 2 / -1; order: -1; flex: 1 0 100%;
   }
-  :is(body[data-mode="patients"], .workspace:has(.patient-tabs)) .page-head:has(#patient-id:not(:empty)) > :is(#patients-toggle, #refresh, #patient-edit, #board-expand) {
+  :is(body[data-mode="patients"], .workspace:has(.patient-place)) .page-head:has(#patient-id:not(:empty)) > :is(#patients-toggle, #refresh, #patient-edit, #board-expand) {
     grid-row: 2;
   }
-  :is(body[data-mode="patients"], .workspace:has(.patient-tabs)) .page-head:has(#patient-id:not(:empty)) > .page-meta { grid-row: 3; }
+  :is(body[data-mode="patients"], .workspace:has(.patient-place)) .page-head:has(#patient-id:not(:empty)) > .page-meta { grid-row: 3; }
 }
 @container patient-bar (width < 23rem) {
-  :is(body[data-mode="patients"], .workspace:has(.patient-tabs)) .page-title:not(.short-heading) h1 { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
+  :is(body[data-mode="patients"], .workspace:has(.patient-place)) .page-title:not(.short-heading) h1 { word-break: keep-all; overflow-wrap: anywhere; text-wrap: balance; }
   /* With the longer refresh label, give the title the rest of the first row. */
   .page-head:has(#snapshot-update:not([hidden])) > .page-title { grid-column-end: -1; }
   .page-head:has(#snapshot-update:not([hidden])) > :is(#refresh, #patient-edit, #board-expand) { grid-row: 2; }
@@ -73,15 +73,11 @@
 .sheet-navigation .sheet-jumps button { font-size: var(--fs-sm); padding-inline: var(--space-8); }
 .sheet-overview .card-head h3 { font-size: var(--fs-lg); }
 .profile-heading { color: var(--ink-2); font-weight: 650; font-size: var(--fs); margin: 0; }
-.profile-fields, .profile-fields .tabbed-panel {
+.profile-fields, .profile-section {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-8); min-width: 0;
 }
 .profile-fields { container: profile / inline-size; }
-.profile-tabs.tabs {
-  position: sticky; top: 0; z-index: 3; background: var(--bg); padding-block: 3px;
-  font-size: var(--fs-sm); border-bottom: 1px solid var(--line);
-}
-.profile-tabs .tab { padding: var(--space-4) var(--space-12); min-height: var(--control); }
+.profile-section > h3 { display: flex; align-items: center; min-height: var(--size-44); font-size: var(--fs-lg); }
 .profile-fields :is(input, textarea, select, summary) { scroll-margin-block: 66px; }
 .profile-contact-action { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8); }
 .profile-contact-action .text-button { padding-inline: 0; }
@@ -146,35 +142,29 @@
   .profile-row.profile-cols-3:has([name="profile-shortage"], [name="profile-remaining_note"]) { grid-template-columns: minmax(10rem, 1fr) minmax(9rem, 1fr) 2fr; }
 }
 @container profile (min-width: 74rem) {
-  .profile-fields .tabbed-panel:not(:has(.hc-group)) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12) var(--space-20); align-items: start; }
+  .profile-section:not(:has(.hc-group)) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12) var(--space-20); align-items: start; }
+  .profile-section > h3 { grid-column: 1 / -1; }
   .profile-row.profile-cols-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @container profile (max-width: 39rem) {
-  .profile-tabs.tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
-  .profile-tabs .tab { padding-inline: 3px; font-size: var(--fs-sm); white-space: normal; overflow-wrap: anywhere; }
-  .board-reading .profile-tabs.tabs { display: flex; }
-  .board-reading .profile-tabs .tab { white-space: nowrap; padding-inline: var(--space-8); }
   .profile-row { gap: 5px 7px; }
   .profile-row .hc-field :is(input, textarea, select) { padding-inline: var(--space-6); }
   .profile-choices:has([name="profile-procedures"]) { display: flex; }
 }
 @media (max-width: 699px), (max-height: 600px) {
-  .profile-tabs.tabs { top: var(--patient-heading); }
-  .profile-fields { scroll-margin-top: var(--patient-heading); }
-  .profile-fields :is(input, textarea, select, summary) { scroll-margin-block-start: calc(var(--patient-heading) + 95px); }
+  .profile-fields :is(input, textarea, select, summary) { scroll-margin-block-start: var(--space-12); }
+  /* The way back to the table of contents shares the heading's row. */
+  .profile-section > h3 { padding-inline-end: calc(2 * var(--size-44)); }
+  .profile-fields .ledger-back { top: 0; }
 }
 @media (min-width: 700px) and (min-height: 601px) {
   .patient-create-actions { bottom: -24px; }
-  .profile-tabs.tabs { top: -14px; }
 }
 @media (max-width: 699px) {
   .profile-answers.kv { grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr)); }
   .profile-summary > summary { grid-template-columns: minmax(0, 1fr) auto auto; gap: 1px var(--space-4); }
   .profile-preview { grid-area: 2 / 1 / 3 / -1; }
   .profile-summary[open] > summary .profile-preview { display: none; }
-}
-@media (max-height: 530px) {
-  .profile-tabs.tabs { position: static; }
 }
 :is(.hc-sheet, .chat-review) > .profile-alerts.kv {
   display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; margin: 0; padding: 7px var(--space-12);
