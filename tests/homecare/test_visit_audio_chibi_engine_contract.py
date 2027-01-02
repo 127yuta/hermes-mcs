@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 
 import homecare_audio_isolation as isolation
+import homecare_audio_registry as audio_registry
 import pytest
 
 
@@ -39,3 +40,18 @@ def test_placed_artifacts_pass_the_isolation_verification(tmp_path):
     assert placed_engine.read_bytes() == b"synthetic engine"
     assert placed_model.read_bytes() == b"synthetic model"
     assert placed_engine.stat().st_mode & 0o100
+
+
+def test_synthetic_registry_is_an_available_candidate_for_the_production_path(tmp_path):
+    check = _script()
+    root = tmp_path.resolve()
+    engine = root / "built-engine"
+    model = root / "built-model"
+    engine.write_bytes(b"synthetic engine")
+    model.write_bytes(b"synthetic model")
+
+    check.write_registry(root, engine, model)
+    candidate = check.registered_candidate(root, macos_version="15.0", arch="arm64")
+
+    assert audio_registry.stage_engine(candidate.artifacts, "asr").relpath == "asr_engine"
+    assert [a.role for a in candidate.artifacts if not a.executable] == ["asr_weights"]

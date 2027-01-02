@@ -1,7 +1,8 @@
 name: audio-engine-check
 
 # 訪問録音の認識の実行物（speech.cpp + chibi-asr-v2）が、録音の隔離の下で動くかを段ごとに確かめる。
-# 段1: 隔離の文面のまま自明な実行物が動くか。段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
+# 段1: 隔離の下で自明な実行物が動くか。段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
+# 段1・段3の合否は本番の経路の文面で決め、より厳しい旧来の文面（stage_command）の結果は参考に出す。
 # 合成の音声と公開モデルだけを使う。隔離の文面は変えない。秘密値は使わない。
 on:
   workflow_dispatch:
@@ -104,7 +105,8 @@ jobs:
           fi
           python3 scripts/audio/check_chibi_engine.py "${args[@]}" | tee "$out/stage3.json"
       - name: sandbox denials and crash reports
-        if: ${{ failure() }}
+        # 参考の実行（厳しい文面）はジョブを落とさないので、成否にかかわらず出す。
+        if: ${{ !cancelled() }}
         run: |
           sleep 10   # クラッシュレポートの書き出しを待つ
           echo '--- sandbox log'
@@ -123,9 +125,22 @@ jobs:
           STAGE3: ${{ steps.recognize.outcome }}
         run: |
           out="$RUNNER_TEMP/audio-engine"
+          verdict() {
+            if [ -s "$1" ]; then
+              jq -r --arg k "$2" '.[$k] | if .ok then "成功" else "失敗（\(.problem)）" end' "$1" || echo 読めません
+            else
+              echo 未実行
+            fi
+          }
+          leftovers() {
+            if [ -s "$1" ]; then jq -c '.production.workdir_leftovers' "$1" || echo 読めません; else echo 未実行; fi
+          }
           {
             echo '### audio-engine-check'
-            echo "- 段1: $STAGE1 / 段2: $STAGE2 / 段3: $STAGE3"
+            echo "- ステップ: 段1 $STAGE1 / 段2 $STAGE2 / 段3 $STAGE3"
+            echo "- 本番の文面（合否）: 段1 $(verdict "$out/stage1.json" production) / 段3 $(verdict "$out/stage3.json" production)"
+            echo "- 厳しい文面（参考）: 段1 $(verdict "$out/stage1.json" strict) / 段3 $(verdict "$out/stage3.json" strict)"
+            echo "- 作業領域に残ったもの（本番の文面）: 段1 $(leftovers "$out/stage1.json") / 段3 $(leftovers "$out/stage3.json")"
             echo "- macOS: $(sw_vers -productVersion) / $(sysctl -n hw.model) / $(sysctl -n machdep.cpu.brand_string)"
             if [ -f "$out/chibi_asr_engine" ]; then
               echo "- speech.cpp: $(git -C "$out/work/speech.cpp" rev-parse HEAD)"
