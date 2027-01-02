@@ -450,12 +450,12 @@ function sheetNowNotice(box, text) {
   notice.className += " patient-now";
   showSheetNow(box, [notice]);
 }
-// 患者のいま from the answer the MCS records are drawn from. Every original rechecks the ledger link (readLinkedPost).
+// 患者のいま as the MCS records have it. Originals recheck the ledger link (readLinkedPost); histories cannot, so none is offered.
 function linkedNow(data, {patientId, link, live, signal, denied, links = null}) {
   const linked = room => live() && room?.kind === link.kind && sameChannel(room, link);
   const get = (kind, values, aborted) => patientApi(kind, scopeParams({patient: patientId, ...values}), aborted);
   const read = (...args) => readLinkedPost(link, patientId, linked, get, ...args);
-  return patientNow(data, {channel: link, live, read, signal, render: renderPanel, denied, links,
+  return patientNow(data, {channel: link, live, read, signal, denied, links,
     sheet: {room: link, patient: patientId, scope: hc.scope, current: live, read}});
 }
 function drawSheetNow(box, data, live, {patientId, link}) {

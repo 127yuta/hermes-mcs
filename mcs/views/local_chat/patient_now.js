@@ -56,7 +56,8 @@ function nowPlan(row) {
 }
 // ``data`` is the checked answer that carries ``now``, a list with one entry for each readable room. ``ctx`` is the reader:
 // channel, live(), read(kind, values, signal), sheet (openDetail's access, null in the open room), signal,
-// render (renderPanel), denied(error) and links(entry, index), the patient's own records about the same matter.
+// denied(error), links(entry, index), the patient's own records about the same matter, and render (renderPanel), given only
+// in the open room: an item's history is read by room alone, so a patient's sheet has no way to recheck its link there.
 function patientNow(data, ctx) {
   if (!Array.isArray(data?.now) || !data.now.length) return [];
   const ids = channelIds(ctx.channel), cards = [];
@@ -102,18 +103,19 @@ function patientNow(data, ctx) {
     };
     await load();
   }
-  async function history(target, item, page, reads, follow = false) {
+  async function history(target, project, item, page, reads, follow = false) {
     const read = reads.begin(() => target.isConnected && live());
     target.replaceChildren(el("p", "経過を読み込んでいます…", "state-note is-loading", {role: "status"}));
     try {
-      const answer = await patientApi("panel", {project: ids[0], section: "states", state_item: item, page: page || null}, read.signal);
+      const answer = await patientApi("panel", {project, section: "states", state_item: item, page: page || null}, read.signal);
       if (!read.current()) return;
-      if (answer.state_item !== item || !sameChannel(answer, ctx.channel) ||
+      // A pair answers as a whole, under the room that was asked for.
+      if (answer.state_item !== item || answer.project_id !== project || !sameChannel({...answer, project_id: ids[0]}, ctx.channel) ||
           answer.snapshot?.generation_id !== data.snapshot?.generation_id) throw new Error("記録が更新されました。画面を更新してください。");
-      const panel = ctx.render(answer.panel, next => history(target, item, next, reads, true), async (hit, opener) => {
+      const panel = ctx.render(answer.panel, next => history(target, project, item, next, reads, true), async (hit, opener) => {
         if (!read.current()) return;
         try {
-          const row = await readPost(hit.project_id ?? ids[0], hit.message_id, hit.source_revision, read.signal);
+          const row = await readPost(hit.project_id ?? project, hit.message_id, hit.source_revision, read.signal);
           if (read.current()) return showPost(row, opener, hit.source_revision == null);
         } catch (error) {
           if (read.current() && !refused(error)) fail(error);
@@ -127,7 +129,7 @@ function patientNow(data, ctx) {
       heading.scrollIntoView({block: "nearest"});
     } catch (error) {
       if (read.current() && !refused(error))
-        target.replaceChildren(readProblem("経過を読み込めませんでした。", error, () => history(target, item, page, reads, true)));
+        target.replaceChildren(readProblem("経過を読み込めませんでした。", error, () => history(target, project, item, page, reads, true)));
     }
   }
   let count = 0;
@@ -161,14 +163,14 @@ function patientNow(data, ctx) {
       if (undecided.length) body.append(el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet"));
       body.append(sources);
       const actions = el("div", null, "now-actions"), target = el("div");
-      if (item) {
+      if (item && ctx.render) {
         const toggle = el("button", "経過を見る", "text-button", {type: "button", "aria-expanded": "false"});
         toggle.onclick = () => {
           if (!live()) return;
           const open = toggle.getAttribute("aria-expanded") !== "true";
           toggle.setAttribute("aria-expanded", String(open));
           toggle.textContent = open ? "経過を閉じる" : "経過を見る";
-          if (open) return history(target, item, 0, past);
+          if (open) return history(target, room.project_id, item, 0, past);
           past.cancel();
           target.replaceChildren();
         };

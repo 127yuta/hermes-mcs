@@ -55,8 +55,6 @@ async function withSheet(check) {
       if (special !== undefined) return special;
       if (kind === "hc/sheet-post") return {patient_id: 7, mcs: LINK, data: {project_id: params.project, message: evidence(params.project, params.message), items: []}};
       if (kind === "evidence") return {project_id: params.project, message: evidence(params.project, params.message)};
-      if (kind === "panel") return {project_id: 11, state_item: params.state_item, snapshot: {generation_id: "a"},
-        panel: {title: "経過", items: [], states: [{item: "pain", message_id: 2, source_revision: 1, quotes: ["以前の腰痛"]}], page: params.page || 0, pages: 2}};
       return {items: []};
     };
     sandbox.openPatientTab = (...args) => {moved.push(args);};
@@ -204,13 +202,39 @@ const checkLate = () => withSheet(async view => {
   assert.ok(view.lost.length, "a room that was unlinked takes the patient away");
   assert.doesNotMatch(content(again), /薬A|3\/10/);
 });
-const checkHistory = () => withSheet(async view => {
+// The history route takes no patient, so only the open room offers it. A sheet opens the originals, each through its link.
+const checkNoHistory = () => withSheet(async view => {
   const box = await view.show(brief(now())), row = await view.open(box, "腰痛");
-  const toggle = button(row, "経過を見る");
+  assert.match(content(row), /腰痛 3\/10[\s\S]*腰痛 6\/10/);
+  assert.doesNotMatch(content(row), /経過を見る/);
+  assert.deepEqual(view.calls.map(([kind, {patient, project}]) => [kind, patient, project]),
+    [["hc/sheet-post", 7, 11], ["hc/sheet-post", 7, 11]], "nothing is read past the patient's link");
+});
+const withRoom = (room, part, check) => withSheet(async view => {
+  const panel = document.getElementById("panel-view");
+  Object.assign(view.chat, {project: 11, openPatient: {project_id: 11, ...room}, panel: "states", panelPage: 0, countNotes: null});
+  // Either room of a pair answers with the whole pair, under the room that was asked for.
+  const history = (params, more) => ({project_id: params.project, ...room, state_item: params.state_item, snapshot: {generation_id: "a"},
+    panel: {title: "経過", items: [], states: [{item: "pain", project_id: params.project, message_id: 2, source_revision: 1, quotes: ["以前の腰痛"]}],
+      page: params.page || 0, pages: 2}, ...more});
+  const overview = {project_id: 11, ...room, state_item: "overview", snapshot: {generation_id: "a"}, now: part,
+    panel: {title: "患者の状態", items: [], empty: "記録なし", page: 0, pages: 1}};
+  view.history = {};
+  view.answer = (kind, params) => kind !== "panel" ? undefined : params.state_item === "overview" ? overview : history(params, view.history);
+  try {
+    await run("loadPanel()");
+    await check(view, panel);
+  } finally {
+    panel.replaceChildren();
+  }
+});
+const checkHistory = () => withRoom({}, [{project_id: 11, ...now()}], async (view, panel) => {
+  const row = await view.open(panel, "腰痛"), toggle = button(row, "経過を見る");
   toggle.focus();
   await toggle.onclick();
   assert.match(content(row), /以前の腰痛/);
-  assert.deepEqual(view.calls.filter(([kind]) => kind === "panel").map(([, {project, section, state_item}]) => [project, section, state_item]), [[11, "states", "pain"]]);
+  assert.deepEqual(view.calls.filter(([kind, {state_item}]) => kind === "panel" && state_item !== "overview")
+    .map(([, {project, section, state_item}]) => [project, section, state_item]), [[11, "states", "pain"]]);
   focusOn(toggle);
   const post = row.querySelector(".panel").querySelectorAll("button").find(node => node.textContent === "投稿を開く");
   post.focus();
@@ -222,10 +246,26 @@ const checkHistory = () => withSheet(async view => {
   focusOn(row.querySelector(".panel").querySelector("h2"));
   await toggle.onclick();
   assert.ok(!row.querySelector(".panel"));
-  view.answer = kind => kind === "panel" ? {project_id: 11, state_item: "pain", snapshot: {generation_id: "b"}, panel: {title: "新しい世代", items: []}} : undefined;
+  view.history = {snapshot: {generation_id: "b"}, panel: {title: "新しい世代", items: []}};
   await toggle.onclick();
   assert.match(content(row), /記録が更新されました/);
   assert.doesNotMatch(content(row), /新しい世代/);
+});
+// The row of the second room asks for its own room, and an answer about another room is not drawn under it.
+const checkPairedHistory = () => withRoom({project_ids: [11, 12]}, [{project_id: 11, ...now({rows: []})}, {project_id: 12, ...now()}], async (view, panel) => {
+  const row = await view.open(panel, "腰痛"), toggle = button(row, "経過を見る");
+  assert.deepEqual(view.calls.filter(([kind]) => kind === "evidence").map(([, {project}]) => project), [12, 12]);
+  await toggle.onclick();
+  assert.match(content(row), /以前の腰痛/);
+  assert.equal(view.calls.at(-1)[1].project, 12);
+  await toggle.onclick();
+  for (const other of [{project_id: 11}, {project_ids: [11, 13]}]) {
+    view.history = other;
+    await toggle.onclick();
+    assert.doesNotMatch(content(row), /以前の腰痛/);
+    assert.match(content(row), /記録が更新されました/);
+    await toggle.onclick();
+  }
 });
 const checkReturn = () => withSheet(async view => {
   Object.assign(view.hc, {modules: {sample: {name: "sample", stateLinks: {pain: [["sample-timeline", "合成の年表を見る"]]}}}, meta: {modules: [{name: "sample"}]}});
@@ -289,6 +329,7 @@ const checkPrevisit = () => withSheet(async view => {
   const box = await open();
   assert.match(content(box), /患者のいま[\s\S]*薬A[\s\S]*3\/10[\s\S]*要確認・食い違い/);
   assert.match(content(await view.open(box, "薬A")), /飲んだ[\s\S]*飲んでいない/);
+  assert.doesNotMatch(content(box), /経過を見る/);
   view.answer = kind => {
     if (kind === "hc/sheet-post") throw Object.assign(new Error("合成の拒否"), {status: 403, code: "forbidden"});
   };
@@ -304,7 +345,9 @@ module.exports = [
   collected("patient now attention, pending and unfinished readings", checkAttention),
   collected("patient now absent, failed and unlinked", checkWithout),
   collected("patient now late answers and lost access", checkLate),
+  collected("patient now offers no unlinked history on the sheet", checkNoHistory),
   collected("patient now history in its row", checkHistory),
+  collected("patient now history of the second room", checkPairedHistory),
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
