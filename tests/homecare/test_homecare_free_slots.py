@@ -394,6 +394,21 @@ def test_patient_absence_and_another_visit_close_the_patient_side(world):
     assert "入院などで不在です" in result["patient"]["days"][day]["reasons"]
 
 
+def test_a_companions_visit_does_not_close_the_patient_twice(world):
+    db, actor, pid = world
+    day = "2026-12-21"
+    lead = homecare_records.create(db, "staff", {"name": "合成 主担当", "qualifications": ["pharmacy.pharmacist"]},
+                                   actor=actor, registry=REGISTRY)["staff_id"]
+    mate = homecare_records.create(db, "staff", {"name": "合成 同行", "qualifications": ["pharmacy.pharmacist"]},
+                                   actor=actor, registry=REGISTRY)["staff_id"]
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": lead, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "10:00", "planned_minutes": 30,
+                                          "companions": [{"staff_id": mate}]}, actor=actor)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid)
+    assert [(row["start"], row["end"]) for row in result["staff"][actor]] == [("09:00", "10:00"), ("10:30", "18:00")]
+
+
 def test_manual_time_warns_only_when_saved_travel_proves_the_gap_too_short(world):
     db, actor, _ = world
     day = "2026-12-21"

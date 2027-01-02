@@ -632,7 +632,7 @@ def _close_condition(days, day, code):
 
 
 def _patient_visit_rows(db, patient_id, first, last, *, include_done):
-    return [dict(row) for row in db.execute(
+    rows = db.execute(
         "SELECT v.staff_id,v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,"
         "v.start_time,v.planned_minutes,v.round_id,r.facility_id,v.actual_start_time,v.actual_end_time,"
         "v.actual_end_next_day "
@@ -641,7 +641,16 @@ def _patient_visit_rows(db, patient_id, first, last, *, include_done):
         " WHERE v.patient_id=? AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
         " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
         " ORDER BY v.visit_date,v.start_time,v.visit_id",
-        (patient_id, first, last, include_done))]
+        (patient_id, first, last, include_done))
+    # STAFF_VISITS repeats one accompanied visit for every attendant. For the patient's own
+    # occupancy the visit is one span, however many staff members go along.
+    unique, seen = [], set()
+    for row in rows:
+        if row["visit_id"] in seen:
+            continue
+        seen.add(row["visit_id"])
+        unique.append(dict(row))
+    return unique
 
 
 def _external_rows_for_patient(db, patient_id, day):
