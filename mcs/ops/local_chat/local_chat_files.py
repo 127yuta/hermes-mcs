@@ -1,16 +1,13 @@
 """患者ファイルの上げる・返す経路とMCS添付原本の閲覧経路: 常駐モードの認証済み職員だけ。通常起動では画像の縮小表示だけを返す。
 
-投稿の一覧に出す画像の縮小表示（api/mcs-attachment-preview）は通常起動でも返す。常駐モードでは一覧の読取りごとに
-1件記録し、その読取りが返した画像に限って短時間だけ許可する。"""
+投稿の一覧に出す画像の縮小表示（api/mcs-attachment-preview）は通常起動でも返す。常駐モードでは、記録済みの読取りが
+返した画像に限って返す（提示と許可は local_chat_previews）。"""
 from contextlib import closing
 import hashlib
 import os
 import re
-import secrets
 import sqlite3
 import stat
-import threading
-import time
 from urllib.parse import parse_qs
 
 import homecare_api
@@ -18,18 +15,13 @@ import homecare_auth
 import homecare_files
 import homecare_store
 import local_chat_homecare
+import local_chat_previews
 from mcs_util import ATTACH_DIR, strict_json
 
 # Upload bodies may carry a photo; the JSON ceiling of every other write stays as it is.
 MAX_UPLOAD = homecare_files.MAX_SIZE
 MAX_FILE_HEADER = 2048
 MAX_MCS_ATTACHMENT = 64 * 1024 * 1024
-# An inline preview is the stored image scaled by the browser, so only images small enough to scale are offered.
-MAX_PREVIEW_BYTES = 8 * 1024 * 1024
-PREVIEW_NAME = re.compile(r"\.(?:jpe?g|png|gif|webp)\Z", re.IGNORECASE)
-PREVIEW_ROUTES = frozenset({"timeline", "thread", "search", "chats", "attachments"})
-PREVIEW_GRANT_SECONDS = 30 * 60
-PREVIEW_GRANTS = 512
 # Permission levels enforced on non-JSON patient-file routes (#457).
 UPLOAD_LEVEL = "nonclinical_write"
 FILE_LEVEL = "read_only"
@@ -444,81 +436,11 @@ def mcs_attachment(handler, query):
         data.close()
 
 
-class PreviewGrants:
-    """Which images one recorded list read may show inline, and to whom: each grant names the staff member and
-    the attachments that read returned, and ends on its own after ``PREVIEW_GRANT_SECONDS``."""
-
-    def __init__(self, clock=time.monotonic):
-        self._lock, self._grants, self._clock = threading.Lock(), {}, clock
-
-    def issue(self, actor, attachment_ids):
-        token, now = secrets.token_urlsafe(24), self._clock()
-        with self._lock:
-            self._grants = {key: grant for key, grant in self._grants.items() if grant[2] > now}
-            while len(self._grants) >= PREVIEW_GRANTS:
-                del self._grants[next(iter(self._grants))]
-            self._grants[token] = (actor, frozenset(attachment_ids), now + PREVIEW_GRANT_SECONDS)
-        return token
-
-    def allows(self, token, actor, attachment_id):
-        with self._lock:
-            grant = self._grants.get(token)
-        return bool(grant and grant[0] == actor and attachment_id in grant[1] and grant[2] > self._clock())
-
-
-def _preview_actor(handler):
-    return handler.user["staff_id"], getattr(handler, "login", None)
-
-
-def _page_files(route, query, result):
-    """(attachment row, its room) for every attachment a page of posts, or one post's attachment list, carries."""
-    if route == "attachments":
-        try:
-            project = _positive_query_id(parse_qs(query, max_num_fields=10), "project", required=True)
-        except ValueError:
-            return
-        for file in result.get("items") or ():
-            yield file, project
-        return
-    for key in ("items", "replies"):
-        for post in result.get(key) or ():
-            for file in post.get("attachment_files") or ():
-                yield file, post.get("project_id")
-
-
-def offer_previews(handler, route, query, result):
-    """Mark the stored images of an answered page that its screen may show inline, scaled down.
-
-    A normal launch offers them to its own loopback page. A resident server records the page once as
-    ``mcs_attachment_list`` and grants exactly these images to this staff member for a short time; a page
-    that cannot be recorded offers none. Opening an original stays with ``api/mcs-attachment``."""
-    server = handler.server
-    resident = bool(server.tailnet_host)
-    if resident and (handler.user is None or getattr(server, "read_only", False)):
-        return
-    files = [(file, project) for file, project in _page_files(route, query, result)
-             if file.get("state") == "downloaded" and type(file.get("bytes")) is int
-             and 0 < file["bytes"] <= MAX_PREVIEW_BYTES and PREVIEW_NAME.search(file.get("name") or "")
-             and type(file.get("attachment_id")) is int and type(project) is int]
-    if not files:
-        return
-    grant = ""
-    if resident:
-        grants = getattr(server, "preview_grants", None)
-        projects = sorted({project for _file, project in files})
-        if grants is None or not handler._audit("view", "mcs_attachment_list", patients=projects, outcome="ok",
-                                                project_id=projects[0] if len(projects) == 1 else None):
-            return
-        grant = "&grant=" + grants.issue(_preview_actor(handler), [file["attachment_id"] for file, _project in files])
-    for file, project in files:
-        file["preview"] = f"api/mcs-attachment-preview?id={file['attachment_id']}&project={project}{grant}"
-
-
 def mcs_attachment_preview(handler, query):
     """Serve one stored image for its inline preview: the image itself, which the page scales down.
 
     A normal launch answers its own loopback page. A resident server answers only the staff member and the
-    images of a list read it recorded (:func:`offer_previews`), so each image is not recorded again. Scope,
+    images of a list read it recorded (``local_chat_previews``), so each image is not recorded again. Scope,
     state, size and sha256 are verified as for the original; anything but an image is refused."""
     server = handler.server
     try:
@@ -536,13 +458,13 @@ def mcs_attachment_preview(handler, query):
             return
         grants, token = getattr(server, "preview_grants", None), params.get("grant", [""])
         if (getattr(server, "read_only", False) or grants is None or len(token) != 1
-                or not grants.allows(token[0], _preview_actor(handler), attachment_id)):
+                or not grants.allows(token[0], local_chat_previews.preview_actor(handler), attachment_id)):
             handler._error(404, "not_found")
             return
     row = _attachment_row(handler, attachment_id, requested_project)
     if row is None:
         return
-    opened = _attachment_file(handler, row, MAX_PREVIEW_BYTES)
+    opened = _attachment_file(handler, row, local_chat_previews.MAX_PREVIEW_BYTES)
     if opened is None:
         return
     data, head = opened

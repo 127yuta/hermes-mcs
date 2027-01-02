@@ -38,6 +38,7 @@ from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
 import local_chat_access
+import local_chat_previews
 from local_chat_assets import etag_matches
 from local_chat_homecare_sources import (care_event_reader, related_rooms as _related_rooms, sheet_reader,
                                          snapshot_signature as _snapshot_signature)
@@ -1604,6 +1605,8 @@ def handle(handler, method, route, query=None, body=None):
             elif method == "POST" and route == "session.signout":
                 handler._json(200, result, headers=clear_session_headers())
             else:
+                if method == "GET":
+                    local_chat_previews.offer_sheet_previews(handler, route, query, result)
                 handler._json(200, result)
         else:
             handler._error(503, "access_log_unavailable")

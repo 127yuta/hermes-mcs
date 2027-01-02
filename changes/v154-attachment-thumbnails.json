@@ -10,7 +10,8 @@
     "常駐モードでは、縮小表示できる画像のある一覧の読取りごとに閲覧記録へ mcs_attachment_list を1件書き、その一覧に含まれる画像だけを、その職員に30分間だけ配る。画像ごとの記録は残さない。原本を開いたときの記録（mcs_attachment）は変えていない。",
     "患者の範囲、保存状態、サイズ、sha256 の検証は原本の配信と共通にした。",
     "添付が5件以上の投稿は「ほか N件」と表示する。文字記録の未作成や取得失敗など確認が必要な状態があるときだけ、従来の「添付 N件」のボタンも表示する。",
-    "投稿の一覧のAPIが返す各投稿に、先頭4件までのファイルの名前・状態・大きさを attachment_files として追加した。GET api/mcs-attachment-preview を追加した。体験版では使えない。"
+    "投稿の一覧のAPIが返す各投稿に、先頭4件までのファイルの名前・状態・大きさを attachment_files として追加した。GET api/mcs-attachment-preview を追加した。体験版では使えない。",
+    "患者ごとの経過の「MCS投稿」と、投稿者名の検索結果でも同じように表示する。常駐モードの記録（mcs_attachment_list）に残す項目は一覧の読取りと同じ決まりで、すべての患者を並べる画面では患者IDではなく範囲と件数を残す。"
   ],
   "refs": [
     "mcs/ops/local_chat/local_chat_files.py",
@@ -19,6 +20,7 @@
     "mcs/views/local_chat/app.js",
     "mcs/views/local_chat/mcs.css",
     "SECURITY.md",
-    "docs/guides/LOCAL_CHAT.md"
+    "docs/guides/LOCAL_CHAT.md",
+    "mcs/ops/local_chat/local_chat_previews.py"
   ]
 }
