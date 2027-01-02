@@ -38,6 +38,48 @@ def _run(ledger, cfg):
     return result
 
 
+@pytest.mark.parametrize('sentence,status,events', [
+    ('本人は明日入院予定です。', 'planned', []),
+    ('本人は現在、入院しました。', 'current', ['admission']),
+])
+def test_replay_keeps_the_event_projection_of_a_split_ocr_page(page_store, monkeypatch, sentence, status, events):
+    ledger, cfg, key, calls, cloud, answers = page_store
+    first = '完全合成の通常の経過記録です。\n'
+    _long_page(ledger, key, first + sentence)
+    monkeypatch.setattr(worker.extract_llm, '_CHUNK_SIZE', len(first))
+    chat = worker.extract_llm.local_llm.chat
+
+    def local(prompt, **kwargs):
+        piece = prompt.rsplit('<<<', 1)[1].split('>>>')[0].strip()
+        answers['local'] = {'symptoms': [], 'events': ['admission'] if piece == sentence else []}
+        return chat(prompt, **kwargs)
+
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'chat', local)
+    monkeypatch.setattr(worker.extract_llm.local_llm, 'admitted_chat', lambda client, prompt, **kw: local(prompt, **kw))
+    save = worker._save
+
+    def interrupted(ledger, source, cfg, generation, stage, document, meta, *args, **kwargs):
+        assert document['_chunks_total'] == 2 and document['event_records'][0]['status'] == status
+        # An empty projection cannot stand in for a confirmed occurrence, or the reverse.
+        wrong = {**document, 'events': ['admission'] if not events else []}
+        assert not save(ledger, source, cfg, generation, stage, wrong, meta, *args, **kwargs)
+        if events:
+            wrong.pop('events')
+            assert not save(ledger, source, cfg, generation, stage, wrong, meta, *args, **kwargs)
+        return False
+
+    with monkeypatch.context() as stop:
+        stop.setattr(worker, '_save', interrupted)
+        assert _visit_local(ledger, cfg)['defer_reasons'] == {'save_deferred': 1}
+    assert worker.current(ledger.db, 1, key, cfg=cfg) is None and len(calls) == 2
+    assert _visit_local(ledger, cfg)['done'] == 1
+    page = worker.current(ledger.db, 1, key, cfg=cfg)
+    assert page['ready'] and page['document']['events'] == events
+    record, = page['document']['event_records']
+    assert record['status'] == status and record['evidence'] in sentence
+    assert _run(ledger, cfg)['done'] == 0 and len(calls) == 2 and not cloud
+
+
 @pytest.mark.parametrize('nonempty', [False, True], ids=['empty-clinical-result', 'clinical-facts'])
 def test_120_second_local_pass_resumes_two_chunks_and_only_then_is_ready(page_store, monkeypatch, nonempty):
     ledger, cfg, key, calls, _, answers = page_store

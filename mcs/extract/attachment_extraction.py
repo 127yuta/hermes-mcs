@@ -278,6 +278,14 @@ def input_binding(source, local):
 def save(ledger, source, cfg, stage, document, meta, unit=None, local=None, *, write):
     proof = meta.get('_provider_evidence')
     quality = {key: meta.get(key) for key in ('completeness', 'completeness_chunks')}
+    # The shared chunk merge omits empty lists. Detailed records (e.g. a
+    # planned admission) can legitimately project to no current events.
+    # Restore only that shape on a copy. The whole-page validator below
+    # must independently derive exactly the same list and records.
+    if (isinstance(document, dict) and type(document.get('_chunks_total')) is int
+            and document['_chunks_total'] > 1 and 'events' not in document
+            and isinstance(document.get('event_records'), list) and document['event_records']):
+        document = {**document, 'events': []}
     if (not isinstance(proof, dict) or proof.get('complete') is not True
             or not validated(document, source['body_text'], quality)):
         return False

@@ -92,7 +92,9 @@ REVIEWED = {
     # embedded proof. Neither current extraction nor OCR opts into that reader.
     # A stored page that lost only descriptive attributes is current while its content reproduces;
     # a page that counts an item or evidence loss is not, as before.
-    'attachment_extraction': '74d40a85bc3d6173259e81a8509b0274db7af92e084b39874c1580faa23cfb04',
+    # A split page with records but no events list could never pass whole-page validation.
+    # Completing that empty list before validation changes no previously storable result.
+    'attachment_extraction': '92144637f55a42e4e9624a9132273b947118b43ebf102ec8b61906956f61bf68',
     'attachment_feedback': 'ad9c9e4ca07834c0c8eff2e9ceb76e9fce15a2c2205a99a3ce8019b44a6b5f91',
     # Local admission and hold accounting only. Stored results and extraction rules are unchanged.
     # The operator's retry time also reaches the local checkpoints, to send a finished repair again.
