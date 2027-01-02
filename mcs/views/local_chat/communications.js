@@ -68,7 +68,8 @@ function communicationEntry(item, data, context, reload) {
       {guard: context.guard()})}));
     return actions.box;
   };
-  for (const row of item.confirmations) {
+  // Recorded oldest first; the newest confirmation is read first.
+  for (const row of [...item.confirmations].reverse()) {
     const person = confirmingPerson(row);
     node.append(el("p", null, "", el("span", `${longDay(row.confirmed_on)}に確認　${person}　`),
       el("span", `記録 ${row.staff_name}`, "hc-quiet"), ...(row.reversed ? [chip("打ち消し済み", "muted")] : [])));

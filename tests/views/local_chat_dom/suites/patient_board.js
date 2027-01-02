@@ -1510,7 +1510,7 @@ async function checkLedgerTimeline() {
   await run('showHcPatient(1, "timeline")');
   assert.equal(timeline.hidden, false);
   assert.equal(older.hidden, false);
-  assert.match(content(timeline), /合成投稿 3[\s\S]*合成投稿 4/);
+  assert.match(content(timeline), /合成投稿 4[\s\S]*合成投稿 3/);
   for (problem of ["item", "page"]) {
     older.focus();
     const job = older.onclick();
@@ -1526,7 +1526,7 @@ async function checkLedgerTimeline() {
   await older.onclick();
   assert.equal(requests, 4, "one page per action even on a repeated click");
   assert.equal(older.hidden, true);
-  assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
+  assert.match(content(timeline), /合成投稿 4[\s\S]*合成投稿 3[\s\S]*合成投稿 2[\s\S]*合成投稿 1/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
   const valid = sandbox.api, generation = run("state.generation");
@@ -2310,7 +2310,7 @@ async function checkPatientChannel() {
       return {items: []};
     };
     await run("loadTimeline()");
-    assert.match(content(timeline), /医療者側[\s\S]*合成記録 17[\s\S]*患者側[\s\S]*合成記録 23/);
+    assert.match(content(timeline), /患者側[\s\S]*合成記録 23[\s\S]*医療者側[\s\S]*合成記録 17/);
     await run("openPost(102, 23)");
     assert.deepEqual(reads, [["evidence", 102, 23], ["thread", 102, 23], ["attachments", 102, 23]]);
     assert.match(content(byId("detail-position")), /MCS ID 102/);

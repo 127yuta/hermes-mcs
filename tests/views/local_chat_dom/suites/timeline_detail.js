@@ -53,18 +53,20 @@ async function checkReplyDetailSelection() {
   assert.match(content(info), /合成の状態40[\s\S]*合成の背景40/, "an attachment failure keeps the available record");
   const replies = detail.querySelectorAll(".thread-reply");
   const files = n => button(replies[n], "添付・記録の状態");
-  const first = files(0).onclick(), second = files(1).onclick();
+  // Replies are listed newest first: 42, then 41.
+  assert.match(content(detail), /合成の返信42[\s\S]*合成の返信41/);
+  const first = files(1).onclick(), second = files(0).onclick();
   pending.get(42).resolve({items: []});
   await second;
   pending.get(41).resolve({items: [{name: "表示しない合成添付"}]});
   await first;
-  assert.equal(files(0)["aria-expanded"], "false");
-  assert.equal(files(1)["aria-expanded"], "true");
-  assert.ok(replies[1].contains(info));
+  assert.equal(files(1)["aria-expanded"], "false");
+  assert.equal(files(0)["aria-expanded"], "true");
+  assert.ok(replies[0].contains(info));
   assert.match(content(info), /添付 · 返信 42[\s\S]*合成の状態42[\s\S]*合成の背景42/);
   assert.doesNotMatch(content(info), /返信 41|表示しない合成添付/);
   assert.match(content(byId("detail-position")), /返信 42/);
-  const abandoned = files(0).onclick();
+  const abandoned = files(1).onclick();
   run("closeDetail()");
   pending.get(41).reject(new Error("合成の遅延エラー"));
   await abandoned;
@@ -86,7 +88,7 @@ async function checkReplyDetailSelection() {
   await reading;
   assert.equal(document.activeElement, document.body, "do not return to the new replies after a scroll");
   assert.equal(content(detail).split("合成の返信41").length, 2);
-  assert.match(content(detail), /合成の返信42[\s\S]*合成の返信43/);
+  assert.match(content(detail), /合成の返信43[\s\S]*合成の返信42/, "an earlier page continues below the newer replies");
   run("closeDetail()");
 
   // An earlier page may fail without invalidating the replies already on screen.
@@ -222,7 +224,7 @@ async function checkReplyDetailSelection() {
         assert.equal(document.activeElement, waiting);
         assert.equal(content(waiting).trim(), "返信の読み込みが終わりました。");
         assert.equal(panel.scrollTop, 100);
-      } else assert.equal(document.activeElement.textContent, selected ? "返信 42" : "返信 41");
+      } else assert.equal(document.activeElement.textContent, "返信 42", "the newest reply leads the thread");
       run("closeDetail()");
     }
   } finally {
@@ -251,7 +253,7 @@ async function checkDatePagination() {
   const timeline = document.getElementById("timeline");
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 1);
   assert.equal(document.getElementById("timeline-status").textContent, "");
-  assert.match(content(timeline), /合成 1[\s\S]*合成 2[\s\S]*合成 3[\s\S]*合成 4/);
+  assert.match(content(timeline), /合成 4[\s\S]*合成 3[\s\S]*合成 2[\s\S]*合成 1/, "the newest post leads and earlier pages follow below");
   const panel = document.getElementById("timeline-panel"), anchor = timeline.querySelector(".post");
   anchor.getBoundingClientRect = () => ({top: 90 * timeline.children.indexOf(anchor) - panel.scrollTop});
   document.getElementById("older").focus();
@@ -260,7 +262,7 @@ async function checkDatePagination() {
   panel.scrollTop += 230;
   const top = anchor.getBoundingClientRect().top;
   await reading;
-  assert.equal(anchor.getBoundingClientRect().top, top, "hold the post being read while an earlier page arrives");
+  assert.equal(anchor.getBoundingClientRect().top, top, "hold the post being read while an earlier page arrives below");
   assert.equal(document.activeElement, document.body);
   assert.equal(timeline.children.filter(node => node.className === "date-divider").length, 2);
   assert.equal(document.getElementById("older").hidden, true);
@@ -933,26 +935,22 @@ async function checkReviewFixes() {
   const tone = line => run("post")({message_id: 1, body_state: "full", body_complete: true, stamp_line: line}).children[1].children.find(node => node.className === "post-footer").children.find(node => node.textContent === line).className;
   for (const line of ["スタンプ 未取得", "スタンプ 未取得・再取得失敗", "スタンプ 👍2 · 押した人 取得失敗", "スタンプ 👍2 · 押した人 古い情報", "押した人（取得状態不明）: なし", "スタンプ 👍1 · 11-18 10:00時点・再取得失敗"]) assert.equal(tone(line), "chip chip-warn", line);
   for (const line of ["スタンプ なし · 11-18 10:00時点", "スタンプ 👍1 氏名不明 · 11-18 10:00時点", "スタンプ 👍1 · 投稿時点"]) assert.equal(tone(line), "chip chip-muted", line);
-  // On phones the page scrolls, not the main column: the newest post is scrolled to on the page.
+  // On phones the page scrolls, not the main column: the newest post leads the timeline,
+  // so the page opens at the start of the panel, just below the patient heading.
   const page = new Element("html"); page.scrollHeight = 900; document.scrollingElement = page;
-  sandbox.getComputedStyle = node => ({overflowY: node === byId("timeline-panel") ? "visible" : "auto"});
+  const controls = byId("view-bar"), panel = byId("timeline-panel"), head = byId("page-head");
+  let gap = 0;
+  sandbox.getComputedStyle = node => ({overflowY: node === panel ? "visible" : "auto"});
+  head.getBoundingClientRect = () => ({height: 100});
+  panel.getBoundingClientRect = () => ({top: 380 + gap - page.scrollTop});
   run("state.project = 101; state.panel = ''; state.query = ''");
   byId("timeline").hidden = false;
   sandbox.api = async () => ({project_id: 101, items: [{project_id: 101, message_id: 1, posted_at_ts: 1793491200, body_state: "full", body_text: "合成"}], next_cursor: null});
   await run("loadTimeline()");
-  assert.equal(page.scrollTop, 900);
-  // A long latest post starts under the sticky patient name. Header updates
-  // must leave older content alone when the reader has already moved away.
-  const entries = byId("timeline"), last = entries.lastElementChild, head = byId("page-head");
-  let gap = 0;
-  page.clientHeight = 300;
-  head.getBoundingClientRect = () => ({height: 100});
-  last.getBoundingClientRect = () => ({top: 560 + gap - page.scrollTop});
-  entries.getBoundingClientRect = () => ({top: 120 + gap - page.scrollTop});
-  run("showLatestPost()");
-  assert.equal(page.scrollTop, 460);
-  // A separate switcher is sticky only when the visible reading area is tall enough.
-  const controls = byId("view-bar"), panel = byId("timeline-panel");
+  assert.equal(page.scrollTop, 280);
+  assert.equal(run("atPanelStart()"), true, "the page opens at the newest post");
+  const entries = byId("timeline"), first = entries.firstElementChild;
+  first.getBoundingClientRect = entries.getBoundingClientRect = () => ({top: 380 + gap - page.scrollTop});
   // Keep the whole multiline field visible when the browser only scrolls to its caret.
   const reveals = [];
   for (const tag of ["textarea", "button", "input"]) {
@@ -961,10 +959,10 @@ async function checkReviewFixes() {
     panel.listeners.focusin({target: field});
   }
   assert.deepEqual(reveals, [["textarea", "nearest", "nearest"]]);
+  // A switcher that becomes sticky must not cover the newest post of someone still at the start.
   controls.offsetHeight = 56;
   run("keepReadingPosition")(() => controls.classList.add("pinned"));
-  assert.equal(page.scrollTop, 404);
-  panel.getBoundingClientRect = () => ({top: 380 - page.scrollTop});
+  assert.equal(page.scrollTop, 224);
   run("showPanelStart()");
   assert.equal(page.scrollTop, 224);
   // A short panel must start below the site toolbar as well as the name and tabs.
@@ -974,20 +972,26 @@ async function checkReviewFixes() {
   run("showPanelStart()");
   assert.equal(page.scrollTop, 172);
   run("showLatestPost()");
-  assert.equal(page.scrollTop, 352);
+  assert.equal(page.scrollTop, 172, "the newest post is at the start of the panel");
   document.body.classList.remove("pin-site");
   delete site.offsetHeight;
   controls.classList.remove("pinned");
   run("showPanelStart()");
   assert.equal(page.scrollTop, 280);
-  delete panel.getBoundingClientRect;
   delete controls.offsetHeight;
-  run("showLatestPost()");
-  assert.equal(page.scrollTop, 460);
-  page.scrollTop -= 125;
+  // Header updates must leave earlier posts alone when the reader has already moved down.
+  page.scrollTop += 125;
+  assert.equal(run("atPanelStart()"), false, "a reader further down is not at the newest post");
+  page.scrollTop = 0;
+  assert.equal(run("atPanelStart()"), false, "a reader above the timeline is not pulled down to it");
+  page.clientHeight = 900;
+  assert.equal(run("atPanelStart(true)"), true, "a page that cannot scroll shows the start of its timeline");
+  assert.equal(run("atPanelStart()"), false, "but no position is moved on that ground");
+  delete page.clientHeight;
+  page.scrollTop = 405;
   run("keepReadingPosition")(() => {gap = 80;});
-  assert.equal(page.scrollTop, 415);
-  assert.equal(last.getBoundingClientRect().top, 225);
+  assert.equal(page.scrollTop, 485);
+  assert.equal(first.getBoundingClientRect().top, -25);
   // A rotation wraps the preceding posts before the resize listener runs.
   // Follow the same paragraph even when the visible post also changes height.
   const active = document.activeElement, article = new Element("article");
@@ -1043,7 +1047,7 @@ async function checkReviewFixes() {
   article.remove();
   delete document.elementFromPoint; delete document.querySelector;
   document.activeElement = active;
-  delete head.getBoundingClientRect; delete entries.getBoundingClientRect; delete last.getBoundingClientRect;
+  delete head.getBoundingClientRect; delete entries.getBoundingClientRect; delete first.getBoundingClientRect; delete panel.getBoundingClientRect;
   sandbox.api = async () => ({panel: {title: "合成", items: []}});
   run("state.panel = 'summary'"); await run("loadPanel()");
   assert.equal(page.scrollTop, 0);

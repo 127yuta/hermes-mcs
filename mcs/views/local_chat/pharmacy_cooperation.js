@@ -295,7 +295,11 @@ function coopEventList(caseId, holder, readPage) {
     if (!holder.isConnected) return;
     if (!data.events.length) {holder.replaceChildren(el("p", "この案件に対応付いたMCS投稿はありません。", "hc-quiet")); return;}
     const list = el("ul", null, "hc-identity-list");
-    for (const event of data.events) {
+    // Newest post first. The server lists them as imported, which is not the order they were posted in:
+    // a post with no known time goes last, and posts of the same time keep the newer import first.
+    const posted = event => Number.isFinite(event.posted_at_ts) ? event.posted_at_ts : -Infinity;
+    const events = [...data.events].sort((a, b) => (posted(b) - posted(a)) || b.event_id - a.event_id);
+    for (const event of events) {
       const item = el("li");
       item.append(el("span", `テンプレート${event.template_no}・${COOP_EVENT_KIND[event.event_kind] || event.event_kind}`),
         el("span", ` ${event.posted_at ? coopTime(event.posted_at) : "日時不明"}・${event.organization || event.sender_name || "送信者不明"}`, "hc-quiet"));

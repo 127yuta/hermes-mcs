@@ -413,6 +413,15 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
       return;
     }
     const top = restore ? detail.scrollTop : 0;
+    // A newer reply arrives above the one being read: hold that reply, not the pixel offset.
+    // Only someone already inside the replies is held; above them, the new reply lands below the reader.
+    // The replies scroll inside the detail pane on a wide, tall screen and with the page elsewhere.
+    const pane = scroller(detail, scroller());
+    const edge = restore && pane.scrollTop > 0 ? Math.max(0, pane.getBoundingClientRect?.().top ?? 0) : null;
+    const shown = [...(edge == null ? [] : cardHost.querySelectorAll(".collab-reply-item"))];
+    const reading = shown[0]?.getBoundingClientRect?.().top < edge
+      ? shown.find(node => node.getBoundingClientRect().bottom > edge) : null;
+    const held = reading && {id: reading.dataset.replyId, top: reading.getBoundingClientRect().top};
     const draft = drafts.get(draftKey(id)) || "";
     const open = openThreads.get(id) ?? (draft ? true : null);
     const handlers = {
@@ -451,6 +460,8 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
+    const same = held && [...card.querySelectorAll(".collab-reply-item")].find(node => node.dataset.replyId === held.id);
+    if (same?.getBoundingClientRect) pane.scrollTop += same.getBoundingClientRect().top - held.top;
   }
 
   function canChange() {

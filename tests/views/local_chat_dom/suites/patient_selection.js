@@ -10,7 +10,8 @@ async function checkMcsData() {
   // 1. Post row: urgency with reasons, summary state, self/own station, latest reply, observed flags and changes.
   const row = {message_id: 11, body_state: "full", body_complete: true, body_text: "合成", sender_name: "合成 看護", sender_self: true, sender_own_station: true,
     urgency: {level: "high", label: "至急", qc_note: "？", reasons: ["合成の根拠"], review_label: "要確認"}, summary_state_label: "要約 作成失敗", summary_state: "failed",
-    last_reply: {posted_at_ts: 1793491200, sender_name: "合成 薬剤", profession: "薬剤師", complete: false},
+    last_reply: {posted_at_ts: 1793491200, sender_name: "合成 薬剤", profession: "薬剤師", organization: "合成薬局",
+      snippet: "合成の\n返信", body_state: "full", complete: false},
     flags: {mention_self: {value: true}, pinned: {value: null, state: "not_fetched"}, bookmarked: {value: false}},
     change_observed_at: 1793491200, deleted_observed_at: null,
     stamps: {state: "observed", self: "👍", counts: [{emoji: "👍", count: 1}], actors: {state: "stale", items: [{emoji: "👍", name: "合成 医師", self: false}], observed_at: 1793491200}}};
@@ -19,13 +20,14 @@ async function checkMcsData() {
   assert.match(plain, /至急？/); assert.match(plain, /要確認/); assert.doesNotMatch(plain, /AI|判定/);
   assert.match(detailed, /緊急度の根拠: 「合成の根拠」/);
   assert.match(plain, /要約 作成失敗/); assert.doesNotMatch(plain, /要約なし/);
-  assert.match(plain, /取得済みの返信 .* 合成 薬剤・薬剤師（返信総数不明）/);
+  assert.match(plain, /取得済みの返信.*合成 薬剤・薬剤師・合成薬局.*合成の 返信.*（返信総数不明）/s);
+  assert.doesNotMatch(detailed, /取得済みの返信/, "the detail lists the replies themselves");
   const replyText = (total, complete) => content(run("post")({...row, reply_count: total, stored_replies: 2,
     last_reply: {...row.last_reply, complete}}));
-  assert.match(replyText(2, true), /最新返信 .* 合成 薬剤・薬剤師/);
+  assert.match(replyText(2, true), /最新の返信.*合成 薬剤・薬剤師・合成薬局/s);
   assert.match(replyText(2, false), /時刻不明の返信あり/);
-  assert.doesNotMatch(replyText(2, false), /最新返信|未取得の返信/);
-  assert.match(replyText(3, false), /取得済みの返信 .* 合成 薬剤・薬剤師（未取得の返信あり）/);
+  assert.doesNotMatch(replyText(2, false), /最新の返信|未取得の返信/);
+  assert.match(replyText(3, false), /取得済みの返信.*合成 薬剤・薬剤師・合成薬局.*（未取得の返信あり）/s);
   assert.equal(replyText(3, false).split("未取得の返信").length, 2);
   assert.match(plain, /@自分宛て/); assert.doesNotMatch(plain, /ピン留め|ブックマーク/);
   assert.match(plain, /変更を検知（取得側の観測 /); assert.doesNotMatch(plain, /削除を観測/);
@@ -109,7 +111,16 @@ async function checkMcsData() {
   assert.equal(run("post")(row, true).querySelector(".urgency-reasons"), null, "detail already has the full reason");
   const other = content(run("post")({message_id: 12, body_state: "full", body_complete: true, body_text: "合成", sender_name: "合成 事務", sender_own_station: true, deleted_observed_at: 1793491200}));
   assert.match(other, /自事業所/); assert.match(other, /削除を観測（取得側の観測 /);
-  assert.equal(run("lastReplyChip")({posted_at_ts: 1793491200, sender_name: "合成", complete: true}).className, "chip chip-muted");
+  const latest = run("lastReplyLine")({posted_at_ts: 1793491200, sender_name: "合成", body_state: "full", complete: true});
+  assert.equal(latest.className, "post-latest-reply");
+  assert.equal(latest.querySelector(".post-latest-reply-text"), null, "no opening text, no empty slot");
+  assert.equal(latest.querySelector(".state-note"), null, "a reply without text is not called unfetched");
+  const replyNotes = state => content(run("lastReplyLine")({posted_at_ts: 1793491200, sender_name: "合成", complete: true, ...state}));
+  assert.match(replyNotes({body_state: "snippet"}), /本文は未取得/);
+  assert.match(replyNotes({body_state: "snippet", snippet: "合成の冒頭"}), /合成の冒頭\n（本文は一部未取得）/);
+  assert.equal(run("post")(row).querySelector(".post-footer").nextElementSibling.className, "post-latest-reply",
+    "the post's own text and actions come first");
+  assert.equal(run("lastReplyLine")(null), null);
   // 2. Stamps: each actor-list state is said in the detail.
   const actors = state => texts(run("stampDetail")({state: "observed", counts: [{emoji: "👍", count: 1}], actors: {state}}));
   assert.equal(actors("not_fetched"), "押した人: 未取得"); assert.equal(actors("failed"), "押した人: 取得失敗");

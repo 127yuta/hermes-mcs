@@ -748,20 +748,6 @@ function externalLink(url, text, cls) {
   return link;
 }
 const mcsRoomLink = url => {const link = externalLink(url, "MCSで開く ↗", "chip chip-link mcs-open-link"); return link ? [link] : [];};
-// On a short screen the page scrolls under the patient heading. In a tall
-// window the timeline has its own scroll area below the patient background.
-// A page heading docked in the first column covers no rows above the content.
-function pageHeadingHeight() {
-  const head = $("page-head");
-  return getComputedStyle(head).gridColumnStart === "1" ? 0 : head.getBoundingClientRect().height;
-}
-function patientHeadingHeight() {
-  if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
-  const bar = $("view-bar"), sub = $("page-sub");
-  if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
-  const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
-  return site + pageHeadingHeight() + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
-}
 function readingEdge(scroll) {
   if (scroll !== $("timeline-panel")) return patientHeadingHeight();
   // In the wide register the table of contents stays above the current item.
@@ -786,28 +772,19 @@ function focusReadingStart(target, block = target) {
   const offset = postStart(area, block);
   if (offset != null) area.scrollTop += offset;
 }
-function showLatestPost() {
-  const panel = scroller();
-  panel.scrollTop = panel.scrollHeight;
-  // Start a long post at the sender and date, even when its end falls below the fold.
-  const start = postStart(panel, $("timeline").lastElementChild);
-  if (start != null && start < 0) panel.scrollTop += start;
-}
-function atLatestPost(panel, start) {
-  return Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
-}
+// The newest post leads the timeline, so the start of the panel shows it.
+function showLatestPost() {showPanelStart();}
 // By the time resize fires the browser has already wrapped the text to its new
 // width. Remember the visible item, not the number of pixels from the page top.
 function readingAnchor() {
   const timeline = $("timeline"), panel = $("timeline-panel"), scroll = scroller();
   if (scroll.scrollTop < 1 || !document.elementFromPoint) return null;
-  const last = !timeline.hidden && timeline.lastElementChild;
-  const content = last ? timeline : panel.querySelector(".hc-register");
+  const content = !timeline.hidden && timeline.firstElementChild ? timeline : panel.querySelector(".hc-register");
   if (!content) return null;
   const top = readingEdge(scroll), bounds = content.getBoundingClientRect();
-  const latest = last && atLatestPost(scroll, postStart(scroll, last));
+  const latest = content === timeline && atPanelStart();
   const itemAt = y => document.elementFromPoint(bounds.left + bounds.width / 2, y)?.closest(".post, .ledger-section");
-  const item = latest ? last : itemAt(top + 8) || itemAt(top + 44);
+  const item = latest ? timeline.querySelector(".post") : itemAt(top + 8) || itemAt(top + 44);
   if (!item || !content.contains(item)) return null;
   const rect = item.getBoundingClientRect(), offset = rect.top - top;
   // Preserve progress within long posts. A gap above an item stays in pixels.
@@ -844,16 +821,20 @@ function restoreReadingAnchor(anchor) {
 function keepReadingPosition(change) {
   if ($("patient-context").contains(document.activeElement)) return change();
   const timeline = $("timeline");
-  const last = !timeline.hidden && timeline.lastElementChild;
-  if (!last?.getBoundingClientRect) return change();
-  const panel = scroller(), start = postStart(panel, last);
-  const latest = atLatestPost(panel, start);
-  const reading = postStart(panel, timeline) <= 0;
+  if (timeline.hidden) return change();
+  // Someone at the start of the timeline stays there when the heading above it changes, also while it is empty.
+  const first = timeline.firstElementChild, latest = atPanelStart();
+  if (!first?.getBoundingClientRect) {
+    change();
+    if (latest) showLatestPost();
+    return;
+  }
+  const panel = scroller(), start = postStart(panel, first), reading = start < -1;
   change();
   if (latest) showLatestPost();
   else if (reading) {
     const next = scroller();
-    next.scrollTop += postStart(next, last) - start;
+    next.scrollTop += postStart(next, first) - start;
   }
 }
 function replacePatientInfo(target, ...nodes) {
@@ -1135,7 +1116,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   article.append(avatar);
   const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
   heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
-  const role = [row.profession, !chatCard && row.organization].filter(Boolean).join(" · ");
+  const role = [row.profession, row.organization].filter(Boolean).join(" · ");
   if (role) heading.append(el("span", role, "post-role"));
   heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
   const reasons = !detailed && row.urgency?.label ? el("div", null, "urgency-reasons") : null;
@@ -1156,7 +1137,6 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
-  if (chatCard && row.organization) footer.append(el("span", "所属　" + row.organization, "post-organization"));
   if (original && !detailed) footer.append(original);
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
@@ -1176,9 +1156,10 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
       files.classList.add("post-primary");
       showDetail(files, files.textContent + "の状態を開く", true);
     }
-    if (row.parent_id && !inlineThread) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
-    const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
-    if (latest) footer.append(latest);
+    // A feed reply card leads with whom it answers, so only the other lists need the label.
+    if (row.parent_id && !inlineThread && !("reply_card" in row && chatCard)) {
+      footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
+    }
   }
   const summary = waiting ? null : summaryStateChip(row);
   if (summary) footer.append(summary);
@@ -1197,6 +1178,9 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
+  // After the post's own text and actions, so an opened original never reads as the reply's continuation.
+  const latest = !detailed && lastReplyLine(row.last_reply, row.reply_count, row.stored_replies);
+  if (latest) content.append(latest);
   const request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
@@ -1253,15 +1237,24 @@ function urgencyDetail(urgency) {
   else if (urgency.level || urgency.label) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
   return lines;
 }
-function lastReplyChip(reply, total, stored) {
+// One line under a root post: who answered last, when, and how the answer begins.
+function lastReplyLine(reply, total, stored) {
   if (!reply) return null;
-  const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得", reply.profession].filter(Boolean).join("・");
-  const text = `${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
-  if (reply.complete) return chip(`最新返信 ${text}`, "muted");
+  const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得",
+    reply.profession, reply.organization].filter(Boolean).join("・");
   // The server also marks the result incomplete when the count or a timestamp is unknown.
-  const reason = !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
+  const reason = reply.complete ? "" : !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
     total > stored ? "未取得の返信あり" : "時刻不明の返信あり";
-  return chip(`取得済みの返信 ${text}（${reason}）`, "warn");
+  const line = el("p", null, "post-latest-reply");
+  line.append(icon("reply"), el("span", reply.complete ? "最新の返信" : "取得済みの返信", "post-latest-reply-label"),
+    el("time", reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts), "timestamp"),
+    el("span", who, "post-latest-reply-who"));
+  const opening = (reply.snippet || "").replace(/\s+/g, " ").trim();
+  if (opening) line.append(el("span", opening, "post-latest-reply-text"));
+  // A reply without text is said apart from one whose text was not fetched.
+  if (reply.body_state !== "full") line.append(el("span", opening ? "（本文は一部未取得）" : "本文は未取得", "state-note"));
+  if (reason) line.append(el("span", `（${reason}）`, "state-note"));
+  return line;
 }
 function flagChips(flags) {
   // Only what was observed as set is a chip; 未取得 states are listed in the detail (記録の状態).
@@ -1500,11 +1493,13 @@ function physicianChip(viewed, detailed) {
   return chip(`医師 見ました 確認できません${detailed && reason ? `（${reason}）` : ""}`, "muted");
 }
 function chronological(rows) {return rows.slice().sort((a,b) => (a.posted_at_ts ?? -Infinity) - (b.posted_at_ts ?? -Infinity) || a.message_id - b.message_id);}
+// Posts, replies and notes are read newest first on every screen.
+function newestFirst(rows) {return chronological(rows).reverse();}
 function focusPostStart(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
-  if (article === $("timeline").lastElementChild) showLatestPost();
+  if (article === $("timeline").querySelector(".post")) showLatestPost();
   else article.scrollIntoView({block: "start", inline: "nearest"});
 }
 // Browsers may blur a disabled button, or leave the document body focused on a tap.
@@ -1575,17 +1570,18 @@ function listEnd(feedback, message) {
   return end;
 }
 // Measure twice. Remember where the request started, then anchor the reader
-// just before prepending a page or displaying an error.
-function trackEarlierPage(panel, button, first) {
+// just before adding a page below or displaying an error.
+// A control below the insertion point moves down with the page and cannot hold the reader.
+function trackEarlierPage(panel, button, first, below = null) {
   const start = panel.scrollTop;
   return () => {
     const top = panel.scrollTop, active = document.activeElement;
     const scrolled = Math.abs(top - start) >= 2;
     if (!scrolled && !readerMoved(button)) return null;
-    const anchor = !scrolled && active !== document.body && active !== button ? active : first;
+    const anchor = !scrolled && active !== document.body && active !== button && !below?.contains(active) ? active : first;
     const before = anchor?.getBoundingClientRect?.().top;
     return () => {
-      // Scrolling up goes back to the parent post, above the insertion point.
+      // Scrolling up goes back to the posts already read, above the insertion point.
       if (top < start - 1) panel.scrollTop = top;
       else if (before != null) panel.scrollTop += anchor.getBoundingClientRect().top - before;
     };
@@ -1605,7 +1601,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
   const {signal, current: active} = sectionReads.main.begin(current);
   const sheet = room ? {room, patient, scope: hc.scope, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
-  let cursor = null;
+  let cursor = null, shownDay = null;
   timeline.classList.toggle("timeline-embed", Boolean(room));
   timeline.hidden = false;
   timeline.replaceChildren();
@@ -1619,13 +1615,15 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
     clearPageError();
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
+    // A later page reports beside its button, below the posts already shown.
+    (more ? tools : timeline).before(status);
     status.hidden = more;
     status.classList.toggle("is-loading", !more);
     status.textContent = more ? "" : "投稿を読込中…";
     // WebKit can defer scrolling a focused control until after the request starts.
     // Settle the button first so this movement isn't mistaken for the reader leaving.
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
-    const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
+    const reader = more && trackEarlierPage(scroller(), older, timeline.lastElementChild, tools);
     try {
       // The first page may still be arriving. An unusable early page means a regular read.
       const initial = firstPage ? await firstPage : null;
@@ -1638,20 +1636,20 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
         throw new Error("選んだ患者の投稿か確認できませんでした。");
       }
       const fragment = document.createDocumentFragment();
-      let lastDay = null, lastAdded;
-      for (const row of chronological(data.items)) {
+      // A later page continues the day the shown posts ended on, under the same heading.
+      let lastDay = more ? shownDay : null, firstAdded;
+      for (const row of newestFirst(data.items)) {
         const day = postDay(row.posted_at_ts);
         if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
-        lastAdded = post(row, false, room, {sheet});
-        fragment.append(lastAdded);
+        const added = post(row, false, room, {sheet});
+        firstAdded ||= added;
+        fragment.append(added);
       }
       const restore = more && reader();
       cursor = data.next_cursor;
-      if (more) {
-        const first = timeline.firstElementChild;
-        if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
-        timeline.prepend(fragment);
-      } else timeline.replaceChildren(fragment);
+      shownDay = lastDay;
+      if (more) timeline.append(fragment);
+      else timeline.replaceChildren(fragment);
       const empty = !timeline.children.length;
       status.hidden = !empty;
       status.textContent = empty ? "保存済みの投稿はありません。" : "";
@@ -1662,7 +1660,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
         if (active() && view === hc.view) screenReadSucceeded(recovery);
       }
       else if (restore) restore();
-      else if (lastAdded) focusPostStart(lastAdded);
+      else if (firstAdded) focusPostStart(firstAdded);
       else (older.hidden ? $("jump-latest") : older).focus();
     } catch (error) {
       if (!active()) return;
@@ -1774,7 +1772,7 @@ function replySection({source, project, current, render, read = api, selected = 
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
   if (selected) thread.append(selected);
   older.type = "button"; older.hidden = true;
-  thread.append(older, feedback, list);
+  thread.append(list, feedback, older);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
   // While another part of the detail is still arriving, follow a visible target
@@ -1820,7 +1818,7 @@ function replySection({source, project, current, render, read = api, selected = 
     if (retry) focusReplyTarget(waiting, "nearest");
     watchReply(retry ? waiting : null);
     let arrival;
-    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
+    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.lastElementChild) : null;
     try {
       // The review flow still verifies the thread separately before allowing a record.
       const empty = !cursor && !ready && !selectedId && !source.parent_id && source.stored_replies === 0;
@@ -1835,7 +1833,7 @@ function replySection({source, project, current, render, read = api, selected = 
       if (page.project_id != null && page.project_id !== project) throw new Error("返信の投稿先を確認できません。");
       const fragment = document.createDocumentFragment();
       let first;
-      for (const reply of chronological(page.items)) {
+      for (const reply of newestFirst(page.items)) {
         if (reply.project_id !== project || reply.parent_id !== source.message_id) throw new Error("item_not_found");
         if (reply.message_id === selectedId) continue;
         const entry = render(reply);
@@ -1844,7 +1842,7 @@ function replySection({source, project, current, render, read = api, selected = 
       }
       const restore = reader?.();
       if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : waiting);
-      list.prepend(fragment);
+      list.append(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
       older.onclick = () => readReplies(page.next_cursor);

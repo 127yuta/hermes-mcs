@@ -446,7 +446,7 @@ $("clear-search").onclick = () => leaveRequestPage(() => {
   (compactHeader?.matches ? $("toggle-search") : $("message-search")).focus();
   closeDetail(); loadMain();
 });
-$("jump-latest").onclick = () => focusPostStart($("timeline").lastElementChild);
+$("jump-latest").onclick = () => focusPostStart($("timeline").querySelector(".post"));
 $("close-detail").onclick = closeDetailByReader;
 $("detail").addEventListener("keydown", event => {
   if (!["ArrowLeft", "ArrowRight"].includes(event.key) || event.defaultPrevented || event.repeat ||

@@ -203,7 +203,8 @@ function reviewPostEntry(ctx, group, row) {
     (event.project_id == null || event.project_id === row.project_id));
   if (replies.length) {
     const list = el("details", null, "review-replies", el("summary", "返信の記録 " + replies.length + "件"));
-    for (const event of replies) {
+    // Recorded oldest first; the newest reply is read first.
+    for (const event of [...replies].reverse()) {
       const reply = {project_id: row.project_id, message_id: event.message_id};
       const state = {done: "完了", cancel: "取消"}[event.reply_state] || "返信";
       list.append(el("div", null, "review-entry-top",

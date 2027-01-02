@@ -88,7 +88,7 @@ body[data-view="mcs"] main { background: var(--bg); padding-block-end: var(--spa
   scroll-margin-block-start: 8px;
 }
 /* ---------- Timeline ---------- */
-#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6) var(--space-12); margin-bottom: var(--space-6); }
+#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6) var(--space-12); margin-top: var(--space-6); }
 #timeline-status:has(.read-problem) { padding: var(--space-4) 0; text-align: left; }
 #older[aria-disabled="true"], .load-more[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 #jump-latest { margin-inline-start: auto; }
@@ -192,6 +192,9 @@ body[data-mode="chats"] #timeline .post:not(.chat-inline-reply) {
 }
 body[data-mode="chats"] #timeline .post + .post:not(.chat-inline-reply) { border-radius: var(--radius); border-top-color: var(--line); }
 body[data-mode="chats"] #timeline .post:hover { background: var(--bg); border-color: var(--line-strong); }
+/* A reply card steps in from the column's edge on a quiet tint, so it reads as an answer at a glance. */
+body[data-mode="chats"] #timeline .post.chat-reply-card { margin-inline-start: var(--space-32); background: var(--bg-soft); }
+@media (max-width: 699px) { body[data-mode="chats"] #timeline .post.chat-reply-card { margin-inline-start: var(--space-16); } }
 body[data-mode="chats"] #timeline .post:has(.reply-link[aria-expanded="true"]) {
   background: var(--bg); box-shadow: inset 3px 0 var(--accent), 0 1px 2px #102f3c0a;
 }
@@ -643,7 +646,9 @@ button.chip-urgent:hover { background: #82241d; }
 #detail-content #message-info .detail-section { margin: 0; padding: var(--space-10) var(--space-12); background: none; border: 0; border-radius: 0; }
 #detail-content #message-info .detail-section + .detail-section { border-top: 1px solid var(--line); }
 #detail-content #message-info .detail-section h3 { margin-top: 0; }
-.thread-reply + .thread-reply, .thread-reply + button ~ .thread-list:not(:empty) { margin-top: var(--space-12); border-top: 1px solid var(--line); }
+/* Replies sit one step in from the post they answer, each on its own quiet tint. */
+.thread-reply { margin-inline-start: var(--space-12); padding: var(--space-2) var(--space-10) var(--space-8); border-radius: var(--radius-8); background: var(--bg-soft); }
+.thread-reply + .thread-reply, .thread-reply + .thread-list:not(:empty) { margin-top: var(--space-8); }
 .thread-reply > h4 { margin: var(--space-8) 0 0; color: var(--muted); font-size: var(--fs-xs); }
 .thread-reply[data-selected="true"] > h4 { color: var(--accent-ink); }
 .message-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
@@ -883,26 +888,41 @@ button.chip-urgent:hover { background: #82241d; }
   }
 }
 
-/* A feed reply card leads with its root's opening lines: context without opening the detail. */
-.chat-reply-quote {
-  border-inline-start: 3px solid var(--line, #c8cdd6);
-  padding: var(--space-2) 0 var(--space-2) var(--space-10);
-  margin-block-end: var(--space-6);
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.chat-reply-quote-head { display: flex; gap: var(--space-8); align-items: baseline; flex-wrap: wrap; }
-summary.chat-reply-quote-head { display: list-item; cursor: pointer; overflow-wrap: anywhere; }
-summary.chat-reply-quote-head time { margin-inline-start: var(--space-8); }
+/* A feed reply card leads with whom it answers and that post's opening lines: context without opening the detail. */
+.chat-reply-quote { margin-block-end: var(--space-6); font-size: var(--fs-sm); }
+.chat-reply-to, .post-latest-reply { display: flex; align-items: center; gap: var(--space-6); margin: 0; overflow-wrap: anywhere; }
+.chat-reply-to { color: var(--accent-ink); font-weight: 650; }
+.chat-reply-to .icon, .post-latest-reply .icon { flex: none; width: var(--space-16); height: var(--space-16); color: var(--accent-ink); }
 .chat-reply-quote-text {
-  margin: var(--space-2) 0 0;
+  margin: var(--space-4) 0 0;
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  color: var(--ink-2);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
-  white-space: pre-wrap;
 }
+.chat-reply-quote-text > time { margin-inline-end: var(--space-8); }
+.chat-reply-quote-text.chat-reply-quote-state { display: block; overflow: visible; }
+.chat-reply-card .chat-reply-quote-text,
+:is(.chat-reply-card, .thread-reply, .chat-inline-thread) .post-original .post-body { background: var(--bg); }
+.post[data-density="compact"] .chat-reply-quote-text { -webkit-line-clamp: 1; }
+/* Under a root post: who answered last and how the answer begins, on one quiet line. */
+.post-latest-reply {
+  flex-wrap: wrap;
+  row-gap: 0;
+  margin-block-start: var(--space-6);
+  padding: var(--space-4) var(--space-10);
+  border-radius: var(--radius-sm);
+  background: var(--bg-soft);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+}
+.post-latest-reply-label { color: var(--accent-ink); font-weight: 650; }
+.post-latest-reply-text { flex: 1 1 10em; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-replies-note {
   margin: var(--space-8) var(--space-10);
   font-size: var(--fs-sm);
@@ -1080,7 +1100,6 @@ summary.chat-reply-quote-head time { margin-inline-start: var(--space-8); }
 
 /* Let the lead sentence read as prose. Quoted values remain keyboard and touch targets. */
 .chat-col-posts .post-heading > .post-role::before { content: none; }
-.chat-col-posts .post-organization { overflow-wrap: anywhere; }
 .chat-col-posts .post-summary { display: flex; flex-wrap: wrap; column-gap: var(--space-16); margin-block: 5px; }
 .chat-col-posts .post-summary > :is(.zone, p, details[open]) { flex: 0 0 100%; min-width: 0; }
 .chat-col-posts .zone-head .zone-item { padding: 0; font-weight: 550; line-height: var(--lh); }
@@ -1157,8 +1176,8 @@ summary.chat-reply-quote-head time { margin-inline-start: var(--space-8); }
 .chat-inline-replies-toggle[aria-expanded="true"] { background: var(--accent-soft); border-radius: var(--radius-sm); }
 .chat-inline-thread { margin: var(--space-6) 0 0; padding-block: var(--space-4) 0; border-block-start: 1px solid var(--line); border-block-end: 0; }
 .chat-inline-thread > h3 { margin: 0 0 var(--space-2); font-size: var(--fs-xs); color: var(--muted); }
-.chat-inline-thread .thread-list { display: grid; gap: var(--space-2); }
-.chat-inline-thread .post { margin: 0; padding: 5px 0; }
+.chat-inline-thread .thread-list { display: grid; gap: var(--space-4); padding-inline-start: var(--space-12); }
+.chat-inline-thread .post { margin: 0; padding: 5px var(--space-8); background: var(--bg-soft); }
 @container post (max-width: 16.5rem) {
   .chat-inline-reply > .avatar { display: none; }
 }
