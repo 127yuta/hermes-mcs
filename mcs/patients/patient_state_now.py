@@ -270,6 +270,9 @@ def _pending(freshness, unanalysed, published):
 def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_labels) -> dict:
     """``panel.now`` from one patient room's already checked reading (``state_items(..., reports=True)``).
 
+    A ``text`` of None is a record whose value could not be read: ``missing`` then has ``value``, it is never
+    ``comparable``, and only its original says what was observed.
+
     ``assessed`` is None without a published reading. Then, and while the published reading is out of
     date, nothing is stated as current."""
     pending = _pending(freshness, unanalysed, assessed is not None)

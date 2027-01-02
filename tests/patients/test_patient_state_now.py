@@ -444,6 +444,18 @@ def test_values_without_a_stated_condition_are_shown_but_not_compared():
     assert row["comparison"] == "not_comparable" and "condition" in row["missing"]
 
 
+@pytest.mark.parametrize("facts", [
+    [_use(1, "本日、朝の薬を服用しました。", details=())],
+    [_fact(1, "preferences", "本日、本人は自宅療養を希望。")],
+    [_fact(1, "nutrition", "本日、朝食は全量摂取できず。")],
+    [_ache(1, "本日、安静時の腰の痛みはNRS 6。"), _fact(2, "symptoms", "本日、安静時の腰の痛みはNRS 6→3。", day=1, details=ACHE)],
+    [_fact(1, "symptoms", "本日、安静時の腰の痛みはNRS 6→3。", details=ACHE), _ache(2, "本日、安静時の腰の痛みはNRS 2。", day=1)]])
+def test_a_value_that_was_not_read_is_named_missing_and_never_compared(facts):
+    rows = [row for row in _now(*facts)["rows"] if any(row[key] and row[key]["text"] is None for key in ("current", "previous"))]
+    assert rows and all("value" in row["missing"] and row["comparison"] != "comparable" for row in rows)
+    assert all(row[key]["refs"] for row in rows for key in ("current", "previous") if row[key])
+
+
 def test_an_allergy_report_stays_when_a_symptom_has_gone():
     now = _now(_fact(1, "allergies", "本日、本人より合成薬Aのアレルギーがあると申告。"),
                _fact(2, "symptoms", "本日、腰痛は消失しました。", day=1, details=PAIN))
