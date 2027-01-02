@@ -22,6 +22,7 @@ import patient_context_refresh_state as state
 import semantic_jev
 import semantic_store
 import semantic_transport
+import semantic_usage_receipts
 import test_cloud_switch_settlement as settlement
 
 SOURCE_PASS = "patient_context_source_quality_pass_v1"
@@ -162,6 +163,97 @@ class ContextJevRefusal(unittest.TestCase):
         self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
         self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
         self.assertIsNone(self.shown())
+
+    def test_local_call_ending_without_an_answer_can_resume_after_backoff(self):
+        for fail_at, reply in ((1, None), (1, "not json"), (1, '{"answers": {}}'), (3, None)):
+            with self.subTest(fail_at=fail_at, reply=reply), ExitStack() as stack:
+                self.open_case(stack.enter_context)
+                attempted = []
+
+                def local(prompt, timeout=None, max_tokens=None):
+                    attempted.append(self.now)
+                    if len(attempted) == fail_at:
+                        return reply
+                    return self.local(prompt, timeout, max_tokens)
+
+                stack.enter_context(patch.object(semantic_transport, "llm_chat", local))
+                for _ in range(15):
+                    self.run_context(1)
+                    if len(attempted) == fail_at:
+                        break
+                self.assertEqual(len(attempted), fail_at)
+                failed = self.usage(local=True)[-1]
+                self.assertEqual(failed["quality_result"], {
+                    "answers": {}, "invalid": [], "local_failure": "call_ended"})
+                self.assertTrue(semantic_usage_receipts.patient_summary_usage_resolved(self.ledger.db, 1, failed))
+                fake = {**self.usage(local=False)[0], "quality_result": failed["quality_result"]}
+                self.assertFalse(semantic_usage_receipts.patient_summary_usage_resolved(self.ledger.db, 1, fake))
+                operation = failed["operation"]
+                if fail_at == 1:
+                    self.assertEqual(operation, "patient_summary_quality")
+                    self.assertIsNone(self.shown())
+                else:
+                    self.assertEqual(operation, "patient_source_quality")
+                    self.assertTrue(self.ledger.artifacts(state.QUALITY_PASS))
+                    self.assertFalse(self.ledger.artifacts(SOURCE_PASS))
+                count = len(self.usage(local=True, operation=operation))
+                self.now = attempted[-1] + 299
+                self.run_context(3, seconds=0)
+                self.assertEqual(len(self.usage(local=True, operation=operation)), count)
+                self.jev = lambda ordinal: 200
+                for _ in range(16):
+                    self.now += 300
+                    self.run_context(1)
+                    if self.shown() and self.ledger.artifacts(SOURCE_PASS):
+                        break
+                self.assertTrue(self.shown())
+                self.assertEqual(len(self.ledger.artifacts(state.QUALITY_PASS)), 1)
+                self.assertEqual(len(self.ledger.artifacts(SOURCE_PASS)), 1)
+                self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
+                self.assertFalse(self.ledger.artifacts(SOURCE_SKIP))
+                self.assertEqual(len(self.usage(local=True, operation=operation)), count + 1)
+                self.assertFalse([r for r in self.usage(local=False, operation=operation)
+                                  if "refused" not in r["quality_result"]])
+                self.assertEqual(semantic_store.jev_usage_today(self.ledger), self.posts)
+
+    def test_a_failed_retry_write_does_not_release_an_unresolved_reservation(self):
+        self.ledger.db.execute(f"""CREATE TEMP TRIGGER retry_write_error BEFORE INSERT ON artifacts
+            WHEN NEW.kind='{state.QUALITY_RETRY}'
+            BEGIN SELECT RAISE(ABORT, 'synthetic write error'); END""")
+        with patch.object(semantic_transport, "llm_chat", return_value=None) as local:
+            for _ in range(8):
+                self.run_context(1)
+                if local.called:
+                    break
+        self.assertEqual(local.call_count, 1)
+        operation = "patient_summary_quality"
+        failed, = self.usage(local=True, operation=operation)
+        self.assertNotIn("quality_result", failed)
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_RETRY))
+        self.ledger.db.execute("DROP TRIGGER retry_write_error")
+        self.now += 7 * 3600
+        self.run_context()
+        self.assertEqual(self.usage(local=True, operation=operation), [failed])
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
+        self.assertIsNone(self.shown())
+
+    def test_repeated_local_call_failure_holds_each_page_without_a_pass(self):
+        with patch.object(semantic_transport, "llm_chat", return_value=None) as local:
+            for _ in range(52):
+                self.run_context(1, seconds=3601)
+                if local.call_count >= 12:
+                    break
+            self.assertEqual(local.call_count, 12)
+            for operation in ("patient_source_quality", "patient_summary_quality"):
+                self.assertEqual(len(self.usage(local=True, operation=operation)), 6)
+            self.assertIsNone(self.shown())
+            self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
+            self.assertFalse(self.ledger.artifacts(SOURCE_PASS))
+            self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
+            self.assertFalse(self.ledger.artifacts(SOURCE_SKIP))
+            self.now += 86400
+            self.run_context()
+            self.assertEqual(local.call_count, 12)
 
     def test_fixed_jev_judge_never_uses_the_local_judge_after_a_refusal(self):
         self.cfg["semantic"]["judge"] = "jev"

@@ -1326,8 +1326,10 @@ class _QualityStep:
         import cloud_circuit
         import semantic_jev
 
+        if self.judge_local:
+            return
         before, self.requests_at_reserve = self.requests_at_reserve, None
-        if self.judge_local or type(before) is not int:
+        if type(before) is not int:
             return
         # requests_made can include a worker that never started. The transport
         # discounts those from observed_requests, even on the second attempt.
@@ -1637,9 +1639,8 @@ def _quality_bind_client(st):
     # unknown-outcome send, so retrying inside one operation would weaken
     # the duplicate-billing contract. Cross-tick retries remain bounded by
     # the quality failure backoff; unifying this path needs logical-request
-    # accounting in semantic_usage first. A request without an answer leaves
-    # its questions unknown for hours (UNANSWERED_REASK_S), so this one send
-    # waits as long as the setting may allow.
+    # accounting in semantic_usage first. Only source reservations have a
+    # timed re-ask for unknown outcomes. An unresolved overview stays blocked.
     if st.judge_local:
         import semantic_local_jev
         client = semantic_local_jev.LocalJevClient(
@@ -1721,13 +1722,28 @@ def _quality_pages(st):
 
 
 def _quality_not_evaluated(st, outcome, page_key):
-    """Settle a page Jev did not evaluate: record the skip Jev's error names, else its failure; returns the step's result."""
+    """Settle a failed attempt without treating a local failure as an external skip."""
     import semantic_audit
+    import semantic_jev
 
     ledger, pid, identity, claim, scfg, initial = st.ledger, st.pid, st.identity, st.claim, st.scfg, st.initial
     purpose, source_candidate_ref = st.purpose, st.source_candidate_ref
     current = st.current
-    reason = semantic_audit.jev_skip_reason(getattr(st.client, "last_error", None))
+    error = getattr(st.client, "last_error", None)
+    if (st.judge_local and st.reservation is not None and type(st.requests_at_reserve) is int
+            and st.client.requests_made == st.requests_at_reserve + 1
+            and isinstance(error, semantic_jev.JevError)
+            and (error.kind == "transport" or error.kind == "protocol_error"
+                 and error.detail in ("local_output_not_json", "local_output_shape", "answers_missing", "answers_extra"))):
+        # The synchronous local call returned without an answer. No later
+        # response can be committed for it. Per-question defects have already
+        # gone through persist(), with their own stricter retry limits.
+        held = patient_context_quality_receipts._quality_record_failure(
+            ledger, pid, identity, claim, page_key, "retry", st.received_current, ended_local=st.reservation)
+        _note("retry_held" if held else "retry_wait")
+        # Exhaustion is a page retry hold, not a negative judgment on its source.
+        return "deferred", identity
+    reason = semantic_audit.jev_skip_reason(error)
     if st.automatic and reason is not None:
         # A failed attempt is not permission to omit this check.
         _note("jev_not_evaluated")

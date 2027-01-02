@@ -185,13 +185,14 @@ SUPERSEDED_UNRESOLVED = "unresolved_before_upgrade"
 SUPERSEDED_UNANSWERED = "unanswered_after_wait"
 UNANSWERED_REASK_S = 6 * 3600
 _UNASKED_RESULTS = {"not_sent": _NOT_SENT_REASONS,
+                    "local_failure": frozenset({"call_ended"}),
                     "superseded": frozenset({SUPERSEDED_UNRESOLVED, SUPERSEDED_UNANSWERED})}
 # fetch_jobs (kind, project_id, message_id) of the record that the disposition ran
 _SUPERSEDE_MARKER = ("patient_source_quality_supersede", 0, 0)
 
 
 def _unasked_key(result):
-    """Name the key of a sealed result that records no asked question, or None."""
+    """A sealed result with no answer and no vote against a question's validity."""
     if not isinstance(result, dict):
         return None
     return next((key for key in _UNASKED_RESULTS if set(result) == {"answers", "invalid", key}), None)
@@ -209,8 +210,9 @@ def _quality_result_parts(meta, request):
         return {}, []
     unasked = _unasked_key(result)
     if unasked is not None:
-        # nothing was asked, or the unresolved request was superseded: no question is answered or counted invalid
-        if (result["answers"] == {} and result["invalid"] == [] and result[unasked] in _UNASKED_RESULTS[unasked]
+        if (result["answers"] == {} and result["invalid"] == [] and isinstance(result[unasked], str)
+                and result[unasked] in _UNASKED_RESULTS[unasked]
+                and (unasked != "local_failure" or meta.get("judge_provider") == "local")
                 and (unasked != "superseded" or request["v"] == 2)):
             return {}, []
         return None
@@ -645,13 +647,15 @@ def patient_summary_request_problem(db, pid, identity, fact_ids, *, purpose="sum
 
 
 def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, invalid_ids, *, project_id,
-                                       purpose="summary", not_sent=None, refused=None):
-    """Seal one request with answer evidence, proof it never started, or a received refusal."""
+                                       purpose="summary", not_sent=None, refused=None, local_failure=False):
+    """Seal one request with answer evidence or its observed terminal disposition."""
     if not ledger.db.in_transaction or not isinstance(reservation, JevReservation):
         raise RuntimeError("patient_summary_transaction_required")
     keys = _quality_identity(identity, purpose=purpose)
     operation, _ = _quality_purpose(purpose)
     if (not isinstance(answers, dict) or not isinstance(invalid_ids, set)
+            or type(local_failure) is not bool
+            or local_failure and (not_sent is not None or refused is not None or answers or invalid_ids)
             or not_sent is not None and (not_sent not in _NOT_SENT_REASONS or answers or invalid_ids)
             or refused is not None and (refused != "http_402" or not_sent is not None or answers or invalid_ids)):
         raise ValueError("patient_summary_result_invalid")
@@ -684,6 +688,8 @@ def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, i
         result["not_sent"] = not_sent
     if refused is not None:
         result["refused"] = refused
+    if local_failure:
+        result["local_failure"] = "call_ended"
     candidate = {**meta, "quality_result": result}
     if not _quality_result(ledger.db, row[0], candidate, request):
         raise ValueError("patient_summary_result_invalid")
