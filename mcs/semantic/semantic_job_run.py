@@ -2,7 +2,7 @@
 from __future__ import annotations
 import json
 import sqlite3
-from mcs_util import load_config, loads_dict, strict_json
+from mcs_util import load_config, loads_dict, payload_hash, strict_json
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_jev as jev
 import semantic_runtime as runtime
@@ -32,6 +32,76 @@ def _fact_kind(scfg) -> str:
     return KIND_FACTS_V2 if scfg.get("fact_source", "legacy") == "canonical" else KIND_FACTS
 
 
+def has_judge_usage(db, token, payload):
+    """An automatic change of judge requires a verified absence of prior sends."""
+    # A reservation can survive an interrupted send with no answers and zero
+    # attempts. A different job (QC vs semantic) may own the same message.
+    for row in db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
+                          (semantic_policy.KIND_USAGE, token.project_id, token.message_id)):
+        meta, content = strict_json(row["meta"]), strict_json(row["content"])
+        if not isinstance(meta, dict) or not isinstance(content, dict):
+            return True
+        owner = meta.get("job_id", content.get("job_id"))
+        if type(owner) is not int or content.get("job_id", owner) != owner:
+            return True
+        if owner == token.job_id:
+            generation = meta.get("generation")
+            if (not isinstance(generation, str) or not generation or generation == token.generation
+                    or "stale_execution_generation" in payload.get("reprocess_reasons", ())):
+                return True
+    return False
+
+
+def _completed_other_policy(db, row, meta, bundle, candidate):
+    """An old owner can release this input only after all of its targets finished."""
+    prior = meta.get("policy_fingerprint")
+    source = meta["fallback_from_policy"]
+    model = meta.get("judge_model")
+    if (not semantic_store.valid_fingerprint(prior)
+            or not semantic_store.valid_fingerprint(source) or not isinstance(model, str)
+            or (model == candidate["_judge_model"] and source == candidate["_fallback_from_policy"])
+            or not is_current(meta) or meta.get("schema") != SCHEMA_VERSION
+            or meta.get("invalidated") or meta.get("stale")):
+        return False
+    owner = {**candidate, "_judge_model": model, "_fallback_from_policy": source}
+    saved = strict_json(row["content"])
+    fp = bundle["source_fingerprint"]
+    if (not semantic_store.fallback_judge_matches(owner, row["model"], meta)
+            or not isinstance(saved, dict) or saved.get("source_fingerprint") != fp
+            or type(saved.get("project_id")) is not int or type(saved.get("root_id")) is not int
+            or saved["project_id"] != bundle["project_id"] or saved["root_id"] != bundle["root_id"]
+            or semantic_store.bundle_fingerprint(saved["members"]) != fp):
+        return False
+    targets = [m["message_id"] for m in saved["members"] if m.get("role") == "target"]
+    kind = semantic_store.KIND_LOOP_COMPLETION if candidate["summary_mode"] == "off" else KIND_AUDIT
+    for mid in targets:
+        if type(mid) is not int:
+            return False
+        primary, _ = semantic_store._primary_assessment_history(db, bundle["project_id"], mid, fp, prior)
+        if (primary is None or primary["meta"].get("technical_status") != "complete"
+                or not semantic_store.fallback_judge_matches(owner, primary["model"], primary["meta"])
+                or not is_current(primary["meta"]) or primary["meta"].get("invalidated")
+                or primary["meta"].get("stale") or type(primary["content"].get("target_message_id")) is not int
+                or primary["content"]["target_message_id"] != mid):
+            return False
+        receipt = current_artifact(db, kind, mid, fp, prior, include_model=True, min_artifact_id=row["artifact_id"])
+        if not receipt or receipt["model"] != row["model"]:
+            return False
+        proof, content = receipt["meta"], receipt["content"]
+        if proof.get("stale") or proof.get("schema") != SCHEMA_VERSION:
+            return False
+        if kind == KIND_AUDIT:
+            if (content.get("status") not in ("PASS", "NEEDS_REVIEW", "SKIPPED")
+                    or proof.get("audit_status") != content["status"] or type(content.get("target_message_id")) is not int
+                    or content["target_message_id"] != mid
+                    or proof.get("audit_content_hash") != payload_hash(content)):
+                return False
+        elif (content.get("status") != "DONE" or proof.get("loop_status") != "DONE"
+              or proof.get("content_hash") != payload_hash(content) or mid not in content["target_ids"]):
+            return False
+    return bool(targets)
+
+
 def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
     """Choose a judge only for an untouched input, or resume its proven local bundle."""
     import cloud_request_guard
@@ -48,22 +118,31 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
     fp = bundle["source_fingerprint"]
     # Never treat an unverified local start as permission to try Jev. The
     # bundle is committed before the first evaluation, even on a free defer.
-    for row in db.execute("SELECT model,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-                          "ORDER BY artifact_id DESC", (KIND_BUNDLE, pid, root)):
+    completed = set()
+    for row in db.execute("SELECT artifact_id,model,meta,content FROM artifacts "
+                          "WHERE kind=? AND project_id=? AND message_id=? ORDER BY artifact_id DESC",
+                          (KIND_BUNDLE, pid, root)):
         meta = strict_json(row["meta"])
         if not isinstance(meta, dict) or not semantic_store.valid_fingerprint(meta.get("fingerprint")):
             return None
         if meta["fingerprint"] != fp:
             continue
         if "fallback_from_policy" in meta:
+            if meta.get("policy_fingerprint") != policy_fingerprint(candidate):
+                if not _completed_other_policy(db, row, meta, bundle, candidate):
+                    return None
+                completed.add(meta["policy_fingerprint"])
+                continue
             if not semantic_store.fallback_judge_matches(candidate, row["model"], meta):
                 return None
             return semantic_store.bundle_policy(db, bundle, scfg, policy=policy_fingerprint(candidate))
-        if unavailable and row["model"] == jev.model_in_use(candidate):
+        if row["model"] == jev.model_in_use(candidate):
             return None  # A prior explicit local selection is not an automatic one.
         return scfg
-    if not unavailable:
+    if not unavailable and not completed:
         return scfg
+    if completed and not unavailable and has_judge_usage(db, token, payload):
+        return None
     if token.attempts or "retry_command_id" in payload:
         return None
     if cloud_request_guard.owns_any_request(db, route="semantic_backlog", project_id=pid,
@@ -76,12 +155,14 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
             f"SELECT kind,message_id,meta FROM artifacts WHERE project_id=? AND kind IN ({','.join('?' * len(kinds))}) "
             f"AND message_id IN ({','.join('?' * len(targets))})", (pid, *kinds, *targets)):
         meta = strict_json(row["meta"])
+        if isinstance(meta, dict) and meta.get("fingerprint") == fp and meta.get("policy_fingerprint") in completed:
+            continue
         if not isinstance(meta, dict) or meta.get("fingerprint") == fp:
             return None
         if (row["kind"] == semantic_policy.KIND_ASSESS and meta.get("jev_input")
                 and meta["jev_input"] == semantic_store.assessment_input(bundle, row["message_id"], scfg)):
             return scfg
-    return candidate
+    return candidate if unavailable else scfg
 
 
 def job_execution_generation(scfg):

@@ -498,38 +498,43 @@ class _DrainJudge:
         return skip, cap
 
 
+def _alternate_execution(cfg, scfg, payload):
+    """A key appearing or disappearing must not re-seed a queued automatic job."""
+    if not scfg.get("_fallback_model") or "mode" in cfg.get("semantic", {}):
+        return False
+    other = semantic_store.alternate_judge(scfg)
+    return other is not None and runtime.execution_marker_state(
+        payload, runtime.execution_generation(other)) == "current"
+
+
 def _job_policy(db, cfg, scfg, token, payload, skip):
     """Bind the judge without changing the queue's policy or authorizing another send."""
-    candidate = (semantic_policy.local_fallback_policy(cfg, scfg, skip) if skip else
-                 semantic_policy.local_fallback_candidate(scfg))
+    implicit = semantic_policy.implicit_jev_policy(scfg)
+    reference = implicit or scfg
+    candidate = (semantic_policy.local_fallback_policy(cfg, reference, skip) if skip else
+                 semantic_policy.local_fallback_candidate(reference))
     if candidate is None:
-        return scfg
+        return None if implicit else scfg
     choose = semantic_qc.automatic_judge if token.kind == QC_JOB_KIND else semantic_job_run.automatic_judge
-    selected = choose(db, token, payload, scfg, candidate, unavailable=skip is not None)
-    if selected is None or not local_judge(selected):
-        return selected
-    # A reservation can survive an interrupted send with no answers and zero
-    # attempts. A different job (QC vs semantic) may own the same message.
-    for row in db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
-                          (KIND_USAGE, token.project_id, token.message_id)):
-        meta, content = strict_json(row["meta"]), strict_json(row["content"])
-        if not isinstance(meta, dict) or not isinstance(content, dict):
-            return None
-        owner = meta.get("job_id", content.get("job_id"))
-        if type(owner) is not int or content.get("job_id", owner) != owner:
-            return None
-        if owner == token.job_id:
-            generation = meta.get("generation")
-            if not isinstance(generation, str) or not generation or generation == token.generation:
-                return None
-    return {**selected, "_fallback_execution_generation": runtime.execution_generation(scfg)}
+    alternate = "execution_generation" in payload and _alternate_execution(cfg, scfg, payload)
+    selected = choose(db, token, payload, reference, candidate,
+                      unavailable=implicit is not None or alternate or skip is not None)
+    if selected is None:
+        return None
+    if not local_judge(selected):
+        # The reconstructed external policy can verify a receipt, never authorize a call.
+        return None if implicit or alternate else selected
+    if semantic_job_run.has_judge_usage(db, token, payload):
+        return None
+    generation = payload["execution_generation"] if alternate else runtime.execution_generation(scfg)
+    return {**selected, "_fallback_execution_generation": generation}
 
 
 def _skip_verifiable(ledger, scfg, errors, cfg_path):
     """A skipped external judgment still needs a readable window and usage ledger."""
     if errors:
         return False
-    if not local_judge(scfg):
+    if not local_judge(scfg) or semantic_policy.implicit_jev_policy(scfg):
         try:
             if scfg["until"] is not None and time.time() >= mcs_util.until_epoch(scfg["until"]):
                 return False
@@ -592,7 +597,7 @@ class _ExecutionRepair:
 
     def resolve(self, job, scfg):
         """Return the row to use and its hold reason, if any. A vanished row is skipped."""
-        if not self._stale(job, scfg):
+        if not self._stale(job, scfg) or _alternate_execution(self.cfg, scfg, runtime.parse_payload(job)):
             return job, None
         if time.monotonic() >= self.deadline:
             return job, 'semantic_repair_deferred'
@@ -1063,7 +1068,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 result["errors"].append("semantic: jev_skip_unverified")
                 _defer_note(out, "jev_skip_unverified")
                 break
-            if ((job_skip is None or "_fallback_model" in scfg) and not local_judge(scfg)
+            if (("_fallback_model" in scfg or (job_skip is None and not local_judge(scfg)))
                     and cloud_policy.stopped(ledger)):
                 # A standing stop is a hold, never a quality result or a failed attempt.
                 runtime.transition(ledger, token, "defer", retry_in=300)
@@ -1071,7 +1076,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 continue
             try:
                 job_scfg = _job_policy(ledger.db, current_cfg, scfg, token, payload, job_skip)
-            except (sqlite3.Error, ValueError, TypeError, RecursionError, OverflowError):
+            except (sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
                 job_scfg = None
             if job_scfg is None:
                 runtime.transition(ledger, token, "defer", retry_in=300)

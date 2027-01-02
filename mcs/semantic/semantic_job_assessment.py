@@ -43,7 +43,7 @@ def _carry_assessment(ledger, scfg, bundle, pid, mid, fp, policy, rows, guard):
     meta = _assessment_meta(scfg, bundle, mid, fp, policy)
     carried = semantic_store._carried_primary_assessment(rows, mid, policy, scfg, meta["jev_input"])
     if (carried is None or ("_fallback_from_policy" in scfg
-            and not semantic_store.fallback_judge_matches(scfg, carried["model"], carried["meta"]))):
+            and not semantic_store.fallback_judge_matches(scfg, carried["meta"].get("model"), carried["meta"]))):
         return None
     guard("assessment_carry")
     target_verdicts = carried["content"]["verdicts"]
