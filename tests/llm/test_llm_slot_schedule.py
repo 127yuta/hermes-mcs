@@ -765,24 +765,15 @@ def test_observe_counts_a_shared_turn_as_one_slot(tmp_path, monkeypatch, realtim
     assert schedule.observe(tmp_path)["occupied"] == frozenset()
 
 
-def test_observe_tells_waiting_realtime_and_old_exclusive_worker_apart(tmp_path, monkeypatch):
-    monkeypatch.setattr(schedule, "night", lambda: True)
-    chosen = []
-
-    def wait_for_realtime():
-        with turn(tmp_path, realtime=True, seconds=4) as slot:
-            chosen.append(slot)
-
-    with turn(tmp_path, realtime=True) as running:
-        waiter = threading.Thread(target=wait_for_realtime)
-        waiter.start()
-        limit = time.monotonic() + 3
-        while not schedule.observe(tmp_path)["rt_waiting"] and time.monotonic() < limit:
-            time.sleep(0.01)
-        state = schedule.observe(tmp_path)
-        assert state["occupied"] == frozenset({running}) and state["rt_waiting"]
-    waiter.join(5)
-    assert not waiter.is_alive() and chosen and chosen[0] is not None
+def test_observe_tells_waiting_realtime_and_old_exclusive_worker_apart(tmp_path):
+    # A waiting RT holds the intent lock and no active lock yet.
+    intent = schedule._open(tmp_path, "llm_realtime.lock")
+    try:
+        fcntl.flock(intent, fcntl.LOCK_SH)
+        assert schedule.observe(tmp_path) == {
+            "legacy_exclusive": False, "occupied": frozenset(), "rt_waiting": True}
+    finally:
+        os.close(intent)
 
     fd = schedule._open(tmp_path, "llm_turn.lock")
     try:

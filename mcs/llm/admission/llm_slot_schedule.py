@@ -170,7 +170,9 @@ def observe(directory) -> dict:
     Returns ``legacy_exclusive`` (an old worker owns the whole turn; the
     other values are then not read), ``occupied`` (held or cooling slots)
     and ``rt_waiting``. Reads follow ``turn``'s order under the allocation
-    gate. Anything undecidable raises ``OSError``.
+    gate, so ``turn`` never mistakes a probe for a holder. Anything
+    undecidable raises ``OSError``. An RT waiting behind a running RT shares
+    its intent lock and is not visible here.
     """
     root = Path(directory)
     # Current turns share this lock; only an old worker holds it exclusively.
@@ -184,15 +186,12 @@ def observe(directory) -> dict:
                             if _held(root / f"llm_slot_{slot}.lock", fcntl.LOCK_SH)}
                 active = _held(root / "llm_realtime_active.lock", fcntl.LOCK_SH)
                 intent = _held(root / "llm_realtime.lock", fcntl.LOCK_EX)
-                queued = _held(root / "llm_realtime_waiting.lock", fcntl.LOCK_EX)
                 # An active RT always owns a slot and its intent.
                 if active and not (occupied and intent):
                     raise OSError("llm_slot_observation_inconsistent")
-                # A turn without the waiting marker (older code) still shows
-                # as intent without an active RT.
                 return {"legacy_exclusive": False,
                         "occupied": frozenset(occupied | _cooling(root)),
-                        "rt_waiting": queued or (intent and not active)}
+                        "rt_waiting": intent and not active}
         if time.monotonic() >= deadline:
             raise OSError("llm_slot_observation_contended")
         time.sleep(0.01)
@@ -212,7 +211,7 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     if observer is not None:
         started = time.monotonic()
     gate = _open(directory, "llm_schedule.lock")
-    intent = active = legacy = slot_fd = queued = None
+    intent = active = legacy = slot_fd = None
     chosen = None
     try:
         intent = _open(directory, "llm_realtime.lock")
@@ -221,10 +220,6 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
         legacy = _open(path.parent, path.name)
         if realtime:
             fcntl.flock(intent, fcntl.LOCK_SH)
-            # Held only until a slot is chosen, so an observer can tell a
-            # waiting RT from the running one that shares the intent lock.
-            queued = _open(directory, "llm_realtime_waiting.lock")
-            fcntl.flock(queued, fcntl.LOCK_SH)
         while deadline is None or time.monotonic() + min_s < deadline:
             try:
                 # Drain an old worker's exclusive turn; new physical turns coexist.
@@ -259,9 +254,6 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                                        if slot in allowed and slot in free and slot not in unavailable), None)
                     if chosen is not None:
                         slot_fd = free.pop(chosen)
-                        if queued is not None:
-                            os.close(queued)
-                            queued = None
                 finally:
                     if not realtime or chosen is None:
                         fcntl.flock(active, fcntl.LOCK_UN)
@@ -282,8 +274,6 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
     finally:
         # Drop active RT before freeing its slot. Waiting RT intent remains
         # held, so BG cannot mistake the newly free slot for an active RT's spare.
-        if queued is not None:
-            os.close(queued)
         if active is not None:
             os.close(active)
         if slot_fd is not None:
