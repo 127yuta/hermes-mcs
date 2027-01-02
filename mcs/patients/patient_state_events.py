@@ -29,7 +29,29 @@ _BARE_DOSE = re.compile(r"(?P<when>[朝昼夕夜晩])方?(?=[はもに、]|\d)")
 _NOT_A_DOSE = re.compile(r"訪問|往診|受診|来局|来所|電話|連絡|報告|相談|確認|聴取|時点|現在|まだ")
 _TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
 
+# The place of a pain, one word for each. The more exact word stands first (「手首」 is neither 「手」 nor 「首」), and a
+# place that is not listed stays unread: two unread places are never compared.
+_SITES = {
+    "頭": r"(?<![念口冒])頭部?(?!文字)|こめかみ", "首": r"頸[部椎]?|頚[部椎]?|(?<!乳)首", "肩甲部": r"肩甲骨?部?", "肩": r"肩(?!書)",
+    "胸": r"胸部?|肋骨", "背中": r"背[中部]|背(?![景負])", "腰背部": r"腰背部?|背腰部?", "腰": r"腰[部椎]?(?!掛)",
+    "心窩部": r"心窩部?|みぞおち", "胃": r"胃部?(?![薬腸ろ瘻酸])", "上腹部": r"上腹部?", "下腹部": r"下腹部?", "側腹部": r"側腹部?|脇腹",
+    "腹": r"(?<![空満])腹部?(?!薬)", "仙骨部": r"仙骨部?", "尾骨部": r"尾骨部?", "臀部": r"[臀殿]部|尻", "股関節": r"股", "鼠径部": r"[鼠鼡][径蹊]部?",
+    "大腿": r"大腿部?|太もも", "下腿": r"下腿部?|ふくらはぎ|すね", "膝": r"膝(?!掛)", "足首": r"足首|足関節", "踵": r"踵部?|かかと",
+    "手首": r"手首|手関節", "趾": r"足の?指|[母小]?趾", "指": r"手の?指|指(?![示導摘定標数名])", "足": r"(?<![不満補充])足部?(?![りす台踏])",
+    "下肢": r"下肢", "上肢": r"上肢", "上腕": r"上腕部?", "肘": r"肘", "腕": r"腕",
+    "手": r"(?<![上下相歌])手部?(?![術伝す摺段当配続帳順技動渡元引前数間洗入])", "歯": r"歯(?![科磨み])", "口": r"(?<![経入窓])口(?![頭座])(?!腔ケア)",
+    "喉": r"喉|のど|咽頭", "目": r"(?<!点)眼(?![科鏡前])|(?<![\d回日番度人])目(?![標的安立覚薬途処])", "耳": r"耳(?!鼻)",
+    "創部": r"創部?(?![作設])|傷(?!病)", "陰部": r"陰部", "肛門": r"肛門",
+}
+_PAIRED = frozenset({"肩甲部", "肩", "側腹部", "臀部", "股関節", "鼠径部", "大腿", "下腿", "膝", "足首", "踵", "手首", "足", "下肢", "上肢",
+                     "上腕", "肘", "腕", "手", "目", "耳"})   # which of the two is meant has to be written
+_SEVERAL = frozenset({"趾", "指", "歯", "創部"})   # one word for several places, so it never shows the same one twice
+_SITE = re.compile("|".join(f"(?P<s{n}>{words})" for n, words in enumerate(_SITES.values())))
+_SITE_NAMES = tuple(_SITES)
+_ABSENT = re.compile(r"なし|ない|ません")
+
 _MARKS = {
+    "site": _SITE,
     "meal": re.compile(r"朝食|昼食|夕食|間食"),
     "component": re.compile(r"主食|副食|汁物|水分"),
     "condition": re.compile(r"安静時|体動時|労作時|動作時|歩行時|夜間"),
@@ -44,7 +66,7 @@ _MARKS = {
 _SAME_WORD = {"便通": "排便", "午睡": "昼寝", "昨夜": "夜間", "1日": "1日量", "1回": "1回量"}
 _ITEM_MARKS = {
     "nutrition": ("meal", "component"), "excretion": ("elimination",), "sleep": ("sleep",),
-    "pain": ("condition", "side", "scale"), "mobility": ("action", "aid", "side"), "assistance": ("action", "aid"),
+    "pain": ("site", "condition", "side", "scale"), "mobility": ("action", "aid", "side"), "assistance": ("action", "aid"),
 }
 _NUM = r"(?<![\d.,])\d+(?:,\d{3})*(?:\.\d+)?(?![\d.]|,\d)"
 _AMOUNT = rf"(?:約)?{_NUM}(?:~{_NUM})?"
@@ -117,6 +139,15 @@ def _hour(hit):
     return when
 
 
+def _site_word(hit):
+    return _SITE_NAMES[int(hit.lastgroup[1:])]
+
+
+def sites(text):
+    """The places of the body a text names, one word for each."""
+    return {_site_word(hit) for hit in _SITE.finditer(text.translate(FOLD))}
+
+
 def doses(text, drugs):
     """The doses of the day a folded text names. Empty when it names none.
 
@@ -152,7 +183,7 @@ class _Reading:
 
     def __init__(self, text, before, kinds, *, planned):
         self.text, self.clauses = text, _clauses(text)
-        self.marks = {kind: [(hit.start(), _SAME_WORD.get(hit.group(), hit.group().upper()))
+        self.marks = {kind: [(hit.start(), _site_word(hit) if kind == "site" else _SAME_WORD.get(hit.group(), hit.group().upper()))
                              for hit in _MARKS[kind].finditer(text)] for kind in kinds}
         clocks = [(hit.start(), _clock(hit, text, planned)) for hit in _CLOCK.finditer(text)]
         if not clocks:   # 「本日8時、」 right before a quote that starts after it
@@ -173,6 +204,21 @@ class _Reading:
             if len(values) == 1 and min(at for at, _ in marks) >= right:
                 return None, True
         return (next(iter(values)), None in values) if len(values) == 1 else (None, bool(values))
+
+    def site(self, clause, fact):
+        """``read`` for the place of a pain, which the symptom's name or the extraction may give as well."""
+        known = {site for name in names(fact) for site in sites(name)}
+        for detail in fact.get("details") or ():
+            if detail.get("key") == "body_site" and detail.get("value"):
+                known |= sites(detail["value"]) or {detail["value"].translate(FOLD)}
+        if len(known) == 1 and {site for _, site in self.marks["site"]} <= known:
+            return next(iter(known)), False
+        word, undecided = self.read("site", clause)
+        if word and clause is not None:
+            at = max(self.clause_at(at) for at, _ in self.marks["site"] if at < self.clauses[clause][1])
+            if at != clause and _ABSENT.search(self.text, *self.clauses[at]):
+                return None, True   # 「頭痛なし、痛みはNRS 3」 is not about the head
+        return (word, bool(known) and word not in known) if word else (None, undecided or bool(known))
 
     def clause_at(self, position):
         return next(n for n, (left, right) in enumerate(self.clauses) if left <= position <= right)
@@ -317,7 +363,7 @@ def normalize_occurrences(reports, *, bodies=None) -> list:
 
 def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     fact = report["fact"]
-    marks = {kind: reading.read(kind, clause) for kind in (*kinds, "clock")}
+    marks = {kind: reading.site(clause, fact) if kind == "site" else reading.read(kind, clause) for kind in (*kinds, "clock")}
     clock, undecided = marks.pop("clock")
     if axis != "actual_dose":
         marks.pop("basis", None)
@@ -326,6 +372,12 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     conditions = {kind: word for kind, (word, _) in marks.items()}
     conditions.update({d["key"]: d["value"] for d in fact.get("details") or ()
                        if d.get("key") in _CONDITION_DETAILS and d.get("value")})
+    needs = _NEEDS.get(axis, ())
+    if item == "pain":   # its place is read as ``site``, however it was given
+        place = conditions.pop("body_site", None)
+        if place and not conditions.get("side") and (side := _MARKS["side"].search(place)):
+            conditions["side"] = side.group()
+        needs = ("site", *(("side",) if conditions.get("site") in _PAIRED else ()), *needs)
     if value and axis in ("score", "fluid", "volume") and conditions.get("scale") != "NRS":
         unit = _UNIT.search(value.translate(FOLD))
         conditions.setdefault("unit", unit.group().lower() if unit else None)
@@ -333,8 +385,10 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
         conditions.pop("unit", None)   # whether it was used is one thing, with or without an amount beside it
     missing = [kind for kind, (_, open_) in marks.items() if open_]
     window = _WINDOW.search(reading.text)
-    missing += [kind for kind in _NEEDS.get(axis, ()) if kind not in missing
+    missing += [kind for kind in needs if kind not in missing
                 and not (window if kind == "window" else conditions.get(kind))]
+    if conditions.get("site") in _SEVERAL and "site" not in missing:
+        missing.append("site")
     moment = _moment(report, clock, undecided)
     if moment["precision"] != "minute":
         missing.append("clock" if moment["at"] else "day")

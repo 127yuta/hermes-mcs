@@ -2,7 +2,7 @@
 import pytest
 
 import patient_state_items as states
-from patient_state_events import normalize_occurrences
+from patient_state_events import normalize_occurrences, sites
 from test_patient_state_occurrences import DRUG_A, PAIN, _facts
 
 NOON = 40_000   # the posts of this file are written at 13:53 JST
@@ -121,3 +121,10 @@ def test_the_series_key_carries_no_word_of_the_record():
     row, = _one("medications", "本日8時、合成薬Aを服用しました。", DRUG_A)
     assert len(row["series"]) == 64 and "合成薬A" not in row["series"]
     assert row["names"] == ["合成薬A"]
+
+
+@pytest.mark.parametrize("text,place", [
+    ("手首の痛み", {"手首"}), ("腰背部痛", {"腰背部"}), ("肩甲骨の痛み", {"肩甲部"}), ("足の指", {"趾"}), ("みぞおち", {"心窩部"}), ("腰部", {"腰"}),
+    ("手術後の痛み", set()), ("2回目の痛み", set()), ("点眼", set()), ("経口", set()), ("足りない", set()), ("関節痛", set()), ("鎮痛薬", set())])
+def test_a_place_is_read_only_from_a_word_of_the_body(text, place):
+    assert sites(text) == place

@@ -19,8 +19,8 @@ def _at(fact, seconds):
             "temporal": {**fact["temporal"], "posted_at_ts": fact["posted_at_ts"] + seconds}}
 
 
-def _pain(mid, text, score, *, day=0, hours=8):
-    return _at(_fact(mid, "symptoms", text, day=day, details=(*PAIN, ("value", score))), hours * HOUR)
+def _pain(mid, text, score, *, day=0, hours=8, details=PAIN):
+    return _at(_fact(mid, "symptoms", text, day=day, details=(*details, ("value", score))), hours * HOUR)
 
 
 def _now(*facts, lost=(), losses=(), bodies=None, fresh=None, **options):
@@ -104,6 +104,42 @@ def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():
 def test_an_amount_beside_one_report_does_not_hide_the_dispute():
     now = _now(_use(1, TOOK, details=(*DRUG, ("unit", "錠"))), _use(2, "本日8時30分、合成薬Aは飲んでいません。"))
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
+ACHE = (("symptom", "疼痛"),)   # a name that says nothing of the place
+
+
+def _ache(mid, text, *, day=0, details=ACHE):
+    return _pain(mid, text, text.split("NRS ")[1][0], day=day, details=details)
+
+
+@pytest.mark.parametrize("details", [ACHE, ()])
+@pytest.mark.parametrize("one,other,label", [
+    ("腰の痛み", "肩の痛み", "肩"), ("腰痛", "頭痛", "頭"), ("左膝の痛み", "右膝の痛み", "膝・安静時・右")])
+def test_pain_of_another_place_is_never_the_value_before(one, other, label, details):
+    now = _now(_ache(1, f"本日、安静時の{one}はNRS 6。", details=details), _ache(2, f"本日、安静時の{other}はNRS 2。", day=1, details=details))
+    rows = {row["current"] and row["current"]["text"]: row for row in now["rows"]}
+    assert len(now["rows"]) == 2 and rows["2"]["previous"] is None and label in rows["2"]["label"]
+    assert (rows[None]["previous"]["text"], rows[None]["comparison"]) == ("6", "no_current")
+
+
+@pytest.mark.parametrize("where,missing", [
+    ("", "site"), ("腰と膝の", "site"), ("頭痛なし、", "site"), ("右第3趾の", "site"), ("創部の", "site"), ("膝の", "side")])
+def test_a_pain_whose_exact_place_is_not_read_has_no_value_before_it(where, missing):
+    now = _now(*(_ache(day + 1, f"本日、安静時の{where}痛みはNRS {score}。", day=day) for day, score in ((0, 6), (1, 2))))
+    row, = now["rows"]
+    assert (row["current"]["text"], row["previous"], row["comparison"]) == ("2", None, "not_comparable") and missing in row["missing"]
+
+
+def test_one_place_written_in_other_words_stays_one_series():
+    now = _now(_ache(1, "本日、安静時の痛みはNRS 6。", details=(*ACHE, ("body_site", "腰部"))), _ache(2, "本日、安静時の腰の痛みはNRS 2。", day=1))
+    row, = now["rows"]
+    assert (row["previous"]["text"], row["comparison"], row["label"]) == ("6", "comparable", "疼痛（腰・安静時・NRS）")
+
+
+def test_a_symptom_named_after_another_place_is_not_compared():
+    row, = _now(*(_pain(day + 1, f"本日、安静時の左膝の痛みはNRS {score}。", score, day=day) for day, score in ((0, "6"), (1, "2"))))["rows"]
+    assert row["previous"] is None and "site" in row["missing"]   # the name says 腰痛
 
 
 NRS = "安静時の腰痛はNRS "

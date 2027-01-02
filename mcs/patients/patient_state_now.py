@@ -5,7 +5,7 @@ never made current here, whatever the words say. Nothing is stored, generated or
 from datetime import datetime
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import FOLD, different_doses
+from patient_state_events import FOLD, different_doses, sites
 from patient_state_items import _CORRECTING, ITEMS, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -73,7 +73,8 @@ def _label(row, item_labels):
     base = "・".join(row["names"]) or item_labels.get(row["item"]) or "予定"
     detail = DETAIL_LABELS.get(row["axis"])
     axis = _AXES.get(row["axis"]) or (detail[0] if detail and row["axis"] != "value" else None)
-    conditions = "・".join(word for key, word in row["conditions"].items() if key != "unit")
+    conditions = "・".join(word for key, word in row["conditions"].items()
+                          if key != "unit" and not (key == "site" and word in sites(base)))   # 「腰痛」 says it already
     return base + (f"の{axis}" if axis else "") + (f"（{conditions}）" if conditions else "")
 
 
@@ -141,6 +142,9 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
     undecided = not _agree(previous)
     if undecided:
         previous = []
+    missing = sorted({name for row in (*last, *previous) for name in row["missing"]})
+    if last and previous and not {"site", "side"}.isdisjoint(missing):
+        previous, undecided = [], True   # a value of what may be another place of the body is not put beside this one
     if not last and not previous:
         return None, unsettled
     shown = (last or previous)[0]
@@ -148,7 +152,7 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
             "current": _observation(last, evidence) if last else None,
             "previous": _observation(previous, evidence) if previous else None,
             "comparison": _comparison(last, previous, undecided),
-            "missing": sorted({name for row in (*last, *previous) for name in row["missing"]})}, unsettled
+            "missing": missing}, unsettled
 
 
 def _reason(report, withdrawn):
