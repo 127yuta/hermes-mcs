@@ -1,0 +1,1 @@
+{"category": "security", "title": "サインイン無しの録音一覧に職員の確認状態を混ぜない", "summary": "呼び出した職員が分からない録音一覧と詳細では、ほかの職員の確認状態を返さず「未確認」として表示します。", "upgrade": "追加操作は不要です。", "meaning_contract": "unchanged", "refs": ["mcs/homecare/core/homecare_audio_manager.py"]}

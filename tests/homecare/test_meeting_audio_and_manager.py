@@ -769,6 +769,10 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 recordings(query, headers=headers)
 
         # context / query 絞り込み
+        # サインインの無い一覧には、職員個人の確認状態を混ぜない。
+        unsigned = manager.list_recordings(db, registry=reg, allowed=None, inference_runs=live_runs)
+        assert {item["review_state"] for item in unsigned["items"]} == {"unreviewed"}
+
         only_meetings = manager.list_recordings(
             db, registry=reg, allowed={101}, actor=admin, actor_context=_session(admin),
             context="meeting", query="退院前", inference_runs=live_runs,

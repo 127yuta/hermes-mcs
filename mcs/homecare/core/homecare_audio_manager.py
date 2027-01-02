@@ -379,25 +379,16 @@ def _batch_lookups(db, rows, *, caller_staff_id: int | None):
         ):
             diarizations.setdefault(drow["audio_id"], dict(drow))
 
-    reviews = {}
-    if audio_ids and _has_table(db, "visit_transcript_reviews"):
+    reviews = {}  # 確認状態は職員ごと。呼び手が分からなければ、誰の状態も返さない。
+    if audio_ids and positive(caller_staff_id) and _has_table(db, "visit_transcript_reviews"):
         marks, params = in_values(audio_ids)
-        if positive(caller_staff_id):
-            for rrow in db.execute(
-                "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
-                f"FROM visit_transcript_reviews WHERE staff_id=? AND audio_id IN ({marks}) "
-                "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
-                (caller_staff_id, *params),
-            ):
-                reviews.setdefault(rrow["audio_id"], dict(rrow))
-        else:
-            for rrow in db.execute(
-                "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
-                f"FROM visit_transcript_reviews WHERE audio_id IN ({marks}) "
-                "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
-                params,
-            ):
-                reviews.setdefault(rrow["audio_id"], dict(rrow))
+        for rrow in db.execute(
+            "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
+            f"FROM visit_transcript_reviews WHERE staff_id=? AND audio_id IN ({marks}) "
+            "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
+            (caller_staff_id, *params),
+        ):
+            reviews.setdefault(rrow["audio_id"], dict(rrow))
 
     mark_counts = {}
     if audio_ids and _has_table(db, "visit_audio_marks"):
