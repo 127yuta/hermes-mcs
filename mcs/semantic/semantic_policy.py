@@ -319,6 +319,13 @@ def semantic_config(cfg: dict, *, key_present=False, root=None,
         out["_judge_model"] = local_model
     else:
         out["_judge_model"] = out["model"]
+        # Availability is a dispatch decision. Keep the configured policy (and
+        # completed jobs) stable across outages. A v2 candidate with an explicit
+        # mode was evaluated for Jev alone, never for an automatic local judge.
+        if (not errors and mode != "off" and "judge" not in block
+                and (fact_source == "legacy" or "mode" not in block)):
+            import local_llm
+            out["_fallback_model"] = local_llm.resolve(cfg)[1]
     if errors:
         out["fact_source"] = "legacy"
         out["mode"] = "off"
@@ -360,13 +367,33 @@ def local_judge(scfg: dict, *, key_present=None) -> bool:
     return provider_settings.local_judge_selected(scfg)
 
 
+def local_fallback_candidate(scfg):
+    """Reconstruct the permitted local policy for verifying an automatic judgment."""
+    model = scfg.get("_fallback_model")
+    if not model or scfg.get("judge") != "jev" or scfg.get("mode") == "off":
+        return None
+    return {**scfg, "judge": "local", "_judge_model": model, "jev_held": False,
+            "_fallback_from_policy": policy_fingerprint(scfg)}
+
+
+def local_fallback_policy(cfg, scfg, reason):
+    """Select a local judge only for a known Jev preflight refusal, before a new job."""
+    block = cfg.get("semantic", {})
+    if (not isinstance(block, dict) or "judge" in block or block.get("mode") == "off"
+            or reason not in jev.SKIP_REASONS):
+        return None
+    return local_fallback_candidate(scfg)
+
+
 def judge_meta(scfg: dict) -> dict:
     """Explicit provenance stored only for local judgments."""
     if not local_judge(scfg):
         return {}
     import semantic_local_jev
     return {"judge": "local", "judge_model": scfg.get("_judge_model"),
-            "judge_prompt": semantic_local_jev.PROMPT_VERSION}
+            "judge_prompt": semantic_local_jev.PROMPT_VERSION,
+            **({"fallback_from_policy": scfg["_fallback_from_policy"]}
+               if "_fallback_from_policy" in scfg else {})}
 
 
 def external_jev_send_allowed(scfg: dict, key_present) -> bool:
