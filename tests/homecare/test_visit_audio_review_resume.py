@@ -415,3 +415,19 @@ def test_set_review_state_optimistic_lock_isolation_and_confirmed_visit_unchange
     audio_after = dict(db.execute("SELECT * FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone())
     assert visit_after == visit_before
     assert audio_after == audio_before
+
+
+def test_review_summary_hides_marks_of_a_cancelled_visit(world):
+    db, staff_a, _staff_b, pat_in, _pat_out = world
+    base_ts = time.time() - 100
+    visit = _new_visit(db, staff_a, pat_in, staff_id=staff_a, start_time="09:00")
+    audio_id = _add_recording(db, staff_a, visit, transcript_state="ready", now=base_ts)
+    with transaction(db):
+        projections.add_mark_tx(
+            db, visit_id=visit, patient_id=pat_in, audio_id=audio_id, sample_offset=8000,
+            operation_id="mark-cancel-01", label="確認印", actor=staff_a, actor_context=_session(staff_a),
+            now=base_ts + 5,
+        )
+    db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (visit,))
+    summary = projections.review_summary_for_visits(db, [visit], staff_id=staff_a, allowed={31}, now=base_ts + 10)
+    assert summary["by_visit"][visit]["mark_count"] == 0

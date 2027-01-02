@@ -1078,8 +1078,11 @@ def review_summary_for_visits(
                 and rec["deleted_at"] is None
                 and rec["delete_after"] > now_ts
             )
+            # 条件は個別の読取り ``_marks_retained`` と同じ。ここは一括で取るので展開して持つ。
             marks_alive = (
                 sound_kept
+                and rec["purged_at"] is None
+                and visit["status"] != "cancelled"
                 and not restored_hold
                 and vid not in refused_visits
                 and active_consents.get(visit["patient_id"]) == rec.get("consent_id")
