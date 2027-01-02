@@ -621,7 +621,8 @@ function mcsCard(link, current, patientId, pending, now) {
   const group = link.kind === "facility_group";
   const records = el("div", null, "sheet-records");
   const drawRecords = () => records.replaceChildren(
-    recordLinks(recordSections().slice(1), key => current() && openPatientRoom(patientId, link, key).catch(fail)),
+    recordLinks(recordSections().slice(1), key => current() && openPatientRoom(patientId, link, key).catch(fail),
+      null, `${roomName(link)}の記録`),
     ...(state.sectionsFailed ? [readProblem("記録の一覧を読み込めませんでした。", null, async () => {
       clearPageError();
       await loadSections();

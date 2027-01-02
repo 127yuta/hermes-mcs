@@ -46,10 +46,10 @@ function showView(key, {registeredAt = null} = {}) {
   });
 }
 // The kinds of record of one room, as the server lists them. The sheet offers the same list without the search.
-function recordLinks(sections, onPick, current = null) {
+function recordLinks(sections, onPick, current = null, name = "患者の記録") {
   const links = el("div", null, "ledger-group", sections.map(([key, label]) => el("button", label, "ledger-link",
     {type: "button", "data-view": key, onclick: () => onPick(key), ...(key === current ? {"aria-current": "true"} : {})})));
-  return el("nav", null, "ledger-links", {"aria-label": "患者の記録"}, links);
+  return el("nav", null, "ledger-links", {"aria-label": name}, links);
 }
 function recordSections() {
   const sections = state.sections.slice();

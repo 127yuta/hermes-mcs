@@ -2478,6 +2478,17 @@ async function checkPatientRoutes(patient) {
         assert.deepEqual([visit, prescription, section], [30, 23, ""], "the selected work follows the reader");
       }
     }
+    // Until a room is verified, the posts do not name the screen.
+    run("showChartTurn")(1, run("hcTurn")(), null);
+    bar.replaceChildren();
+    const unverified = sandbox.showHcPatient(1, "timeline");
+    assert.equal(bar.querySelector("h2"), null);
+    await unverified;
+    assert.equal(bar.querySelector("h2").textContent, "MCS投稿");
+    run("showChartTurn")(1, run("hcTurn")(), 101);
+    const verified = sandbox.showHcPatient(1, "timeline");
+    assert.equal(bar.querySelector("h2").textContent, "MCS投稿", "a verified room keeps its heading while reading");
+    await verified;
     home.modules = {};
     run("patientHeading")(patient, "sheet", null);
     assert.deepEqual(entries(), ["訪問・業務", "登録内容"], "no room and no module add no entry");

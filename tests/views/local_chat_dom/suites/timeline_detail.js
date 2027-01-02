@@ -1222,7 +1222,7 @@ async function checkSheetRecordEntries() {
   const list = {items: [{key: "states", label: "患者の状態"}]};
   let patient = 4;
   const sheet = id => {
-    const card = run("mcsCard")({project_id: 100 + id, kind: "patient_room"}, () => patient === id, id,
+    const card = run("mcsCard")({project_id: 100 + id, kind: "patient_room", ...(id === 5 ? {patient_name: "合成 花子"} : {})}, () => patient === id, id,
       {project: 100 + id, result: Promise.resolve(null)});
     home.page = sandbox.el("div", null, "hc-page", card);
     document.body.append(home.page);
@@ -1242,6 +1242,7 @@ async function checkSheetRecordEntries() {
     // The patient's sheet comes first.
     run("loadSections()");
     const first = sheet(4);
+    assert.equal(first.querySelector(".ledger-links").getAttribute("aria-label"), "名称を確認できない部屋の記録");
     assert.deepEqual(keys(first), []);
     await settleRead(0);
     assert.deepEqual(keys(first), ["states", "registered"], "the entries follow the list");
@@ -1269,6 +1270,7 @@ async function checkSheetRecordEntries() {
     patient = 5;
     const next = sheet(5);
     await settleRead(3);
+    assert.equal(next.querySelector(".ledger-links").getAttribute("aria-label"), "合成 花子の記録");
     assert.deepEqual(keys(left), [], "the previous patient's card is not drawn again");
     await next.querySelectorAll(".ledger-link")[0].onclick();
     assert.deepEqual(opened, [[5, 105, "states"]]);

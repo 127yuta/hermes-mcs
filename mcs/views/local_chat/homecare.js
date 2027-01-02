@@ -932,10 +932,10 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   if (patientId == null) return newPatient(current);
   if (tab === "profile" && (hc.readOnly || !hc.enabled)) tab = "sheet";
   // Keep navigation usable on the same chart. Drop the old content and all
-  // actions tied to a particular response, even when the heading survives.
+  // actions tied to a particular response, even when the heading survives. Posts need a verified room first.
   const listed = ledgerPatients().find(row => row.patient_id === patientId);
   const project = hc.patientTurn?.project ?? null;
-  const keep = sameChart(patientId) && patientPlaces(tab, project).some(([key]) => key === tab);
+  const keep = sameChart(patientId) && (tab !== "timeline" || project) && patientPlaces(tab, project).some(([key]) => key === tab);
   const refocus = holdFocus($("heading-actions"));
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [patientPlace(patientId, tab, project)] : [], `患者ID ${patientId}`);

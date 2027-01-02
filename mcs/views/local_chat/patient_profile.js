@@ -356,7 +356,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
   // unless the reader is already using something else.
   if (patient && !restored) setTimeout(() => {
     const focused = document.activeElement;
-    if (!editor.isConnected || !current() || focused && focused !== document.body && !focused.closest?.(".patient-tabs")) return;
+    if (!editor.isConnected || !current() || focused && focused !== document.body) return;
     if (arrival) hcNav.focusRegisterSection(arrival);
     else page.querySelector("summary").focus({preventScroll: true});
   }, 0);
