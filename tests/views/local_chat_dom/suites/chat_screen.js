@@ -1457,9 +1457,8 @@ async function checkChatCardTiers() {
   for (const card of [standard, run('chatInlineReply({...row, parent_id: 3})')]) {
     const heading = card.querySelector(".post-heading"), summary = card.querySelector(".post-summary");
     assert.equal(heading.nextElementSibling, summary);
-    assert.match(content(heading), /看護師/);
-    assert.doesNotMatch(content(heading), /合成事業所/);
-    assert.match(content(card.querySelector(".chat-tiers")), /合成事業所/);
+    assert.match(content(heading), /看護師 · 合成事業所/, "profession and organization sit beside the name");
+    assert.equal(card.querySelector(".post-organization"), null, "the organization is not folded away");
     assert.match(content(summary.firstElementChild), /合成の概要/);
     assert.match(content(summary.children[1]), /合成の依頼/);
     assert.equal(content(card).split("合成の依頼").length - 1, 1);
@@ -1565,12 +1564,25 @@ async function checkChatCardDensity() {
     const reply = card(row(96, "返信", {parent_id: 11, reply_card: {snippet: "親の抜粋"}}));
     const paired = row(114, "返信", {room_kind: "patient", parent_id: 11, reply_card: {snippet: "親の抜粋"}});
     const inlineReply = run("chatInlineReply")(paired);
-    for (const node of [card(paired), inlineReply, run("post")(paired)]) {
+    const feedCard = card(paired);
+    for (const node of [feedCard, inlineReply, run("post")(paired)]) {
       assert.match(content(node), /患者側/);
       assert.doesNotMatch(content(node), /返信の検索結果/);
-      assert.equal(node.querySelectorAll(".chip-info").some(chip => chip.textContent === "返信"), node !== inlineReply,
-        "the thread already identifies an inline reply, standalone posts still need the label");
+      assert.equal(node.querySelectorAll(".chip-info").some(chip => chip.textContent === "返信"),
+        node !== inlineReply && node !== feedCard,
+        "the thread identifies an inline reply and a feed card leads with whom it answers; other posts keep the label");
     }
+    assert.equal(content(feedCard.querySelector(".chat-reply-to")).trim(), "返信", "an unnamed root is still marked as a reply");
+    const named = card(row(115, "返信", {parent_id: 11, organization: "合成薬局", profession: "薬剤師",
+      reply_card: {sender_name: "合成 看護", snippet: "親の\n抜粋"}}));
+    assert.equal(content(named.querySelector(".chat-reply-to")).trim(), "合成 看護さんへの返信");
+    assert.ok(named.classList.contains("chat-reply-card") && !card(row(116, "投稿")).classList.contains("chat-reply-card"),
+      "only a reply card steps in");
+    assert.equal(named.querySelector(".post-content").firstElementChild.className, "chat-reply-quote", "the answer's context comes first");
+    assert.match(content(named.querySelector(".chat-reply-quote-text")), /親の 抜粋/);
+    assert.equal(content(named.querySelector(".post-role")), "薬剤師 · 合成薬局", "profession and organization sit beside the name");
+    assert.equal(named.querySelector(".post-organization"), null);
+    assert.doesNotMatch(content(named.querySelector(".chat-tiers > summary") || document.createElement("div")), /所属/);
     const quote = reply.querySelector(".chat-reply-quote");
     const attachment = card(row(98, "返信", {parent_id: 13, reply_card: {body_state: "full", snippet: ""}}));
     assert.doesNotMatch(content(attachment.querySelector(".chat-reply-quote")), /本文は未取得/);
@@ -1580,8 +1592,7 @@ async function checkChatCardDensity() {
     run("renderChatChangeView")(run('chatColumn("feed")'), grouped, [noZones]);
     assert.match(content(grouped.querySelector(".chat-plain-summaries")), /分類のない合成要約/);
     assert.ok(!grouped.querySelector(".chat-plain-summaries").open);
-    assert.equal(quote.tagName, "details");
-    assert.ok(!quote.open);
+    assert.equal(quote.tagName, "div", "the quoted opening is readable without a click");
     assert.match(content(quote), /親の抜粋/);
     // Short posts retain both the condition and its qualifiers.
     const qualified = card(row(91, "母が食べられないと本人が話した", {summary_zones: [

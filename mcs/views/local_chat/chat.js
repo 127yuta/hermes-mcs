@@ -327,9 +327,7 @@ function chatFoldTiers(content, compact = false) {
     footer.remove();
     if (states.children.length) details.append(states);
   }
-  const organization = states.querySelector(".post-organization");
-  const labels = states.children.length > (organization ? 1 : 0) ? ["状態・確認"] : [];
-  if (organization) labels.push("所属");
+  const labels = states.children.length ? ["状態・確認"] : [];
   const stateLabels = labels.length;
   if (commands) {
     // One direct path to stamps at every density, including replies.
@@ -512,6 +510,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   const card = post(row, false, null, {inlineThread, chatCard: true});
   card.dataset.message = `${row.project_id}:${row.message_id}`;
   if (cont) card.classList.add("chat-post-cont");
+  if ("reply_card" in row) card.classList.add("chat-reply-card");
   if (density !== "standard") card.dataset.density = density;
   const content = card.querySelector(".post-content");
   if (!content) return card;
@@ -523,22 +522,24 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     time.setAttribute("aria-label", time.title);
     time.textContent = fmt(row.posted_at_ts, {hour: "2-digit", minute: "2-digit"});
   }
-  // A feed reply card leads with its root's opening lines, so a late answer to an old
-  // post reads in context without opening the detail. Activating the card's detail
-  // button lands on this reply inside the thread.
+  // A feed reply card leads with whom it answers and that post's opening lines, so a late
+  // answer to an old post reads in context without opening the detail. Activating the
+  // card's detail button lands on this reply inside the thread.
   if ("reply_card" in row) {
     const root = row.reply_card;
-    const canQuote = root?.body_state !== "deleted" && root?.snippet;
-    const quote = el(canQuote ? "details" : "div", null, "chat-reply-quote");
+    const quote = el("div", null, "chat-reply-quote");
+    const head = el("p", null, "chat-reply-to");
+    head.append(icon("reply"), el("span", root?.sender_name ? `${root.sender_name}さんへの返信` : "返信"));
+    quote.append(head);
     if (root) {
-      const head = el(canQuote ? "summary" : "div", null, "chat-reply-quote-head");
-      head.append(el("span", `返信先: ${root.sender_name || "投稿者未取得"}`),
-        el("time", postTime(root.posted_at_ts), "timestamp"));
-      quote.append(head);
       // A deleted root is said as such — never as "not fetched", and its old text is not repeated.
       if (root.body_state === "deleted") quote.append(el("p", "削除された投稿への返信です。", "state-note"));
-      else if (root.snippet || root.body_state !== "full") {
-        quote.append(el("p", root.snippet || "返信先の本文は未取得です。", "chat-reply-quote-text"));
+      else {
+        const text = el("p", null, "chat-reply-quote-text");
+        text.append(el("time", postTime(root.posted_at_ts), "timestamp"));
+        if (root.snippet) text.append(el("span", root.snippet.replace(/\s+/g, " ").trim()));
+        else if (root.body_state !== "full") text.append(el("span", "返信先の本文は未取得です。", "state-note"));
+        quote.append(text);
       }
     } else {
       quote.append(el("p", "返信先の投稿は未取得です。", "state-note"));

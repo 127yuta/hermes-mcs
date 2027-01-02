@@ -1080,7 +1080,7 @@ class _PageReads:
         # (room, root) -> the root's newest stored reply in the same room
         self.replies = {(r["project_id"], r["parent_id"]): r for r in db.execute(
             "SELECT * FROM (SELECT project_id,parent_id,sender_id,sender_name,profession,organization,posted_at,"
-            "posted_at_ts,ROW_NUMBER() OVER (PARTITION BY parent_id,project_id ORDER BY posted_at_ts IS NULL,"
+            "posted_at_ts,substr(COALESCE(body_text,''),1,120) AS snippet,ROW_NUMBER() OVER (PARTITION BY parent_id,project_id ORDER BY posted_at_ts IS NULL,"
             f"posted_at_ts DESC,message_id DESC) AS _n FROM messages WHERE project_id IN ({room_marks}) "
             f"AND parent_id IN ({root_marks}) AND body_state IS NOT 'deleted') WHERE _n=1",
             [*projects, *roots])} if roots else {}
@@ -1328,7 +1328,7 @@ def _urgency(details):
 
 
 def _last_reply(view, row, reads):
-    """The newest stored reply of a root post, and whether every reply is stored and dated."""
+    """The newest stored reply of a root post with its opening text, and whether every reply is stored and dated."""
     key = (row["project_id"], row["message_id"])
     reply = reads.replies.get(key)
     if reply is None:
@@ -1337,7 +1337,7 @@ def _last_reply(view, row, reads):
     total = row.get("reply_count")
     return {"sender_name": reply["sender_name"], "profession": reply["profession"],
             "organization": reply["organization"], "posted_at": reply["posted_at"],
-            "posted_at_ts": reply["posted_at_ts"],
+            "posted_at_ts": reply["posted_at_ts"], "snippet": reply["snippet"],
             "self": is_self_message(view.db, reply["sender_id"], self_id=view._identity()[0]),
             "complete": type(total) is int and row.get("stored_replies", 0) >= total and not undated}
 

@@ -1116,7 +1116,7 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   article.append(avatar);
   const content = el("div", null, "post-content"), heading = el("div", null, "post-heading");
   heading.append(el("span", row.sender_self ? `${name}（自分）` : name, "sender"));
-  const role = [row.profession, !chatCard && row.organization].filter(Boolean).join(" · ");
+  const role = [row.profession, row.organization].filter(Boolean).join(" · ");
   if (role) heading.append(el("span", role, "post-role"));
   heading.append(el("time", postTime(row.posted_at_ts), "timestamp"));
   const reasons = !detailed && row.urgency?.label ? el("div", null, "urgency-reasons") : null;
@@ -1137,7 +1137,6 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   // The closed original and reply actions can share a line. In a detail,
   // keep the original above the urgency reasons and status chips.
   const footer = el("div", null, "post-footer");
-  if (chatCard && row.organization) footer.append(el("span", "所属　" + row.organization, "post-organization"));
   if (original && !detailed) footer.append(original);
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
@@ -1157,10 +1156,13 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
       files.classList.add("post-primary");
       showDetail(files, files.textContent + "の状態を開く", true);
     }
-    if (row.parent_id && !inlineThread) footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
-    const latest = lastReplyChip(row.last_reply, row.reply_count, row.stored_replies);
-    if (latest) footer.append(latest);
+    // A feed reply card leads with whom it answers, so only the other lists need the label.
+    if (row.parent_id && !inlineThread && !("reply_card" in row && chatCard)) {
+      footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
+    }
   }
+  const latest = !detailed && lastReplyLine(row.last_reply, row.reply_count, row.stored_replies);
+  if (latest) content.append(latest);
   const summary = waiting ? null : summaryStateChip(row);
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
@@ -1234,15 +1236,22 @@ function urgencyDetail(urgency) {
   else if (urgency.level || urgency.label) lines.push(el("p", "緊急度の根拠の記載は記録されていません。", "post-note"));
   return lines;
 }
-function lastReplyChip(reply, total, stored) {
+// One line under a root post: who answered last, when, and how the answer begins.
+function lastReplyLine(reply, total, stored) {
   if (!reply) return null;
-  const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得", reply.profession].filter(Boolean).join("・");
-  const text = `${reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts)} ${who}`;
-  if (reply.complete) return chip(`最新返信 ${text}`, "muted");
+  const who = [reply.sender_name ? `${reply.sender_name}${reply.self ? "（自分）" : ""}` : "投稿者未取得",
+    reply.profession, reply.organization].filter(Boolean).join("・");
   // The server also marks the result incomplete when the count or a timestamp is unknown.
-  const reason = !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
+  const reason = reply.complete ? "" : !Number.isSafeInteger(total) || !Number.isSafeInteger(stored) ? "返信総数不明" :
     total > stored ? "未取得の返信あり" : "時刻不明の返信あり";
-  return chip(`取得済みの返信 ${text}（${reason}）`, "warn");
+  const line = el("p", null, "post-latest-reply");
+  line.append(icon("reply"), el("span", reply.complete ? "最新の返信" : "取得済みの返信", "post-latest-reply-label"),
+    el("time", reply.posted_at_ts == null ? "時刻未取得" : postTime(reply.posted_at_ts), "timestamp"),
+    el("span", who, "post-latest-reply-who"));
+  const opening = (reply.snippet || "").replace(/\s+/g, " ").trim();
+  if (opening) line.append(el("span", opening, "post-latest-reply-text"));
+  if (reason) line.append(el("span", `（${reason}）`, "state-note"));
+  return line;
 }
 function flagChips(flags) {
   // Only what was observed as set is a chip; 未取得 states are listed in the detail (記録の状態).
