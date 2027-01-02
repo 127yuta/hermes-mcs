@@ -797,6 +797,7 @@ class ChatServer(ThreadingHTTPServer):
         self.csrf = secrets.token_urlsafe(32)
         self.csrf_key_fallback = False
         self.denials = DenialRecords()
+        self.preview_grants = local_chat_files.PreviewGrants()
         self.llm_key_reviews = local_chat_llm_keys.Reviews()
         self.homecare = None if homecare is None else Path(homecare)
         self.homecare_registry = homecare_catalog.registry(fixed_modules)
@@ -1554,6 +1555,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_requests.read(self, query)
         elif route == "api/mcs-attachment":
             local_chat_files.mcs_attachment(self, query)
+        elif route == "api/mcs-attachment-preview":
+            local_chat_files.mcs_attachment_preview(self, query)
         elif route == "api/hc/file":
             # files have no existence outside the resident mode: a normal launch cannot even probe them
             if not self.server.tailnet_host:
@@ -1686,6 +1689,8 @@ class ChatHandler(BaseHTTPRequestHandler):
         else:
             # The catalogue routes and the generation probe carry no patient record.
             if route in ("sections", "drugs", "drug-search", "generation") or self._recorded(route, query, result):
+                if route in local_chat_files.PREVIEW_ROUTES:
+                    local_chat_files.offer_previews(self, route, query, result)
                 if route == "generation":
                     etag = '"' + _generation_tag(result) + '"'
                     if etag_matches(self.headers.get("If-None-Match"), etag):

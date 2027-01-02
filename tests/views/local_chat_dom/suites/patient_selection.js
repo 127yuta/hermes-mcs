@@ -121,6 +121,41 @@ async function checkMcsData() {
   assert.equal(run("post")(row).querySelector(".post-footer").nextElementSibling.className, "post-latest-reply",
     "the post's own text and actions come first");
   assert.equal(run("lastReplyLine")(null), null);
+  // Attachment tiles: a stored image the server offered is shown scaled down, anything else in words.
+  const fileRows = [{attachment_id: 7, name: "合成.png", state: "downloaded", bytes: 9, preview: "api/mcs-attachment-preview?id=7&project=1"},
+    {attachment_id: 8, name: "合成.pdf", state: "failed", bytes: 0}, {attachment_id: 9, name: null, state: "pending", bytes: null}];
+  const filed = run("post")({...row, attachments: [{state: "downloaded", count: 4}, {state: "failed", count: 1}, {state: "pending", count: 1}],
+    attachment_files: fileRows});
+  const tiles = filed.querySelectorAll(".post-file");
+  assert.equal(tiles.length, 4, "three files and the count of the rest");
+  assert.equal(filed.querySelector(".post-files").nextElementSibling.className.includes("post-footer"), true, "tiles sit under the text");
+  const image = tiles[0].querySelector(".post-file-image");
+  assert.equal(image.src, "api/mcs-attachment-preview?id=7&project=1");
+  assert.equal(tiles[0].querySelector(".post-file-kind"), null, "a shown image needs no kind label");
+  assert.match(content(tiles[1]), /PDF\n取得失敗\n合成\.pdf/);
+  assert.match(content(tiles[2]), /ファイル\n未取得\n添付 9/);
+  assert.match(content(tiles[3]), /ほか 3件/);
+  for (const tile of tiles) {
+    assert.equal(tile.type, "button");
+    assert.equal(tile.getAttribute("aria-controls"), "detail");
+    assert.equal(typeof tile.onclick, "function");
+  }
+  assert.match(tiles[1].getAttribute("aria-label"), /添付「合成\.pdf」（取得失敗）を開く/);
+  // An image that can no longer be shown, such as after the page's grant ended, falls back to its kind.
+  image.onerror();
+  assert.equal(tiles[0].querySelector(".post-file-image"), null);
+  assert.equal(content(tiles[0].querySelector(".post-file-kind")), "画像");
+  assert.ok(filed.querySelector(".post-attachments"), "a count with something unfetched stays beside the tiles");
+  const stored = run("post")({...row, attachments: [{state: "downloaded", count: 1}], attachment_files: fileRows.slice(0, 1)});
+  assert.equal(stored.querySelectorAll(".post-file").length, 1);
+  assert.equal(stored.querySelector(".post-attachments"), null, "the tiles already say what a plain count would");
+  assert.equal(run("post")({...row, body_state: "deleted", attachment_files: fileRows}).querySelector(".post-files"), null);
+  assert.equal(run("post")({...row, attachment_files: fileRows}, true).querySelector(".post-files"), null, "the detail lists each file itself");
+  assert.equal(run("post")(row).querySelector(".post-files"), null);
+  assert.deepEqual(["a.JPG", "a.heic", "a.pdf", "a.docx", "a", null].map(run("attachmentKind")), ["画像", "画像", "PDF", "DOCX", "ファイル", "ファイル"]);
+  const entry = run("attachmentEntry")({...fileRows[0], ocr: {}}, 1, 11);
+  assert.equal(entry.querySelector(".attachment-preview").src, fileRows[0].preview);
+  assert.equal(run("attachmentEntry")({...fileRows[1], ocr: {}}, 1, 11).querySelector(".attachment-preview"), null);
   // 2. Stamps: each actor-list state is said in the detail.
   const actors = state => texts(run("stampDetail")({state: "observed", counts: [{emoji: "👍", count: 1}], actors: {state}}));
   assert.equal(actors("not_fetched"), "押した人: 未取得"); assert.equal(actors("failed"), "押した人: 取得失敗");

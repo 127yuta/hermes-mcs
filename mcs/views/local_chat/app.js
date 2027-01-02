@@ -1141,18 +1141,23 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   else content.append(original || body);
   if (detailed && row.urgency) content.append(...urgencyDetail(row.urgency));
   if (!detailed) {
-    const showDetail = (action, label, focusAttachments = false) => {
+    const detailAction = (action, label, focusAttachments = false) => {
       action.type = "button";
       action.setAttribute("aria-label", `${label}（${name}、${postTime(row.posted_at_ts)}、投稿 ${row.message_id}）`);
       action.setAttribute("aria-controls", "detail");
       action.setAttribute("aria-expanded", "false");
       action.onclick = () => openDetail(row, {sheet, opener: action, focusAttachments});
-      footer.append(action);
+      return action;
     };
+    const showDetail = (...action) => footer.append(detailAction(...action));
+    // The files themselves sit under the text; each tile opens the post's attachment list.
+    const tiles = row.body_state !== "deleted" && attachmentTiles(row, (tile, label) => detailAction(tile, label, true));
+    if (tiles) content.append(tiles);
     const detailLabel = `詳細・返信${row.stored_replies ? ` ${row.stored_replies}件` : ""}`;
     showDetail(el("button", inlineThread ? "詳細" : detailLabel, "reply-link"), detailLabel);
     const files = row.body_state !== "deleted" && attachmentChip(row.attachments, row.attachments_ocr, true);
-    if (files) {
+    // With the tiles shown, the count is repeated only when it has something unread or unfetched to say.
+    if (files && !(tiles && /\bchip-muted\b/.test(files.className))) {
       files.classList.add("post-primary");
       showDetail(files, files.textContent + "の状態を開く", true);
     }
@@ -2129,6 +2134,45 @@ const ocrStates = {complete: "作成済み", empty: "文字なし（読み取れ
 const fileErrors = {download_failed: "ダウンロードに失敗", download_too_large: "サイズの上限を超えています", download_empty: "空のファイルでした", disk_full: "保存領域が不足しています", url_not_allowed: "許可されていない取得先です", deadline_exceeded: "時間内に終わりませんでした", network_error: "通信エラー", http_error: "MCS サーバーのエラー", session_expired: "ログインの期限切れ", no_token: "ログインしていません", forbidden: "閲覧が許可されていません", response_too_large: "応答が大きすぎます", db_write_failed: "保存に失敗", rate_limited: "MCS サーバーから時間をおくよう求められました"};
 // Collector error codes in Japanese; an HTTP status keeps its number, anything else is never shown raw.
 const fileErrorText = code => fileErrors[code] || (/^http_\d{3}$/.test(code) ? `MCS サーバーのエラー（HTTP ${code.slice(5)}）` : "理由を判別できません");
+// The kind of a file in words, from its name only: the server alone decides what may be shown.
+function attachmentKind(name) {
+  const extension = /\.([A-Za-z0-9]{1,5})$/.exec(name || "")?.[1].toLowerCase();
+  if (!extension) return "ファイル";
+  if (["jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "tif", "tiff"].includes(extension)) return "画像";
+  return extension === "pdf" ? "PDF" : extension.toUpperCase();
+}
+// A stored image the server offered for this page (``file.preview``), scaled down by the browser.
+// ``failed`` runs when it cannot be shown any more, such as after the page's grant has ended.
+function attachmentPreview(file, cls, alt, failed) {
+  const image = el("img", null, cls, {alt, loading: "lazy", decoding: "async"});
+  image.onerror = () => {image.remove(); failed?.();};
+  image.src = workspaceRequest(file.preview);
+  return image;
+}
+// A post's first attachments as tiles: a stored image scaled down, otherwise the kind and state in words.
+// ``bind`` makes a tile open the post's attachment list.
+function attachmentTiles(row, bind) {
+  const files = row.attachment_files || [];
+  if (!files.length) return null;
+  const total = (row.attachments || []).reduce((count, item) => count + item.count, 0);
+  const box = el("div", null, "post-files");
+  for (const file of files) {
+    const name = file.name || `添付 ${file.attachment_id}`;
+    const state = file.state === "downloaded" ? "" : fileStates()[file.state] || "状態を確認できません";
+    const face = el("span", null, "post-file-face"), kind = el("span", attachmentKind(name), "post-file-kind");
+    if (file.preview) face.append(attachmentPreview(file, "post-file-image", "", () => face.prepend(kind)));
+    else face.append(kind);
+    if (state) face.append(el("span", state, "post-file-state"));
+    box.append(bind(el("button", null, "post-file", face, el("span", name, "post-file-name")),
+      `添付「${name}」${state ? `（${state}）` : ""}を開く`));
+  }
+  if (total > files.length) {
+    const more = el("button", null, "post-file post-file-more",
+      el("span", `ほか ${total - files.length}件`, "post-file-face"));
+    box.append(bind(more, `ほか ${total - files.length}件の添付を開く`));
+  }
+  return box;
+}
 function attachmentOriginalUrl(file, project, message, sheet) {
   if (!hc.resident || hc.readOnly || !hc.user || file.state !== "downloaded" || file.ocr?.original_available === false) return null;
   const id = Number(file.attachment_id), valid = value => Number.isSafeInteger(value) && value > 0;
@@ -2157,6 +2201,7 @@ function attachmentEntry(file, project = file?.project_id ?? null, message = nul
       : chip(`文字記録: ${ocrStates[ocr.state] || "状態を確認できません"}`, ["failed", "rejected_by_policy", "unprocessed"].includes(ocr.state) ? "warn" : "muted"));
   if (stored && file.bytes > 0) states.append(chip(fileSize(file.bytes), "muted"));
   entry.append(states);
+  if (file.preview) entry.append(attachmentPreview(file, "attachment-preview", `${file.name || "添付"} の縮小表示`));
   const original = attachmentOriginalUrl(file, Number(project), message, sheet);
   if (original) {
     const openOriginal = el("a", "原本を開く（新しいタブ）", "text-button", {

@@ -596,6 +596,7 @@
     "GET api/hc/stamp-operators",
     "GET api/hc/stamp-status",
     "GET api/mcs-attachment",
+    "GET api/mcs-attachment-preview",
     "GET api/ops/audio.runs",
     "GET api/ops/audio.status",
     "GET api/ops/closing.carryover",
