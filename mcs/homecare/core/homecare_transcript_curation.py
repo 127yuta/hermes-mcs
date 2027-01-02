@@ -193,29 +193,16 @@ def session_valid(db, actor_context, now: float) -> bool:
     """会話の閲覧に必要な職員の認証状態を確認する。患者の閲覧範囲は呼出元で照合する。"""
     if not isinstance(actor_context, dict):
         return False
-    if audio.caller_blocker(db, actor_context) is not None:
+    if audio.caller_blocker(db, actor_context, now=now) is not None:
         return False
     tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not _has_table(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
+    return tag is None or (isinstance(tag, str) and _HEX32.fullmatch(tag) is not None)
 
 
 def _require_signed_in(db, actor_context, *, actor: int | None = None, now: float) -> None:
     if not isinstance(actor_context, dict):
         raise ValueError("auth_required")
-    reason = audio.caller_blocker(db, actor_context)
+    reason = audio.caller_blocker(db, actor_context, now=now)
     if reason is not None:
         raise ValueError(reason)
     if not session_valid(db, actor_context, now):
@@ -335,6 +322,13 @@ def _diarization_retention_alive(db, visit_row, audio_row, transcript_version: i
         ):
             return False
     return True
+
+
+def _diarization_writable(db, visit_row, audio_row, transcript_version: int, *, now: float) -> bool:
+    """匿名話者の役割・番号を新しく書けるか。設定を切っている間は書けない（保存済みの対応は消さない）。"""
+    return diarization.diarization_enabled(db) and _diarization_retention_alive(
+        db, visit_row, audio_row, transcript_version, now=now
+    )
 
 
 def _current_diarization(db, audio_id: int, transcript_version: int):
@@ -488,14 +482,14 @@ def set_speaker_role_tx(
             and existing["version"] - 1 == expected_version
             and (diarization_version is None or existing["diarization_version"] == diarization_version)
         ):
-            if existing["role"] != "cleared" and not _diarization_retention_alive(
+            if existing["role"] != "cleared" and not _diarization_writable(
                 db, visit_row, audio_row, transcript_version, now=now
             ):
                 raise Conflict("audio_not_allowed")
             return _public_role_event(existing)
         raise Conflict("version_conflict")
 
-    if role != "cleared" and not _diarization_retention_alive(
+    if role != "cleared" and not _diarization_writable(
         db, visit_row, audio_row, transcript_version, now=now
     ):
         raise Conflict("audio_not_allowed")
@@ -640,9 +634,7 @@ def set_segment_speaker_tx(
             and existing["certainty"] == certainty
             and existing["version"] - 1 == expected_version
         ):
-            diar_alive = diarization.diarization_enabled(db) and _diarization_retention_alive(
-                db, visit_row, audio_row, transcript_version, now=now
-            )
+            diar_alive = _diarization_writable(db, visit_row, audio_row, transcript_version, now=now)
             return _public_segment_override(
                 existing,
                 allow_display_name=_display_names_alive(db, visit_row, audio_row, now=now),
@@ -650,7 +642,7 @@ def set_segment_speaker_tx(
             )
         raise Conflict("version_conflict")
 
-    if speaker_label and not _diarization_retention_alive(
+    if speaker_label and not _diarization_writable(
         db, visit_row, audio_row, transcript_version, now=now
     ):
         raise Conflict("audio_not_allowed")
@@ -938,6 +930,7 @@ def effective_speakers_for_segments(
     )
     roles_visible = (
         not diar_policy_hidden
+        and diarization.diarization_enabled(db)  # 分離行がまだ無い録音でも、OFFの間は話者役割を出さない
         and _diarization_retention_alive(db, visit_row, audio_row, transcript_version, now=now)
     )
     machine_by_seg: dict[int, list[dict]] = {}

@@ -72,23 +72,12 @@ def _valid_speaker_label(value) -> bool:
 
 def _require_signed_in(db, actor_context, now: float) -> dict:
     """有効な職員サインインセッションを照合する。未サインイン・失効・取消済みは拒否する。"""
-    reason = audio.caller_blocker(db, actor_context)
+    reason = audio.caller_blocker(db, actor_context, now=now)
     if reason is not None:
         raise ValueError(reason)
     tag = actor_context.get("session_tag")
     if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
         raise ValueError("auth_required")
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not _has_table(db, "staff_sessions"):
-            raise ValueError("auth_required")
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            raise ValueError("auth_required")
     return actor_context
 
 
@@ -1089,8 +1078,11 @@ def review_summary_for_visits(
                 and rec["deleted_at"] is None
                 and rec["delete_after"] > now_ts
             )
+            # 条件は個別の読取り ``_marks_retained`` と同じ。ここは一括で取るので展開して持つ。
             marks_alive = (
                 sound_kept
+                and rec["purged_at"] is None
+                and visit["status"] != "cancelled"
                 and not restored_hold
                 and vid not in refused_visits
                 and active_consents.get(visit["patient_id"]) == rec.get("consent_id")

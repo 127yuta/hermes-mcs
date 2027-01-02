@@ -1,0 +1,20 @@
+{
+  "category": "fixed",
+  "title": "話者分離の状態表示を実際に表示できる条件にそろえる",
+  "summary": "録音の一覧と文字記録で、機能の停止・同意の取消し・期限切れ・前の文字版の結果を「話者分離済み」と表示しないようにしました。一覧と文字記録の画面は同じ状態を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "現行の文字版の最新の分離版を、中身を出す時と同じ条件で判定する",
+    "文字版が処理中・失敗の録音は、処理の記録の状態を表示する",
+    "話者分離の失敗・話者なしも、期限切れ・訪問の中止・同意の取消しの後は非表示にする",
+    "一覧は録音ごとの値をまとめて読む",
+    "会議の詳細にはこれまでどおり匿名話者を出さない"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_manager.py",
+    "mcs/homecare/core/homecare_transcript_routes.py",
+    "mcs/homecare/core/homecare_transcription.py",
+    "mcs/homecare/core/homecare_audio_diarization_store.py"
+  ]
+}

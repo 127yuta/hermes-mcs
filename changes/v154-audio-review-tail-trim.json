@@ -1,0 +1,1 @@
+{"category": "fixed", "title": "音声の受取りが確定に失敗した録音も再生と文字起こしができる", "summary": "音声の追記後に台帳の確定が失敗した録音は、閉じる時に確定していない末尾を切り詰めます。これまでは定期の保全処理が動くまで再生と文字起こしが失敗し続けました。", "upgrade": "追加操作は不要です。", "meaning_contract": "unchanged", "details": ["台帳の確定済み長さを超える部分だけを切る", "再生時の大きさの照合は変えない"], "refs": ["mcs/homecare/core/homecare_audio.py"]}

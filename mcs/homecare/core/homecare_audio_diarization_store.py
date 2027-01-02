@@ -23,7 +23,7 @@ import homecare_links as links
 import homecare_settings
 import homecare_visits as visits
 from homecare_records import InvalidFields, calendar_date, require_actor
-from homecare_store import Conflict, audit, system_audit
+from homecare_store import Conflict, audit, system_audit, in_values
 from mcs_util import positive, strict_json
 
 SYSTEM = "core.audio_retention"
@@ -134,6 +134,13 @@ def _has_table(db, name):
     ).fetchone() is not None
 
 
+def _meeting_sql(db):
+    """会議の患者を引く列と JOIN。会議録音（0091）より前の台帳へ戻した後は列が無いので、NULL にして JOIN を省く。"""
+    if audio._has_meeting_column(db) and _has_table(db, "patient_meetings"):
+        return "m.patient_id", "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+    return "NULL", ""
+
+
 def _has_control(text):
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
@@ -224,23 +231,10 @@ def diarization_consent(db, patient_id):
 
 
 def _session_valid(db, actor_context, now):
-    if audio.caller_blocker(db, actor_context) is not None:
+    if audio.caller_blocker(db, actor_context, now=now) is not None:
         return False
     tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not _has_table(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
+    return tag is None or (isinstance(tag, str) and _HEX32.fullmatch(tag) is not None)
 
 
 def allowed(db, patient_id, *, visit_id=None, actor_context=None, allowed_projects=None, now=None):
@@ -548,7 +542,7 @@ def _validate_span(span, *, audio_id, audio_samples, seg_map):
     )
 
 
-def _audio_target_status(db, audio_row):
+def _audio_target_status(audio_row, refused_visits, refused_meetings):
     """Validate visit or conference target attached to a ``visit_audio`` row.
     Returns ``(ok, reason)`` where ``reason`` is ``None`` when allowed."""
     visit_id = audio_row["visit_id"]
@@ -558,13 +552,13 @@ def _audio_target_status(db, audio_row):
             return False, "corrupted"
         if audio_row["visit_status"] == "cancelled":
             return False, "visit_cancelled"
-        if audio.refused(db, visit_id):
+        if visit_id in refused_visits:
             return False, "refused"
         return True, None
     if meeting_id is not None:
         if audio_row["meeting_patient_id"] is None or audio_row["patient_id"] != audio_row["meeting_patient_id"]:
             return False, "corrupted"
-        if audio.meeting_refused(db, meeting_id):
+        if meeting_id in refused_meetings:
             return False, "refused"
         return True, None
     return False, "corrupted"
@@ -606,18 +600,21 @@ def save_diarization_tx(
     if not diarization_enabled(db):
         raise ValueError("module_disabled")
 
+    meeting_patient, meeting_join = _meeting_sql(db)
     audio_row = db.execute(
         "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
-        "m.patient_id AS meeting_patient_id "
+        f"{meeting_patient} AS meeting_patient_id "
         "FROM visit_audio a "
         "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        f"{meeting_join}"
         "WHERE a.audio_id=?",
         (audio_id,),
     ).fetchone()
     if audio_row is None:
         raise ValueError("not_found")
-    target_ok, _target_reason = _audio_target_status(db, audio_row)
+    target_ok, _target_reason = _audio_target_status(
+        audio_row, audio.refused_visits(db, [audio_row["visit_id"]]),
+        audio.refused_meetings(db, [audio_row["meeting_id"] if "meeting_id" in audio_row.keys() else None]))
     if (
         not target_ok
         or audio_row["state"] not in ("sealed", "interrupted")
@@ -730,115 +727,169 @@ def _visibility_result(audio_id, transcript_version, row, *, state, visible, rea
     }
 
 
+def screen_state(db, audio_id, transcript_version, *, now=None):
+    """その文字版の分離行の状態。分離していなければ "none"。表示の条件は ``visible_spans`` と同じ。"""
+    now = time.time() if now is None else float(now)
+    key = (audio_id, transcript_version)
+    facts = _load_facts(db, [key]).get(key) if _diarization_tables(db) else None
+    if facts is None:
+        return "none"
+    return _judge(facts, transcript_version, now)[0]
+
+
+def listed_states(db, items, *, now=None):
+    """録音の一覧と文字記録に出す話者分離の状態。``items`` は ``(audio_id, 文字版, 文字版の状態)``。
+
+    文字版が ready でその版の分離行があれば、中身を出すときと同じ条件で判定する。それ以外は処理の記録の状態を返す。
+    行が無いのに ready の記録は前の文字版のものなので "none" にする。問合せの回数は録音の件数に比例して増えない
+    （同意は患者ごとに1回）。"""
+    now = time.time() if now is None else float(now)
+    items = list(items)
+    if not items:
+        return {}
+    facts = {}
+    if _diarization_tables(db):
+        facts = _load_facts(db, [(audio_id, version) for audio_id, version, state in items if state == "ready"])
+    jobs = {}
+    if _has_table(db, "visit_transcript_jobs"):
+        marks, params = in_values(sorted({item[0] for item in items}))
+        jobs = {row["audio_id"]: row["diarization_state"] for row in db.execute(
+            f"SELECT audio_id,diarization_state FROM visit_transcript_jobs WHERE audio_id IN ({marks})", params)}
+    states = {}
+    for audio_id, version, transcript_state in items:
+        found = facts.get((audio_id, version)) if transcript_state == "ready" else None
+        if transcript_state == "offsite_excluded":
+            state = "offsite_excluded"
+        elif found is not None:
+            state = _judge(found, version, now)[0]
+        else:
+            state = jobs.get(audio_id)
+            if state in (None, "ready", "not_run"):
+                state = "none"
+        states[audio_id] = state
+    return states
+
+
+def _diarization_tables(db):
+    return _has_table(db, "visit_transcript_diarizations") and _has_table(db, "visit_transcript_speaker_spans")
+
+
+def _load_facts(db, keys):
+    """``(audio_id, 文字版)`` のうち分離行があるものについて、判定に使う値をまとめて読む。"""
+    wanted = set(keys)
+    if not wanted:
+        return {}
+    marks, params = in_values(sorted({audio_id for audio_id, _version in wanted}))
+    rows = {}
+    for row in db.execute(
+        f"SELECT {_DIARIZATION_COLUMNS} FROM visit_transcript_diarizations "
+        f"WHERE audio_id IN ({marks}) ORDER BY diarization_version",
+        params,
+    ):
+        if (row["audio_id"], row["transcript_version"]) in wanted:
+            rows[(row["audio_id"], row["transcript_version"])] = row
+    if not rows:
+        return {}
+    marks, params = in_values(sorted({audio_id for audio_id, _version in rows}))
+    meeting_patient, meeting_join = _meeting_sql(db)
+    audio_rows = {row["audio_id"]: row for row in db.execute(
+        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
+        f"{meeting_patient} AS meeting_patient_id "
+        "FROM visit_audio a "
+        "LEFT JOIN visits v ON v.visit_id=a.visit_id "
+        f"{meeting_join}"
+        f"WHERE a.audio_id IN ({marks})",
+        params,
+    )}
+    transcripts = {row["audio_id"]: row for row in db.execute(
+        f"SELECT audio_id,version,state,segment_count FROM visit_transcripts WHERE audio_id IN ({marks})", params)}
+    refused_visits = audio.refused_visits(db, [row["visit_id"] for row in audio_rows.values()])
+    refused_meetings = audio.refused_meetings(
+        db, [row["meeting_id"] for row in audio_rows.values() if "meeting_id" in row.keys()])
+    restored = audio.restored(db)
+    switched_on = _switched_on(db)
+    consents = {}  # 患者ごとに1回だけ読む
+    facts = {}
+    for key, row in rows.items():
+        audio_row = audio_rows.get(key[0])
+        holder, agreed, target = None, False, (False, "corrupted")
+        if audio_row is not None:
+            patient_id = audio_row["patient_id"]
+            if patient_id not in consents:
+                consents[patient_id] = (consent.recording_consent(db, patient_id),
+                                        diarization_consent(db, patient_id) is not None)
+            holder, agreed = consents[patient_id]
+            target = _audio_target_status(audio_row, refused_visits, refused_meetings)
+        facts[key] = {
+            "row": row, "audio_row": audio_row, "transcript": transcripts.get(key[0]), "target": target,
+            "recording_holder": holder, "diarization_agreed": agreed,
+            "restored": restored, "switched_on": switched_on,
+        }
+    return facts
+
+
+def _judge(facts, transcript_version, now):
+    """分離行を表示してよいかの判定（ここだけに置く）。``(状態, 理由)`` を返し、表示できるときは ``("ready", None)``。"""
+    row, audio_row, transcript = facts["row"], facts["audio_row"], facts["transcript"]
+    stored_state = row["state"]
+    if stored_state == "offsite_excluded":
+        return "offsite_excluded", "offsite_excluded"
+    if stored_state == "expired" or row["deleted_reason"] == "expired":
+        return "hidden", "expired"
+    if stored_state == "withdrawn" or row["deleted_at"] is not None:
+        return "hidden", "withdrawn"
+    if facts["restored"]:
+        return "hidden", "restored_hold"
+    if not facts["switched_on"]:
+        return "hidden", "disabled"
+    target_ok, target_reason = facts["target"]
+    if audio_row is None or (not target_ok and target_reason == "corrupted"):
+        return "hidden", "corrupted"
+    # 失敗・話者なしの行は発言を出さないので、文字版の状態は問わない（無音の録音にも残る）。
+    speakerless = stored_state in ("failed", "none")
+    if not speakerless:
+        if transcript is None or transcript["version"] != transcript_version:
+            return "hidden", "corrupted"
+        if transcript["state"] == "offsite_excluded":
+            return "offsite_excluded", "offsite_excluded"
+        if transcript["state"] != "ready":
+            return "hidden", "corrupted"
+    if audio_row["delete_after"] <= now or audio_row["deleted_reason"] == "expired":
+        return "hidden", "expired"
+    if audio_row["state"] == "deleted" or audio_row["deleted_at"] is not None or audio_row["purged_at"] is not None:
+        return "hidden", "withdrawn"
+    if not target_ok:
+        return "hidden", target_reason or "corrupted"
+    holder = facts["recording_holder"]
+    if holder is None or holder["consent_id"] != audio_row["consent_id"]:
+        return "hidden", "withdrawn"
+    if not facts["diarization_agreed"]:
+        return "hidden", "withdrawn"
+    if speakerless:
+        return stored_state, stored_state
+    return "ready", None
+
+
 def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None):
     """Return speaker spans with explicit state so callers distinguish unprocessed, failed, offsite-excluded,
     and hidden-by-policy results. Hides immediately on expiry, revocation, visit cancellation, restore hold,
     feature stop, or corrupted references."""
     now = time.time() if now is None else float(now)
-    if (
-        not _has_table(db, "visit_transcript_diarizations")
-        or not _has_table(db, "visit_transcript_speaker_spans")
-    ):
+    if not _diarization_tables(db):
         return _visibility_result(
             audio_id, transcript_version, None, state="unprocessed", visible=False, reason="not_migrated",
         )
-    row = db.execute(
-        f"SELECT {_DIARIZATION_COLUMNS} FROM visit_transcript_diarizations "
-        "WHERE audio_id=? AND transcript_version=? ORDER BY diarization_version DESC LIMIT 1",
-        (audio_id, transcript_version),
-    ).fetchone()
-    if row is None:
+    key = (audio_id, transcript_version)
+    facts = _load_facts(db, [key]).get(key)
+    if facts is None:
         return _visibility_result(
             audio_id, transcript_version, None, state="unprocessed", visible=False, reason="unprocessed",
         )
-
-    stored_state = row["state"]
-    if stored_state == "offsite_excluded":
+    row, audio_row, transcript = facts["row"], facts["audio_row"], facts["transcript"]
+    state, reason = _judge(facts, transcript_version, now)
+    if state != "ready":
         return _visibility_result(
-            audio_id, transcript_version, row, state="offsite_excluded", visible=False, reason="offsite_excluded",
-        )
-    if stored_state == "failed":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="failed", visible=False, reason="failed",
-        )
-    if stored_state == "none":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="none", visible=False, reason="none",
-        )
-    if stored_state == "expired" or row["deleted_reason"] == "expired":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="expired",
-        )
-    if stored_state == "withdrawn" or row["deleted_at"] is not None:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
-        )
-
-    if audio.restored(db):
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="restored_hold",
-        )
-    if not _switched_on(db):
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="disabled",
-        )
-
-    audio_row = db.execute(
-        "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
-        "m.patient_id AS meeting_patient_id "
-        "FROM visit_audio a "
-        "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
-        "WHERE a.audio_id=?",
-        (audio_id,),
-    ).fetchone()
-    if audio_row is None:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
-        )
-    target_ok, target_reason = _audio_target_status(db, audio_row)
-    if not target_ok and target_reason == "corrupted":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
-        )
-
-    transcript = db.execute(
-        "SELECT version,state,segment_count FROM visit_transcripts WHERE audio_id=?",
-        (audio_id,),
-    ).fetchone()
-    if transcript is None or transcript["version"] != transcript_version:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
-        )
-    if transcript["state"] == "offsite_excluded":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="offsite_excluded", visible=False, reason="offsite_excluded",
-        )
-    if transcript["state"] != "ready":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="corrupted",
-        )
-
-    if audio_row["delete_after"] <= now or audio_row["deleted_reason"] == "expired":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="expired",
-        )
-    if audio_row["state"] == "deleted" or audio_row["deleted_at"] is not None or audio_row["purged_at"] is not None:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
-        )
-    if not target_ok:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason=target_reason or "corrupted",
-        )
-    rec_holder = consent.recording_consent(db, audio_row["patient_id"])
-    if rec_holder is None or rec_holder["consent_id"] != audio_row["consent_id"]:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
-        )
-    if diarization_consent(db, audio_row["patient_id"]) is None:
-        return _visibility_result(
-            audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
+            audio_id, transcript_version, row, state=state, visible=False, reason=reason,
         )
 
     seg_rows = db.execute(
@@ -1079,19 +1130,23 @@ def reevaluate_after_restore_tx(db, *, registry=None, now=None, restored_state=N
         )
     expired_ids = discard_diarization_tx(db, reason="expired", registry=reg, now=now)
     withdrawn_ids = []
+    meeting_patient, meeting_join = _meeting_sql(db)
+    meeting_id = "a.meeting_id" if meeting_join else "NULL"
     active = db.execute(
-        "SELECT d.diarization_id,d.audio_id,a.visit_id,a.meeting_id,a.patient_id,a.consent_id,"
+        f"SELECT d.diarization_id,d.audio_id,a.visit_id,{meeting_id} AS meeting_id,a.patient_id,a.consent_id,"
         "a.state AS audio_state,a.deleted_at AS audio_deleted_at,a.deleted_reason AS audio_deleted_reason,"
-        "v.status AS visit_status,v.patient_id AS visit_patient_id,m.patient_id AS meeting_patient_id "
+        f"v.status AS visit_status,v.patient_id AS visit_patient_id,{meeting_patient} AS meeting_patient_id "
         "FROM visit_transcript_diarizations d "
         "JOIN visit_audio a ON a.audio_id=d.audio_id "
         "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        f"{meeting_join}"
         "WHERE d.deleted_at IS NULL ORDER BY d.diarization_id"
     ).fetchall()
+    refused_visits = audio.refused_visits(db, [row["visit_id"] for row in active])
+    refused_meetings = audio.refused_meetings(db, [row["meeting_id"] for row in active])
     for row in active:
         reason = None
-        target_ok, target_reason = _audio_target_status(db, row)
+        target_ok, target_reason = _audio_target_status(row, refused_visits, refused_meetings)
         if row["audio_state"] == "deleted" or row["audio_deleted_at"] is not None:
             reason = row["audio_deleted_reason"] if row["audio_deleted_reason"] in DELETE_REASONS else "revoked"
         elif not target_ok:

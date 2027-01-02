@@ -177,7 +177,7 @@ def _record_and_seed_transcript(
             )
         audio.stop_tx(
             db, visit_id, seg["audio_id"], max(2, len(statements)) - 1,
-            actor=actor, reason=stop_reason, now=now + len(statements) + len(marks) + 2,
+            actor=actor, actor_context=ctx, reason=stop_reason, now=now + len(statements) + len(marks) + 2,
         )
     audio_id = seg["audio_id"]
     with transaction(db):

@@ -72,7 +72,7 @@ def recorded(db, actor, visit, seconds=3, *, statements=((0, 16000, "合成の�
             data = bytes((i // 2) % 256 if i % 2 == 0 else 0 for i in range(second * 32000, (second + 1) * 32000))
             audio.piece_tx(db, visit, segment["audio_id"], second, base64.b64encode(data).decode(),
                            actor=actor, actor_context=session(actor), now=now + seconds)
-        audio.stop_tx(db, visit, segment["audio_id"], seconds - 1, actor=actor,
+        audio.stop_tx(db, visit, segment["audio_id"], seconds - 1, actor=actor, actor_context=session(actor),
                       reason="interrupted" if gap else "stopped", now=now + seconds)
     audio_id = segment["audio_id"]
     db.execute("INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,"
