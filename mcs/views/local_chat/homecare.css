@@ -2,7 +2,8 @@
    Built on the shared kit in style.css (chips, cards, kv, tabs, .rows tables). Phones are below 700px. */
 
 body:not([data-mode="chats"], [data-view="mcs"]) main#timeline-panel {
-  padding: var(--space-4) min(var(--gutter), var(--space-8)) var(--space-8);
+  --panel-start: var(--space-4);
+  padding: var(--panel-start) min(var(--gutter), var(--space-8)) var(--space-8);
 }
 .check-period, .check-presets, .check-period-form, .check-filter, .check-nav {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
@@ -1548,7 +1549,8 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .ledger-section { position: relative; min-width: 0; }
 @media (min-width: 700px) and (min-height: 601px) {
   main:has(.ledger-index:not([open])) {
-    --ledger-index-top: -20px;
+    /* A pinned offset is counted from inside the panel's padding. Take exactly that back, so the whole row stays below the heading. */
+    --ledger-index-top: calc(-1 * var(--panel-start));
     --ledger-index-row: max(44px, 2.75rem);
     /* Keep column headings below the two borders of the pinned table of contents. */
     --ledger-after-index: calc(var(--ledger-index-top) + var(--ledger-index-row) + 2px);

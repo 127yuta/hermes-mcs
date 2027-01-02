@@ -1599,6 +1599,7 @@ async function checkLedgerTimeline() {
   await checkChartTabSwitch(patient);
   await checkPatientRoutes(patient);
   await checkPatientRoutesThroughSheet(patient);
+  await checkRoomTripFocus(patient);
 }
 
 function sheetReads(reply) {
@@ -2510,6 +2511,102 @@ async function checkPatientRoutes(patient) {
     run("stopPatientReads()");
     sandbox.api = api;
     Object.assign(home, before);
+  }
+}
+// The sheet's entries lead into the room and back. Neither trip may leave the keyboard on the page itself.
+async function checkRoomTripFocus(patient) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), state = run("state"), byId = id => document.getElementById(id);
+  const before = {...home}, query = document.querySelector, old = {sections: state.sections, panel: state.panel, query: state.query};
+  const names = ["api", "loadPatientContext", "loadSideStatus", "loadCounts", "refreshNavBadges", "loadMain"], stubs = Object.fromEntries(names.map(key => [key, sandbox[key]]));
+  const room = {project_id: 101}, mcs = {...room, kind: "patient_room"}, chart = {...patient, version: 2, conditions: [], keypersons: []};
+  const entry = key => home.page.querySelector(`[data-view="${key}"]`);
+  // The stub page keeps focus on a node that is gone. A browser moves it to the body.
+  const press = (node, during = () => {}) => {
+    node.focus();
+    const done = node.onclick();
+    document.activeElement = document.body;
+    during();
+    return done ?? settle();
+  };
+  const on = (node, why) => assert.ok(document.activeElement === node, why);
+  // A narrow page scrolls as a whole. Its bar is pinned only after the record was placed below the name, as on a phone.
+  const main = byId("timeline-panel"), head = byId("page-head"), bar = byId("view-bar"), shell = run("shell");
+  const geometry = {scroller: sandbox.scroller, style: sandbox.getComputedStyle, fit: shell.fitReadingArea, reading: sandbox.focusReadingStart,
+    pinned: bar.classList.contains("pinned"), height: bar.offsetHeight};
+  const narrow = {scrollTop: 300, clientHeight: 800}, moved = [];
+  try {
+    sandbox.scroller = () => narrow;
+    sandbox.getComputedStyle = () => ({});
+    head.getBoundingClientRect = () => ({top: 0, bottom: 116, height: 116});
+    main.getBoundingClientRect = () => ({top: 416 - narrow.scrollTop});
+    bar.offsetHeight = 49;
+    shell.fitReadingArea = () => bar.classList.add("pinned");
+    sandbox.focusReadingStart = (...args) => {moved.push(args[0]); return geometry.reading(...args);};
+    document.querySelector = () => null;
+    for (const name of names.slice(1)) sandbox[name] = async () => {};
+    // checkOpenMcsPatientSelection stubs loadMain for later checks. The record itself is read as on the page.
+    sandbox.loadMain = () => {
+      byId("panel-view").hidden = !state.panel;
+      return state.panel ? sandbox.loadPanel() : undefined;
+    };
+    sandbox.api = async (kind, params) => {
+      if (kind === "patients") return {items: [{...room, heading: "合成 花子", message_count: 1}], next_cursor: null};
+      if (kind === "hc/sheet-timeline") return {patient: chart, mcs, timeline: {...room, items: []}};
+      if (kind === "panel") return {...room, state_item: params.state_item, panel: {title: "患者の状態", items: [], page: 0, pages: 1}};
+      // The entries come with the second of the two reads.
+      if (kind === "hc/sheet" && params.part !== "overview") await settle();
+      if (kind === "hc/sheet") return {patient: chart, mcs, sheet_revision: "61:2026-12-20", ...(params.part === "overview" ? {profile_sections: []} :
+        {team: [], next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}})};
+      throw Error("合成の取得失敗");
+    };
+    Object.assign(state, {sections: [["", "タイムライン"], ["states", "患者の状態"]], query: ""});
+    Object.assign(home, {mode: "patients", patientView: "unified", enabled: true, readOnly: true, scope: "all", previsitPlace: null});
+    for (const [key, arrived] of [["states", () => byId("panel-view").querySelector("h2")], ["", () => byId("patient-name")]]) {
+      await sandbox.showHcPatient(1, "sheet");
+      bar.classList.remove("pinned");
+      moved.length = 0;
+      await press(entry(key));
+      await settle();
+      assert.equal(state.project, 101);
+      on(arrived(), `the room opened by "${key}" starts at its heading`);
+      if (key) assert.equal(main.getBoundingClientRect().top, 116 + 49, "the record starts below the pinned bar");
+      else assert.equal(moved.length, 0, "the name is always in view, so the posts stay where they are");
+      await press(button(byId("heading-actions"), "患者情報へ戻る"));
+      await settle();
+      assert.equal(home.patient, 1);
+      assert.ok(entry(key));
+      on(entry(key), `back at the entry "${key}"`);
+    }
+    // A move that was refused, as from an unsaved editor, keeps the button that was pressed.
+    const nav = run("hcNav"), setScreen = nav.setScreen, kept = entry("states");
+    nav.setScreen = async () => false;
+    try {
+      kept.focus();
+      await kept.onclick();
+      on(kept, "nothing was opened");
+    } finally {nav.setScreen = setScreen;}
+    // A reader who moved on while the room was read is left where they are.
+    await press(entry("states"), () => {
+      for (const handler of [...listeners.pointerdown]) handler({type: "pointerdown", target: byId("patient-search")});
+      byId("patient-search").focus();
+    });
+    on(byId("patient-search"));
+  } finally {
+    run("stopPatientReads()");
+    byId("panel-view").replaceChildren();
+    sandbox.scroller = geometry.scroller;
+    if (geometry.style) sandbox.getComputedStyle = geometry.style; else delete sandbox.getComputedStyle;
+    shell.fitReadingArea = geometry.fit;
+    sandbox.focusReadingStart = geometry.reading;
+    bar.offsetHeight = geometry.height;
+    bar.classList.toggle("pinned", geometry.pinned);
+    delete head.getBoundingClientRect;
+    delete main.getBoundingClientRect;
+    document.querySelector = query;
+    Object.assign(sandbox, stubs);
+    Object.assign(home, before);
+    Object.assign(state, old);
+    document.activeElement = document.body;
   }
 }
 // The selected visit and prescription also pass through a patient sheet that was read and drawn.

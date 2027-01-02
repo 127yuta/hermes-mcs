@@ -23,8 +23,8 @@ const nowNamed = row => typeof row?.label === "string" && row.label !== "";
 const nowSeen = seen => seen === null || Array.isArray(seen?.refs) &&
   [seen.text, seen.observed_at].every(value => value === null || typeof value === "string");
 // What such a row still has: its name and its originals, never a value.
-const nowUnread = (row, refs, chips = []) => ({item: typeof row?.item === "string" ? row.item : null, parts: [{refs}],
-  lines: [el("span", nowNamed(row) ? row.label : "項目 未確認"), nowSubject(row?.subject), ...chips,
+const nowUnread = (row, refs, {subject = null, chips = []} = {}) => ({item: typeof row?.item === "string" ? row.item : null, parts: [{refs}],
+  lines: [el("span", nowNamed(row) ? row.label : "項目 未確認"), subject, ...chips,
     el("span", `内容を確認できません。${NOW_UNREAD}`, "state-note")]});
 // Only what the record states: a day stays a day, and another day is always named. The stamps are already in JST.
 function nowWhen(at, precision) {
@@ -40,47 +40,60 @@ function nowWhen(at, precision) {
 const nowWord = (words, key, other) => Object.hasOwn(words, key) ? words[key] : other;
 // Only the patient's own record goes without a mark.
 const nowSubject = subject => subject === "patient" ? null : el("span", `対象 ${nowWord(NOW_SUBJECTS, subject, "未確認")}`, "hc-quiet");
-// One matter can need attention for several reasons at once. They share a row and each one stays named.
+// The record such a reason rests on is gone or taken back. No row opens it, whatever else cites it.
+const nowGone = reason => reason === "invalidated" || reason === "source_withdrawn";
+// One matter can need attention for several reasons at once. They share a row, and each one stays named with its own records.
 function nowConcerns(attention) {
   const found = new Map();
   for (const entry of attention) {
     const sound = nowNamed(entry) && Array.isArray(entry.refs);
     const key = sound ? JSON.stringify([entry.item, entry.label, entry.subject]) : found.size;
-    if (!found.has(key)) found.set(key, {...entry, sound, reasons: [], refs: []});
+    if (!found.has(key)) found.set(key, {...entry, sound, reasons: [], cited: new Map()});
     const row = found.get(key);
     row.reasons.push(entry?.reason);
-    row.refs = [...new Set([...row.refs, ...nowRefs(entry?.refs)])];
+    for (const ref of nowRefs(entry?.refs)) row.cited.set(ref, [...(row.cited.get(ref) || []), entry.reason]);
   }
   return [...found.values()];
 }
-function nowState(row) {
+// ``disputed`` has the records of the reports that disagree. A value that rests on one of them is never shown without saying so.
+function nowState(row, disputed) {
   const {current, previous, comparison} = row ?? {};
   if (!nowNamed(row) || !nowSeen(current) || !nowSeen(previous) || !Array.isArray(row.missing))
-    return nowUnread(row, [...nowRefs(current?.refs), ...nowRefs(previous?.refs)]);
-  const value = seen => seen.text ?? "値を読み取れていません";
+    return nowUnread(row, [...nowRefs(current?.refs), ...nowRefs(previous?.refs)], {subject: nowSubject(row?.subject)});
+  const value = seen => seen.text ?? "値を読み取れていません", contested = seen => seen.refs.some(ref => disputed.has(ref));
   // Only a value the server set against this one is called the last one. Another stays with its original, in the open row.
   const last = previous && comparison === (current ? "comparable" : "no_current");
-  const before = last ? `前回 ${value(previous)}（${nowWhen(previous.observed_at, previous.precision)}${previous.corrected ? "・訂正" : ""}）`
+  const before = last ? `前回 ${value(previous)}（${nowWhen(previous.observed_at, previous.precision)}${previous.corrected === true ? "・訂正" : ""}${
+    contested(previous) ? "・相反する報告" : ""}）`
     : previous ? null : comparison === "no_previous" ? "前回の記録は見つかりません" : "前回の値は未確定";
   return {item: row.item, missing: row.missing, lines: [el("span", row.label), nowSubject(row.subject),
     el("strong", current ? value(current) : "直近の値は未確認", "state-values"),
-    current && el("span", nowWhen(current.observed_at, current.precision)), current?.corrected && chip("訂正", "info"),
+    current && el("span", nowWhen(current.observed_at, current.precision)), current?.corrected === true && chip("訂正", "info"),
+    current && contested(current) && chip(...NOW_REASONS.conflicting),
     before ? el("span", before, "hc-quiet") : chip("比較不可", "muted")],
     parts: [["直近", current], [last ? "前回" : "比較不可", previous]].filter(([, seen]) => seen).flatMap(([label, seen]) => [
       {label: `${label}　${nowWhen(seen.observed_at, seen.precision)}`, refs: seen.refs},
       // What was corrected is opened as an original only. Its value is no longer one.
-      {label: `訂正前の記録（${label}）`, refs: nowRefs(seen.correction_refs).filter(ref => !seen.refs.includes(ref))}])};
+      {label: `訂正前の記録　${nowWhen(seen.observed_at, seen.precision)}`, refs: nowRefs(seen.correction_refs).filter(ref => !seen.refs.includes(ref))}])};
 }
 function nowConcern(row) {
-  const chips = row.reasons.map(reason => chip(...nowWord(NOW_REASONS, reason, ["要確認", "warn"])));
-  if (!row.sound) return {...nowUnread(row, row.refs, chips), reasons: row.reasons};
-  return {item: row.item, reasons: row.reasons, parts: [{refs: row.refs}], lines: [el("span", row.label), nowSubject(row.subject), ...chips]};
+  const named = reason => nowWord(NOW_REASONS, reason, ["要確認", "warn"]), chips = row.reasons.map(reason => chip(...named(reason)));
+  // An edited or deleted post took with it whose record it was. The server's "unknown" then tells nothing of the person.
+  const subject = row.subject === "unknown" && row.reasons.every(reason => reason === "invalidated") ? null : nowSubject(row.subject);
+  if (!row.sound) return {...nowUnread(row, [...row.cited.keys()], {subject, chips}), reasons: row.reasons};
+  const parts = new Map();
+  for (const [ref, reasons] of row.cited) {
+    const label = row.reasons.length > 1 ? reasons.map(reason => named(reason)[0]).join("・") : "";
+    parts.set(label, [...(parts.get(label) || []), ref]);
+  }
+  return {item: row.item, reasons: row.reasons, parts: [...parts].map(([label, refs]) => ({label, refs})),
+    lines: [el("span", row.label), subject, ...chips]};
 }
 function nowPlan(row) {
   if (!nowNamed(row) || !Array.isArray(row.refs)) return nowUnread(row, nowRefs(row?.refs));
   return {item: row.item, parts: [{refs: row.refs}], lines: [el("span", row.label), el("span", nowWhen(row.at, row.precision)),
     chip(nowWord(NOW_PLANS, row.kind, "予定・条件"), "planned"),
-    row.passed && el("span", "予定の日時を過ぎています。実施は未確認です。", "state-note")]};
+    row.passed === true && el("span", "予定の日時を過ぎています。実施は未確認です。", "state-note")]};
 }
 // ``data`` is the checked answer that carries ``now``, a list with one entry for each readable room. ``ctx`` is the reader:
 // channel, live(), read(kind, values, signal), sheet (openDetail's access, null in the open room), signal,
@@ -162,7 +175,8 @@ function patientNow(data, ctx) {
   }
   let count = 0;
   // A row opens in place, so closing it, by its heading or Escape, is the way back. Nothing under it outlives it.
-  function entry({lines, parts, item, reasons = [], missing = []}, room, side) {
+  function entry({lines, parts: cited, item, reasons = [], missing = []}, room, side, gone) {
+    const parts = cited.map(part => ({...part, refs: part.refs.filter(ref => !gone.has(ref))}));
     const line = el("span", null, "state-lines", ...lines.filter(Boolean), side ? el("span", side, "hc-quiet") : null);
     const undecided = [...new Set(missing.map(key => nowWord(NOW_MISSING, key, "その他の項目")))];
     const unsettled = undecided.length ? el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet") : null;
@@ -224,17 +238,19 @@ function patientNow(data, ctx) {
     }
     const listed = (rows, draw) => Array.isArray(rows) ? rows.map(draw) : null;
     const attention = Array.isArray(room.attention), concerns = attention ? nowConcerns(room.attention) : [];
+    const citedFor = wanted => new Set((attention ? room.attention : []).filter(entry => wanted(entry?.reason)).flatMap(entry => nowRefs(entry.refs)));
+    const gone = citedFor(nowGone), disputed = citedFor(reason => reason === "conflicting");
     const caution = row => row.reasons.includes("allergy_report");
     // A group without its list has no rows to count. It is named all the same, as it may hold what needs attention.
     const groups = [...(attention ? [["要確認", concerns.filter(row => !caution(row)).map(nowConcern)],
       ["薬剤の注意", concerns.filter(caution).map(nowConcern)]] : [["要確認・薬剤の注意", null]]),
-      ["いまの状態", listed(room.rows, nowState)], ["予定", listed(room.plans, nowPlan)],
+      ["いまの状態", listed(room.rows, row => nowState(row, disputed))], ["予定", listed(room.plans, nowPlan)],
       ["未反映", listed(room.pending, entry => ({parts: [], lines: [el("span", nowWord(NOW_PENDING, entry?.reason, "状況不明") +
         (Number.isSafeInteger(entry?.count) ? `　${entry.count}件` : ""))]}))]].filter(([, rows]) => !rows || rows.length);
     // An answer whose word and rows disagree is neither a finding nor an empty record.
     const agreed = room.status === "partial" || (room.status === "ok") === groups.length > 0;
     const note = agreed ? nowWord(NOW_STATUS, room.status, NOW_UNSURE) : NOW_UNSURE;
-    if (note) box.append(el("p", note, room.status === "empty" ? "hc-quiet" : "state-note"));
+    if (note) box.append(el("p", note, agreed && room.status === "empty" ? "hc-quiet" : "state-note"));
     if (!room.sources || typeof room.sources !== "object") box.append(el("p", `原文との対応は未確認です。${NOW_UNREAD}`, "state-note"));
     const headings = groups.map(([label, rows]) => el("h4", `${label}（${rows ? `${rows.length}件` : "未確認"}）`, "", {tabIndex: -1}));
     // Nothing that needs attention is cut. A long list instead says what follows it and leads there.
@@ -244,7 +260,7 @@ function patientNow(data, ctx) {
         heading.scrollIntoView({block: "start"});
       }}))));
     groups.forEach(([, rows], index) => box.append(headings[index],
-      ...(rows ? rows.map(row => entry(row, room, side)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
+      ...(rows ? rows.map(row => entry(row, room, side, gone)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
   });
   return cards;
 }

@@ -2759,8 +2759,38 @@ hcNav.linkedRoom = function(patient, room, target = "") {
   if (Object.hasOwn(room, "project_ids")) linked.project_ids = room.project_ids;
   return linked;
 };
-hcNav.openPatientRoom = function(patient, room, target = "") {
-  return openMcs(room.project_id, linkedRoom(patient, room, target));
+hcNav.openPatientRoom = async function(patient, room, target = "") {
+  const follow = watchActionFocus(document.activeElement, {reading: true});
+  try {
+    return await openMcs(room.project_id, linkedRoom(patient, room, target));
+  } finally {
+    // The button that led here is gone with its page. Start at the record that was asked for, or at the name of the room.
+    // A move that was refused leaves both the page and the button as they were.
+    if (follow() && hc.patientView === "mcs") focusRoomStart();
+  }
+};
+function focusRoomStart() {
+  const panel = $("panel-view"), heading = !panel.hidden && panel.querySelector("h2");
+  const start = heading || !panel.hidden && panel.querySelector("button");
+  if (!start) return $("patient-name").focus({preventScroll: true});
+  if (heading) heading.tabIndex = -1;
+  // The bar above the record can be pinned after the record was placed. Measure it first, then start the record below it.
+  shell.fitReadingArea?.();
+  focusReadingStart(start, $("timeline-panel"));
+}
+// Back from a room: the entry that led into it, as the sheet now shows it. Without one, the patient's heading.
+hcNav.leavePatientRoom = async function(linked) {
+  const follow = watchActionFocus(document.activeElement, {reading: true});
+  try {
+    return await openPatient(linked.patient);
+  } finally {
+    const waiting = follow() && hc.patient === linked.patient;
+    const entry = waiting && hc.page?.querySelector(`[data-view="${linked.target}"]`);
+    if (entry) {
+      entry.focus({preventScroll: true});
+      entry.scrollIntoView({block: "nearest", inline: "nearest"});
+    } else if (waiting) focusPatientTab("sheet");
+  }
 };
 hcNav.readPatientRoom = async function(linked, shortcut = 1) {
   // This is a patient shortcut, not an independent MCS room selection. The link may have changed.

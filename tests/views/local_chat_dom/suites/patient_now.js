@@ -3,6 +3,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, StubEvent} = require("../runtime");
 const {collected} = require("../registry");
+const ANSWERS = require("../patient_now_answers");
 
 const LINK = {project_id: 11, kind: "patient_room", since: 1768006800};
 const run = code => vm.runInContext(code, sandbox);
@@ -405,6 +406,11 @@ const checkSubjects = () => withSheet(async view => {
   for (const [subject, word] of [["patient", null], ["family", "家族"], ["other", "ほかの人"], ["unknown", "未確認"],
     ["roommate", "未確認"], ["constructor", "未確認"], ["", "未確認"], [null, "未確認"], [undefined, "未確認"]])
     assert.deepEqual(await about(subject), [word, word], `subject ${subject}`);
+  // Only an edited or deleted post leaves nothing to say of the person. The subject of a withdrawn one is the server's finding.
+  for (const [reasons, word] of [[["invalidated"], null], [["source_withdrawn"], "未確認"], [["invalidated", "source_withdrawn"], "未確認"]]) {
+    const box = await view.show(brief(now({attention: reasons.map(reason => concern(reason, "薬A", [], {subject: "unknown"}))})));
+    assert.equal(content(rowWith(box, "薬A")).match(/対象 (\S+)/)?.[1] ?? null, word, reasons.join());
+  }
 });
 const checkComparison = () => withSheet(async view => {
   const current = seen("3/10", today, "10:30", ["f1"]), previous = seen("6/10", today, "07:30", ["f2"]);
@@ -482,8 +488,103 @@ const checkRooms = () => withRoom({project_ids: [11, 12]}, [{project_id: 11, ...
   for (const row of medical) assert.match(content(row.querySelector("summary")), /医療者側/);
   for (const row of patient) assert.match(content(row.querySelector("summary")), /患者側/);
 });
+// The server's own answers. Every one of them is read as it is meant: nothing agreed is called unconfirmed.
+const ownChips = row => row.querySelector(".state-lines").querySelectorAll(".chip").map(node => node.textContent);
+const sourceTexts = row => row.querySelectorAll(".now-source").map(content);
+const checkServerAnswers = () => withSheet(async view => {
+  const shown = name => view.show(brief(ANSWERS[name]));
+  for (const name of Object.keys(ANSWERS).filter(key => key !== "paired_history")) {
+    const text = content(await shown(name));
+    assert.doesNotMatch(text, /内容を確認できません|この区分は未確認|原文との対応は未確認|時点 未確認|項目 未確認|対象 未確認|状況不明/, name);
+  }
+  assert.match(content(await shown("plain")), /腰痛（安静時・NRS）[\s\S]*3\/10[\s\S]*10:00[\s\S]*前回 6\/10（[^）]*07:30）/);
+  assert.match(content(await shown("wish")), /家族の希望・不安[\s\S]*対象 家族[\s\S]*値を読み取れていません/);
+  assert.match(content(await shown("valueless")), /食事・水分（昼食）[\s\S]*値を読み取れていません[\s\S]*前回の記録は見つかりません/);
+  assert.match(content(await shown("plans")), /予定（3件）[\s\S]*14:00[\s\S]*実施は未確認です[\s\S]*日時不明[\s\S]*合成薬A[\s\S]*条件付き/);
+  let box = await shown("empty");
+  assert.match(content(box), /この範囲で該当する記録は見つかりません/);
+  assert.doesNotMatch(content(box), /未確認/);
+  box = await shown("unavailable");
+  assert.equal(content(box).match(/患者のいまは未確認です/g).length, 1, "said once");
+  assert.match(content(box), /要確認（1件）[\s\S]*編集・削除された記録[\s\S]*未反映（1件）/);
+  box = await shown("lost");
+  assert.match(content(box), /痛み[\s\S]*根拠の投稿が編集・削除済み[\s\S]*直近の値は未確認[\s\S]*前回 6\/10/);
+  // The revision of every source is the post's present one, so a corrected value and what it replaced both open.
+  box = await shown("corrected");
+  const corrected = await view.open(box, "腰痛");
+  assert.deepEqual(ownChips(corrected), ["訂正"]);
+  assert.equal(sourceTexts(corrected).length, 2);
+  assert.match(sourceTexts(corrected)[1], /^\s*訂正前の記録　[^（]*07:30[\s\S]*腰痛 3\/10/);
+  assert.doesNotMatch(content(corrected), /投稿が変わりました|訂正前の記録（/);
+});
+// A withdrawn post is named and never opened, neither as its own row nor under another reason of the same matter.
+const checkWithdrawn = () => withSheet(async view => {
+  const row = await view.open(await view.show(brief(ANSWERS.withdrawn)), "腰痛");
+  assert.deepEqual(ownChips(row), ["根拠の取消し", "関係未確認"]);
+  assert.deepEqual(view.calls.map(([, {message}]) => message), [1], "only the record that still stands is read");
+  assert.match(sourceTexts(row)[0], /関係未確認/);
+  for (const reason of ["source_withdrawn", "invalidated"]) {
+    const box = await view.show(brief(now({attention: [concern(reason, "薬A", ["f4"]), concern("conflicting", "薬B", ["f4", "f5"])]})));
+    assert.equal(rowWith(box, "薬A").className, "now-fixed", "no way into what was taken back");
+    view.calls.length = 0;
+    await view.open(box, "薬B");
+    assert.deepEqual(view.calls.map(([, {message}]) => message), [5]);
+  }
+});
+// What was taken back is not opened from a value or a plan that still cites it, whichever reason names it.
+const checkWithdrawnElsewhere = () => withSheet(async view => {
+  const visit = (label, refs) => ({kind: "visit", item: null, label, at: today, precision: "day", passed: false, refs});
+  for (const reason of ["source_withdrawn", "invalidated"]) {
+    const box = await view.show(brief(now({attention: [concern(reason, "薬A", ["f1", "f4"])], rows: [
+      state("pain", "痛み", seen("3/10", today, "10:30", ["f1", "f2"]), seen("6/10", today, "07:30", ["f4"])),
+      state("nutrition", "水分量", seen("300 mL", today, "11:00", ["f3"], {corrected: true, correction_refs: ["f4", "f3"]}), null),
+      state("sleep", "睡眠", seen("5時間", today, null, ["f4"]), null), {label: "読めない行", current: {refs: ["f4", "f5"]}}],
+      plans: [visit("訪問", ["f1", "f6"]), visit("受診", ["f4"])]})));
+    for (const [label, posts] of [["痛み", [2]], ["水分量", [3]], ["読めない行", [5]], ["訪問", [6]]]) {
+      view.calls.length = 0;
+      await view.open(box, label);
+      assert.deepEqual(view.calls.map(([, {message}]) => message), posts, `${reason}: ${label}`);
+    }
+    for (const label of ["睡眠", "受診"]) assert.equal(rowWith(box, label).className, "now-fixed", `${reason}: ${label}`);
+  }
+});
+// Reports that disagree can still leave a value of the same record standing. It says so, as does a last value.
+const checkDisputed = () => withSheet(async view => {
+  let box = await view.show(brief(ANSWERS.disputed));
+  assert.deepEqual(ownChips(rowWith(box, "合成薬Aの残薬")), ["相反する報告"]);
+  const row = await view.open(box, "時点不明");
+  assert.deepEqual(row.querySelectorAll(".now-source").map(node => node.querySelector("strong").textContent),
+    ["相反する報告", "相反する報告", "時点不明"], "each original under the reason that cites it");
+  box = await view.show(brief(ANSWERS.reported_twice));
+  assert.match(content(rowWith(box, "合成薬Aの使用")), /前回 使用あり（[^）]*・相反する報告）/);
+  assert.deepEqual(ownChips(rowWith(box, "合成薬Aの使用")), [], "the value of the day after is not disputed");
+});
+const checkStrictFlags = () => withSheet(async view => {
+  for (const word of ["false", 1, {}]) {
+    const odd = refs => seen("3/10", yesterday, "10:30", refs, {corrected: word});
+    const box = await view.show(brief(now({rows: [state("pain", "痛み", odd(["f1"]), odd(["f2"]))],
+      plans: [{kind: "visit", item: null, label: "訪問・受診", at: yesterday, precision: "day", passed: word, refs: ["f6"]}]})));
+    assert.doesNotMatch(content(box), /訂正|実施は未確認/);
+  }
+  const note = async part => (await view.show(brief(now(part)))).querySelector(".patient-now").querySelectorAll("p")[0];
+  assert.equal((await note({status: "empty"})).className, "state-note", "an empty answer that holds rows is not a quiet one");
+  assert.equal((await note({status: "empty", rows: []})).className, "hc-quiet");
+});
+// The server joins the histories of a pair. Each group then names its room.
+const checkPairedNames = () => withRoom({project_ids: [11, 12]}, [{project_id: 11, ...now({rows: []})}, {project_id: 12, ...now()}], async (view, panel) => {
+  view.history = {panel: ANSWERS.paired_history};
+  const row = await view.open(panel, "腰痛");
+  await button(row, "経過を見る").onclick();
+  assert.match(content(row.querySelector(".panel")), /医療者側 · 痛み[\s\S]*医療者側の記録[\s\S]*患者側 · 痛み[\s\S]*患者側の記録/);
+});
 
 module.exports = [
+  collected("patient now reads the server's own answers", checkServerAnswers),
+  collected("patient now opens nothing that was withdrawn", checkWithdrawn),
+  collected("patient now opens nothing withdrawn from a value or a plan", checkWithdrawnElsewhere),
+  collected("patient now names a disputed value", checkDisputed),
+  collected("patient now takes only true as a flag", checkStrictFlags),
+  collected("patient now names the rooms of a joined history", checkPairedNames),
   collected("patient now examples on the sheet", checkExamples),
   collected("patient now attention, pending and unfinished readings", checkAttention),
   collected("patient now absent, failed and unlinked", checkWithout),
