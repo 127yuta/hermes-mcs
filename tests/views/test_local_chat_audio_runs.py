@@ -236,6 +236,7 @@ def test_runs_inspect_plan_start_idempotent_concurrency_and_rechecks(tmp_path, m
 
     # 4. Start launches subprocess once; resending same run_id + plan_digest is idempotent!
     launched: list[tuple[Path, str, Path]] = []
+    waited = threading.Event()
 
     class _FakeProc:
         def __init__(self, alive=True):
@@ -243,6 +244,9 @@ def test_runs_inspect_plan_start_idempotent_concurrency_and_rechecks(tmp_path, m
 
         def poll(self):
             return None if self._alive else 0
+
+        def wait(self):
+            waited.set()
 
     fake_proc = _FakeProc(alive=True)
 
@@ -258,6 +262,8 @@ def test_runs_inspect_plan_start_idempotent_concurrency_and_rechecks(tmp_path, m
     )
     assert handler.responses[-1][0] == 202 and handler.responses[-1][1]["idempotent"] is False
     assert len(launched) == 1 and launched[0][1] == run_id
+    # 次の要求を送らなくても、開始の経路が子プロセスの回収を始めている。
+    assert waited.wait(5)
 
     runs.change(
         handler,
@@ -302,13 +308,6 @@ def test_runs_inspect_plan_start_idempotent_concurrency_and_rechecks(tmp_path, m
         launcher=_stub_launch,
     )
     assert handler.responses[-1][0] == 409 and handler.responses[-1][1]["error"] == "settings_changed"
-
-
-def test_finished_child_is_reaped_without_another_request():
-    reaped = threading.Event()
-    runs._reap_in_background(SimpleNamespace(wait=reaped.set))
-    assert reaped.wait(5)
-    runs._reap_in_background(SimpleNamespace())  # wait を持たない代替は何もしない
 
 
 def test_runs_cancel_ownership_states_and_safe_history(tmp_path, monkeypatch):
