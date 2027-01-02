@@ -197,11 +197,11 @@ def judge(rows: list[dict] | None, options: argparse.Namespace) -> dict:
     return {"ok": result["problem"] is None, **result, "rows": rows}
 
 
-def boundary(argv: list[str], env: dict[str, str], base: Path, workdir: Path | None = None) -> dict:
-    """隔離の外へ出られないことを確かめ、できなかった理由も結果に残す。"""
+def boundary(command, env: dict[str, str], base: Path, workdir: Path | None = None) -> dict:
+    """隔離の外へ出られないことを確かめ、できなかった理由も結果に残す。command は起動コマンドを返す。"""
     try:
-        return sandbox_boundary.check(argv, env, base, workdir)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        return sandbox_boundary.check(command(), env, base, workdir)
+    except (OSError, ValueError, subprocess.SubprocessError, isolation.AudioIsolationError) as exc:
         _note(f"隔離の境界の検査に失敗: {exc!r}")
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -259,9 +259,10 @@ def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) ->
         if options.stage == "trivial":
             workdir = Path(tempfile.mkdtemp(prefix="boundary_", dir=production_root))
             command = audio_pipeline._generation_stage_command(production_root, STAGE, candidate)
-            production["isolation"] = boundary(command(workdir), audio_probe.sandbox_env(workdir), base, workdir)
+            production["isolation"] = boundary(lambda: command(workdir), audio_probe.sandbox_env(workdir), base,
+                                               workdir)
             # 厳しい文面には作業領域が無い。起動コマンドが組めなければ、上の実行も失敗している。
-            strict["isolation"] = boundary(strict_argv, {}, base) if strict_argv else {"ok": False}
+            strict["isolation"] = boundary(lambda: strict_argv, {}, base) if strict_argv else {"ok": False}
     ok = all(result["ok"] and result.get("isolation", {"ok": True})["ok"] for result in (production, strict))
     return {
         "stage": options.stage, "ok": ok, "audio_seconds": round(seconds, 3),
