@@ -42,14 +42,15 @@
 6. 重要発言の独立採点（``critical_terms.independent_checks``）:
    重要語の ``matched`` は存在の確認だけなので、正解と予測へ同じ抽出を掛けた差を別に数える。
    採点対象外（``scorable=False``・``unscored_regions``）は両側から除く。
-   採点対象外の時間に重なる認識区間は、時間と本文が採点対象の正解区間に最も近ければ残す。
+   採点対象の正解区間と少しでも重なる認識区間は残す。対象外の話者の声も認識されると保留になる。
    数量は節（句読点・括弧で区切る）ごとに読み、値は数として、単位は表記を揃えて比べる。
    「マイナス」は符号とする。「-」「−」は、直前が数量（単位を含む）や英字でないときだけ符号とする。
    改行・「-」と数字の並びの前・ピリオドと数字の間・数字どうし・文末の後・「いいえ」の前の空白だけを区切りとし、ほかは詰める。
    否定は節内で直前の数量と、その間の語（助詞を除く末尾3文字）に結び付け、正解の重要語
    （``kind="drug"``）にある直近の薬名にもひも付ける。数量の後に別の薬名があれば、その薬の否定とする。
    認識の区切りは文の区切りとは限らないので、同じ話者の続く区間が正解の同じ1発話に重なれば空白で
-   つないで読む。つなぎ目が正解の節の切れ目なら節を分ける。話者の替わり目と正解の発話の境界ではつながない。
+   つないで読む。話者の替わり目と正解の発話の境界ではつながない。認識が句読点なしで2つの節を分けて
+   出すと、つながって保留になることがある。
    - ``unspoken_quantity``: 正解に無い数量の個数（時間が重なる区間をまとめて比べる）。
    - ``negation_mismatch``: 否定の数か対象が違うまとまりの数。
    - ``correction_order_mismatch``: 数量の中身は同じで順序が違う話者の数。
@@ -69,7 +70,6 @@ from __future__ import annotations
 
 from collections import Counter
 from decimal import Decimal
-from itertools import accumulate
 import math
 import re
 import unicodedata
@@ -824,10 +824,6 @@ def _clauses(text: str) -> list[str]:
     return re.split(r"[、。!?,「」『』()\[\]【】]+", text)
 
 
-def _clause_length(clause: str) -> int:
-    return len(normalize_text(clause))
-
-
 def _parse_speech(text: str, drugs=()) -> tuple[list[tuple[Decimal, str]], list[bool], Counter, int, list[str]]:
     """(数量の出現順, 各数量が否定されているか, 否定の対象, 否定の無い節の数, 各数量の薬名) を返す。
 
@@ -939,8 +935,8 @@ def _canonical_speakers(segments: list[dict], *, ref: bool) -> list[dict]:
 def _merge_split_utterances(refs: list[dict], hyps: list[dict], mapping: dict[str, str]) -> list[dict]:
     """認識の区切りは文の区切りとは限らない。同じ話者の続く区間が正解の同じ1発話に重なれば1区間にする。
 
-    話者の替わり目と正解の発話の境界ではまとめない。つなぎ目が正解の節の切れ目（そこまでの文字数が
-    一致）なら節を分け、そうでなければ空白でつなぐ。
+    話者の替わり目と正解の発話の境界ではまとめない。空白でつなぐだけで区切りは作らず、節は認識結果の
+    句読点などで分ける。
     """
     merged: list[dict] = []
     last: dict[str, tuple[int, dict]] = {}
@@ -958,9 +954,7 @@ def _merge_split_utterances(refs: list[dict], hyps: list[dict], mapping: dict[st
         previous = last.get(label)
         if anchor is not None and previous and previous[0] == anchor:
             target = previous[1]
-            breaks = set(accumulate(map(_clause_length, _clauses(refs[anchor].get("text", "")))))
-            joiner = "、" if sum(map(_clause_length, _clauses(target.get("text", "")))) in breaks else " "
-            target["text"] = f"{target.get('text', '')}{joiner}{seg.get('text', '')}"
+            target["text"] = f"{target.get('text', '')} {seg.get('text', '')}"
             target["end_sec"] = max(float(target["end_sec"]), float(seg["end_sec"]))
         else:
             merged.append(dict(seg))
@@ -983,28 +977,14 @@ def _compute_independent_checks(
         return seg.get("scorable") is not False and (end <= start or bool(_subtract_intervals(start, end, regions)))
 
     refs = _canonical_speakers([s for s in ref_segments if scored(s, excluded)], ref=True)
-    unscorable = [s for s in ref_segments if s.get("scorable") is False]
 
-    def closeness(hyp: dict, turns: list[dict]) -> tuple[float, int]:
-        """時間の重なりの割合、次に本文の近さで、最も近い発話との近さを返す。重ならなければ (0, 0)。"""
+    def overlaps_scored_turn(hyp: dict) -> bool:
         start, end = float(hyp["start_sec"]), float(hyp["end_sec"])
-        found = [(0.0, 0)]
-        for turn in turns:
-            overlap = _overlap_duration(start, end, float(turn["start_sec"]), float(turn["end_sec"]))
-            if overlap > 0:
-                union = max(end, float(turn["end_sec"])) - min(start, float(turn["start_sec"]))
-                edits = edit_distance(normalize_text(turn.get("text", "")), normalize_text(hyp.get("text", "")))[0]
-                found.append((overlap / union, -edits))
-        return max(found, key=lambda item: (item[0] > 0, item))
+        return any(_overlap_duration(start, end, float(r["start_sec"]), float(r["end_sec"])) > 0 for r in refs)
 
-    def heard_from_scored_turn(hyp: dict) -> bool:
-        # 採点対象外の時間に重なっても、採点対象の発話に対応する認識は残す（正解側にもその発話が残る）。
-        near = closeness(hyp, refs)
-        other = closeness(hyp, unscorable)
-        return near[0] > 0 and (other[0] == 0 or near >= other)
-
+    # 認識を捨てるのは、採点対象外の時間にあり、採点対象の発話とまったく重ならないときだけ（迷えば保留の側）。
     hyps = _canonical_speakers(
-        [s for s in hyp_segments if scored(s, excluded) and (scored(s, skipped) or heard_from_scored_turn(s))],
+        [s for s in hyp_segments if scored(s, excluded) and (scored(s, skipped) or overlaps_scored_turn(s))],
         ref=False,
     )
 
@@ -1083,8 +1063,9 @@ def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
     """1発話の表示列 ``[{"shown_at_sec", "text"}]`` から最初の文字・安定までの時間と訂正回数を返す。"""
     shown = sorted(events, key=lambda e: float(e["shown_at_sec"]))
     # 画面の書換えを数えるので、認識の等価判定の正規化は掛けない。
-    texts = [str(e.get("text") or "") for e in shown]
-    first = next((i for i, text in enumerate(texts) if text.strip()), None)
+    # 空白だけの表示は「表示なし」に揃える。
+    texts = [text if text.strip() else "" for text in (str(e.get("text") or "") for e in shown)]
+    first = next((i for i, text in enumerate(texts) if text), None)
     if first is None:
         return {"first_char_latency_sec": None, "stable_latency_sec": None, "correction_count": 0}
     stable = len(texts) - 1
@@ -1093,7 +1074,7 @@ def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
     return {
         "first_char_latency_sec": float(shown[first]["shown_at_sec"]) - speech_start_sec,
         # 最後に消えた表示は安定とみなさない。
-        "stable_latency_sec": (float(shown[stable]["shown_at_sec"]) - speech_start_sec) if texts[-1].strip() else None,
+        "stable_latency_sec": (float(shown[stable]["shown_at_sec"]) - speech_start_sec) if texts[-1] else None,
         "correction_count": sum(not after.startswith(before) for before, after in zip(texts, texts[1:])),
     }
 

@@ -101,6 +101,8 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 重要発言の 3 区分では分母定義（`denominator_definition`）を明記し、途中中断や未完了の例も分母に含めます。
 
+合成音声の採点器の独立採点（`critical_terms.independent_checks`）は、迷う場合を保留にします。採点対象外の話者の声が採点対象の発話と重なって認識された場合や、認識が句読点なしで2つの節を分けて出した場合は、誤りがなくても保留になることがあります。
+
 ## 採用判定に使う記録書式（schema 2、#2117）
 
 採用判定（`review_ready`）は `schema_version: 2` の記録だけが対象です。`schema_version: 1` は旧版との比較表を作るための書式で、必ず保留になります。
