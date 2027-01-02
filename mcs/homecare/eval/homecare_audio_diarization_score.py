@@ -43,9 +43,11 @@
    重要語の ``matched`` は存在の確認だけなので、正解と予測へ同じ抽出を掛けた差を別に数える。
    採点対象外（``scorable=False``・``unscored_regions``）は両側から除く。
    数量は節（句読点・括弧で区切る）ごとに読み、値は数として、単位は表記を揃えて比べる。
-   空白は、数字どうし・文末の後・「いいえ」の前だけを区切りとし、ほかは詰める。
+   改行・ピリオドと数字の間・数字どうし・文末の後・「いいえ」の前の空白だけを区切りとし、ほかは詰める。
    否定は節内で直前の数量と、その間の語（助詞を除く末尾3文字）に結び付け、正解の重要語
-   （``kind="drug"``）にある直近の薬名にもひも付ける。
+   （``kind="drug"``）にある直近の薬名にもひも付ける。数量の後に別の薬名があれば、その薬の否定とする。
+   認識の区切りは文の区切りとは限らないので、同じ話者の続く区間が正解の同じ1発話に重なれば空白で
+   つないで読む。つなぎ目が正解の節の切れ目なら節を分ける。話者の替わり目と正解の発話の境界ではつながない。
    - ``unspoken_quantity``: 正解に無い数量の個数（時間が重なる区間をまとめて比べる）。
    - ``negation_mismatch``: 否定の数か対象が違うまとまりの数。
    - ``correction_order_mismatch``: 数量の中身は同じで順序が違う話者の数。
@@ -64,6 +66,7 @@ from __future__ import annotations
 
 from collections import Counter
 from decimal import Decimal
+from itertools import accumulate
 import math
 import re
 import unicodedata
@@ -788,33 +791,45 @@ _UNIT_ALIASES = {
     "mcg": "μg", "ug": "μg", "ml": "mL", "l": "L",
 }
 _PER_ALIASES = {**_UNIT_ALIASES, "dl": "dL", "min": "分", "h": "時間", "hr": "時間", "時": "時間", "d": "日", "day": "日"}
+# 「ん」の否定は動詞の語彙だけを読む（「がまん」「じかん」などの名詞を巻き込まない）。
+_N_STEMS = (
+    r"(?:飲ま|のま|効か|変わら|かわら|わから|分から|しら|知ら|なら|おら|いら|要ら|食べ|たべ|眠れ|ねむれ|寝れ|"
+    r"でき|出来|足り|たり|痛ま|使え|使わ|かまわ|動け|歩け|出|見|(?:(?<=[はもを])|^)せ)"
+)
 _NEGATION = re.compile(
     r"ではありません|じゃありません|ありません|ではない|じゃない|ではなく|じゃなく|でなく|ません|なかった|ない|なく|なし|"
     r"中止|不要|禁止|^いいえ|^いえ(?![にでのをはがと])|"
-    # 「ん」の否定は動詞の語彙だけを読む（「がまん」「じかん」などの名詞を巻き込まない）。
-    r"(?:飲ま|のま|効か|変わら|かわら|わから|分から|しら|知ら|なら|おら|いら|要ら|食べ|たべ|眠れ|ねむれ|寝れ|"
-    r"でき|出来|足り|たり|痛ま|使え|使わ|かまわ|動け|歩け|出|見|(?:(?<=[はもを])|^)せ)"
-    r"ん(?=$|かった|です|ので|と|し|よ|ね|けど|が)"
+    rf"{_N_STEMS}ん(?=$|かった|です|ので|と|し|よ|ね|けど|が)"
 )
 _NOT_NEGATION = re.compile(r"(?:間違い|まちがい|仕方|しかた|危|あぶ)な[くい]|(?:少|すく)な[くいめ]?")
 _FILLER = re.compile(r"[はがをもにでてい]")
 _DIGIT = r"[\d〇零一二三四五六七八九十百千]"
-# 区切りとして残す空白。数字どうし（連結させない）・英字どうし・文末の後・「いいえ」の前。
+# 区切りとして残す空白。改行・ピリオドと数字の間・数字どうし（連結させない）・英字どうし・
+# 文末の後・「いいえ」の前。文末の「ん」は否定の語彙だけを読む（「お母さん」などを区切らない）。
 _SPACE_BOUNDARY = re.compile(
-    rf"(?<={_DIGIT})\s+(?={_DIGIT})|(?<=[A-Za-z])\s+(?=[A-Za-z])|(?:(?<=です)|(?<=ます)|(?<=ん))\s+|"
-    r"\s+(?=いいえ|いえ(?![にでのをはがと]))"
+    rf"[^\S\r\n]*[\r\n]\s*|(?<=\.)\s+(?=\d)|(?<={_DIGIT})\s+(?={_DIGIT})|(?<=[A-Za-z])\s+(?=[A-Za-z])|"
+    rf"(?:(?<=です)|(?<=ます)|(?<=ません))\s+|(?P<verb>{_N_STEMS}ん)\s+|\s+(?=いいえ|いえ(?![にでのをはがと]))"
 )
+
+def _clauses(text: str) -> list[str]:
+    """数量と否定を結び付ける単位（節）に分ける。"""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"\s+", "", _SPACE_BOUNDARY.sub(lambda m: (m["verb"] or "") + "、", text))
+    return re.split(r"[、。!?,「」『』()\[\]【】]+", text)
+
+
+def _clause_length(clause: str) -> int:
+    return len(normalize_text(clause))
 
 
 def _parse_speech(text: str, drugs=()) -> tuple[list[tuple[Decimal, str]], list[bool], Counter, int, list[str]]:
     """(数量の出現順, 各数量が否定されているか, 否定の対象, 否定の無い節の数, 各数量の薬名) を返す。
 
-    ``drugs`` は評価で固定した薬名。数量と否定は、直後の「の＋薬名」、同じ節の直前の薬名、前の節の
-    薬名、同じ節の後ろの薬名の順でひも付ける。どれも無ければ空文字。
+    ``drugs`` は評価で固定した薬名。数量は、直後の「の＋薬名」、同じ節の直前の薬名、同じ節の後ろの
+    薬名、前の節の薬名の順でひも付ける。どれも無ければ空文字。否定は直前の数量に結び付けるが、
+    間に別の薬名があればその薬の否定とする。
     """
-    text = unicodedata.normalize("NFKC", text or "")
-    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
-    text = re.sub(r"\s+", "", _SPACE_BOUNDARY.sub("、", text))
     names = sorted({normalize_text(unicodedata.normalize("NFKC", d)) for d in drugs} - {""},
                    key=lambda name: (-len(name), name))
     drug_pattern = re.compile("|".join(map(re.escape, names)) or r"(?!)")
@@ -824,7 +839,7 @@ def _parse_speech(text: str, drugs=()) -> tuple[list[tuple[Decimal, str]], list[
     negated: list[bool] = []
     targets: Counter = Counter()
     affirmative = 0
-    for clause in re.split(r"[、。!?,「」『』()\[\]【】]+", text):
+    for clause in _clauses(text):
         norm = _KANJI_QUANTITY.sub(_kanji_to_arabic, clause.translate(_WIDTH))
         norm = _NOT_NEGATION.sub("○", _PUNCT_SPACE.sub("", norm))
         if not norm:
@@ -843,15 +858,19 @@ def _parse_speech(text: str, drugs=()) -> tuple[list[tuple[Decimal, str]], list[
             before = [m.group() for m in mentions if m.end() <= match.start()]
             after = [m.group() for m in mentions if m.start() >= match.end()]
             quantity_drugs.append(
-                following.group() if following else (before[-1] if before else carried or next(iter(after), "")),
+                following.group() if following else (before[-1] if before else next(iter(after), carried)),
             )
         marks = list(_NEGATION.finditer(norm))
         affirmative += not marks
         for mark in marks:
             index = max((i for i, q in enumerate(found) if q.end() <= mark.start()), default=None)
             quantity, begin = None, 0
-            drug = next((m.group() for m in reversed(mentions) if m.end() <= mark.start()), carried)
-            if index is not None:
+            mention = next((m for m in reversed(mentions) if m.end() <= mark.start()), None)
+            drug = mention.group() if mention else carried
+            if index is not None and mention and mention.start() >= found[index].end() \
+                    and drug != quantity_drugs[offset + index]:
+                begin = mention.start()
+            elif index is not None:
                 negated[offset + index] = True
                 quantity, begin = quantities[offset + index], found[index].end()
                 drug = quantity_drugs[offset + index]
@@ -910,6 +929,38 @@ def _canonical_speakers(segments: list[dict], *, ref: bool) -> list[dict]:
     return result
 
 
+def _merge_split_utterances(refs: list[dict], hyps: list[dict], mapping: dict[str, str]) -> list[dict]:
+    """認識の区切りは文の区切りとは限らない。同じ話者の続く区間が正解の同じ1発話に重なれば1区間にする。
+
+    話者の替わり目と正解の発話の境界ではまとめない。つなぎ目が正解の節の切れ目（そこまでの文字数が
+    一致）なら節を分け、そうでなければ空白でつなぐ。
+    """
+    merged: list[dict] = []
+    last: dict[str, tuple[int, dict]] = {}
+    for seg in _ordered(hyps):
+        label = _segment_speaker(seg, ref=False)
+        anchor = None
+        if not is_unassigned_speaker(label) and label in mapping:
+            overlap, index = max((
+                (_overlap_duration(float(seg["start_sec"]), float(seg["end_sec"]),
+                                   float(ref["start_sec"]), float(ref["end_sec"])), -i)
+                for i, ref in enumerate(refs) if _segment_speaker(ref, ref=True) == mapping[label]
+            ), default=(0.0, 0))
+            if overlap > 0:
+                anchor = -index
+        previous = last.get(label)
+        if anchor is not None and previous and previous[0] == anchor:
+            target = previous[1]
+            breaks = set(accumulate(map(_clause_length, _clauses(refs[anchor].get("text", "")))))
+            joiner = "、" if sum(map(_clause_length, _clauses(target.get("text", "")))) in breaks else " "
+            target["text"] = f"{target.get('text', '')}{joiner}{seg.get('text', '')}"
+            target["end_sec"] = max(float(target["end_sec"]), float(seg["end_sec"]))
+        else:
+            merged.append(dict(seg))
+            last[label] = (anchor, merged[-1])
+    return merged
+
+
 def _compute_independent_checks(
     ref_segments: list[dict],
     hyp_segments: list[dict],
@@ -930,6 +981,8 @@ def _compute_independent_checks(
     drugs = {
         str(kw["term"]) for seg in ref_segments for kw in seg.get("keywords", []) if kw.get("kind") == "drug"
     }
+    mapping = find_optimal_speaker_mapping(refs, hyps, excluded)
+    hyps = _merge_split_utterances(refs, hyps, mapping)
     unspoken = negation = 0
     for cluster_refs, cluster_hyps in _time_clusters(refs, hyps):
         ref_q, _, ref_neg, _, _ = _parse_speech(_joined(cluster_refs), drugs)
@@ -937,7 +990,6 @@ def _compute_independent_checks(
         unspoken += sum((Counter(hyp_q) - Counter(ref_q)).values())
         negation += int(ref_neg != hyp_neg)
 
-    mapping = find_optimal_speaker_mapping(refs, hyps, excluded)
     order = final_mismatch = 0
     for speaker in {_segment_speaker(s, ref=True) for s in refs}:
         if is_unassigned_speaker(speaker):

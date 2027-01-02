@@ -651,3 +651,83 @@ def test_removing_spaces_does_not_join_separate_numbers(text, expected):
 
 def test_a_space_before_iie_still_reads_the_negation():
     assert sum(score._parse_speech("はい いいえ")[2].values()) == 1
+
+
+_NOT = "ではありません"
+
+
+def _two_drugs(spoken: str) -> list[dict]:
+    words = [{"term": name, "kind": "drug"} for name in ("合成薬A", "合成薬B")]
+    return [_seg("r1", "A", 0.0, 4.0, spoken, keywords=words)]
+
+
+@pytest.mark.parametrize("backchannel", [[], [_seg("b1", "B", 0.8, 1.1, "はい")]])
+def test_split_recognition_segments_keep_the_negation(backchannel):
+    checks, judgment = _checks(
+        [_seg("r1", "A", 0.0, 2.0, "5mg" + _NOT), *backchannel],
+        [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "A", 1.0, 2.0, _NOT), *backchannel],
+    )
+    assert set(checks.values()) == {0}
+    assert not [r for r in judgment["hold_reasons"] if r.startswith("critical_")]
+
+
+@pytest.mark.parametrize(("ref", "hyp"), [
+    # 話者の替わり目。
+    ([_seg("r1", "A", 0.0, 1.0, "5mgですか"), _seg("r2", "B", 1.0, 2.0, _NOT)],
+     [_seg("h1", "A", 0.0, 1.0, "5mgですか"), _seg("h2", "B", 1.0, 2.0, _NOT)]),
+    # 正解の発話の境界。
+    ([_seg("r1", "A", 0.0, 1.0, "5mg"), _seg("r2", "A", 1.0, 2.0, _NOT)],
+     [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "A", 1.0, 2.0, _NOT)]),
+    # 正解の発話の中の文の切れ目。
+    ([_seg("r1", "A", 0.0, 2.0, "5mgだよ。飲んでない")],
+     [_seg("h1", "A", 0.0, 1.0, "5mgだよ"), _seg("h2", "A", 1.0, 2.0, "飲んでない")]),
+    # 数字どうしは連結しない。
+    ([_seg("r1", "A", 0.0, 2.0, "残数は1、5mg")],
+     [_seg("h1", "A", 0.0, 1.0, "残数は1"), _seg("h2", "A", 1.0, 2.0, "5mg")]),
+])
+def test_recognition_segments_are_not_joined_across_boundaries(ref, hyp):
+    checks, _ = _checks(ref, hyp)
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize(("spoken", "heard"), [
+    ("合成薬Aは5mgです。合成薬Bは中止です", "合成薬Aは5mgで合成薬Bは中止です"),
+    ("合成薬Aは5mg。合成薬Bは中止", "合成薬Aは5mg\n合成薬Bは中止"),
+    ("合成薬Aは10mgです。合成薬Bを5mg飲みます。", "合成薬Aは10mgです。朝に5mg合成薬Bを飲みます。"),
+])
+def test_punctuation_and_word_order_do_not_move_a_drug(spoken, heard):
+    checks, _ = _checks(_two_drugs(spoken), [_seg("h1", "A", 0.0, 4.0, heard)])
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize("text", ["1. 5mg", "1.\n5mg"])
+def test_a_period_and_space_do_not_make_a_decimal(text):
+    assert score._parse_speech(text)[0] == [(Decimal("1"), ""), (Decimal("5"), "mg")]
+
+
+@pytest.mark.parametrize("text", ["お母さん 5mgではない", "お母さん5mgではない"])
+def test_a_space_after_a_noun_ending_in_n_is_not_a_clause_break(text):
+    result = score.score_utterance_recognition(text, text, drug_terms=[])
+    assert result["negation_insertion_opportunities"] == 0
+
+
+def test_a_space_after_a_dialect_negation_is_still_a_clause_break():
+    assert sum(score._parse_speech("飲まん 朝は飲む")[2].values()) == 1
+
+
+@pytest.mark.parametrize(("spoken", "pieces"), [
+    ("朝は5mg、夜は飲んでいません", ["朝は5mg", "夜は飲んでいません"]),
+    ("はい。5mgではありません", ["はい", "5mg", "ではありません"]),
+])
+def test_a_split_at_a_reference_clause_break_stays_a_break(spoken, pieces):
+    hyp = [_seg(f"h{i}", "A", i, i + 1, text) for i, text in enumerate(pieces)]
+    checks, _ = _checks([_seg("r1", "A", 0.0, len(pieces), spoken)], hyp)
+    assert set(checks.values()) == {0}
+
+
+def test_another_speakers_denial_is_not_attached_to_the_dose():
+    checks, _ = _checks(
+        [_seg("r1", "A", 0.0, 2.0, "5mg" + _NOT)],
+        [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "B", 1.0, 2.0, _NOT)],
+    )
+    assert checks["negation_mismatch"] >= 1
