@@ -6,7 +6,7 @@ from datetime import datetime
 
 from patient_context import DETAIL_LABELS
 from patient_state_events import FOLD, different_doses, sites
-from patient_state_items import _CORRECTING, ITEMS, same_matter
+from patient_state_items import _CORRECTING, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
 
@@ -177,7 +177,10 @@ def _about_patient(subject, item):
 
 
 def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels):
-    """Every reason on its own, so one never hides another. A later settled observation closes an older one."""
+    """Every reason on its own, so one never hides another.
+
+    A later settled observation closes an older open one only when both name the same drug or symptom, and
+    never a disagreement: what was taken the next day does not tell which of two reports was right."""
     found = {}
 
     def add(reason, item, label, subject, *fact_ids):
@@ -193,8 +196,9 @@ def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels
 
     def closed(report):
         posted = (report["fact"].get("temporal") or {}).get("posted_day")
-        return posted is not None and any(known["day"] > posted and same_matter(known, report)
-                                          for key in report["keys"] for known in standing.get(key, ()))
+        return posted is not None and report.get("state") != "conflicting" and any(
+            known["day"] > posted and names(known["fact"]) & names(report["fact"]) and same_matter(known, report)
+            for key in report["keys"] for known in standing.get(key, ()))
 
     def label(report, item):
         named = sorted({name for row in by_fact.get(report["fact"]["id"], ()) for name in row["names"]})

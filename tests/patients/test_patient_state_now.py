@@ -106,6 +106,19 @@ def test_an_amount_beside_one_report_does_not_hide_the_dispute():
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
 
 
+@pytest.mark.parametrize("later", [_use(3, "本日、朝の薬を服用しました。", day=1, details=()), _use(3, TOOK, day=1)])
+def test_a_disagreement_stays_to_be_checked_whatever_is_recorded_later(later):
+    now = _now(_use(1, TOOK), _use(2, "本日8時、合成薬Aを服用していません。"), later)
+    assert ("conflicting", ["fact-1", "fact-2"]) in [(reason, refs[:2]) for reason, refs in _reasons(now)]
+
+
+@pytest.mark.parametrize("text,details,closed", [(TOOK, DRUG, True), ("本日、朝の薬を服用しました。", (), False),
+                                                 ("本日8時、合成薬Bを服用しました。", (("drug_name", "合成薬B"),), False)])
+def test_only_a_later_record_of_the_same_name_closes_an_undated_one(text, details, closed):
+    now = _now(_use(1, "先週、合成薬Aを服用しました。"), _use(2, text, day=1, details=details))
+    assert (("time_unknown", ["fact-1"]) in _reasons(now)) is not closed
+
+
 ACHE = (("symptom", "疼痛"),)   # a name that says nothing of the place
 
 
