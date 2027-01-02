@@ -5,7 +5,7 @@ never made current here, whatever the words say. Nothing is stored, generated or
 from datetime import datetime
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import FOLD
+from patient_state_events import FOLD, different_doses
 from patient_state_items import _CORRECTING, ITEMS, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -46,6 +46,27 @@ def _newest(rows):
 
 def _agree(rows):
     return len({((row["value"] or "").translate(FOLD), row["assertion"] == "denied") for row in rows}) < 2
+
+
+def _dispute(rows):
+    """Mark the reports of one day that say yes and no about using one drug, unless they name different doses.
+
+    Two clock times do not settle it: 「8時30分、飲んでいません」 may be about the dose of eight o'clock."""
+    days = {}
+    for row in rows:
+        if row["axis"] == "use" and row["at"] and row["value"] in ("使用あり", "使用中", "使用なし"):
+            days.setdefault((row["subject"], tuple(row["names"]), row["at"][:10]), []).append(row)
+    found = []
+    for members in days.values():
+        denied = [row for row in members if row["value"] == "使用なし"]
+        pairs = [(row, other) for row in denied for other in members
+                 if other not in denied and not different_doses(row["doses"], other["doses"])]
+        disputed = {id(row) for pair in pairs for row in pair}
+        if disputed:
+            found.append([row for row in members if id(row) in disputed])
+            for row in found[-1]:
+                row["state"] = "conflicting"
+    return found
 
 
 def _label(row, item_labels):
@@ -105,13 +126,14 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
 
     dated = [row for row in rows if row["at"]]
     standing = [row for row in dated if row["state"] in _STANDING]
-    earlier = [row for row in dated if (row["state"] == "history" or row["report"].get("doubted")) and standing_before(row)]
+    earlier = [row for row in dated if row["state"] != "conflicting" and standing_before(row)
+               and (row["state"] == "history" or row["report"].get("doubted"))]
     last, unsettled = _newest(standing), None
     earlier += [row for row in standing if row not in last]
     if last and not _agree(last):
         reason = "conflicting" if len({row["at"] for row in last}) == 1 else "order_unknown"
         unsettled, last = (reason, last), []
-    elif last and (withheld or any(row["state"] in ("conflicting", "unconfirmed") and not row["report"].get("doubted")
+    elif last and (withheld or any((row["state"] == "conflicting" or row["state"] == "unconfirmed" and not row["report"].get("doubted"))
                                    and not _before(row, last[0]) for row in dated)):
         earlier, last = earlier + last, []
     bound = last or (unsettled[1] if unsettled else [])
@@ -150,7 +172,7 @@ def _about_patient(subject, item):
     return subject in ("patient", "unknown") or item in _WISHES
 
 
-def _attention(assessed, occurrences, unsettled, evidence, item_labels):
+def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels):
     """Every reason on its own, so one never hides another. A later settled observation closes an older one."""
     found = {}
 
@@ -178,6 +200,9 @@ def _attention(assessed, occurrences, unsettled, evidence, item_labels):
     for row in occurrences:
         by_fact.setdefault(row["fact_id"], []).append(row)
     repeated = {row["fact_id"] for row in occurrences if row["repeats"]}
+    for rows in disputes:
+        report = rows[0]["report"]
+        add("conflicting", rows[0]["item"], label(report, rows[0]["item"]), rows[0]["subject"], *(row["fact_id"] for row in rows))
     for report in assessed["reports"]:
         fid, item = report["fact"]["id"], next(iter(report["keys"]), None)
         if report["fact"].get("category") == "allergies" and report["state"] != "plan" and _about_patient(report["subject"], None):
@@ -249,11 +274,14 @@ def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_la
     evidence = _Evidence(occurrences, assessed["sources"], versions)
     bound = {r["source_fact_id"] for r in assessed["relations"] if r["type"] in ("corrects", "retracts")}
     corrections = [r for r in (*assessed["reports"], *assessed["lost"]) if r["fact"]["id"] not in bound and _corrects(r["fact"])]
-    series = {}
+    read = []
     for row in occurrences:
         asks = row["report"]["apart"] and row["state"] != "history"   # it says nothing of the value
         if row["item"] and row["state"] != "plan" and not asks and row["axis"] != "unread" and not row["repeats"] and _about_patient(row["subject"], row["item"]):
-            series.setdefault(row["series"], []).append(row)
+            read.append(row)
+    disputes, series = _dispute(read), {}
+    for row in read:
+        series.setdefault(row["series"], []).append(row)
     rows, unsettled = [], []
     for members in series.values():
         row, open_ = _row(members, withheld=outdated or freshness["publication"] == "unpublished",
@@ -262,7 +290,7 @@ def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_la
         unsettled += [open_] if open_ else []
     order = list(ITEMS)
     rows.sort(key=lambda row: (order.index(row["item"]), row["label"]))
-    attention = _attention(assessed, occurrences, unsettled, evidence, item_labels)
+    attention = _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels)
     if outdated and not any(entry["reason"] == "invalidated" for entry in attention):
         attention.append(gone)
     plans = _plans(occurrences, evidence, item_labels, clinical_at)

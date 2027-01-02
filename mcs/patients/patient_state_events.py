@@ -20,6 +20,13 @@ _CLOCK = re.compile(r"(?P<part>午前|午後|早朝|朝|昼|夕方?|夜|深夜|�
 # A rounded or open-ended time, a name (「8時の薬」) and an errand's time are not the moment of the observation.
 _NOT_A_MOMENT = re.compile(r"\s*(?:頃|ごろ|ころ|前|過ぎ|すぎ|以降|以後|まで|から|より|の|[~\-−ー–])")
 _ERRAND = re.compile(r"\s*に?(?:訪問|往診|受診|来局|電話|連絡|報告|相談)")
+# The dose a report says was taken or not: 「朝の薬」「夕食後」. A bare 「朝」 or 「昼」 names one only where
+# the quote has no word of a visit, a call or a check, which may be what was done then.
+_DOSE_TIMES = {"朝": ("朝",), "昼": ("昼",), "夕": ("夕",), "夜": ("夕", "眠前"), "晩": ("夕", "眠前"), "眠": ("眠前",),
+               "就": ("眠前",), "寝": ("眠前",)}   # 「夜の薬」 may be the one of the evening meal or of bedtime
+_NAMED_DOSE = re.compile(r"(?P<when>[朝昼夕夜晩])(?:食(?:直?[前後]|間)|(?:の|分の?)(?:頓服|薬|分|服用|内服|定時))|(?P<bed>眠前|就寝前|寝る前)")
+_BARE_DOSE = re.compile(r"(?P<when>[朝昼夕夜晩])方?(?=[はもに、]|\d)")
+_NOT_A_DOSE = re.compile(r"訪問|往診|受診|来局|来所|電話|連絡|報告|相談|確認|聴取|時点|現在|まだ")
 _TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
 
 _MARKS = {
@@ -96,6 +103,11 @@ def _clock(hit, text, planned):
     """(hour, minute) of a clock time that names one moment, else None."""
     if _NOT_A_MOMENT.match(text, hit.end()) or not planned and _ERRAND.match(text, hit.end()):
         return None
+    return _hour(hit)
+
+
+def _hour(hit):
+    """(hour, minute) as written, or None where the half of the day is open."""
     part, hour = hit["part"], int(hit["hour"])
     when = _occasion(hit.group()[len(part or ""):] if part not in ("午前", "午後") else hit.group())
     if not isinstance(when, tuple) or when[0] > 23 or when[1] > 59:
@@ -103,6 +115,28 @@ def _clock(hit, text, planned):
     if part not in ("午前", "午後", "早朝", "朝") and hour < 12 and (part or hour < 7):
         return None   # 「3時」 and 「夜8時」 do not say which half of the day
     return when
+
+
+def doses(text, drugs):
+    """The doses of the day a folded text names. Empty when it names none.
+
+    A clock time names one only for a drug taken as needed, and only by its part of the day: two times
+    within one morning do not show that they were two doses."""
+    as_needed = "頓服" in text
+    for drug in sorted(drugs, key=len, reverse=True):
+        text = text.replace(drug.translate(FOLD), "薬")
+    found = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}
+    if not _NOT_A_DOSE.search(text):
+        found.update(word for hit in _BARE_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]])
+        if as_needed:
+            hours = [when[0] for hit in _CLOCK.finditer(text) if (when := _hour(hit))]
+            found.update("朝" if hour < 11 else "昼" if hour < 16 else "夕" for hour in hours)
+    return frozenset(found)
+
+
+def different_doses(one, other):
+    """Whether both reports name their dose and none is the same. Two clock times alone do not show it."""
+    return bool(one and other and not one & other)
 
 
 def _clauses(text):
@@ -295,6 +329,8 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     if value and axis in ("score", "fluid", "volume") and conditions.get("scale") != "NRS":
         unit = _UNIT.search(value.translate(FOLD))
         conditions.setdefault("unit", unit.group().lower() if unit else None)
+    if axis == "use":
+        conditions.pop("unit", None)   # whether it was used is one thing, with or without an amount beside it
     missing = [kind for kind, (_, open_) in marks.items() if open_]
     window = _WINDOW.search(reading.text)
     missing += [kind for kind in _NEEDS.get(axis, ()) if kind not in missing
@@ -313,7 +349,8 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     named = names(fact)
     series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
-    return {"extent": extent(reading.text), "unclear": [kind for kind, (_, open_) in marks.items() if open_],
+    part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
+    return {"extent": extent(reading.text), "doses": doses(part, named) if axis == "use" else None, "unclear": [kind for kind, (_, open_) in marks.items() if open_],
             "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,

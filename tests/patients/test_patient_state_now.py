@@ -63,6 +63,49 @@ def test_yes_and_no_about_the_same_dose_are_both_shown_and_neither_is_current():
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
 
 
+def _use(mid, text, *, day=0, hours=10, details=DRUG):
+    return _at(_fact(mid, "medications", text, day=day, details=details), hours * HOUR)
+
+
+TOOK = "本日8時、合成薬Aを服用しました。"
+
+
+@pytest.mark.parametrize("used,unused", [
+    (TOOK, "本日8時30分、合成薬Aは飲んでいません。"),
+    (TOOK, "本日12時、合成薬Aは飲んでいません。"),                            # noon may be when it was noticed
+    ("本日朝、合成薬Aを服用しました。", "本日12時、昼の訪問時に合成薬Aは飲んでいません。"),   # a visit's time is no dose
+    ("本日8時、朝の合成薬Aを服用しました。", "本日12時、合成薬Aは飲んでいません。"),        # only one names its dose
+    ("本日8時、朝の合成薬Aを服用しました。", "本日8時30分、朝食後の合成薬Aは飲んでいません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。")])
+@pytest.mark.parametrize("hours", [(9, 10), (10, 9)])
+def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_doses(used, unused, hours):
+    now = _now(_use(1, used, hours=hours[0]), _use(2, unused, hours=hours[1]))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
+@pytest.mark.parametrize("used,unused", [
+    ("本日8時、朝の合成薬Aを服用しました。", "本日12時、昼の合成薬Aは服用していません。"),
+    ("本日8時、朝食後に合成薬Aを服用しました。", "本日12時、昼食後の合成薬Aは服用していません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日12時、頓服の合成薬Aは服用していません。")])
+def test_two_named_doses_of_one_day_are_two_observations(used, unused):
+    now = _now(_use(1, used), _use(2, unused, hours=11))
+    assert _current(now) == [(("使用なし", "10-15T12:00"), "使用あり")] and now["attention"] == []
+
+
+def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():
+    morning = _use(1, "本日8時、朝の合成薬Aを服用しました。"), _use(2, "本日8時30分、朝の合成薬Aは服用していません。")
+    for later in (_use(3, "本日12時、昼の合成薬Aを服用しました。", hours=11), _use(3, TOOK, day=1)):
+        now = _now(*morning, later)
+        row, = now["rows"]
+        assert (row["current"]["refs"], row["previous"]) == (["fact-3"], None)
+        assert _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
+def test_an_amount_beside_one_report_does_not_hide_the_dispute():
+    now = _now(_use(1, TOOK, details=(*DRUG, ("unit", "錠"))), _use(2, "本日8時30分、合成薬Aは飲んでいません。"))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
 NRS = "安静時の腰痛はNRS "
 SEVEN, TEN = f"本日7時30分、{NRS}6/10。", f"本日10時30分、{NRS}3/10。"
 
