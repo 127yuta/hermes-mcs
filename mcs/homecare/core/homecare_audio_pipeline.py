@@ -1125,17 +1125,30 @@ def _asr_aligner_compatible(
         return False
     if cand_a.device_policy != cand_b.device_policy:
         return False
+    return _artifacts_without(cand_a, ("diarizer_",)) == _artifacts_without(cand_b, ("diarizer_",))
 
-    def _asr_align_artifacts(cand: audio_registry.AudioCandidate) -> tuple[tuple[str, str, str, int, bool], ...]:
-        items = [
-            (a.role, a.relpath, a.sha256, a.size, a.executable)
-            for a in cand.artifacts
-            if not a.role.startswith("diarizer_")
-        ]
-        items.sort()
-        return tuple(items)
 
-    return _asr_align_artifacts(cand_a) == _asr_align_artifacts(cand_b)
+def _artifacts_without(
+    cand: audio_registry.AudioCandidate, role_prefixes: tuple[str, ...],
+) -> list[tuple[str, str, str, int, bool]]:
+    return sorted(
+        (a.role, a.relpath, a.sha256, a.size, a.executable)
+        for a in cand.artifacts
+        if not a.role.startswith(role_prefixes)
+    )
+
+
+def _can_show_by_segment(
+    current: audio_registry.AudioCandidate,
+    fallback: audio_registry.AudioCandidate,
+) -> bool:
+    """時刻補正に失敗した認識結果を、時刻補正の無い構成の区間表示として保存できるか判定する。"""
+    if fallback.aligner.get("method", "none") != "none":
+        return False
+    if current.asr != fallback.asr or current.device_policy != fallback.device_policy:
+        return False
+    prefixes = ("diarizer_", "aligner_")
+    return _artifacts_without(current, prefixes) == _artifacts_without(fallback, prefixes)
 
 
 def _merge_stages(
@@ -1144,6 +1157,8 @@ def _merge_stages(
     diarize_rows: list[dict[str, Any]] | None,
     total_samples: int,
     merge_rule: dict[str, Any],
+    *,
+    aligner_used: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """asr・align・diarize を承認済み構成の規則で統合し、発言番号 n と文字を不変保持する。"""
     segments = [
@@ -1158,7 +1173,8 @@ def _merge_stages(
     if diarize_rows is None:
         return segments, [], "none"
 
-    merged = audio_merge.merge_by_rule(segments, align_rows, diarize_rows, total_samples, merge_rule)
+    merged = audio_merge.merge_by_rule(
+        segments, align_rows, diarize_rows, total_samples, merge_rule, aligner_used=aligner_used)
     if not audio_merge.verify_text_invariance(segments, merged):
         raise ValueError("invalid_fields")
     spans = [sp.to_store_dict() for sp in merged.spans]
@@ -1952,11 +1968,29 @@ def run_job_v2(
                     return _defer(exc.code)
                 except isolation.AudioReleasePending:
                     return _defer("audio_release_pending")
-                except Exception:
-                    return _fail(
-                        "align_failed",
-                        diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
-                    )
+                except Exception as exc:
+                    # 時刻補正の実行失敗・工程の時間切れだけは、時刻補正の無い承認構成があれば区間の文字を残す。
+                    # 全体の期限切れ・成果物の破損・取消し・承認の失効は失敗のままにする。
+                    fb = None
+                    if (diar_outcome == "ready" and not stopped() and time.monotonic() < budget.deadline
+                            and getattr(exc, "code", "") in ("audio_stage_failed", "audio_deadline_exceeded")):
+                        now_ts = float(now_fn())
+                        if _check_job_preconditions(
+                            db, job, root=root_path, now_ts=now_ts, expected_t_state="running",
+                            criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+                        )[0]:
+                            fb = _resolve_fallback_none(now_ts)
+                    if fb is None or not _can_show_by_segment(effective_candidate, fb[1]):
+                        return _fail(
+                            "align_failed",
+                            diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
+                        )
+                    use_fallback_none = True
+                    diar_outcome = "failed"
+                    effective_config_digest = fb[0].config_digest
+                    effective_diarizer_mode = "none"
+                    effective_candidate = fb[1]
+                    diarize_rows = None
 
             # ---- 工程 4: merge ----
             if stopped():
@@ -1971,6 +2005,7 @@ def run_job_v2(
                 diarize_rows if diar_outcome == "ready" else None,
                 total_samples,
                 effective_candidate.merge_rule,
+                aligner_used=effective_candidate.aligner.get("method", "none") != "none",
             )
             if diar_outcome == "ready":
                 final_diar_state = merged_diar_state
