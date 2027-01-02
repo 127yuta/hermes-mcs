@@ -1347,6 +1347,16 @@ class _QualityStep:
             if (semantic_jev.quality_api_key() == self.key and patient_context_quality_receipts._quality_owns(
                     self.ledger.db, self.pid, self.identity["input_key"], self.claim)):
                 cloud_circuit.record_jev_circuit_result_tx(self.ledger, error)
+                # Only an explicit refusal of the first POST frees this input
+                # for local evaluation. Keep partial answers and retries on Jev.
+                if (self.automatic and self.started_judge is None and before == 0
+                        and error is not None and error.kind == "payment_required"
+                        and type(error.status) is int and error.status == 402
+                        and error.detail == "http_402" and error.retryable is False):
+                    import semantic_runtime
+                    semantic_runtime.patient_summary_resolve_request_tx(
+                        self.ledger, self.reservation, self.identity, {}, set(),
+                        project_id=self.pid, purpose=self.purpose, refused="http_402")
 
         _generation_write(self.ledger, self.deadline, record)
 
@@ -1505,7 +1515,7 @@ def _capture_for_judge(st):
     if stopped is not None:
         return stopped
     st.started_judge = semantic_usage_receipts.patient_quality_started_judge(
-        st.ledger.db, st.pid, st.identity)
+        st.ledger.db, st.pid, st.identity, fallback_on_refusal=True)
     if st.started_judge is None or st.started_judge == st.scfg["judge"]:
         return None
     # Only a change of availability midway through one assessment requires
@@ -1831,7 +1841,8 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
     try:
         if st.automatic:
             import semantic_usage_receipts
-            started = semantic_usage_receipts.patient_quality_started_judge(ledger.db, pid, st.identity)
+            started = semantic_usage_receipts.patient_quality_started_judge(
+                ledger.db, pid, st.identity, fallback_on_refusal=True)
             if started != st.started_judge:
                 _note("identity_changed")
                 return "deferred", None

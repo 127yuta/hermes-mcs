@@ -197,8 +197,16 @@ def _unasked_key(result):
     return next((key for key in _UNASKED_RESULTS if set(result) == {"answers", "invalid", key}), None)
 
 
+def _payment_refused(meta):
+    """An observed external refusal contains neither an answer nor an invalid vote."""
+    return ("judge_provider" not in meta and
+            meta.get("quality_result") == {"answers": {}, "invalid": [], "refused": "http_402"})
+
+
 def _quality_result_parts(meta, request):
     result = meta.get("quality_result")
+    if _payment_refused(meta):
+        return {}, []
     unasked = _unasked_key(result)
     if unasked is not None:
         # nothing was asked, or the unresolved request was superseded: no question is answered or counted invalid
@@ -466,7 +474,7 @@ def patient_source_question_evidence(db, pid, identity, fact_ids):
         if parts is None:
             result["problems"].update(dict.fromkeys(matching, "unknown"))
             continue
-        if _unasked_key(meta["quality_result"]) is not None:
+        if _unasked_key(meta["quality_result"]) is not None or _payment_refused(meta):
             continue
         answers, invalid = parts
         checked = {fid: _source_answer_record(db, pid, usage_id, meta, request, fid, ref)
@@ -558,11 +566,13 @@ def patient_summary_usage_prunable(db, project_id, raw):
     return _quality_answer_evidence(db, project_id, request, dict.fromkeys(invalid), purpose=purpose)
 
 
-def patient_quality_started_judge(db, pid, identity):
+def patient_quality_started_judge(db, pid, identity, *, fallback_on_refusal=False):
     """Pin subsequent pages to the original judge, including an unanswered reservation.
 
     The audit key includes the judge. Compare the input and candidate instead,
     so that recovering Jev cannot restart a local page (or vice versa).
+    In automatic mode a confirmed 402 pins the next attempt to local only
+    if no other request owns any page of this input and candidate.
     """
     operation, _ = _quality_purpose(identity.get("purpose", "summary"))
     rows = db.execute(
@@ -570,16 +580,20 @@ def patient_quality_started_judge(db, pid, identity):
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.quality_request.input_key')=? "
         "AND json_extract(meta,'$.quality_request.candidate_key')=? ELSE 1 END "
         "ORDER BY artifact_id DESC", (pid, identity["input_key"], identity["candidate_key"]))
+    refused = False
     for raw, in rows:
         meta = _quality_json(raw)
         request = _quality_bound(meta)
         if request is None or meta.get("operation") != operation:
             raise ValueError("patient_summary_request_invalid")
+        if _payment_refused(meta):
+            refused = True
+            continue
         if (_unasked_key(meta.get("quality_result")) == "not_sent"
                 and _quality_result_parts(meta, request) is not None):
             continue
         return "local" if meta.get("judge_provider") == "local" else "jev"
-    return None
+    return "local" if refused and fallback_on_refusal else None
 
 
 def patient_summary_request_problem(db, pid, identity, fact_ids, *, purpose="summary"):
@@ -631,15 +645,15 @@ def patient_summary_request_problem(db, pid, identity, fact_ids, *, purpose="sum
 
 
 def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, invalid_ids, *, project_id,
-                                       purpose="summary", not_sent=None):
-    """Seal one request only with its already-persisted answer evidence, or as
-    ``not_sent`` (no answers) when its POST provably never started."""
+                                       purpose="summary", not_sent=None, refused=None):
+    """Seal one request with answer evidence, proof it never started, or a received refusal."""
     if not ledger.db.in_transaction or not isinstance(reservation, JevReservation):
         raise RuntimeError("patient_summary_transaction_required")
     keys = _quality_identity(identity, purpose=purpose)
     operation, _ = _quality_purpose(purpose)
     if (not isinstance(answers, dict) or not isinstance(invalid_ids, set)
-            or not_sent is not None and (not_sent not in _NOT_SENT_REASONS or answers or invalid_ids)):
+            or not_sent is not None and (not_sent not in _NOT_SENT_REASONS or answers or invalid_ids)
+            or refused is not None and (refused != "http_402" or not_sent is not None or answers or invalid_ids)):
         raise ValueError("patient_summary_result_invalid")
     row = ledger.db.execute("SELECT project_id,meta FROM artifacts WHERE kind='semantic_usage' AND artifact_id=?",
                             (reservation.artifact_id,)).fetchone()
@@ -668,6 +682,8 @@ def patient_summary_resolve_request_tx(ledger, reservation, identity, answers, i
         raise ValueError("patient_summary_result_invalid") from None
     if not_sent is not None:
         result["not_sent"] = not_sent
+    if refused is not None:
+        result["refused"] = refused
     candidate = {**meta, "quality_result": result}
     if not _quality_result(ledger.db, row[0], candidate, request):
         raise ValueError("patient_summary_result_invalid")
