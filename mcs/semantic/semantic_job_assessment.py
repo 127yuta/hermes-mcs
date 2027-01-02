@@ -58,7 +58,7 @@ def _carry_assessment(ledger, scfg, bundle, pid, mid, fp, policy, rows, guard):
 
 
 def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
-                   prev, deadline, *, diagnostics: dict):
+                   prev, deadline, *, diagnostics: dict, guard=None):
     """Primary Jev proposition assessment of one target, durably recorded.
 
     Returns (verdicts, flag): verdicts is None when no answer arrived (the
@@ -91,16 +91,43 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
             meta={**meta_base, "technical_status": "complete", "jev_requests": 0,
                   "skipped": "prefilter_no_signal"})
         return {}, flag
+
+    def save_wait(verdicts, meta):
+        ledger.artifact_add(
+            KIND_ASSESS, json.dumps({"target_message_id": mid, "verdicts": verdicts}, ensure_ascii=False),
+            project_id=pid, message_id=mid, model=jev.model_in_use(scfg), meta=meta)
+
     if jev_client is not None and state is not None:
         qs = {k: question for k, question in semantic_store.primary_questions(scfg).items()
               if k not in old}
         if not qs:
             _why(diagnostics, "assess_partial_invalid")
             return None, "hard"
+
+        def combine(answered):
+            new = semantic_store._partial_assessment(answered, scfg)
+            if not new.keys() <= qs.keys():
+                raise ValueError("semantic_partial_assessment_conflict")
+            return {**old, **new}
+
+        def checkpoint(answered):
+            # The next local page may not fit in this pass. Commit only
+            # complete pages, never carrying the write lock into inference.
+            current = combine(answered)
+            if not 0 < len(answered) < len(qs):
+                raise ValueError("semantic_partial_assessment_conflict")
+            with ledger.db:
+                if not ledger.db.in_transaction:
+                    ledger.db.execute("BEGIN IMMEDIATE")
+                guard("assessment_page")
+                save_wait(current, {**meta_base, "technical_status": "pending",
+                                    "jev_requests": jev_client.requests_made - req0})
+
         try:
             out = jev.evaluate_chunked(
                 jev_client, state, qs, deadline,
-                scfg["max_questions_per_request"])
+                scfg["max_questions_per_request"],
+                on_progress=checkpoint if guard is not None and "_fallback_from_policy" in scfg else None)
             answers = out["answers"]
         except jev.JevError as e:
             meta_base["technical_status"] = (
@@ -109,10 +136,7 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
             flag = _jev_fail_flag(e)
             try:
                 if hasattr(e, "partial_answers"):
-                    new = semantic_store._partial_assessment(e.partial_answers, scfg)
-                    if set(new) - set(qs) or set(new) & set(old):
-                        raise ValueError("semantic_partial_assessment_conflict")
-                    partial = {**old, **new}
+                    partial = combine(e.partial_answers)
                     e.partial_verdicts = partial
             except (ValueError, TypeError):
                 e.partial_invalid = True
@@ -133,13 +157,7 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
                 prev["meta"].get("error_kind"), prev["content"].get("verdicts")) != (
                 meta_base["technical_status"],
                 meta_base.get("error_kind"), partial):
-            ledger.artifact_add(
-                KIND_ASSESS,
-                json.dumps({"target_message_id": mid,
-                            "verdicts": partial},
-                           ensure_ascii=False),
-                project_id=pid, message_id=mid,
-                model=jev.model_in_use(scfg), meta=meta_base)
+            save_wait(partial, meta_base)
         return None, flag
     target_verdicts = {k: {"noul": a["noul"],
                            "verdict": jev.verdict_for(
@@ -266,7 +284,7 @@ def _primary_assessment(run, mid, rows):
             return STOP
         target_verdicts, flag = _assess_target(
             ledger, scfg, run.bundle, run.jev_client, pid, mid, fp, policy,
-            prev, run.deadline, diagnostics=run.diagnostics)
+            prev, run.deadline, diagnostics=run.diagnostics, guard=run.guard)
         if target_verdicts is None:
             error = getattr(run.jev_client, "last_error", None)
             reason = semantic_audit_rules.jev_skip_reason(error)
