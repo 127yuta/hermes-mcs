@@ -1102,6 +1102,7 @@ def build_default_runners(
             else:
                 merged = audio_merge.merge_by_rule(
                     asr_rows, align_rows, diar_rows, total_samples, cand.merge_rule,
+                    aligner_used=cand.aligner.get("method", "none") != "none",
                 )
                 hyp_segments = merged.to_eval_segments()
             timings["merge"] = max(0.0, time.monotonic() - t_m0)

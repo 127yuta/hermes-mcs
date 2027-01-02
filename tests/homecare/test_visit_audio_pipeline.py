@@ -358,11 +358,11 @@ def _standard_stage_runner(order_log: list[str] | None = None, *, config_log: li
             return pipeline.StageOutput(
                 rows=[
                     {
-                        "word_index": 0, "segment_n": 0, "char_start": 0, "char_end": 7,
+                        "word_index": 0, "segment_n": 0, "char_start": 0, "char_end": 8,
                         "start_sample": 0, "end_sample": 16000, "status": "aligned",
                     },
                     {
-                        "word_index": 1, "segment_n": 1, "char_start": 0, "char_end": 7,
+                        "word_index": 1, "segment_n": 1, "char_start": 0, "char_end": 8,
                         "start_sample": 16000, "end_sample": 32000, "status": "aligned",
                     },
                 ],
@@ -1641,3 +1641,74 @@ def test_swap_growth_is_counted_from_the_moment_the_host_lock_was_taken(env, mon
     )
     assert order == []
     assert (result["status"], result["reason"], result["failure_count"]) == ("deferred", locks.DEFER_SWAP, 0)
+
+
+def _use_none_fallback_without_aligner(env) -> str:
+    """分離なしの代替構成を、時刻補正の無い承認構成へ差し替える。認識の成果物は受付構成と同じ。"""
+    root = env["root"]
+    entry, digest = _make_candidate_entry(
+        root, entry_id="none-plain", generation_id="g-none-plain", diarizer_method="none",
+        aligner_method="none", weights_bytes=b"asr-weights-a",
+    )
+    (root / approval.RECEIPTS_DIR_REL / f"{env['rec_none'].report_digest}.json").unlink()
+    _approve_config(root, env["criteria_path"], env["level"], config_digest=digest, diarizer_mode="none",
+                    activate=False)
+    _write_registry(root, [*env["entries"], entry])
+    return digest
+
+
+def _run_with_failing_align(env, fail):
+    db, actor, patient, root = env["db"], env["actor"], env["patient"], env["root"]
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _record_audio(db, actor, visit_id)
+    assert pipeline.enqueue_v2(db, audio_id, root=root, now=NOW_BASE + 5, criteria_path=env["criteria_path"]) is True
+    base = _standard_stage_runner()
+    reached: list[str] = []
+
+    def runner(stage: str, ctx: pipeline.StageContext) -> pipeline.StageOutput:
+        if stage == "align":
+            reached.append(stage)
+            fail(ctx)
+        return base(stage, ctx)
+
+    result = pipeline.run_one_v2(db, root=root, stage_runner=runner,
+                                 now_fn=lambda: NOW_BASE + 10, criteria_path=env["criteria_path"])
+    assert reached == ["align"]
+    return audio_id, result
+
+
+def test_alignment_failure_falls_back_to_an_approved_config_without_aligner(env):
+    db = env["db"]
+    digest = _use_none_fallback_without_aligner(env)
+
+    def fail(_ctx):
+        raise isolation.AudioIsolationError("audio_stage_failed", stage="align")
+
+    audio_id, result = _run_with_failing_align(env, fail)
+    assert result is not None and result["status"] == "ready" and result["diarization_state"] == "failed"
+    assert db.execute("SELECT model_digest,segment_count FROM visit_transcripts WHERE audio_id=?",
+                      (audio_id,)).fetchone()[:2] == (digest, 2)
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_spans WHERE audio_id=?",
+                      (audio_id,)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("case", ["aligned_fallback_only", "entity_changed", "approval_revoked", "total_deadline"])
+def test_alignment_failure_stays_failed_when_segment_display_is_not_allowed(env, case):
+    db, root = env["db"], env["root"]
+    if case != "aligned_fallback_only":
+        _use_none_fallback_without_aligner(env)
+
+    def fail(ctx):
+        if case == "entity_changed":
+            raise isolation.AudioIsolationError("audio_entity_changed", stage="align")
+        if case == "approval_revoked":
+            (root / approval.RECEIPTS_DIR_REL / f"{env['rec_diar'].report_digest}.json").unlink()
+        if case == "total_deadline":
+            ctx.budget.deadline = 0.0
+            raise isolation.AudioStageTimeout("audio_deadline_exceeded", stage="align")
+        raise isolation.AudioIsolationError("audio_stage_failed", stage="align")
+
+    audio_id, result = _run_with_failing_align(env, fail)
+    assert result is not None and result["status"] == "failed" and result["reason"] == "align_failed"
+    assert db.execute("SELECT state,segment_count FROM visit_transcripts WHERE audio_id=?",
+                      (audio_id,)).fetchone()[:2] == ("failed", 0)
