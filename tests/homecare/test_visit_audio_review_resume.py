@@ -92,7 +92,7 @@ def _add_recording(
         )
         if stop:
             audio.stop_tx(
-                db, visit_id, seg["audio_id"], 0, actor=actor,
+                db, visit_id, seg["audio_id"], 0, actor=actor, actor_context=ctx,
                 reason="interrupted" if gap else "stopped", now=now + 2,
             )
     audio_id = seg["audio_id"]

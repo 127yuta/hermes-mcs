@@ -332,11 +332,11 @@ def meeting_transcript(db, meeting_id, *, actor=None, actor_context=None, now=No
     patient_id = meeting["patient_id"]
     if not _has_meeting_column(db):
         return {"meeting_id": meeting_id, "patient_id": patient_id, "recordings": []}
-    if audio.caller_blocker(db, actor_context) is not None and db.execute(
+    if audio.caller_blocker(db, actor_context, now=now) is not None and db.execute(
         "SELECT 1 FROM visit_audio WHERE meeting_id=? LIMIT 1", (meeting_id,)
     ).fetchone() is None:
         return {"meeting_id": meeting_id, "patient_id": patient_id, "recordings": []}
-    reason = audio.caller_blocker(db, actor_context)
+    reason = audio.caller_blocker(db, actor_context, now=now)
     if reason is not None:
         raise ValueError(reason)
     if actor is not None and (actor_context or {}).get("staff_id") is not None and actor_context["staff_id"] != actor:

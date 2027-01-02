@@ -447,7 +447,7 @@ def test_identical_merge_rule_accepts_both_pyannote_and_fluidaudio_outputs_and_s
                 db, visit_id, seg_row["audio_id"], sec, base64.b64encode(b"\x02" * 32000).decode(),
                 actor=actor, actor_context=ctx, now=now + sec + 1,
             )
-        audio.stop_tx(db, visit_id, seg_row["audio_id"], 3, actor=actor, reason="stopped", now=now + 4)
+        audio.stop_tx(db, visit_id, seg_row["audio_id"], 3, actor=actor, actor_context=ctx, reason="stopped", now=now + 4)
     audio_id = seg_row["audio_id"]
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "

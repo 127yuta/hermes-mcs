@@ -715,7 +715,7 @@ def list_recordings(
         scope_args,
     ).fetchall()
 
-    signed_in = audio.caller_blocker(db, actor_context) is None
+    signed_in = audio.caller_blocker(db, actor_context, now=now_ts) is None
     caller_staff_id = (actor_context or {}).get("staff_id") if signed_in else None
     if caller_staff_id is None and signed_in and positive(actor):
         caller_staff_id = actor
@@ -1212,7 +1212,7 @@ def get_recording_detail(
 
     now_ts = time.time() if now is None else float(now)
     is_restored = audio.restored(db)
-    caller_reason = audio.caller_blocker(db, actor_context)
+    caller_reason = audio.caller_blocker(db, actor_context, now=now_ts)
     signed_in = caller_reason is None
     caller_staff_id = (actor_context or {}).get("staff_id") if signed_in else None
     if caller_staff_id is None and signed_in and positive(actor):

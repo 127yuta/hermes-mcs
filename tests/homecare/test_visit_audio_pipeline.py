@@ -278,7 +278,7 @@ def _record_audio(
                 visit_id,
                 seg["audio_id"],
                 seconds - 1,
-                actor=actor,
+                actor=actor, actor_context=ctx,
                 reason=stop_reason,
                 now=now + seconds,
             )

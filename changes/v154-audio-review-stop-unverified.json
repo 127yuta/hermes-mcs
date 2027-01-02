@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "録音の停止と開始で、サインインを確かめる基準をそろえる",
+  "summary": "サインインを確かめられない停止は欠けありの中断にします。録音と文字記録のサインイン確認は、その取引の時刻で判定します。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "サインイン情報の無い内部呼出しは、開始者本人とはみなさない",
+    "録音・一覧・会議の文字記録は、取引の時刻をサインイン期限の判定に渡す"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio.py",
+    "mcs/homecare/core/homecare_audio_manager.py",
+    "mcs/homecare/core/homecare_transcription.py"
+  ]
+}

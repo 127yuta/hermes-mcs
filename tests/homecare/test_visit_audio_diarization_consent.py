@@ -345,7 +345,7 @@ def test_changing_diarization_consent_during_live_recording_keeps_pcm_intact(wor
             db, visit_id, seg["audio_id"], 1, base64.b64encode(b"\x02" * 32000).decode(),
             actor=actor, actor_context=ctx, now=now + 2,
         )
-        stopped = audio.stop_tx(db, visit_id, seg["audio_id"], 1, actor=actor, reason="stopped", now=now + 2)
+        stopped = audio.stop_tx(db, visit_id, seg["audio_id"], 1, actor=actor, actor_context=ctx, reason="stopped", now=now + 2)
     assert second["next_seq"] == 2
     assert (stopped["state"], stopped["has_gap"], stopped["samples"]) == ("sealed", False, 32000)
 
@@ -378,7 +378,7 @@ def test_reagree_never_auto_reprocesses_past_audio_and_off_setting_allows_revoke
             db, visit_id, seg["audio_id"], 0, base64.b64encode(b"\x03" * 32000).decode(),
             actor=actor, actor_context=ctx, now=now + 1,
         )
-        audio.stop_tx(db, visit_id, seg["audio_id"], 0, actor=actor, reason="stopped", now=now + 1)
+        audio.stop_tx(db, visit_id, seg["audio_id"], 0, actor=actor, actor_context=ctx, reason="stopped", now=now + 1)
     audio_id = seg["audio_id"]
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "

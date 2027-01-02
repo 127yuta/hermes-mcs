@@ -470,7 +470,7 @@ def status(db, visit_id, *, actor_context=None, now=None):
     reason = blocker(db, visit, starting=True)
     if reason is None and _visit_samples(db, visit_id) >= VISIT_MAX_SAMPLES:
         reason = "too_long"
-    caller = caller_blocker(db, actor_context) or assignment_blocker(visit, (actor_context or {}).get("staff_id"))
+    caller = caller_blocker(db, actor_context, now=now) or assignment_blocker(visit, (actor_context or {}).get("staff_id"))
     holder = consent.recording_consent(db, visit["patient_id"])
     return {"visit_id": visit_id, "patient_id": visit["patient_id"], "visit_version": visit["version"],
             "recording_enabled": recording_enabled(db), "restored": restored(db),
@@ -497,7 +497,7 @@ def meeting_status(db, meeting_id, *, actor=None, actor_context=None, now=None, 
     staff_id = (actor_context or {}).get("staff_id")
     if staff_id is None and actor is not None:
         staff_id = actor
-    caller = caller_blocker(db, actor_context) or meeting_assignment_blocker(attendee_ids, staff_id)
+    caller = caller_blocker(db, actor_context, now=now) or meeting_assignment_blocker(attendee_ids, staff_id)
     holder = consent.recording_consent(db, meeting["patient_id"])
     return {
         "meeting_id": meeting_id,
@@ -695,10 +695,10 @@ def caller_blocker(db, actor_context, *, now=None):
     return None
 
 
-def _require_session(db, actor_context, actor):
+def _require_session(db, actor_context, actor, *, now=None):
     """The writer is the signed-in staff member itself (the body's actor cannot stand in for the session); the
     tag of that sign-in, which ties a segment to the device that started it."""
-    reason = caller_blocker(db, actor_context)
+    reason = caller_blocker(db, actor_context, now=now)
     if reason is not None:
         raise ValueError(reason)
     tag = actor_context.get("session_tag")
@@ -737,7 +737,7 @@ def start_tx(db, visit_id, *, actor, actor_context, expected_version, consent_id
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    tag = _require_session(db, actor_context, actor)
+    tag = _require_session(db, actor_context, actor, now=now)
     visit = _visit(db, visit_id)
     check_tx(db, None)
     reason = blocker(db, visit, starting=True)
@@ -778,7 +778,7 @@ def start_meeting_tx(db, registry, meeting_id, expected_meeting_version, consent
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    tag = _require_session(db, actor_context, actor)
+    tag = _require_session(db, actor_context, actor, now=now)
     meeting = _meeting(db, meeting_id)
     attendee_ids = _meeting_attendees(db, meeting_id)
     check_tx(db, None)
@@ -909,7 +909,7 @@ def piece_tx(db, visit_id, audio_id, seq, pcm, *, actor, actor_context, now=None
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    tag = _require_session(db, actor_context, actor)
+    tag = _require_session(db, actor_context, actor, now=now)
     if type(seq) is not int or seq < 0:
         raise InvalidFields(["seq"])
     data = _decode(pcm)
@@ -928,7 +928,7 @@ def piece_meeting_tx(db, meeting_id, audio_id, seq, pcm_b64, *, actor, actor_con
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
     require_actor(db, actor)
-    tag = _require_session(db, actor_context, actor)
+    tag = _require_session(db, actor_context, actor, now=now)
     if type(seq) is not int or seq < 0:
         raise InvalidFields(["seq"])
     data = _decode(pcm_b64)
@@ -943,12 +943,10 @@ def piece_meeting_tx(db, meeting_id, audio_id, seq, pcm_b64, *, actor, actor_con
 
 
 def _started_here(row, actor, actor_context):
-    """この区間を始めた職員の、同じサインインからの停止か。``actor_context`` の無い内部の呼出しは職員だけを見る。"""
-    if row["actor"] != actor:
-        return False
-    return actor_context is None or (actor_context.get("auth_method") == "session"
-                                     and actor_context.get("staff_id") == actor
-                                     and actor_context.get("session_tag") == row["session_tag"])
+    """この区間を始めた職員の、同じサインインからの停止か。確かめられない停止（``actor_context`` 無し）は違うとみなす。"""
+    context = actor_context or {}
+    return (row["actor"] == actor and context.get("auth_method") == "session" and context.get("staff_id") == actor
+            and context.get("session_tag") == row["session_tag"])
 
 
 def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, actor_context, reason, audit_context, now, received_at):

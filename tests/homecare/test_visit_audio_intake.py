@@ -109,8 +109,7 @@ def piece(db, actor, visit, audio_id, seq, data, *, context="session"):
 
 
 def stop(db, actor, visit, audio_id, last_seq, reason="stopped"):
-    return write(db, actor, "audio.stop", {"visit": visit, "audio": audio_id, "last_seq": last_seq, "reason": reason},
-                 context=None)["segment"]
+    return write(db, actor, "audio.stop", {"visit": visit, "audio": audio_id, "last_seq": last_seq, "reason": reason})["segment"]
 
 
 def sounds(db):

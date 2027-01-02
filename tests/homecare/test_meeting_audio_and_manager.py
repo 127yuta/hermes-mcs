@@ -481,7 +481,7 @@ def test_meeting_recording_lifecycle_refusal_revoke_and_transcription(tmp_path):
                 )
                 audio.piece_tx(db, v1["visit_id"], v_seg["audio_id"], 0, _pcm(16000, 5),
                                actor=admin, actor_context=_session(admin), now=t0 + 6)
-                audio.stop_tx(db, v1["visit_id"], v_seg["audio_id"], 0, actor=admin, reason="stopped", now=t0 + 6.5)
+                audio.stop_tx(db, v1["visit_id"], v_seg["audio_id"], 0, actor=admin, actor_context=_session(admin, TAG_A), reason="stopped", now=t0 + 6.5)
         finally:
             transcription.ready = orig_ready2
 
@@ -670,7 +670,7 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 )
                 audio.piece_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, _pcm(16000, 1),
                                actor=admin, actor_context=_session(admin, TAG_A), now=t0 + 1)
-                audio.stop_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, actor=admin, reason="stopped", now=t0 + 1.5)
+                audio.stop_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, actor=admin, actor_context=_session(admin, TAG_A), reason="stopped", now=t0 + 1.5)
 
                 seg_v2 = audio.start_tx(
                     db, v2["visit_id"], actor=staff2, actor_context=_session(staff2, TAG_B),
@@ -678,7 +678,7 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 )
                 audio.piece_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, _pcm(16000, 2),
                                actor=staff2, actor_context=_session(staff2, TAG_B), now=t0 + 3)
-                audio.stop_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, actor=staff2, reason="stopped", now=t0 + 3.5)
+                audio.stop_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, actor=staff2, actor_context=_session(staff2, TAG_B), reason="stopped", now=t0 + 3.5)
 
                 seg_m1 = audio.start_meeting_tx(
                     db, reg, m1["meeting_id"], m1["version"], c1,
