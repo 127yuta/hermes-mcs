@@ -39,7 +39,7 @@ _PHARMACY_SCRIPTS = (
     "pharmacy.js", "pharmacy_dispensing.js",
 )
 _SCRIPTS = (
-    "ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "panels.js", "ops.js", "boot.js", "visit_audio_review.js", "today.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js",
+    "ui_kit.js", "homecare_registry.js", "app_runtime.js", "app.js", "patient_now.js", "panels.js", "ops.js", "boot.js", "visit_audio_review.js", "today.js", "editor_drafts.js", "record_forms.js", "clinical.js", "patient_profile.js",
     "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "organizations.js", "professional_review.js",
     "relationships.js", "patient_files.js", "patient_workflows.js", "contact_topics.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js",
     "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js",

@@ -741,6 +741,50 @@
    }
   },
   {
+   "name": "patient_now.js",
+   "provides": [
+    "NOW_MISSING",
+    "NOW_PENDING",
+    "NOW_REASONS",
+    "NOW_SUBJECTS",
+    "nowConcern",
+    "nowConcerns",
+    "nowPlan",
+    "nowState",
+    "nowSubject",
+    "nowWhen",
+    "patientNow"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDisclosureEscape",
+     "card",
+     "chip",
+     "el",
+     "fail",
+     "panelReads",
+     "postTime",
+     "readProblem"
+    ],
+    "homecare_registry.js": [
+     "dayLabel",
+     "siteToday"
+    ],
+    "app_runtime.js": [
+     "channelIds",
+     "patientApi",
+     "roomSource",
+     "sameChannel"
+    ],
+    "app.js": [
+     "openDetail",
+     "postBody",
+     "readEvidence"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "panels.js",
    "provides": [
     "addSourceResults",
@@ -826,6 +870,7 @@
      "acquisitionLabel",
      "api",
      "combineSignals",
+     "currentChannel",
      "inCurrentChannel",
      "patientApi",
      "roomSource",
@@ -847,6 +892,9 @@
      "preserveFollowing",
      "readEvidence",
      "shell"
+    ],
+    "patient_now.js": [
+     "patientNow"
     ],
     "ops.js": [
      "leaveRequestPage",
@@ -1661,8 +1709,7 @@
      "icon",
      "kv",
      "readProblem",
-     "shortDate",
-     "tabbedPanels"
+     "shortDate"
     ],
     "homecare_registry.js": [
      "PATIENT_FORM",
@@ -1686,9 +1733,6 @@
     ],
     "app.js": [
      "shell"
-    ],
-    "panels.js": [
-     "revealTab"
     ],
     "record_forms.js": [
      "field",
@@ -5792,14 +5836,17 @@
     "completeSheet",
     "contactPairs",
     "drawSheet",
+    "drawSheetNow",
     "historyCard",
     "latestPost",
     "latestPosts",
+    "linkedNow",
     "markCarryover",
     "mcsCard",
     "mcsRoomNotices",
     "memberReviewLink",
     "nameSheetRecords",
+    "nowOffered",
     "openCarryovers",
     "patientReader",
     "preferredContact",
@@ -5821,9 +5868,11 @@
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",
+    "sheetNowNotice",
     "sheetOverview",
     "sheetRecordRows",
     "sheetStamp",
+    "showSheetNow",
     "validSheetBriefPanel",
     "visitChangeValue",
     "visitHistory",
@@ -5872,6 +5921,7 @@
      "openPatientTab",
      "patientReadDenied",
      "patientScopeDenied",
+     "readLinkedPost",
      "readPatientRoom",
      "refreshNavBadges",
      "roleLabel",
@@ -5905,7 +5955,11 @@
      "chronological",
      "closeDetail",
      "postBody",
+     "preserveFollowing",
      "shell"
+    ],
+    "patient_now.js": [
+     "patientNow"
     ],
     "panels.js": [
      "panelNotes",
@@ -11056,8 +11110,11 @@
     "previsitRequests",
     "previsitResiduals",
     "previsitReview",
+    "residualReturn",
+    "revealInVisitRecord",
     "rxFollowupReference",
     "rxVisitFollowups",
+    "showInVisitRecord",
     "supplyCorrections",
     "supplyCount",
     "supplyDay",

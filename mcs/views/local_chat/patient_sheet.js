@@ -169,6 +169,7 @@ async function drawSheet(data, current, pending, full) {
   const layout = sheetOverview(data, current);
   const {grid} = layout;
   hcMain(grid);
+  sheetNowNotice(layout.now, "MCSの記録を読み込んでいます。");
   hc.page.reloadForActor = () => showHcPatient(id, "sheet");
   if (full) return completeSheet(layout, data, current, pending);
   const loading = el("div", null, "sheet-loading card");
@@ -327,9 +328,10 @@ function sheetStamp(patientId, current) {
 }
 // The same guard as a reconnect re-read, plus an open review: redrawing under it would drop its decision.
 // A later page of the MCS records counts too, as in chatReadingHistory: the redraw would return it to the first.
-// So does an open visit history, which the redraw would close.
+// So do an open visit history and an open row of 患者のいま, which the redraw would close.
 const sheetInUse = () => Boolean(hasEditors(document.body) || pageDrafts.size ||
   document.querySelector('dialog[open], [aria-modal="true"]') || hc.page?.querySelector(".visit-changes") ||
+  hc.page?.querySelector(".now-entry[open]") ||
   [...(hc.page?.querySelectorAll(".brief-item") || [])].some(item => item.dataset.page > 0));
 async function replaceSheet(data, patientId, stamp) {
   const top = scroller().scrollTop, sections = sheetDetailsState(stamp.closest(".hc-sheet") || stamp);
@@ -428,6 +430,43 @@ function sheetOverview(data, current) {
   jump("連絡先", contactCard);
   return {grid, now, overview, go, jump};
 }
+// Whether this server answers with 患者のいま. Until it has, nothing stands in for the part: it may not be enabled.
+let nowOffered = false;
+// The part comes first beside the work. The cards around it keep their state, and what is being read keeps its place.
+function showSheetNow(box, nodes) {
+  const shown = [...box.querySelectorAll(".patient-now")];
+  if (!shown.length && !nodes.length) return;
+  const following = [...box.children].find(node => !shown.includes(node)) || box.nextElementSibling;
+  preserveFollowing(scroller(), following, () => {
+    for (const old of shown) old.remove();
+    box.prepend(...nodes);
+  });
+}
+function sheetNowNotice(box, text) {
+  if (!nowOffered) return;
+  const notice = card("患者のいま", [el("p", text, "state-note", {role: "status"})], {wide: true});
+  notice.className += " patient-now";
+  showSheetNow(box, [notice]);
+}
+// 患者のいま from the answer the MCS records are drawn from. Every original rechecks the ledger link (readLinkedPost).
+function linkedNow(data, {patientId, link, live, signal, denied}) {
+  const linked = room => live() && room?.kind === link.kind && sameChannel(room, link);
+  const get = (kind, values, aborted) => patientApi(kind, scopeParams({patient: patientId, ...values}), aborted);
+  const read = (...args) => readLinkedPost(link, patientId, linked, get, ...args);
+  return patientNow(data, {channel: link, live, read, signal, render: renderPanel, denied,
+    sheet: {room: link, patient: patientId, scope: hc.scope, current: live, read}});
+}
+function drawSheetNow(box, data, live, {patientId, link}) {
+  if (!data) return sheetNowNotice(box, "MCSの記録は未確認です。下の「MCS のやりとり」で再取得できます。");
+  nowOffered = Boolean(data.now?.length);
+  const sameReader = careScopeGuard();
+  const denied = error => {
+    if (!patientScopeDenied(error) && error?.code !== "patient_link_changed") return false;
+    invalidatePatient();
+    return true;
+  };
+  showSheetNow(box, linkedNow(data, {patientId, link, live: () => live() && sameReader(), denied}));
+}
 
 // Records past their keeping period, or without the day it is counted from. Only a declared kind of record is asked for.
 function recordRetentionCard(patientId, current) {
@@ -464,7 +503,7 @@ function recordRetentionCard(patientId, current) {
   return box;
 }
 
-function completeSheet({grid, overview, go, jump}, data, current, pending, collabRead) {
+function completeSheet({grid, now, overview, go, jump}, data, current, pending, collabRead) {
   const {patient} = data;
   const visits = [];
   if (data.next_visits.length) {
@@ -499,7 +538,7 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     previsitCheck(patient, data.next_visits[0] || null, project, current, "前回からの変化と持越しをまとめて見る")], {wide: true});
   grid.append(previsit);
   jump("訪問前", previsit);
-  const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
+  const conversations = mcsCard(data.mcs, current, patient.patient_id, pending, now);
   const updates = el("div", null, "sheet-updates", conversations);
   grid.append(updates);
   if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
@@ -545,15 +584,19 @@ function mcsRoomNotices(link) {
   if (link.on_hold) notice.push(el("p", "もう一方の部屋は患者を確認できないため、確認できた部屋の記録だけを表示します。", "state-note"));
   return notice;
 }
-function mcsCard(link, current, patientId, pending) {
+function mcsCard(link, current, patientId, pending, now) {
   const ids = channelIds(link);
-  if (!ids.length || !ids.every(scopeAllowsProject)) return card("MCS のやりとり", [el("p", link.on_hold
-    ? "MCSでこの患者の部屋を確認できないため、連携を保留しています。"
-    : "MCS の患者と対応付けていないか、閲覧範囲の外です。", "hc-quiet")], {wide: true});
+  if (!ids.length || !ids.every(scopeAllowsProject)) {
+    const reason = link.on_hold ? "MCSでこの患者の部屋を確認できないため、連携を保留しています。"
+      : "MCS の患者と対応付けていないか、閲覧範囲の外です。";
+    sheetNowNotice(now, reason);
+    return card("MCS のやりとり", [el("p", reason, "hc-quiet")], {wide: true});
+  }
   const open = el("button", "MCSの投稿・背景を開く", "button"); open.type = "button";
   open.onclick = () => current() && openPatientRoom(patientId, link).catch(fail);
   const brief = el("div", null, "sheet-brief", el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
   sheetBrief(brief, link, current, patientId, pending, {
+    onData: (data, live) => drawSheetNow(now, data, live, {patientId, link}),
     open: row => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: patientId, room: link}).catch(fail)});
   const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
@@ -627,7 +670,7 @@ function sheetBriefMatches(result, patientId, link) {
     result.mcs.comparison_key === link.comparison_key && result.mcs.guidance_key === link.guidance_key &&
     result.mcs.comparison_visit?.visit_id === link.comparison_visit?.visit_id &&
     result.mcs.comparison_visit?.version === link.comparison_visit?.version &&
-    sameChannel(rendered, link) && rooms.every(scopeAllowsProject) && inRoom(result.data.panel) &&
+    sameChannel(rendered, link) && rooms.every(scopeAllowsProject) && inRoom(result.data.panel) && inRoom({items: result.data.now}) &&
     (!Array.isArray(result.data.sections) || result.data.sections.every(inRoom));
 }
 // A mismatch inside the response is retryable. It does not mean the patient or room changed.
@@ -642,8 +685,8 @@ function validSheetBriefPanel(panel) {
 }
 // ``open`` shows a row's post; without it the rows carry no way out, as beside a report being written.
 // ``places`` gives each panel its own heading and counts ({key: {target, title}}) instead of one shared grid, and
-// ``pages`` the page to return to.
-async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {}, onError, signal,
+// ``pages`` the page to return to. ``onData`` gets the checked answer with its guard, or null when it cannot be shown.
+async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {}, onError, signal, onData,
   retry = () => current() && openPatientTab(patientId, "sheet")} = {}) {
   const clear = () => {
     for (const place of Object.values(places || {})) {
@@ -653,6 +696,7 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
   };
   const unconfirmed = () => {
     clear();
+    onData?.(null);
     box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null, retry));
   };
   // The two requests may straddle a room reassignment or a completed visit.
@@ -663,6 +707,7 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
   if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
       !data.sections.every(section => section?.key && validSheetBriefPanel(section))) {
     clear();
+    onData?.(null);
     box.replaceChildren(pending?.problem?.() || readProblem("MCS の記録を確認できませんでした。", null, retry));
     return false;
   }
@@ -680,6 +725,7 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
   if (common.size) box.append(panelNotes(common));
   if (grid) box.append(grid);
   clear();
+  onData?.(data, () => current() && box.isConnected && matches(result));
   // The range or the room may have changed since the read. The old rows then go instead of opening a post.
   const opener = view => open && (row => {
     if (!current() || !box.isConnected) return;
@@ -977,8 +1023,14 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           run: run?.target()};
         return follow().catch(fail);
       }, {current: () => live() && matches(result)});
+      // A refusal closes this check. The sheet or the visit around it decides for itself.
+      const showNow = (answer, valid) => {
+        for (const old of notices.querySelectorAll(".patient-now")) old.remove();
+        if (answer) notices.append(...linkedNow(answer, {patientId: id, link, signal, live: () => live() && valid(),
+          denied: error => {rejected(error); return error?.code === "patient_link_changed" || !live();}}));
+      };
       const shown = await sheetBrief(status, link || {project_id: project}, live, id,
-        {project, result: link && {...result, data: {...data, sections}}}, {places, retry, signal, onError: rejected,
+        {project, result: link && {...result, data: {...data, sections}}}, {places, retry, signal, onError: rejected, onData: showNow,
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link, expandOriginal: true}))});

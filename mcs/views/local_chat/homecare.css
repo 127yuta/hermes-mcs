@@ -1054,6 +1054,12 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .sheet-main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: var(--space-6) var(--space-12); align-items: start; }
 .sheet-state { display: grid; gap: var(--space-6); min-width: 0; }
 .sheet-state:not(:has(> :not([hidden]))) { display: none; }
+.patient-now { min-width: 0; overflow-wrap: anywhere; }
+.patient-now .text-button { min-block-size: var(--control); }
+.now-fixed { padding: var(--space-8) 0; border-top: 1px solid var(--line); }
+.now-source { min-width: 0; padding: var(--space-8) var(--space-12); background: var(--bg-soft); }
+.now-source p { margin: 0; }
+.now-actions { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
 .sheet-jumps { display: flex; flex-wrap: wrap; gap: var(--space-6); }
 .sheet-jumps button { min-height: var(--size-36); padding-inline: 11px; }
 @media (pointer: coarse) { .sheet-jumps button { min-height: var(--size-44); } }

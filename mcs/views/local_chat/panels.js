@@ -264,7 +264,7 @@ function openPostButton(message, hit = null, room = "", openRow = null) {
   open.setAttribute("aria-label", `${room ? room + "の" : ""}${label}（投稿 ${message}${page}）`);
   if (openRow) {
     open.dataset.post = rowPost(hit);
-    open.onclick = () => openRow(hit);
+    open.onclick = () => openRow(hit, open);
     return open;
   }
   open.setAttribute("aria-controls", "detail");
@@ -398,6 +398,10 @@ async function loadPanel(follow = false, registeredAt = null, history = null, re
       state.panelPage = history.page;
       return loadPanel(true, null, null, history.item);
     }}));
+    if (stateItem === "overview" && !view.page) {
+      const now = patientNow(data, {channel: currentChannel(), live: current, read: patientApi, sheet: null, signal, render: renderPanel});
+      for (const part of now.reverse()) panel.querySelector("h2").after(part);
+    }
     show(panel);
     if (returnItem && document.activeElement === panel.querySelector("h2"))
       panel.querySelector(`[data-history="${returnItem}"]`)?.focus();
