@@ -1397,6 +1397,7 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
         extra["project_ids"] = list(projects)
     if section == "states":
         extra["freshness"] = [{"project_id": pid, **panel["freshness"]} for pid, panel in zip(projects, panels, strict=True)]
+        extra.update(patient_channel_view.room_now(projects, panels))
     data = _combined_panel(projects, panels, section, page)
     return {"snapshot": view.meta, "section": section, "panel": data, **extra}
 
@@ -1431,7 +1432,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        **{key: result[key] for key in ("freshness", *patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
+        **{key: result[key] for key in ("freshness", "now", *patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
         "items": items}
 
 
@@ -1445,9 +1446,10 @@ def brief(view, allowed, project, *, since=None, since_label="前回の訪問"):
     cfg = load_config()
     records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since, since_label=since_label) for pid in projects]
     sections = [[*record["sections"], record["signals"]] for record in records]
+    now = patient_channel_view.room_now(projects, records)
     if len(projects) == 1:
-        return {"snapshot": view.meta, "since": since, "sections": sections[0]}
-    return {"snapshot": view.meta, "since": since, "project_ids": list(projects),
+        return {"snapshot": view.meta, "since": since, "sections": sections[0], **now}
+    return {"snapshot": view.meta, "since": since, "project_ids": list(projects), **now,
             "sections": [{"key": a["key"], "label": a["label"],
                           **patient_channel_view.combined_panel(projects, (a, b), a["label"])}
                          for a, b in zip(*sections, strict=True)]}

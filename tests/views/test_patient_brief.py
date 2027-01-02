@@ -265,3 +265,20 @@ def test_verified_guidance_label_stays_with_the_reader_across_pages(led, tmp_pat
             ids = {row["message_id"] for row in first["items"]}
             assert ids.isdisjoint(row["message_id"] for row in following["panel"]["items"])
             assert first == next(card for card in returned["sections"] if card["key"] == "changes")
+
+
+def test_the_visit_sheet_builds_the_same_now_only_when_enabled(snapshot, monkeypatch):
+    import patient_state_now
+
+    plain = _brief(snapshot)
+    assert "now" not in plain
+    monkeypatch.setattr(patient_state_now, "PATIENT_NOW_ENABLED", True)
+    brief = _brief(snapshot)
+    view = mcs_view.View(snapshot)
+    try:
+        panel = patient_brief.section(view.db, 1, "states", cfg={}, now=view.meta["generated_at"])
+    finally:
+        view.close()
+    now = brief.pop("now")
+    assert brief == plain and now == panel["now"]
+    assert set(now) == {"version", "basis", "status", "rows", "attention", "pending", "plans", "sources"}

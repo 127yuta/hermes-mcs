@@ -619,3 +619,55 @@ def test_state_history_is_scoped_to_an_item_and_traces_the_post_revision(ledger_
     ev = views.evidence(ledger_db.db, 1, cfg={})
     with pytest.raises(ValueError, match="bad_arguments"):
         _panel(ledger_db, evidence={**ev, "project_id": 2})
+
+
+# ---------- panel.now, which is off until its screen is ready ----------
+
+def test_the_panel_has_no_now_until_it_is_enabled(ledger_db, monkeypatch):
+    import patient_state_now
+
+    _publish(ledger_db, monkeypatch)
+    assert patient_state_now.PATIENT_NOW_ENABLED is False
+    monkeypatch.setattr(patient_state_now, "build_now", lambda *a, **k: pytest.fail("built while disabled"))
+    assert "now" not in _panel(ledger_db) and "now" not in _panel(ledger_db, state_item="overview")
+
+
+def test_an_enabled_panel_adds_now_and_changes_nothing_else(ledger_db, monkeypatch):
+    import patient_state_now
+
+    _publish(ledger_db, monkeypatch)
+    before = _panel(ledger_db, state_item="overview")
+    monkeypatch.setattr(patient_state_now, "PATIENT_NOW_ENABLED", True)
+    panel = _panel(ledger_db, state_item="overview")
+    now = panel.pop("now")
+    assert panel == before
+    # The first post cites last week, so only the second can be the last report.
+    row, = now["rows"]
+    source = now["sources"][row["current"]["refs"][0]]
+    assert (row["current"]["text"], row["current"]["observed_at"], source["message_id"]) == ("全量", "2026-10-15", 2)
+    assert source["revision"] >= 1 and "食事は" not in json.dumps(now, ensure_ascii=False)
+    assert "now" not in _panel(ledger_db, state_item="nutrition")   # one item's history
+
+
+def test_now_covers_records_beyond_the_page_and_drops_an_edited_post(ledger_db, monkeypatch):
+    import patient_state_now
+
+    monkeypatch.setattr(patient_state_now, "PATIENT_NOW_ENABLED", True)
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    monkeypatch.setattr(notify_views, "CONTEXT_PAGE_SIZE", 1)
+    panel = _panel(ledger_db, evidence=ev)
+    assert len(panel["states"]) == 1 and any(entry["reason"] == "time_unknown" for entry in panel["now"]["attention"])
+    ledger_db.db.execute("UPDATE messages SET content_hash='edited' WHERE message_id=2")
+    ledger_db.db.commit()
+    now = _panel(ledger_db, evidence=ev)["now"]
+    assert all(row["current"] is None for row in now["rows"]) and "全量" not in json.dumps(now, ensure_ascii=False)
+    assert any(entry["reason"] == "invalidated" for entry in now["attention"]) and now["status"] == "partial"
+
+
+def test_a_room_outside_the_permitted_scope_has_no_now(ledger_db, monkeypatch):
+    import patient_state_now
+
+    monkeypatch.setattr(patient_state_now, "PATIENT_NOW_ENABLED", True)
+    _publish(ledger_db, monkeypatch, {"complete": False, "status": "out_of_scope"})
+    assert "now" not in _panel(ledger_db)

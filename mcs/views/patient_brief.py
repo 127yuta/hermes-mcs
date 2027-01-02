@@ -120,10 +120,22 @@ def _state_overview(rows):
     return [dict(row, history_count=counts[row["item"]]) for row in selected.values()]
 
 
+def _now(project_id, ev, view, freshness, now):
+    """患者のいま for one room, or nothing while it is not enabled or the reading was not asked for it."""
+    import patient_state_now
+
+    if "assessed" not in view:
+        return {}
+    return {"now": patient_state_now.build_now(
+        view["assessed"], freshness=freshness, unanalysed=len(ev.get("unanalysed_posts") or ()),
+        outdated=bool(view["outdated"]), clinical_at=now, item_labels=STATE_ITEMS)}
+
+
 def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_item=None):
     """患者の状態: each item's records with their own time, person and state."""
     import patient_context_status
     import patient_context_view
+    import patient_state_now
     from patient_state_items import EXPECTED
     from snapshot_access import snapshot_meta
 
@@ -140,7 +152,9 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_ite
                 "freshness": patient_context_status.freshness(db, project_id, ev, now=now),
                 "notes": ["この部屋の閲覧権限をMCSで確認してください。"],
                 "empty": "現在の閲覧範囲では記録を表示できません。"}
-    view = patient_context_view.state_items(db, ev)
+    # The whole-patient views only. One item's history is already the detail behind a row of ``now``.
+    wanted = patient_state_now.PATIENT_NOW_ENABLED is True and state_item in (None, "overview")
+    view, read = patient_context_view.state_items(db, ev, reports=wanted), ev
     if view["outdated"]:
         # The aggregate and its counts came from the old evidence set. Keep only checked rows.
         ev = {"project_id": project_id, "coverage": {}}
@@ -198,7 +212,7 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_ite
               "group": " · ".join(part for part in (row["group"], row["state_label"]) if part)} for row in states]
     return {"key": key, "label": label, "title": f"{notify_views.patient_label(db, project_id)} — {label}",
             "head": head, "items": items, "states": states, "more": None,
-            "freshness": fresh,
+            "freshness": fresh, **_now(project_id, read, view, fresh, now),
             "notes": notes + notify_views.context_status_lines(db, project_id, ev, now=now, next_run=True, freshness=fresh),
             "empty": ("解析が完了していないため、該当する記録の有無は未確認です" if incomplete
                       else "この範囲で該当する記録は見つかりません"), "page": page, "pages": pages}
@@ -241,6 +255,21 @@ def open_signals(db, project_id, *, limit=50, page=0) -> dict:
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 
+def _visit_now(db, project_id, *, cfg, now):
+    """The same ``now`` as the 患者の状態 panel, from the evidence the visit sections already read."""
+    import patient_context_status
+    import patient_context_view
+    import patient_state_now
+
+    if patient_state_now.PATIENT_NOW_ENABLED is not True:
+        return {}
+    ev = patient_context_view.evidence(db, project_id, cfg=cfg)
+    fresh = patient_context_status.freshness(db, project_id, ev, now=now)
+    if fresh["analysis"] == "out_of_scope":
+        return {}
+    return _now(project_id, ev, patient_context_view.state_items(db, ev, reports=True), fresh, now)
+
+
 def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS, since_label="前回の訪問") -> dict:
     """Everything a visit sheet reads from MCS for one patient, from one published snapshot.
 
@@ -258,4 +287,5 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
             "since": since, "sections": _sections(view.db, project_id, tuple(sections), cfg=cfg, now=now,
                                                   since=since, since_label=since_label, role=role),
-            "signals": open_signals(view.db, project_id)}
+            "signals": open_signals(view.db, project_id),
+            **_visit_now(view.db, project_id, cfg=cfg, now=now)}

@@ -100,6 +100,12 @@ def combined_context(projects, records):
 ROW_FIELDS = ("measurements", "states")
 
 
+def room_now(projects, records):
+    """患者のいま of each readable room, kept apart: two rooms' records are not one observation series."""
+    rooms = [{"project_id": pid, **record["now"]} for pid, record in zip(projects, records, strict=True) if "now" in record]
+    return {"now": rooms} if rooms else {}
+
+
 def combined_panel(projects, panels, title, page=0):
     """Join like-numbered pages. Omit a shorter source after its last page, even if it clamps the index."""
     pages = max(panel.get("pages") or 1 for panel in panels)
