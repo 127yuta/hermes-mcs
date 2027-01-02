@@ -759,6 +759,8 @@
     "panelItem",
     "panelNotes",
     "postLookupReads",
+    "recordLinks",
+    "recordSections",
     "referenceParts",
     "referenceText",
     "registeredCard",
@@ -782,7 +784,6 @@
     "searchTab",
     "senderMatches",
     "setPostQuery",
-    "shiftTabs",
     "showMeds",
     "showPanelStart",
     "showSenderMatches",
@@ -797,8 +798,6 @@
     "stopPostSearch",
     "syncSearchEmpty",
     "syncSearchSteps",
-    "tabFadeWidth",
-    "tabFades",
     "unfetchedValues",
     "unsearchedNote",
     "viewTabs",
@@ -818,8 +817,7 @@
      "plainRow",
      "postTime",
      "readProblem",
-     "rowTable",
-     "tabs"
+     "rowTable"
     ],
     "homecare_registry.js": [
      "closingSession"
@@ -1014,11 +1012,13 @@
     "closeCreateMenu",
     "closeDetailsMenu",
     "closeOtherMenu",
+    "closeRecordIndex",
     "closeViewerMenu",
     "compactHeader",
     "livePatientSearch",
     "livePostSearch",
     "placeBoardControls",
+    "placeRecordIndex",
     "placeRecordTools",
     "previewMcsPatients",
     "previewPatientSearch",
@@ -1029,7 +1029,8 @@
     "showHeading",
     "togglePatientContext",
     "touchTablet",
-    "wideBoard"
+    "wideBoard",
+    "wideRecords"
    ],
    "needs": {
     "ui_kit.js": [
@@ -1039,6 +1040,7 @@
      "bindDisclosureEscape",
      "el",
      "helpSequence",
+     "holdFocus",
      "icon"
     ],
     "homecare_registry.js": [
@@ -5907,6 +5909,8 @@
     ],
     "panels.js": [
      "panelNotes",
+     "recordLinks",
+     "recordSections",
      "renderPanel",
      "rowPost",
      "shownCount"

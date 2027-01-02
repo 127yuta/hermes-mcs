@@ -557,7 +557,8 @@ function mcsCard(link, current, patientId, pending) {
     open: row => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: patientId, room: link}).catch(fail)});
   const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
-  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief], {wide: true, actions: [open]});
+  const records = recordLinks(recordSections().slice(1), key => current() && openPatientRoom(patientId, link, key).catch(fail));
+  return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief, records], {wide: true, actions: [open]});
 }
 // This is a recorded view of the room. Request the three newest parent posts only on expansion.
 const LATEST_POSTS = 3;

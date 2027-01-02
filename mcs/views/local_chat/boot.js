@@ -60,6 +60,7 @@ for (const type of ["pointerdown", "focusin"]) document.addEventListener(type, e
   if (!event.target.closest(".hc-create")) closeCreateMenu();
   if (!event.target.closest(".hc-bar-help")) closeDetailsMenu($("hc-bar-help").firstElementChild);
   if (!event.target.closest(".hc-account")) closeAccountMenu();
+  if (!event.target.closest("#record-index:not(.rail)")) closeRecordIndex();
   if (!event.target.closest(".viewer-account")) closeViewerMenu();
 });
 // Browsers may reveal only the caret in a multiline field or a sliver of a time slot.
@@ -67,6 +68,10 @@ $("timeline-panel").addEventListener("focusin", ({target}) => {
   if (target.matches("textarea, .summary-rail button")) target.scrollIntoView({block: "nearest", inline: "nearest"});
 });
 $("skip-main").onclick = () => $("timeline-panel").focus();
+function closeRecordIndex() {
+  const index = $("record-index");
+  if (!index.classList.contains("rail")) index.open = false;
+}
 function togglePatientContext({expand = false} = {}) {
   const context = $("patient-context");
   const details = context.querySelector(".context-records");
@@ -105,14 +110,29 @@ function placeRecordTools() {
   }
   // Reparenting a form normally clears focus. Preserve the edit and the caret on rotation.
   if (hadFocus) {
-    const next = active.getClientRects().length ? active : $("all-views");
+    const next = active.getClientRects().length ? active : compactHeader?.matches ? $("record-index").querySelector("summary") : input;
     next.focus();
     if (next === input && selection) input.setSelectionRange(...selection);
   }
 }
 if (compactHeader?.matches) placeRecordTools();
 compactHeader?.addEventListener?.("change", placeRecordTools);
-// Keep a single scope picker and tab strip across changes of screen and width.
+// One index of records: beside the record while it fits, behind its current name in the toolbar otherwise.
+const wideRecords = globalThis.matchMedia?.("(min-width: 700px)");
+function placeRecordIndex() {
+  const index = $("record-index"), bar = $("view-bar");
+  if (!bar.clientWidth) return;
+  const rail = Boolean(wideRecords?.matches) && bar.clientWidth > 40 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+  if (index.classList.contains("rail") === rail) return;
+  const restore = holdFocus(index);
+  index.classList.toggle("rail", rail);
+  index.open = rail;
+  (rail ? $("content") : bar).prepend(index);
+  restore(index.querySelector(rail ? "[aria-current]" : "summary"));
+}
+if (globalThis.ResizeObserver) new ResizeObserver(placeRecordIndex).observe($("view-bar"));
+bindDisclosureEscape($("record-index"));
+// Keep a single scope picker across changes of screen and width.
 const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
   if (!wideBoard) return;

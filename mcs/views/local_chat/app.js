@@ -713,11 +713,10 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
   if (linked?.target === "context") togglePatientContext();
-  if (linked?.target === "states") return showView("states");
   if (linked?.target === "search") {
     setSearchOpen(true);
     $("message-search").focus();
-  }
+  } else if (linked?.target && linked.target !== "context") return showView(linked.target);
 }
 function fetchStateLabel(state) {
   const labels = {pending: acquisitionLabel("not_fetched"), incomplete: "一部未取得", partial: "一部取得", failed: acquisitionLabel("fetch_failed"), forbidden: "閲覧権限なし"};
@@ -861,7 +860,7 @@ function replacePatientInfo(target, ...nodes) {
   keepReadingPosition(() => target.replaceChildren(...nodes));
 }
 async function loadCounts(initial = null) {
-  // Heading counts for the open patient: open signals and reply checks, each a way into its tab.
+  // Heading counts for the open patient: open signals and reply checks, each a way into its record.
   const project = state.project, box = state.countBox;
   const {signal, current} = sectionReads.counts.begin(() => project === state.project && box.isConnected);
   try {

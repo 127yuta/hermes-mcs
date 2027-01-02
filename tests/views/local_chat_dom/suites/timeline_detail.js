@@ -1048,13 +1048,22 @@ async function checkReviewFixes() {
   run("state.panel = 'summary'"); await run("loadPanel()");
   assert.equal(page.scrollTop, 0);
   delete sandbox.getComputedStyle; run("state.panel = ''");
-  // A view tab keeps keyboard focus across the tablist rebuild.
+  // The chosen record keeps keyboard focus across the rebuild of the index beside it.
   run("state.sections = [['', 'タイムライン'], ['summary', 'まとめ']]; viewTabs()");
   sandbox.api = () => new Promise(() => {});
-  const summaryTab = byId("view-tabs").children[0].children[1];
-  summaryTab.focus(); summaryTab.onclick();
-  const rebuilt = byId("view-tabs").children[0].children[1];
-  assert.notEqual(rebuilt, summaryTab); assert.equal(document.activeElement, rebuilt);
+  const index = byId("record-index"), records = () => index.querySelectorAll(".ledger-link");
+  for (const rail of [true, false]) {
+    index.classList.toggle("rail", rail);
+    index.open = true;
+    run("state.panel = ''; viewTabs()");
+    const summary = records()[1];
+    summary.focus(); summary.onclick();
+    assert.notEqual(records()[1], summary);
+    assert.equal(records()[1]["aria-current"], "true");
+    assert.equal(document.activeElement, rail ? records()[1] : index.querySelector("summary"));
+    assert.equal(index.open, rail, "the index over the record closes after a choice");
+    assert.match(content(index.querySelector("summary")), /まとめ/);
+  }
   run("state.panel = ''");
   // Esc closes the open detail and focus returns to the opener; with the sheet open, Esc closes the sheet first.
   const opener = new Element("button"); opener.focus();
@@ -1116,12 +1125,13 @@ async function checkReviewFixes() {
   assert.match(content(byId("side-status")), /合成の種類[\s\S]*合成の未解消/);
 }
 function checkTabRow() {
-  // The tab row scrolls sideways: fades mark only the sides with hidden tabs, the chosen tab is scrolled in.
-  const run = code => vm.runInContext(code, sandbox), box = document.getElementById("view-tabs");
-  run("state.sections = [['', 'タイムライン'], ['a', '合成A'], ['b', '合成B'], ['c', '合成C']]; state.panel = ''; viewTabs()");
-  const strip = box.children[0];
+  // The shared tab strip of the prescription, visit and profile screens: arrow keys move focus, a press chooses.
+  const run = code => vm.runInContext(code, sandbox), box = new Element("div");
+  const strip = run("tabs")([["", "一覧"], ["a", "合成A"], ["b", "合成B"], ["c", "合成C"]], "",
+    () => assert.fail("moving focus never opens a section"), {controls: "synthetic-panel"});
+  box.append(strip);
   assert.equal(strip.role, "tablist");
-  assert.ok(strip.children.every(tab => tab.role === "tab" && tab["aria-controls"] === "view-content"));
+  assert.ok(strip.children.every(tab => tab.role === "tab" && tab["aria-controls"] === "synthetic-panel"));
   assert.deepEqual(strip.children.map(tab => tab.tabIndex), [0, -1, -1, -1]);
   const key = (index, key) => {
     let handled = false;
@@ -1140,42 +1150,67 @@ function checkTabRow() {
   assert.equal(key(3, "Home"), 0);
   assert.equal(key(0, "ArrowRight"), 1);
   assert.deepEqual(strip.children.map(tab => tab.tabIndex), [-1, 0, -1, -1]);
-  assert.equal(run("state.panel"), "", "moving focus never opens a section");
   assert.equal(strip.children[0]["aria-selected"], "true");
   strip.listeners.focusout({relatedTarget: document.body});
   assert.deepEqual(strip.children.map(tab => tab.tabIndex), [0, -1, -1, -1]);
-  assert.deepEqual(document.getElementById("all-views").options.map(option => option.value), ["", "a", "b", "c"]);
-  Object.assign(strip, {scrollWidth: 500, clientWidth: 200, scrollLeft: 0});
-  const fades = () => ["fade-start", "fade-end"].filter(name => box.classList.contains(name)).join(" ");
-  strip.onscroll(); assert.equal(fades(), "fade-end");
-  strip.scrollLeft = 120; strip.onscroll(); assert.equal(fades(), "fade-start fade-end");
-  strip.scrollLeft = 300; strip.onscroll(); assert.equal(fades(), "fade-start");
-  strip.clientWidth = 500; strip.scrollLeft = 0; strip.onscroll(); assert.equal(fades(), "", "no fade when every tab fits");
-  // A vertical wheel scrolls the row only when it overflows.
-  strip.clientWidth = 200; let prevented = false;
-  strip.onwheel({deltaY: 60, deltaX: 0, preventDefault() {prevented = true;}});
-  assert.equal(strip.scrollLeft, 60); assert.ok(prevented);
-  strip.scrollLeft = 300;
-  strip.onwheel({deltaY: 60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the end of the tabs");}});
-  strip.scrollLeft = 0;
-  strip.onwheel({deltaY: -60, deltaX: 0, preventDefault() {assert.fail("the page must scroll at the start of the tabs");}});
-  // Scroll buttons expose hidden tabs without selecting them. At the edge
-  // focus returns to a visible tab instead of disappearing with the arrow.
-  const right = box.querySelector(".tab-forward"), left = box.querySelector(".tab-back");
-  right.focus(); right.click();
-  assert.equal(strip.scrollLeft, 120);
-  right.click(); right.click();
-  assert.equal(strip.scrollLeft, 300);
-  assert.equal(document.activeElement, strip.lastElementChild);
-  left.focus(); left.click(); left.click(); left.click();
-  assert.equal(strip.scrollLeft, 0);
-  assert.equal(document.activeElement, strip.firstElementChild);
-  assert.equal(run("state.panel"), "");
-  // revealTab brings the chosen tab in clear of the fade, from either side.
+  Object.assign(strip, {clientWidth: 200, scrollLeft: 0});
+  // revealTab brings the chosen tab in with room around it, from either side.
   const tab = {offsetLeft: 400, offsetWidth: 100};
-  strip.scrollLeft = 0; run("revealTab")(strip, tab); assert.equal(strip.scrollLeft, 340);
-  strip.scrollLeft = 450; run("revealTab")(strip, tab); assert.equal(strip.scrollLeft, 360);
-  run("state.sections = [['', 'タイムライン']]; state.panel = ''");
+  strip.scrollLeft = 0; run("revealTab")(strip, tab, 40); assert.equal(strip.scrollLeft, 340);
+  strip.scrollLeft = 450; run("revealTab")(strip, tab, 40); assert.equal(strip.scrollLeft, 360);
+}
+// Every kind of record stays reachable: from the server's list, the requests, a search and the registered data.
+async function checkRecordIndex() {
+  const run = code => vm.runInContext(code, sandbox), state = run("state"), home = run("hc");
+  const index = document.getElementById("record-index"), links = () => index.querySelectorAll(".ledger-link");
+  const before = {sections: state.sections, panel: state.panel, query: state.query, project: state.project, onSelect: state.onSelect};
+  const old = {...home}, api = sandbox.api, opened = [];
+  try {
+    sandbox.api = async kind => {
+      if (kind === "sections") return {items: [{key: "states", label: "患者の状態"}, {key: "synthetic-kind", label: "合成の新しい記録"}]};
+      throw Error("合成の取得失敗");
+    };
+    Object.assign(state, {project: 101, panel: "", query: ""});
+    Object.assign(home, {resident: true, readOnly: false, user: {staff_id: 7}});
+    await run("loadSections()");
+    const keys = () => links().map(node => node.dataset.view);
+    assert.deepEqual(keys(), ["", "@requests", "states", "synthetic-kind", "registered"]);
+    assert.equal(index.querySelector("[role=tablist], [role=tab], select"), null);
+    assert.equal(document.getElementById("view-content").role, "region");
+    state.query = "合成";
+    run("viewTabs()");
+    assert.deepEqual(keys(), ["", "@search", "@requests", "states", "synthetic-kind", "registered"]);
+    assert.deepEqual(links().filter(node => node["aria-current"]).map(node => node.dataset.view), ["@search"]);
+    Object.assign(state, {query: ""});
+    home.readOnly = true;
+    run("viewTabs()");
+    assert.deepEqual(keys(), ["", "states", "synthetic-kind", "registered"], "a viewer is not offered the requests");
+    // The patient's sheet opens any of them at once, in the room linked to that patient.
+    const room = {project_id: 101, kind: "patient_room"}, nav = run("hcNav"), openRoom = nav.openPatientRoom;
+    nav.openPatientRoom = async (patient, link, key) => {opened.push([patient, link.project_id, key]);};
+    try {
+      let current = true;
+      const card = run("mcsCard")(room, () => current, 4, {project: 101, result: Promise.resolve(null)});
+      const entries = card.querySelectorAll(".ledger-link");
+      assert.deepEqual(entries.map(node => node.dataset.view), ["states", "synthetic-kind", "registered"]);
+      for (const entry of entries) await entry.onclick();
+      assert.deepEqual(opened.splice(0), [[4, 101, "states"], [4, 101, "synthetic-kind"], [4, 101, "registered"]]);
+      current = false;
+      entries[0].onclick();
+      assert.deepEqual(opened, [], "an entry of the previous patient does nothing");
+    } finally {nav.openPatientRoom = openRoom;}
+    const linked = {patient: 4, target: "synthetic-kind", ...room};
+    await run("selectPatient")({...room, patient_name: "合成 花子", message_count: 0}, {linked});
+    assert.equal(state.panel, "synthetic-kind", "the room opens on the record chosen on the sheet");
+    assert.deepEqual(links().filter(node => node["aria-current"]).map(node => node.dataset.view), ["synthetic-kind"]);
+  } finally {
+    run("stopPatientReads()");
+    sandbox.api = api;
+    for (const key of Object.keys(home)) if (!Object.hasOwn(old, key)) delete home[key];
+    Object.assign(home, old);
+    Object.assign(state, before);
+    run("viewTabs()");
+  }
 }
 async function checkDisplayGaps() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
@@ -1701,5 +1736,6 @@ module.exports = [
   direct(checkSideStatus),
   direct(checkReviewFixes),
   direct(checkTabRow),
+  direct(checkRecordIndex),
   direct(checkDisplayGaps),
 ];

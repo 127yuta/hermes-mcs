@@ -1090,6 +1090,8 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 @container sheet-overview (577px <= width < 866px) {
   .sheet-overview > .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
+.sheet-updates .ledger-links { grid-template-columns: minmax(0, 1fr); padding: 0; }
+.sheet-updates .ledger-group { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
 .sheet-related, .sheet-tools, .sheet-updates {
   display: grid; align-items: start; min-width: 0; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
 }
