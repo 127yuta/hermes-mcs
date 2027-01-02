@@ -339,6 +339,58 @@ const checkPrevisit = () => withSheet(async view => {
   view.answer = kind => kind === "hc/sheet-brief" ? brief(part) : undefined;
   assert.doesNotMatch(content(await open()), /患者のいま/);
 });
+// A part that is not as agreed is named as unconfirmed. What was read beside it, and the cards below, stay on screen.
+const unlike = (part, key, value) => {
+  const copy = {...part, [key]: value};
+  if (value === undefined) delete copy[key];
+  return copy;
+};
+const rowWith = (box, label) => box.querySelectorAll(".now-entry, .now-fixed").find(node => content(node).includes(label));
+const checkShapes = () => withSheet(async view => {
+  const full = now({attention: [DISAGREE], pending: [{reason: "awaiting_analysis", count: 2}],
+    plans: [{kind: "visit", item: null, label: "訪問・受診", at: null, precision: "unknown", passed: null, refs: ["f6"]}]});
+  const parts = {attention: [/要確認・薬剤の注意（未確認）/, /薬A/], rows: [/いまの状態（未確認）/, /3\/10/],
+    plans: [/予定（未確認）/, /訪問・受診/], pending: [/未反映（未確認）/, /解析待ち/]};
+  for (const [key, [named]] of Object.entries(parts)) for (const value of [undefined, null, {}]) {
+    const text = content(await view.show(brief(unlike(full, key, value))));
+    assert.match(text, named, key);
+    assert.match(text, /MCSの投稿で確認してください/);
+    for (const [other, [, kept]] of Object.entries(parts)) (other === key ? assert.doesNotMatch : assert.match)(text, kept, `${other} without ${key}`);
+    assert.match(content(view.host), /変化[\s\S]*この範囲で該当する記録は見つかりません/, "the MCS records below are still drawn");
+  }
+  let box = await view.show(brief(unlike(full, "sources", undefined)));
+  assert.match(content(box), /原文との対応は未確認です[\s\S]*薬A[\s\S]*3\/10/);
+  assert.match(content(await view.open(box, "薬A")), /投稿との対応がない/);
+  // One row that cannot be trusted keeps its originals and loses its value. The next row is as it was.
+  const pain = full.rows[0], broken = [["current", undefined], ["current", {...pain.current, observed_at: 20270102}], ["current", unlike(pain.current, "refs", undefined)],
+    ["current", {...pain.current, text: 3}], ["previous", undefined], ["previous", {...pain.previous, observed_at: {}}], ["missing", undefined], ["label", undefined]];
+  for (const [key, value] of broken) {
+    box = await view.show(brief({...full, rows: [unlike(pain, key, value), full.rows[1]]}));
+    const row = rowWith(box, "内容を確認できません");
+    assert.ok(row, key);
+    assert.doesNotMatch(content(row), /\d\/10|前回/, `${key}: no value is stated`);
+    assert.match(content(box), /水分量[\s\S]*300 mL/);
+    row.open = true;
+    await row.ontoggle();
+    assert.match(content(row), /腰痛 [36]\/10/, "the originals still open");
+  }
+  box = await view.show(brief({...full, rows: [null, full.rows[1]], attention: [null, unlike(DISAGREE, "refs", undefined), unlike(DISAGREE, "label", undefined), DISAGREE],
+    plans: [null, unlike(full.plans[0], "refs", undefined)], pending: [null, ...full.pending]}));
+  assert.match(content(box), /要確認（4件）[\s\S]*いまの状態（2件）[\s\S]*300 mL[\s\S]*予定（2件）[\s\S]*未反映（2件）[\s\S]*状況不明[\s\S]*解析待ちの投稿　2件/, "no row is lost");
+  // A source with unreadable stamps still leads to its post.
+  box = await view.show(brief({...full, sources: {...SOURCES, f4: source(4, {recorded_at: "x", received_at: {}})}}));
+  assert.match(content(await view.open(box, "薬A")), /記録 不明[\s\S]*薬Aを飲んだ[\s\S]*薬Aを飲んでいない/);
+  const odd = brief(full);
+  for (const entries of [[null], [{...full}], {}]) {
+    odd.data.now = entries;
+    assert.match(content(await view.show(odd)), /この部屋の患者のいまは未確認です/);
+    assert.match(content(view.host), /変化/);
+  }
+});
+const checkRoomShapes = () => withRoom({project_ids: [11, 12]}, [null, {project_id: 11, ...unlike(now(), "attention", undefined)}, {project_id: 12, ...now({rows: null})}], async (_view, panel) => {
+  assert.match(content(panel), /患者の状態[\s\S]*（医療者側）[\s\S]*要確認・薬剤の注意（未確認）[\s\S]*3\/10[\s\S]*（患者側）[\s\S]*いまの状態（未確認）/);
+  assert.doesNotMatch(content(panel), /記録を表示できませんでした/, "the overview of states stays");
+});
 
 module.exports = [
   collected("patient now examples on the sheet", checkExamples),
@@ -351,4 +403,6 @@ module.exports = [
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
+  collected("patient now incomplete answers", checkShapes),
+  collected("patient now incomplete answers in the MCS records", checkRoomShapes),
 ];

@@ -13,10 +13,22 @@ const NOW_SUBJECTS = {family: "家族", other: "ほかの人", unknown: "未確�
 const NOW_MISSING = {meal: "食事の区分", component: "食事の種類", condition: "測定条件", scale: "尺度", side: "左右", action: "動作",
   aid: "補助具", sleep: "睡眠の区分", elimination: "排泄の区分", window: "集計期間", basis: "1回量・1日量の別", unit: "単位",
   clock: "時刻", day: "日付", value: "値"};
+const NOW_UNREAD = "MCSの投稿で確認してください。";
+// Every part is checked before it is read: one that is not as agreed is named as unconfirmed, and the rest stays on screen.
+const nowRefs = refs => Array.isArray(refs) ? refs.filter(ref => typeof ref === "string") : [];
+const nowNamed = row => typeof row?.label === "string" && row.label !== "";
+const nowSeen = seen => seen === null || Array.isArray(seen?.refs) &&
+  [seen.text, seen.observed_at].every(value => value === null || typeof value === "string");
+// What such a row still has: its name and its originals, never a value.
+const nowUnread = (row, refs, chips = []) => ({item: typeof row?.item === "string" ? row.item : null, parts: [{refs}],
+  lines: [el("span", nowNamed(row) ? row.label : "項目 未確認"), nowSubject(row?.subject), ...chips,
+    el("span", `内容を確認できません。${NOW_UNREAD}`, "state-note")]});
 // Only what the record states: a day stays a day, and another day is always named. The stamps are already in JST.
 function nowWhen(at, precision) {
-  if (!at) return "日時不明";
-  const day = at.slice(0, 10), clock = precision === "minute" ? at.slice(11, 16) : "";
+  if (at === null) return "日時不明";
+  const day = typeof at === "string" ? at.slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) return "時点 未確認";
+  const clock = precision === "minute" ? at.slice(11, 16) : "";
   if (day === siteToday()) return clock || "今日（時刻不明）";
   return [dayLabel(day), clock].filter(Boolean).join(" ");
 }
@@ -25,16 +37,19 @@ const nowSubject = subject => NOW_SUBJECTS[subject] ? el("span", `対象 ${NOW_S
 function nowConcerns(attention) {
   const found = new Map();
   for (const entry of attention) {
-    const key = JSON.stringify([entry.item, entry.label, entry.subject]);
-    if (!found.has(key)) found.set(key, {...entry, reasons: [], refs: []});
+    const sound = nowNamed(entry) && Array.isArray(entry.refs);
+    const key = sound ? JSON.stringify([entry.item, entry.label, entry.subject]) : found.size;
+    if (!found.has(key)) found.set(key, {...entry, sound, reasons: [], refs: []});
     const row = found.get(key);
-    row.reasons.push(entry.reason);
-    row.refs = [...new Set([...row.refs, ...entry.refs])];
+    row.reasons.push(entry?.reason);
+    row.refs = [...new Set([...row.refs, ...nowRefs(entry?.refs)])];
   }
   return [...found.values()];
 }
 function nowState(row) {
-  const {current, previous, comparison} = row;
+  const {current, previous, comparison} = row ?? {};
+  if (!nowNamed(row) || !nowSeen(current) || !nowSeen(previous) || !Array.isArray(row.missing))
+    return nowUnread(row, [...nowRefs(current?.refs), ...nowRefs(previous?.refs)]);
   const value = seen => seen.text ?? "値を読み取れていません";
   const before = previous ? `前回 ${value(previous)}（${nowWhen(previous.observed_at, previous.precision)}${previous.corrected ? "・訂正" : ""}）`
     : comparison === "not_comparable" ? "前回の値は未確定" : "前回の記録は見つかりません";
@@ -46,10 +61,12 @@ function nowState(row) {
       .map(([label, seen]) => ({label: `${label}　${nowWhen(seen.observed_at, seen.precision)}`, refs: seen.refs}))};
 }
 function nowConcern(row) {
-  return {item: row.item, reasons: row.reasons, parts: [{refs: row.refs}], lines: [el("span", row.label), nowSubject(row.subject),
-    ...row.reasons.map(reason => chip(...(NOW_REASONS[reason] || ["要確認", "warn"])))]};
+  const chips = row.reasons.map(reason => chip(...(NOW_REASONS[reason] || ["要確認", "warn"])));
+  if (!row.sound) return {...nowUnread(row, row.refs, chips), reasons: row.reasons};
+  return {item: row.item, reasons: row.reasons, parts: [{refs: row.refs}], lines: [el("span", row.label), nowSubject(row.subject), ...chips]};
 }
 function nowPlan(row) {
+  if (!nowNamed(row) || !Array.isArray(row.refs)) return nowUnread(row, nowRefs(row?.refs));
   return {item: row.item, parts: [{refs: row.refs}], lines: [el("span", row.label), el("span", nowWhen(row.at, row.precision)),
     chip(row.kind === "conditional" ? "条件付き" : "予定", "planned"),
     row.passed && el("span", "予定の日時を過ぎています。実施は未確認です。", "state-note")]};
@@ -59,9 +76,9 @@ function nowPlan(row) {
 // denied(error), links(entry, index), the patient's own records about the same matter, and render (renderPanel), given only
 // in the open room: an item's history is read by room alone, so a patient's sheet has no way to recheck its link there.
 function patientNow(data, ctx) {
-  if (!Array.isArray(data?.now) || !data.now.length) return [];
-  const ids = channelIds(ctx.channel), cards = [];
-  if (!data.now.every(room => ids.includes(room.project_id))) throw new Error("患者の部屋を確認できません。");
+  if (data?.now == null || data.now.length === 0) return [];
+  const ids = channelIds(ctx.channel), cards = [], rooms = Array.isArray(data.now) ? data.now : [];
+  if (!rooms.every(room => room?.project_id == null || ids.includes(room.project_id))) throw new Error("患者の部屋を確認できません。");
   const retire = () => {
     for (const box of cards) box.replaceChildren(el("p", "患者または閲覧範囲が変わりました。画面を更新してください。", "state-note"));
   };
@@ -82,8 +99,8 @@ function patientNow(data, ctx) {
     }
     const attachment = source.source === "attachment_ocr";
     const times = [attachment && (source.page ? `添付 ${source.page}ページ` : "添付資料"),
-      `記録 ${source.recorded_at == null ? "不明" : postTime(source.recorded_at)}`,
-      source.received_at != null && `取得 ${postTime(source.received_at)}`].filter(Boolean).join(" ・ ");
+      `記録 ${Number.isFinite(source.recorded_at) ? postTime(source.recorded_at) : "不明"}`,
+      Number.isFinite(source.received_at) && `取得 ${postTime(source.received_at)}`].filter(Boolean).join(" ・ ");
     const head = el("p", times, "hc-quiet"), body = el("div");
     box.append(head, body);
     const load = async () => {
@@ -150,7 +167,7 @@ function patientNow(data, ctx) {
       const sources = el("div", null, "state-comparison"), reading = [];
       for (const {label, refs} of parts) {
         const posts = new Map(refs.map(ref => {
-          const source = room.sources[ref];
+          const source = room.sources?.[ref];
           return [source ? [source.message_id, source.attachment_id, source.page].join("-") : "", source];
         }));
         for (const source of posts.values()) {
@@ -183,7 +200,7 @@ function patientNow(data, ctx) {
     return row;
   }
   ids.forEach((id, position) => {
-    const room = data.now.find(part => part.project_id === id);
+    const room = rooms.find(part => part?.project_id === id);
     const side = ids.length > 1 ? roomSource({room_kind: ["medical", "patient"][position]}) : "";
     const box = card(side ? `患者のいま（${side}）` : "患者のいま", [], {wide: true});
     box.className += " patient-now actor-restricted";
@@ -193,23 +210,28 @@ function patientNow(data, ctx) {
       box.append(el("p", "この部屋の患者のいまは未確認です。", "state-note"));
       return;
     }
-    const concerns = nowConcerns(room.attention), caution = row => row.reasons.includes("allergy_report");
-    const groups = [["要確認", concerns.filter(row => !caution(row)).map(nowConcern)], ["薬剤の注意", concerns.filter(caution).map(nowConcern)],
-      ["いまの状態", room.rows.map(nowState)], ["予定", room.plans.map(nowPlan)],
-      ["未反映", room.pending.map(({reason, count: posts}) =>
-        ({parts: [], lines: [el("span", (NOW_PENDING[reason] || "状況不明") + (posts == null ? "" : `　${posts}件`))]}))]]
-      .filter(([, rows]) => rows.length);
+    const listed = (rows, draw) => Array.isArray(rows) ? rows.map(draw) : null;
+    const attention = Array.isArray(room.attention), concerns = attention ? nowConcerns(room.attention) : [];
+    const caution = row => row.reasons.includes("allergy_report");
+    // A group without its list has no rows to count. It is named all the same, as it may hold what needs attention.
+    const groups = [...(attention ? [["要確認", concerns.filter(row => !caution(row)).map(nowConcern)],
+      ["薬剤の注意", concerns.filter(caution).map(nowConcern)]] : [["要確認・薬剤の注意", null]]),
+      ["いまの状態", listed(room.rows, nowState)], ["予定", listed(room.plans, nowPlan)],
+      ["未反映", listed(room.pending, entry => ({parts: [], lines: [el("span", (NOW_PENDING[entry?.reason] || "状況不明") +
+        (Number.isSafeInteger(entry?.count) ? `　${entry.count}件` : ""))]}))]].filter(([, rows]) => !rows || rows.length);
     const note = {ok: "", partial: "一部の記録は未反映か未確認です。", empty: "この範囲で該当する記録は見つかりません。"}[room.status]
       ?? "患者のいまは未確認です。必要な記録は原文で確認してください。";
     if (note) box.append(el("p", note, room.status === "empty" ? "hc-quiet" : "state-note"));
-    const headings = groups.map(([label, rows]) => el("h4", `${label}（${rows.length}件）`, "", {tabIndex: -1}));
+    if (!room.sources || typeof room.sources !== "object") box.append(el("p", `原文との対応は未確認です。${NOW_UNREAD}`, "state-note"));
+    const headings = groups.map(([label, rows]) => el("h4", `${label}（${rows ? `${rows.length}件` : "未確認"}）`, "", {tabIndex: -1}));
     // Nothing that needs attention is cut. A long list instead says what follows it and leads there.
     if (concerns.length > 3 && groups.length > 1) box.append(el("nav", null, "sheet-jumps", {"aria-label": `${side}患者のいまの中の移動`},
       headings.map(heading => el("button", heading.textContent, "chip chip-link", {type: "button", onclick: () => {
         heading.focus({preventScroll: true});
         heading.scrollIntoView({block: "start"});
       }}))));
-    groups.forEach(([, rows], index) => box.append(headings[index], ...rows.map(row => entry(row, room))));
+    groups.forEach(([, rows], index) => box.append(headings[index],
+      ...(rows ? rows.map(row => entry(row, room)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
   });
   return cards;
 }
