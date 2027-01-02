@@ -5233,3 +5233,12 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 .shift-cell-off { background: var(--wash, ButtonFace); color: var(--ink-quiet, GrayText); }
 .shift-grid td small { color: var(--ink-quiet, GrayText); }
 .duty-cell-editable:is(:hover, :focus-visible) { background: var(--accent-soft); outline: none; }
+
+/* 外への知らせと返信の確認（#674/#677/#1194） */
+.outbox-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-8); }
+.outbox-row { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-8); background: var(--bg); }
+.outbox-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-4); }
+.outbox-state { margin-inline-start: auto; font-size: var(--fs-sm); border: 1px solid var(--line); border-radius: var(--radius); padding: 0 var(--space-4); }
+.outbox-state-approved { color: var(--accent-ink); border-color: var(--accent); }
+.outbox-state-unknown { font-weight: 700; }
+.outbox-body { white-space: pre-wrap; font: inherit; margin: var(--space-4) 0; padding: var(--space-4); background: var(--paper, Canvas); border-radius: var(--radius); }

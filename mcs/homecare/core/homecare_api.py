@@ -283,7 +283,11 @@ def _write_online_meeting_cancel(db, body, ctx):
 
 def _read_notice_drafts(db, params, ctx):
     states = tuple(params.get("states", "").split(",")) if params.get("states") else ("unsent", "hand_edited", "approved")
-    return {"items": homecare_notice_drafts.list_drafts(db, day=params.get("day"), states=states)}
+    items = homecare_notice_drafts.list_drafts(db, day=params.get("day"), states=states)
+    names = {row["patient_id"]: row["name"] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items:
+        item["patient_name"] = names.get(item["patient_id"], "")
+    return {"items": items}
 
 
 def _write_notice_generate(db, body, ctx):
@@ -312,7 +316,11 @@ def _write_notice_draft_cancel(db, body, ctx):
 
 def _read_reply_drafts(db, params, ctx):
     patient = params.get("patient")
-    return {"items": homecare_reply_drafts.list_drafts(db, patient_id=int(patient) if patient else None)}
+    items = homecare_reply_drafts.list_drafts(db, patient_id=int(patient) if patient else None)
+    names = {row["patient_id"]: row["name"] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items:
+        item["patient_name"] = names.get(item["patient_id"], "")
+    return {"items": items}
 
 
 def _write_reply_create(db, body, ctx):
@@ -1746,7 +1754,6 @@ READS = {
     "professional-roles": homecare_registry.read(_read_professional_roles, subject="office"),
     "professional-directory": homecare_registry.read(_read_professional_directory, subject="office"),
     "professional-candidates": homecare_registry.read(_read_professional_candidates, subject="self"),
-    "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),
     "handover-changed": homecare_registry.read(_read_handover_changed, subject="office"),
     "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale, subject="office"),
     "free-slots": homecare_registry.read(_read_free_slots, subject="reference"),
