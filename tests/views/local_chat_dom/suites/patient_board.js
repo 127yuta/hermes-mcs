@@ -2529,7 +2529,19 @@ async function checkRoomTripFocus(patient) {
     return done ?? settle();
   };
   const on = (node, why) => assert.ok(document.activeElement === node, why);
+  // A narrow page scrolls as a whole. Its bar is pinned only after the record was placed below the name, as on a phone.
+  const main = byId("timeline-panel"), head = byId("page-head"), bar = byId("view-bar"), shell = run("shell");
+  const geometry = {scroller: sandbox.scroller, style: sandbox.getComputedStyle, fit: shell.fitReadingArea, reading: sandbox.focusReadingStart,
+    pinned: bar.classList.contains("pinned"), height: bar.offsetHeight};
+  const narrow = {scrollTop: 300, clientHeight: 800}, moved = [];
   try {
+    sandbox.scroller = () => narrow;
+    sandbox.getComputedStyle = () => ({});
+    head.getBoundingClientRect = () => ({top: 0, bottom: 116, height: 116});
+    main.getBoundingClientRect = () => ({top: 416 - narrow.scrollTop});
+    bar.offsetHeight = 49;
+    shell.fitReadingArea = () => bar.classList.add("pinned");
+    sandbox.focusReadingStart = (...args) => {moved.push(args[0]); return geometry.reading(...args);};
     document.querySelector = () => null;
     for (const name of names.slice(1)) sandbox[name] = async () => {};
     // checkOpenMcsPatientSelection stubs loadMain for later checks. The record itself is read as on the page.
@@ -2551,10 +2563,14 @@ async function checkRoomTripFocus(patient) {
     Object.assign(home, {mode: "patients", patientView: "unified", enabled: true, readOnly: true, scope: "all", previsitPlace: null});
     for (const [key, arrived] of [["states", () => byId("panel-view").querySelector("h2")], ["", () => byId("patient-name")]]) {
       await sandbox.showHcPatient(1, "sheet");
+      bar.classList.remove("pinned");
+      moved.length = 0;
       await press(entry(key));
       await settle();
       assert.equal(state.project, 101);
       on(arrived(), `the room opened by "${key}" starts at its heading`);
+      if (key) assert.equal(main.getBoundingClientRect().top, 116 + 49, "the record starts below the pinned bar");
+      else assert.equal(moved.length, 0, "the name is always in view, so the posts stay where they are");
       await press(button(byId("heading-actions"), "患者情報へ戻る"));
       await settle();
       assert.equal(home.patient, 1);
@@ -2578,6 +2594,14 @@ async function checkRoomTripFocus(patient) {
   } finally {
     run("stopPatientReads()");
     byId("panel-view").replaceChildren();
+    sandbox.scroller = geometry.scroller;
+    if (geometry.style) sandbox.getComputedStyle = geometry.style; else delete sandbox.getComputedStyle;
+    shell.fitReadingArea = geometry.fit;
+    sandbox.focusReadingStart = geometry.reading;
+    bar.offsetHeight = geometry.height;
+    bar.classList.toggle("pinned", geometry.pinned);
+    delete head.getBoundingClientRect;
+    delete main.getBoundingClientRect;
     document.querySelector = query;
     Object.assign(sandbox, stubs);
     Object.assign(home, before);

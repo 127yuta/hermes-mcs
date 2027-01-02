@@ -2771,8 +2771,12 @@ hcNav.openPatientRoom = async function(patient, room, target = "") {
 };
 function focusRoomStart() {
   const panel = $("panel-view"), heading = !panel.hidden && panel.querySelector("h2");
+  const start = heading || !panel.hidden && panel.querySelector("button");
+  if (!start) return $("patient-name").focus({preventScroll: true});
   if (heading) heading.tabIndex = -1;
-  (heading || !panel.hidden && panel.querySelector("button") || $("patient-name")).focus({preventScroll: true});
+  // The bar above the record can be pinned after the record was placed. Measure it first, then start the record below it.
+  shell.fitReadingArea?.();
+  focusReadingStart(start, $("timeline-panel"));
 }
 // Back from a room: the entry that led into it, as the sheet now shows it. Without one, the patient's heading.
 hcNav.leavePatientRoom = async function(linked) {
