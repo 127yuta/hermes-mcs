@@ -5,6 +5,10 @@
 //
 // stdin: the v3 stage input, whose header is skipped. The audio is pushed 100 ms at a time at the pace it would be
 // recorded, and again for 2 s of silence that the probe makes itself.
+//
+// Each delay is reported twice. "audio" counts by the position of the audio pushed, which is the method's own lag. "wall"
+// counts by the clock, so it adds the processing and the backlog of a recognition that does not keep up: it is when the
+// text was there to show.
 
 #include <algorithm>
 #include <chrono>
@@ -80,6 +84,12 @@ std::string batch_text(speech_model * model, const Config & config, const std::v
     return text ? text : "";
 }
 
+std::string median_and_max(std::vector<double> values) {
+    if (values.empty()) return "null";
+    std::sort(values.begin(), values.end());
+    return "{\"median\":" + number(values[values.size() / 2]) + ",\"max\":" + number(values.back()) + "}";
+}
+
 std::string measured(speech_model * model, const Config & config, const std::vector<float> & samples) {
     const chibi::Request request = configured(model, config);
     speech_transcription * raw = nullptr;
@@ -139,28 +149,29 @@ std::string measured(speech_model * model, const Config & config, const std::vec
         for (size_t k = 0; k < ends_at.size() && ends_at[k] <= point.settled.size(); k++) covered = end_ms[k];
         timeline += std::string(timeline.empty() ? "" : ",") + "[" + number(point.audio_ms) + "," + number(point.elapsed_ms) + "," +
                     number(point.push_ms) + "," + std::to_string(characters(point.settled)) + "," + number(covered) + "," +
-                    number(point.audio_ms - covered) + "]";
+                    number(point.audio_ms - covered) + "," + number(point.elapsed_ms - covered) + "]";
     }
     if (first == "null" && !final_text.empty()) {
         first = "{\"audio_ms\":" + number(total_ms) + ",\"elapsed_ms\":" + number(ms(after - start)) + ",\"at_end\":true}";
     }
 
-    // For each token, how much later than its end the push was that settled it.
-    std::vector<double> delays;
+    // For each token, how much later than its end the push that settled it was, by the audio's position and by the clock.
+    std::vector<double> audio_delays, wall_delays;
     int only_at_end = 0;
+    const double end_elapsed_ms = ms(after - start);
     for (size_t k = 0; k < ends_at.size(); k++) {
         const auto settled = std::find_if(points.begin(), points.end(), [&](const Point & p) { return p.settled.size() >= ends_at[k]; });
-        only_at_end += settled == points.end();
-        delays.push_back((settled == points.end() ? total_ms : settled->audio_ms) - end_ms[k]);
+        const bool at_end = settled == points.end();
+        only_at_end += at_end;
+        audio_delays.push_back((at_end ? total_ms : settled->audio_ms) - end_ms[k]);
+        wall_delays.push_back((at_end ? end_elapsed_ms : settled->elapsed_ms) - end_ms[k]);
     }
-    std::sort(delays.begin(), delays.end());
-    const std::string delay = delays.empty() ? "null"
-        : "{\"median\":" + number(delays[delays.size() / 2]) + ",\"max\":" + number(delays.back()) + "}";
 
     const std::string chunked = batch_text(model, config, samples, true);
     const std::string batch = batch_text(model, config, samples, false);
     return "{\"audio_ms\":" + number(total_ms) + ",\"first_text\":" + first + ",\"tokens\":" + std::to_string(ends_at.size()) +
-           ",\"token_delay_ms\":" + delay + ",\"tokens_settled_only_at_end\":" + std::to_string(only_at_end) +
+           ",\"token_delay_audio_ms\":" + median_and_max(audio_delays) +
+           ",\"token_delay_wall_ms\":" + median_and_max(wall_delays) + ",\"tokens_settled_only_at_end\":" + std::to_string(only_at_end) +
            ",\"rewrites\":" + std::to_string(rewrites) + ",\"not_prefix_of_final\":" + std::to_string(not_prefix_of_final) +
            ",\"stop\":" + quoted(chibi::stop_reason(result)) + ",\"final_text\":" + quoted(final_text) + ",\"batch_chunked_text\":" + quoted(chunked) +
            ",\"matches_batch_chunked\":" + (chunked == final_text ? "true" : "false") + ",\"batch_whole_text\":" + quoted(batch) +
@@ -211,7 +222,7 @@ std::string report(const char * model_path) {
     }
     return "{\"paced\":true,\"push_ms\":100,\"chunk_ms\":" + std::to_string(kChunkMs) +
            ",\"threads\":" + std::to_string(chibi::threads_for(0)) +
-           ",\"timeline_columns\":[\"audio_ms\",\"elapsed_ms\",\"push_ms\",\"settled_chars\",\"settled_audio_ms\",\"lag_ms\"]" +
+           ",\"timeline_columns\":[\"audio_ms\",\"elapsed_ms\",\"push_ms\",\"settled_chars\",\"settled_audio_ms\",\"audio_lag_ms\",\"wall_lag_ms\"]" +
            ",\"configs\":[" + configs + "],\"peak_rss_bytes\":" + std::to_string(peak_rss_bytes()) + "}\n";
 }
 
