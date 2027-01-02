@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "macOS 26 でも録音の文字起こしの子プロセスが起動できるようにした",
+  "summary": "これまで macOS 26 では、録音の文字起こしを隔離して動かす子プロセスが起動できませんでした。隔離に追加する許可は、最上位の \"/\" の名前の一覧の読取りだけです。ネットワーク、書込み、ほかのプログラムの実行は禁止のままです。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "macOS 26 の起動処理（dyld）は \"/\" を開くため、許可が無いとプログラムの本体に入る前に停止します。",
+    "許可は \"/\" そのものに限ります。配下のファイルの中身は読めません。",
+    "録音の文字起こしと工程別の処理の隔離に、同じ1行を使います。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_audio_probe.py",
+    "mcs/homecare/core/homecare_audio_isolation.py",
+    "mcs/homecare/core/homecare_transcription_engine.py"
+  ]
+}

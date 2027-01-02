@@ -597,6 +597,7 @@ def stage_command(root: Path | str, stage: str, manifest: dict[str, str], *,
     engine_str, model_str = str(engine_path), str(model_path)
     profile = (
         '(version 1)(deny default)(deny network*)'
+        f'{audio_probe.ROOT_DIRECTORY_READ_RULE}'
         '(allow file-read* (subpath "/System/Library") (subpath "/usr/lib")'
         f' (literal {json.dumps(engine_str, ensure_ascii=False)})'
         f' (literal {json.dumps(model_str, ensure_ascii=False)}))'

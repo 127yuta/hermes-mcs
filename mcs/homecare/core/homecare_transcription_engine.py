@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 
+import homecare_audio_probe as audio_probe
 import homecare_inference_contract as contract
 from mcs_util import payload_hash, strict_json
 import worker_process
@@ -56,7 +57,7 @@ def command(root, manifest):
                     or hashlib.file_digest(stream, "sha256").hexdigest() != manifest[name]):
                 raise ValueError("invalid_fields")
     engine, model = str(folder / "engine"), str(folder / "model")
-    profile = ('(version 1)(deny default)(deny network*)'
+    profile = ('(version 1)(deny default)(deny network*)' + audio_probe.ROOT_DIRECTORY_READ_RULE +
                '(allow file-read* (subpath "/System/Library") (subpath "/usr/lib")'
                f' (literal {json.dumps(engine, ensure_ascii=False)}) (literal {json.dumps(model, ensure_ascii=False)}))'
                f'(allow process-exec (literal {json.dumps(engine, ensure_ascii=False)}))'
