@@ -10,8 +10,8 @@ const NOW_PENDING = {awaiting_publication: "最新のまとめは未公開", awa
   acquisition_incomplete: "MCSの記録の取得が未完了", analysis_held: "解析未完了・要確認", analysis_off: "解析は停止の設定",
   analysis_unknown: "解析状況は不明", generation_paused: "まとめの作成を一時停止中"};
 const NOW_SUBJECTS = {family: "家族", other: "ほかの人", unknown: "未確認"};
-const NOW_MISSING = {meal: "食事の区分", component: "食事の種類", condition: "測定条件", scale: "尺度", side: "左右", action: "動作",
-  aid: "補助具", sleep: "睡眠の区分", elimination: "排泄の区分", window: "集計期間", basis: "1回量・1日量の別", unit: "単位",
+const NOW_MISSING = {site: "部位", meal: "食事の区分", component: "食事の種類", condition: "測定条件", scale: "尺度", side: "左右",
+  action: "動作", aid: "補助具", sleep: "睡眠の区分", elimination: "排泄の区分", window: "集計期間", basis: "1回量・1日量の別", unit: "単位",
   clock: "時刻", day: "日付", value: "値"};
 const NOW_UNREAD = "MCSの投稿で確認してください。";
 // Every part is checked before it is read: one that is not as agreed is named as unconfirmed, and the rest stays on screen.
@@ -158,7 +158,9 @@ function patientNow(data, ctx) {
   // A row opens in place, so closing it, by its heading or Escape, is the way back. Nothing under it outlives it.
   function entry({lines, parts, item, reasons = [], missing = []}, room) {
     const line = el("span", null, "state-lines", ...lines.filter(Boolean));
-    if (!parts.some(part => part.refs.length)) return el("div", null, "now-fixed", line);
+    const undecided = [...new Set(missing.map(key => nowWord(NOW_MISSING, key, "その他の項目")))];
+    const unsettled = undecided.length ? el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet") : null;
+    if (!parts.some(part => part.refs.length)) return el("div", null, "now-fixed", line, unsettled);
     const index = count++, body = el("div", null, "now-evidence");
     const row = el("details", null, "hc-details now-entry", {"data-now": String(index)}, el("summary", null, "", line), body);
     const originals = panelReads(ctx.signal), past = panelReads(ctx.signal);
@@ -181,8 +183,7 @@ function patientNow(data, ctx) {
           reading.push(original(box, room.project_id, source, read));
         }
       }
-      const undecided = missing.map(key => NOW_MISSING[key]).filter(Boolean);
-      if (undecided.length) body.append(el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet"));
+      if (unsettled) body.append(unsettled);
       body.append(sources);
       const actions = el("div", null, "now-actions"), target = el("div");
       if (item && ctx.render) {

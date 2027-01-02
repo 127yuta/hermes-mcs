@@ -422,6 +422,20 @@ const checkComparison = () => withSheet(async view => {
   assert.match(unread, /値を読み取れていません[\s\S]*比較不可/);
   assert.doesNotMatch(unread, /6\/10/);
 });
+const checkUndecided = () => withSheet(async view => {
+  const said = async (missing, refs) => {
+    const box = await view.show(brief(now({rows: [state("pain", "痛み", seen("3/10", today, "", refs), null, {missing})]})));
+    const row = rowWith(box, "痛み");
+    if (refs.length) await view.open(box, "痛み");
+    else assert.equal(row.className, "now-fixed");
+    return content(row).match(/原文から決められない項目　(\S+)/)?.[1] ?? null;
+  };
+  for (const refs of [["f1"], []]) {
+    assert.equal(await said(["site", "side", "clock"], refs), "部位・左右・時刻");
+    assert.equal(await said(["posture", "value", "constructor", 4], refs), "その他の項目・値", "an unknown one is named once, never dropped");
+    assert.equal(await said([], refs), null);
+  }
+});
 
 module.exports = [
   collected("patient now examples on the sheet", checkExamples),
@@ -434,6 +448,7 @@ module.exports = [
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
+  collected("patient now names every undecided item", checkUndecided),
   collected("patient now compares only what the server compared", checkComparison),
   collected("patient now names whose record it is", checkSubjects),
   collected("patient now incomplete answers", checkShapes),
