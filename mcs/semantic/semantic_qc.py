@@ -32,8 +32,7 @@ from semantic_local_jev import LOCAL_MODEL_PREFIX
 from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, judge_meta, runtime_config, waits_for_jev_quota, local_judge
 
 QC_MAX_ITEMS = 16
-# Answers a QC job obtained before Jev stopped it, bound to the extraction
-# and question set they answer; never a QC result.
+# Resumable answers bound to the extraction and question set, never a QC result.
 QC_WAIT_KIND = "extract_qc_wait"
 KIND_JEV_HEALTH_RECOVERY = "semantic_jev_health_recovery"
 JEV_REQUESTS_POSITIVE_SQL = ("json_type(meta,'$.jev_requests')='integer' "
@@ -156,21 +155,44 @@ def _reduce_answers(partial, questions) -> dict | None:
     return reduced
 
 
-def _wait_answers(db, pid, mid, binding, questions) -> dict:
+class _QCWaitChanged(ValueError):
+    """The selected owner or its answers could not be verified."""
+
+
+def _wait_answers(db, pid, mid, binding, questions, scfg) -> dict:
     """Answers the latest wait row kept for exactly this extraction and question set."""
-    row = db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? "
+    row = db.execute("SELECT artifact_id,model,content,meta FROM artifacts WHERE kind=? AND project_id=? "
                      "AND message_id=? ORDER BY artifact_id DESC LIMIT 1",
                      (QC_WAIT_KIND, pid, mid)).fetchone()
+    started = scfg.get("_qc_started") if scfg is not None else None
+    if started is not None and (row is None or row["artifact_id"] != started):
+        raise _QCWaitChanged
     if row is None:
         return {}
     try:
-        content, meta = strict_json(row[0]), strict_json(row[1])
-    except (ValueError, TypeError, RecursionError):
+        content, meta = strict_json(row["content"]), strict_json(row["meta"])
+    except (ValueError, TypeError, RecursionError) as error:
+        if started is not None or str(row["model"]).startswith(LOCAL_MODEL_PREFIX):
+            raise _QCWaitChanged from error
         return {}
-    if (not isinstance(meta, dict) or not is_current(meta)
-            or {k: meta.get(k) for k in binding} != binding or not isinstance(content, dict)):
+    if not isinstance(meta, dict) or meta.get("source_artifact_id") != binding["source_artifact_id"]:
+        if started is not None:
+            raise _QCWaitChanged
         return {}
-    return _reduce_answers(content.get("answers"), questions) or {}
+    bound = (is_current(meta) and type(meta["source_artifact_id"]) is int
+             and type(meta.get("extract_version")) is int
+             and {k: meta.get(k) for k in binding} == binding and isinstance(content, dict))
+    reduced = _reduce_answers(content.get("answers"), questions) if bound else None
+    local = "fallback_from_policy" in meta or str(row["model"]).startswith(LOCAL_MODEL_PREFIX)
+    if scfg is not None and (local or started is not None or local_judge(scfg)):
+        # Neither an explicit switch nor an incomplete proof may turn these
+        # answers into the other judge's work. Leave the pending row intact.
+        if (started is None or row["model"] != jev.model_in_use(scfg)
+                or any(meta.get(k) != v for k, v in judge_meta(scfg).items())
+                or reduced is None or content != {"answers": reduced}
+                or (reduced or "answers_hash" in meta) and meta.get("answers_hash") != mcs_util.payload_hash(reduced)):
+            raise _QCWaitChanged
+    return reduced or {}
 
 
 def _qc_seed(ledger, now: float, limit: int = 32, *, skip_mode: bool = False) -> int:
@@ -374,7 +396,7 @@ class _MalformedQCInput(ValueError):
     """Only invalid extraction JSON and question construction fail the job."""
 
 
-def _qc_input(db, job, now) -> _QCInput | None:
+def _qc_input(db, job, now, *, scfg=None) -> _QCInput | None:
     """Read current extraction and resumable answers without claiming the job."""
     import extract_llm
 
@@ -415,11 +437,11 @@ def _qc_input(db, job, now) -> _QCInput | None:
                           "text": text}
                          for qid, text in ctx_items.items()]}
 
-    # Answers kept from an earlier window that Jev stopped; only the rest is asked.
+    # Only unanswered questions go to the verified owner on resumption.
     binding = {"hash": art[1], "source_artifact_id": art[2],
                "extract_version": extract_llm.EXTRACT_VERSION,
                "questions": mcs_util.payload_hash({"questions": questions, "state": state})}
-    answered = _wait_answers(db, pid, mid, binding, questions)
+    answered = _wait_answers(db, pid, mid, binding, questions, scfg)
 
     return _QCInput(art, ex, questions, layout, state, binding, answered)
 
@@ -427,7 +449,7 @@ def _qc_input(db, job, now) -> _QCInput | None:
 def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
     """Keep each extraction on its first judge, including a prior quota wait."""
     pid, mid = token.project_id, token.message_id
-    rows = db.execute("SELECT kind,model,meta,content FROM artifacts WHERE project_id=? AND message_id=? "
+    rows = db.execute("SELECT artifact_id,kind,model,meta FROM artifacts WHERE project_id=? AND message_id=? "
                       "AND (kind=? OR (? AND kind IN (?,?))) ORDER BY artifact_id DESC",
                       (pid, mid, QC_WAIT_KIND, unavailable, QC_ARTIFACT, "extract_qc_skipped"))
     for row in rows:
@@ -445,10 +467,9 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
             return None
         if "fallback_from_policy" in meta:
             if (row["kind"] != QC_WAIT_KIND or row["model"] != jev.model_in_use(candidate)
-                    or strict_json(row["content"]) != {"answers": {}}
                     or any(meta.get(k) != v for k, v in judge_meta(candidate).items())):
                 return None
-            return {**candidate, "_qc_started": meta.get("questions")}
+            return {**candidate, "_qc_started": row["artifact_id"]}
         # In particular, never replace partial external answers with a skip.
         return None if unavailable else scfg
     if not unavailable:
@@ -540,7 +561,9 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             else "stale"
 
     try:
-        prepared = _qc_input(ledger.db, job, time.time())
+        prepared = _qc_input(ledger.db, job, time.time(), scfg=scfg)
+    except _QCWaitChanged:
+        return "deferred"
     except _MalformedQCInput:
         return "failed"
     if prepared is None:
@@ -584,17 +607,27 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
                           (QC_WAIT_KIND, pid, mid))
 
+    automatic = "_fallback_from_policy" in scfg
+    saved = answered
+
+    def save_wait(answers, stage):
+        meta = {VERSION_KEY: CURRENT_VERSION, **binding, **judge_meta(scfg)}
+        if automatic:
+            meta["answers_hash"] = mcs_util.payload_hash(answers)
+        with ledger.db:
+            guard(stage)
+            drop_wait()
+            ledger.artifact_add_tx(QC_WAIT_KIND, json.dumps({"answers": answers}),
+                                   project_id=pid, message_id=mid, model=jev.model_in_use(scfg), meta=meta)
+
     def keep_answers(partial):
         # A resumable row, never a result: the job stays pending.
+        nonlocal saved
         reduced = _reduce_answers({**answered, **(partial or {})}, questions)
-        if not reduced or reduced == answered:
+        if not reduced or reduced == saved:
             return
-        with ledger.db:
-            guard('qc:wait')
-            drop_wait()
-            ledger.artifact_add_tx(QC_WAIT_KIND, json.dumps({"answers": reduced}),
-                                   project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
-                                   meta={VERSION_KEY: CURRENT_VERSION, **binding})
+        save_wait(reduced, "qc:wait")
+        saved = reduced
 
     def write(content, qc, extra=None):
         # stale QC rows for a superseded hash are replaced in the same tx;
@@ -654,21 +687,15 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                               check_stop=lambda: semantic_jev_window.check_standing_stop(ledger, retryable=True))
     remaining = {qid: q for qid, q in questions.items() if qid not in answered}
     try:
-        if "_qc_started" in scfg and scfg["_qc_started"] != binding["questions"]:
-            return "deferred"
-        if "_fallback_from_policy" in scfg and "_qc_started" not in scfg and remaining:
+        if automatic and "_qc_started" not in scfg and remaining:
             # Persist the owner before unlocking for the first call. On a
             # restart even a healthy Jev must leave this evaluation local.
-            with ledger.db:
-                guard("qc:start")
-                drop_wait()
-                ledger.artifact_add_tx(QC_WAIT_KIND, json.dumps({"answers": answered}),
-                                       project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
-                                       meta={VERSION_KEY: CURRENT_VERSION, **binding, **judge_meta(scfg)})
+            save_wait(answered, "qc:start")
         scope = _active_qc.set((ledger, pid, guard))
         try:
             out = (jev.evaluate_chunked(client, state, remaining, deadline,
-                                        scfg["max_questions_per_request"])
+                                        scfg["max_questions_per_request"],
+                                        keep_answers if automatic else None)
                    if remaining else {"answers": {}})
         finally:
             _active_qc.reset(scope)
@@ -678,17 +705,18 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         from semantic_audit_rules import jev_skip_reason
         # A failed local call must keep its local owner for bounded retry.
         # A Jev skip would drop that owner and re-seed it on recovery.
-        reason = None if "_fallback_from_policy" in scfg else jev_skip_reason(error)
-        if reason == "daily_budget" and waits_for_jev_quota(scfg, lane, QC_JOB_KIND):
-            # the next quota window asks only what is still unanswered
-            if diagnostics is not None:
-                diagnostics["jev_wait"] = reason
+        reason = None if automatic else jev_skip_reason(error)
+        quota_wait = reason == "daily_budget" and waits_for_jev_quota(scfg, lane, QC_JOB_KIND)
+        if quota_wait or automatic:
             try:
                 keep_answers(getattr(error, "partial_answers", None))
             except runtime.RuntimeStale:
                 return "stale"
             except (runtime.RuntimeOff, runtime.RuntimeBudget):
-                pass
+                return "deferred"
+        if quota_wait:
+            if diagnostics is not None:
+                diagnostics["jev_wait"] = reason
             return "deferred"
         if reason is not None and hasattr(error, "partial_answers"):
             return write_skip(reason, error.partial_answers)
