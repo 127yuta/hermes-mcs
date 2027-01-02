@@ -264,10 +264,33 @@ def test_an_undated_pain_is_closed_only_by_the_same_place_and_side(where, closed
 
 
 @pytest.mark.parametrize("category,undated,later", [
-    ("nutrition", "先週は半量。", "本日、朝食は全量。"), ("excretion", "先週、排便1回。", "本日、排便1回。")])
-def test_an_undated_record_of_an_item_that_names_nothing_is_closed_by_a_later_one(category, undated, later):
+    ("nutrition", "先週、朝食は半量。", "本日、朝食は全量。"), ("excretion", "先週、排便1回。", "本日、排便1回。"),
+    ("living", "先週、夜間の睡眠は5時間。", "本日、夜間の睡眠は6時間。"), ("adl", "先週、歩行は見守りでした。", "本日、歩行は自立。")])
+def test_an_undated_record_that_names_nothing_is_closed_by_the_same_measure_of_a_later_day(category, undated, later):
     assert _now(_fact(1, category, undated), _fact(2, category, later, day=1))["attention"] == []
     assert _reasons(_now(_fact(1, category, undated))) == [("time_unknown", ["fact-1"])]
+
+
+@pytest.mark.parametrize("category,undated,later", [
+    ("incidents", "先週、自宅で転倒した。", "本日、歩行は杖で自立。"), ("excretion", "先週、血便あり。", "本日、排便1回。"),
+    ("nutrition", "先週、食事中にむせ込みあり。", "本日、朝食は全量。"), ("living", "先週、夜間に眠れず。", "本日、夜間の睡眠は6時間。"),
+    ("preferences", "先週、本人は自宅療養を希望。", "本日、本人は入浴を希望。"),
+    ("incidents", "先週、転倒した。", "本日、ふらつきあり。"),                     # neither gives a value
+    ("nutrition", "先週は半量。", "本日、朝食は全量。"),                         # which meal it was is not written
+    ("nutrition", "先週、朝食は半量。", "本日、昼食は全量。"),
+    ("excretion", "先週、排便1回、血便あり。", "本日、排便1回。"),                # the amount is the same, the event is not
+    ("excretion", "先週、排便1回に血が混じる。", "本日、排便1回。"),
+    ("adl", "先週、歩行中に転倒し介助。", "本日、歩行は自立。")])
+def test_an_event_or_another_measure_of_an_undated_record_stays_to_be_checked(category, undated, later):
+    later = _fact(2, "adl" if category == "incidents" else category, later, day=1)
+    now = _now(_fact(1, category, undated), later)
+    assert ("time_unknown", ["fact-1"]) in _reasons(now) and now["rows"][0]["current"]["refs"] == ["fact-2"]
+
+
+def test_a_lost_event_is_not_closed_by_another_measure():
+    later = _fact(2, "excretion", "本日、排便1回。", day=1)
+    assert _reasons(_now(later, lost=[_fact(1, "excretion", "本日、血便あり。")])) == [("invalidated", [])]
+    assert _now(later, lost=[_fact(1, "excretion", "本日、排便2回。")])["attention"] == []
 
 
 def test_two_thousand_reports_of_one_dose_are_one_observation():

@@ -6,8 +6,8 @@ from datetime import datetime
 import re
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import _DENIED, DRUG_AMOUNTS, alike, different_doses, normalize_occurrences, sites
-from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
+from patient_state_events import _CLOCK, _DENIED, DRUG_AMOUNTS, alike, different_doses, normalize_occurrences, sites
+from patient_state_items import _CORRECTING, _NOW, _PAST, _WRITTEN_DAY, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
 
@@ -20,6 +20,8 @@ _WISHES = ("patient_wish", "family_wish", "unknown_wish")
 REASONS = ("conflicting", "allergy_report", "invalidated", "source_withdrawn", "correction", "order_unknown",
            "time_unknown", "unconfirmed", "insufficient", "partial_extraction")
 _INCOMPLETE = ("invalidated", "source_withdrawn", "partial_extraction")
+# What a record of one amount says besides the amount, its conditions and its time. Any other word may be an event.
+_BESIDE = re.compile(r"便通|午睡|昨夜|飲水|水分|食事|摂取|睡眠|(?:でし|まし|し)た|です|あり|[はがをにでのも、。 　]")
 _AXES = {"intake": "摂取量", "fluid": "水分量", "absence": "出ていない期間", "count": "回数", "volume": "量",
          "presence": "有無", "duration": "時間", "awakenings": "覚醒回数", "level": "介助量", "use": "使用"}
 _PENDING = {
@@ -234,6 +236,22 @@ def _corrects(fact):
     return bool((fact.get("temporal") or {}).get("corrections") or _CORRECTING.search(fact.get("evidence") or ""))
 
 
+def _measured(rows):
+    """What the records measured and under which conditions, one for each row that leaves neither open."""
+    return {(row["item"], row["axis"], row["extent"], frozenset(row["conditions"].items())) for row in rows
+            if row["value"] is not None and not set(row["missing"]) - {"clock", "day", "window"}}
+
+
+def _only_measures(rows):
+    """Whether a record says nothing but what ``_measured`` has: in 「排便1回、血便あり」 the blood is not in it."""
+    text = (rows[0]["report"]["fact"].get("evidence") or "").translate(FOLD)
+    for pattern in (_PAST, _WRITTEN_DAY, _NOW, _CLOCK):
+        text = pattern.sub("", text)
+    for word in {word for row in rows for word in (row["value"], *row["conditions"].values()) if word}:
+        text = text.replace(word.translate(FOLD), "")
+    return all(_measured([row]) for row in rows) and not _BESIDE.sub("", text)
+
+
 def _about_patient(subject, item):
     return subject in ("patient", "unknown") or item in _WISHES
 
@@ -242,8 +260,8 @@ def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels
     """Every reason on its own, so one never hides another.
 
     A later settled observation closes an older open one only when both name the same drug or symptom, a pain
-    of the same place and side, or when neither names any and the item is no drug and no pain. It never closes
-    a disagreement: what was taken the next day does not tell which of two reports was right."""
+    of the same place and side, or when neither names any, the item is no drug and no pain, and the later one
+    measured the same under the same conditions: a walk does not tell of a fall. It never closes a disagreement: what was taken the next day does not tell which of two reports was right."""
     found = {}
 
     def add(reason, item, label, subject, *fact_ids):
@@ -258,20 +276,23 @@ def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels
                 standing.setdefault(key, []).append(report)
 
     def compared(report):
-        """The report under the names it is compared by, and where its pain is: None where the words leave it open."""
+        """The report under the names it is compared by, its observations, and where its pain is: None where the words leave it open."""
         fid = report["fact"]["id"]
         if fid not in read:
             rows = by_fact.get(fid) or normalize_occurrences([{"state": "time_unknown", "day": None, **report}])
             open_ = any({"site", "side"} & set(row["unclear"]) for row in rows)
-            read[fid] = alike(report, rows), None if open_ else {(row["conditions"].get("site"), row["conditions"].get("side")) for row in rows}
+            read[fid] = alike(report, rows), rows, None if open_ else {(row["conditions"].get("site"), row["conditions"].get("side")) for row in rows}
         return read[fid]
 
     def closes(known, report, key):
-        (known, there), (report, here) = compared(known), compared(report)
+        (known, settled, there), (report, rows, here) = compared(known), compared(report)
         if key == "pain" and (here is None or there is None or not here <= there):
             return False
         named = names(known["fact"]), names(report["fact"])
-        return (bool(named[0] & named[1]) or not any(named) and key not in ("medication", "pain")) and same_matter(known, report)
+        if not any(named) and (key in ("medication", "pain") or not _only_measures(rows)
+                               or not _measured(rows) <= _measured(row for row in settled if row["state"] in _STANDING)):
+            return False
+        return (bool(named[0] & named[1]) or not any(named)) and same_matter(known, report)
 
     def closed(report):
         posted = (report["fact"].get("temporal") or {}).get("posted_day")
