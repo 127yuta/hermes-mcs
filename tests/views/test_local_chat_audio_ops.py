@@ -474,35 +474,3 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
     assert code2 == 200
     assert body2["aggregates"]["24h"]["recordings"]["total"] == 0
     assert body2["aggregates"]["7d"]["recordings"]["total"] == 0
-
-
-def test_status_lists_switch_candidates_without_benchmark(tmp_path, monkeypatch):
-    env = _make_office(tmp_path, monkeypatch)
-    monkeypatch.setattr(audio_locks, "observe_resources", lambda: audio_locks.ResourceSnapshot(1, 1024, 0, 100.0))
-    cand = _install_v2_candidate(env.root, active=False)
-    admin_user = {"staff_id": env.admin_id, "name": "合成 管理者", "admin": True}
-    handler = _make_handler(env.server, user=admin_user, cookie=env.admin_cookie)
-
-    ops.status(handler, "", now=5000.0)
-    assert "candidates" not in handler.responses[-1][1]
-
-    _set_setting(env, ops.SWITCH_ENABLED_KEY, True)
-    ops.status(handler, "", now=5000.0)
-    body = handler.responses[-1][1]
-    assert body["flags"]["benchmark_enabled"] is False
-    assert [(row["config_digest"], row["approval_state"]) for row in body["candidates"]] == [
-        (cand.config_digest, "unapproved")
-    ]
-
-    ops.write_private_json_atomic(
-        env.root / audio_approval.RECEIPTS_DIR_REL / f"{'c' * 64}.json",
-        {"report": "c" * 64, "config_digest": cand.config_digest, "diarizer_mode": "none",
-         "reason": "d" * 64, "at": 1000},
-    )
-    for state, expected in (("ready", "approved"), ("expired", "expired")):
-        monkeypatch.setattr(
-            audio_approval, "check_v2_readiness",
-            lambda *args, _state=state, **kwargs: audio_approval.ApprovalCheck(_state, _state),
-        )
-        ops.status(handler, "", now=5000.0)
-        assert handler.responses[-1][1]["candidates"][0]["approval_state"] == expected

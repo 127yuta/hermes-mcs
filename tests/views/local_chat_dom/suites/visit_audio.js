@@ -1234,10 +1234,12 @@ async function checkRevokeWithoutRecordingKeepsTheBandClosable() {
     const posts = [];
     fakeBoard(saved, posts);
     const board = sandbox.api;
+    // 取り消す同意がある画面にする。
+    sandbox.api = async (path, query) => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}}
+      : {...await board(path, query), consent_agreed: true};
     const box = saved.recorder();
     await settle();
-    sandbox.api = async (path, query) => path === "hc/audio-consent"
-      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}} : board(path, query);
     sandbox.reviewAction = async () => "2026-12-24";
     await button(box, "同意を取り消す").onclick();
     await settle();

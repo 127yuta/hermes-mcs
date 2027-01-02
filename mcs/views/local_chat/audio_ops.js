@@ -2198,11 +2198,18 @@ const _audioOpsModule = (() => {
         if (!status || typeof status !== "object") throw new Error("応答を読み取れませんでした。");
         statusData = status;
 
-        // 候補カタログはステータス応答に含まれる場合それを使い、無ければ操作可能かつ比較有効時のみ inspect で取得。
+        // 候補は管理者を照合する切替 API から取得する。切替が無効なら、従来どおり比較有効時のみ inspect で取得。
         if (Array.isArray(status.candidates)) {
           candidates = status.candidates;
         } else if (Array.isArray(status.registry?.candidates)) {
           candidates = status.registry.candidates;
+        } else if (resolveBool(canOperate, true) && status.flags?.switch_enabled === true) {
+          // 予約中・確定中は選択欄を出さないので取り直さない。
+          if (status.switch?.status !== "reserved" && status.switch?.status !== "committing") {
+            const list = await client.post("api/ops/audio.switch", {action: "candidates"}, {signal: merged.signal});
+            if (!read.current() || !officeMatches(expectedOffice, list.data)) return;
+            if (list.ok && Array.isArray(list.data?.candidates)) candidates = list.data.candidates;
+          }
         } else if (resolveBool(canOperate, true) && status.flags?.benchmark_enabled === true) {
           const insp = await client.post("api/ops/audio.runs", {action: "inspect"}, {signal: merged.signal});
           if (!read.current() || !officeMatches(expectedOffice, insp.data)) return;

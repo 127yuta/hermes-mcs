@@ -565,6 +565,24 @@ async function checkSwitchIndependentSelectAlignerAndLifecycle() {
   panel.dispose();
 }
 
+async function checkSwitchReadsCandidatesWithoutBenchmark() {
+  ensureAudioOpsLoaded();
+  const posts = [];
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: true,
+    apiFn: async (route, body, opts) => {
+      if (opts?.method !== "POST") return makeStatus({flags: {...makeStatus().flags, benchmark_enabled: false}});
+      posts.push([route, body.action]);
+      return {ok: true, candidates: [makeCandidate("1", {approval_state: "unapproved", approved: undefined})]};
+    },
+  });
+  await panel.load();
+  assert.deepEqual(posts, [["api/ops/audio.switch", "candidates"]], "比較の検査は呼ばない");
+  assert.match(content(panel.node), /合成候補-1/);
+  assert.match(content(panel.node), /未承認/);
+  panel.dispose();
+}
+
 async function checkSwitchBlockedStatesAndReadOnly() {
   ensureAudioOpsLoaded();
   const candMismatch = makeCandidate("4", {status: "unavailable", reasons: ["hash_mismatch"]});
@@ -714,6 +732,7 @@ module.exports = [
   collected("VA20: 再検査・計画確認・開始・実行中・離脱復帰・結果表（重大誤帰属先頭・同条件差・30分換算区別・自動適用なし）", checkRunsFullFlowResumeAndResultTable),
   collected("VA20: 空・全件除外・1候補失敗・閲覧専用の制限", checkRunsEmptyAllExcludedOneFailedAndReadOnly),
   collected("VA22: ASR/話者分離独立選択・分離なし明示・互換時刻補正自動選択・予約取消・期限切れ・復帰不可と手入力継続", checkSwitchIndependentSelectAlignerAndLifecycle),
+  collected("構成切替は比較が無効でも候補と承認状態を読む", checkSwitchReadsCandidatesWithoutBenchmark),
   collected("VA22: 初期OFF・実体不一致・権限なし（観察専用）", checkSwitchBlockedStatesAndReadOnly),
   collected("VA17/20/22統合: 取付け後の初回読取りと明示更新は各1回", checkIntegratedInitialRead),
   collected("VA17/20/22統合: 比較→切替遷移とポーリング・選択変更でのフォーカス維持", checkIntegratedPanelJumpAndFocusRetention),

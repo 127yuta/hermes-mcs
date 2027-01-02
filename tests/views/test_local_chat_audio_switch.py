@@ -694,3 +694,22 @@ def test_switch_rejects_changes_between_hashing_and_the_write_transaction(tmp_pa
     assert result["committed"] is False and result["status"] == "failed"
     assert result["error_code"] == "switch_commit_failed"
     assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+
+
+def test_candidates_need_verified_admin_and_report_approval_without_benchmark(tmp_path, monkeypatch):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path / "list", monkeypatch, switch_enabled=True, benchmark_enabled=False)
+    cand_a, _, cand_b, _, _ = _install_two_candidates_and_approve(env.root, criteria_path, level)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(handler, {"action": "candidates"}, now=10100.0, criteria_path=criteria_path)
+    code, body = handler.responses[-1]
+    assert code == 200
+    assert [(row["config_digest"], row["approval_state"]) for row in body["candidates"]] == [
+        (cand_a.config_digest, "approved"), (cand_b.config_digest, "approved"),
+    ]
+
+    # サインインの無いローカル起動でも、本文の操作者を管理者と照合できなければ返さない。
+    env.server.tailnet_host = None
+    anonymous = _make_handler(env.server, user=None, cookie=None)
+    switch.change(anonymous, {"action": "candidates"}, now=10100.0)
+    assert anonymous.responses[-1] == (403, {"error": "admin_required"})

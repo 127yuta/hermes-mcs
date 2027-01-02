@@ -471,7 +471,7 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
 async function checkClipPlaybackReleasesWhenTheRangeChanges() {
   ensureAudioManagerLoaded();
   const hc = run("hc");
-  const priorScope = hc.scope;
+  const prior = {meta: hc.meta, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
   const savedKeys = ["AudioContext", "atob"];
   const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
   let context = null, panel = null;
@@ -482,7 +482,8 @@ async function checkClipPlaybackReleasesWhenTheRangeChanges() {
       async close() {this.closed = true;}
     }
     Object.assign(sandbox, {AudioContext, atob: t => Buffer.from(t, "base64").toString("binary")});
-    hc.scope = "all";
+    Object.assign(hc, {actor: 1, readOnly: false, enabled: true, scope: "all",
+      meta: {...hc.meta, visit_kinds: {regular: "定期訪問"}}});
     const recording = {audio_id: 101, context_kind: "visit", visit_id: 41, patient_id: 7, patient_name: "合成 花子",
       date: "2026-12-28", samples: 16000, state: "sealed", transcript_state: "ready", playable: true, version: 1};
     panel = sandbox.buildAudioManagerPanel({
@@ -508,7 +509,7 @@ async function checkClipPlaybackReleasesWhenTheRangeChanges() {
   } finally {
     panel?.dispose();
     panel?.remove();
-    hc.scope = priorScope;
+    Object.assign(hc, prior);
     Object.assign(sandbox, saved);
   }
 }

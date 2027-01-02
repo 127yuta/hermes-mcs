@@ -42,7 +42,8 @@ AUDIO_SETTING_KEYS = (
 
 READ_ACTIONS = frozenset({"status", "runs_read"})
 BENCHMARK_WRITE_ACTIONS = frozenset({"runs_inspect", "runs_plan", "runs_start", "runs_cancel"})
-SWITCH_WRITE_ACTIONS = frozenset({"switch_plan", "switch_reserve", "switch_cancel", "switch_restore"})
+# switch_candidates は状態を変えないが、管理者だけに返すので書込みと同じ照合を通す。
+SWITCH_WRITE_ACTIONS = frozenset({"switch_candidates", "switch_plan", "switch_reserve", "switch_cancel", "switch_restore"})
 WRITE_ACTIONS = BENCHMARK_WRITE_ACTIONS | SWITCH_WRITE_ACTIONS
 VALID_ACTIONS = READ_ACTIONS | WRITE_ACTIONS
 
@@ -450,13 +451,13 @@ def authorize(
                     ok=False, status=409, error_code="audio_restored_hold",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
                 )
-        elif action in ("switch_plan", "switch_reserve"):
+        elif action in ("switch_candidates", "switch_plan", "switch_reserve"):
             if not flags["switch_enabled"]:
                 return AuthResult(
                     ok=False, status=403, error_code="switch_disabled",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
                 )
-            if flags["restored_hold"]:
+            if flags["restored_hold"] and action != "switch_candidates":
                 return AuthResult(
                     ok=False, status=409, error_code="audio_restored_hold",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
@@ -983,14 +984,15 @@ def latest_approval(
     return failure
 
 
-def _switch_candidates(root: Path, discovery: audio_registry.RegistryInspection, *, now_ts: float) -> list[dict[str, Any]]:
+def switch_candidates(root: Path, *, now_ts: float, criteria_path: Path | None = None) -> list[dict[str, Any]]:
     """構成切替で選ぶ登録候補と承認状態を返す。比較は起動せず、モデル本体も照合し直さない。"""
     out = []
-    for cand in discovery.candidates:
+    for cand in audio_registry.discover(root).candidates:
         checked = latest_approval(
             root,
             config_digest=cand.config_digest,
             diarizer_mode=str(cand.diarizer.get("method")),
+            criteria_path=criteria_path,
             now=now_ts,
         )
         if checked is not None and checked.ready:
@@ -1120,7 +1122,7 @@ def build_status_payload(
         installed=installed,
     )
 
-    payload = {
+    return {
         "at": now_ts,
         "settings_version": snap["version"],
         "settings_digest": snap["digest"],
@@ -1142,10 +1144,6 @@ def build_status_payload(
         "switch": switch_info,
         "aggregates": aggregates,
     }
-    # 切替が無効なら候補の承認照合は行わない。
-    if snap["flags"]["switch_enabled"]:
-        payload["candidates"] = _switch_candidates(root_path, discovery, now_ts=now_ts)
-    return payload
 
 
 def status(
