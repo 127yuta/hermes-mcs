@@ -948,6 +948,7 @@ async function checkReviewFixes() {
   sandbox.api = async () => ({project_id: 101, items: [{project_id: 101, message_id: 1, posted_at_ts: 1793491200, body_state: "full", body_text: "合成"}], next_cursor: null});
   await run("loadTimeline()");
   assert.equal(page.scrollTop, 280);
+  assert.equal(run("atPanelStart()"), true, "the page opens at the newest post");
   const entries = byId("timeline"), first = entries.firstElementChild;
   first.getBoundingClientRect = entries.getBoundingClientRect = () => ({top: 380 + gap - page.scrollTop});
   // Keep the whole multiline field visible when the browser only scrolls to its caret.
@@ -980,6 +981,13 @@ async function checkReviewFixes() {
   delete controls.offsetHeight;
   // Header updates must leave earlier posts alone when the reader has already moved down.
   page.scrollTop += 125;
+  assert.equal(run("atPanelStart()"), false, "a reader further down is not at the newest post");
+  page.scrollTop = 0;
+  assert.equal(run("atPanelStart()"), false, "a reader above the timeline is not pulled down to it");
+  page.clientHeight = 900;
+  assert.equal(run("atPanelStart()"), true, "a page that cannot scroll shows the start of its timeline");
+  delete page.clientHeight;
+  page.scrollTop = 405;
   run("keepReadingPosition")(() => {gap = 80;});
   assert.equal(page.scrollTop, 485);
   assert.equal(first.getBoundingClientRect().top, -25);

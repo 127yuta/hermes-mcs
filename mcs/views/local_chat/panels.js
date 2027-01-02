@@ -116,7 +116,9 @@ function showPanelStart() {
 function atPanelStart() {
   const panel = $("timeline-panel"), scroll = scroller();
   if (scroll === panel || !panel.getBoundingClientRect) return scroll.scrollTop < 2;
-  return Math.abs(panel.getBoundingClientRect().top - patientHeadingHeight()) < 2;
+  const gap = panel.getBoundingClientRect().top - patientHeadingHeight();
+  // A page too short to bring the panel up to the heading is at its start once it cannot scroll further.
+  return Math.abs(gap) < 2 || (gap > 0 && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2);
 }
 function loadMain(firstPage = null, {live = false, registeredAt = null} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.

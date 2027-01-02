@@ -1569,13 +1569,14 @@ function listEnd(feedback, message) {
 }
 // Measure twice. Remember where the request started, then anchor the reader
 // just before adding a page below or displaying an error.
-function trackEarlierPage(panel, button, first) {
+// A control below the insertion point moves down with the page and cannot hold the reader.
+function trackEarlierPage(panel, button, first, below = null) {
   const start = panel.scrollTop;
   return () => {
     const top = panel.scrollTop, active = document.activeElement;
     const scrolled = Math.abs(top - start) >= 2;
     if (!scrolled && !readerMoved(button)) return null;
-    const anchor = !scrolled && active !== document.body && active !== button ? active : first;
+    const anchor = !scrolled && active !== document.body && active !== button && !below?.contains(active) ? active : first;
     const before = anchor?.getBoundingClientRect?.().top;
     return () => {
       // Scrolling up goes back to the posts already read, above the insertion point.
@@ -1620,7 +1621,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
     // WebKit can defer scrolling a focused control until after the request starts.
     // Settle the button first so this movement isn't mistaken for the reader leaving.
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
-    const reader = more && trackEarlierPage(scroller(), older, timeline.lastElementChild);
+    const reader = more && trackEarlierPage(scroller(), older, timeline.lastElementChild, tools);
     try {
       // The first page may still be arriving. An unusable early page means a regular read.
       const initial = firstPage ? await firstPage : null;
