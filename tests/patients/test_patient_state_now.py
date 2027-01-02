@@ -239,6 +239,30 @@ def test_only_a_later_record_of_the_same_name_closes_an_undated_one(text, detail
     assert (("time_unknown", ["fact-1"]) in _reasons(now)) is not closed
 
 
+KNEE = (("symptom", "膝痛"),)
+
+
+@pytest.mark.parametrize("where,closed", [("右膝", True), ("左膝", False), ("膝", False), ("右肩", False)])
+def test_an_undated_pain_is_closed_only_by_the_same_place_and_side(where, closed):
+    later = _ache(2, f"本日、安静時の{where}の痛みはNRS 3。", day=1, details=KNEE if "膝" in where else ACHE)
+    now = _now(_fact(1, "symptoms", "先週、右膝の痛みあり。", details=KNEE), later)
+    assert (("time_unknown", ["fact-1"]) in _reasons(now)) is not closed
+    now = _now(later, lost=[_fact(1, "symptoms", "本日、右膝の痛みあり。", details=KNEE)])
+    assert (("invalidated", []) in _reasons(now)) is not closed
+
+
+@pytest.mark.parametrize("category,undated,later", [
+    ("nutrition", "先週は半量。", "本日、朝食は全量。"), ("excretion", "先週、排便1回。", "本日、排便1回。")])
+def test_an_undated_record_of_an_item_that_names_nothing_is_closed_by_a_later_one(category, undated, later):
+    assert _now(_fact(1, category, undated), _fact(2, category, later, day=1))["attention"] == []
+    assert _reasons(_now(_fact(1, category, undated))) == [("time_unknown", ["fact-1"])]
+
+
+def test_two_thousand_reports_of_one_dose_are_one_observation():
+    row, = _now(*(_use(mid, TOOK) for mid in range(1, 2001)))["rows"]
+    assert len(row["current"]["refs"]) == 2000 and row["previous"] is None
+
+
 ACHE = (("symptom", "疼痛"),)   # a name that says nothing of the place
 
 
@@ -392,6 +416,19 @@ def test_an_ordered_day_stays_ordered_when_a_later_day_arrives():
     now = _now(_pain(1, f"本日7時30分、{NRS}6。", "6"), _pain(2, f"本日10時30分、{NRS}3。", "3", hours=9), _pain(3, f"本日9時30分、{NRS}5。", "5", day=1))
     assert _current(now) == [(("5", "10-16T09:30"), "3")] and now["attention"] == []
     assert now["rows"][0]["comparison"] == "comparable"
+
+
+@pytest.mark.parametrize("text", ["腰痛はNRS 2ですか？", "本日、安静時の腰痛はNRS 2ですか？", "本日、安静時の腰痛はNRS 2でしょうか。", "本日、安静時の腰痛はNRS 2？"])
+@pytest.mark.parametrize("day", [0, 1])
+def test_a_question_that_gives_an_amount_is_no_observation(text, day):
+    now = _now(_pain(1, SEVEN, "6/10"), _pain(2, TEN, "3/10", hours=9), _pain(3, text, "2", day=day, hours=10))
+    assert _current(now) == [(("3/10", "10-15T10:30"), "6/10")] and [refs for _, refs in _reasons(now)] == [["fact-3"]]
+
+
+@pytest.mark.parametrize("text", ["本日、安静時の腰痛はNRS 2、様子見でよいですか？", "本日、安静時の腰痛はNRS 2ですが受診は必要ですか？"])
+def test_a_question_about_something_else_still_leaves_its_amount_to_be_checked(text):
+    now = _now(_pain(1, SEVEN, "6/10"), _pain(2, TEN, "3/10", hours=9), _pain(3, text, "2", hours=10))
+    assert now["rows"] == [] and {ref for _, refs in _reasons(now) for ref in refs} == {"fact-1", "fact-2", "fact-3"}
 
 
 def test_two_hundred_ordered_days_cite_only_the_last_two_values():

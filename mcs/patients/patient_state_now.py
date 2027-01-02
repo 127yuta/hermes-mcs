@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import _DENIED, DRUG_AMOUNTS, alike, different_doses, sites
+from patient_state_events import _DENIED, DRUG_AMOUNTS, alike, different_doses, normalize_occurrences, sites
 from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -55,9 +55,15 @@ def _agree(rows):
     return len({(_said(row), row["assertion"] == "denied") for row in rows}) < 2
 
 
+def _without(rows, taken):
+    """The rows that are none of ``taken``, by identity: comparing thousands of them by content is slow."""
+    ids = {id(row) for row in taken}
+    return [row for row in rows if id(row) not in ids]
+
+
 def _maybe_one_dose(one, other):
     """Whether two reports of one day about a drug are not shown to be of two doses. Two clock times do not show it."""
-    return (one["doses"] is not None and one["fact_id"] != other["fact_id"] and one["at"][:10] == other["at"][:10]
+    return (one["doses"] is not None and one["at"][:10] == other["at"][:10]
             and not different_doses(one["doses"], other["doses"]))
 
 
@@ -67,11 +73,17 @@ def _with_repeated(found, rows):
     One post that gives two times tells of two. A use that was not read does not differ from one that was;
     ``_dispute`` took out those that may deny it."""
     def same(row, one):
-        posts = {r["report"]["fact"].get("message_id") for r in (row, one)}
-        return len(posts) == 2 and _maybe_one_dose(row, one) and (
+        return _maybe_one_dose(row, one) and (
             _agree((row, one)) or row["axis"] == "use" and {row["value"], one["value"]} == {"使用あり", None})
 
-    return [*(row for row in rows if row not in found and any(same(row, one) for one in found)), *found]
+    def post(row):
+        return row["report"]["fact"].get("message_id")
+
+    kinds = {}   # those alike in all that ``same`` reads -> (one of them, their posts)
+    for one in found:
+        kinds.setdefault((one["at"][:10], one["doses"], one["value"], one["assertion"] == "denied"), (one, set()))[1].add(post(one))
+    return [*(row for row in _without(rows, found)
+              if any(posts - {post(row)} and same(row, one) for one, posts in kinds.values())), *found]
 
 
 def _dispute(rows):
@@ -98,8 +110,12 @@ def _dispute(rows):
             days.setdefault(key, []).append((row, said))
     found = []
     for (axis, *_), members in days.items():
+        kinds = {}   # those alike in word and dose -> (one of them, their records)
+        for row, said in members:
+            kinds.setdefault((said, row["doses"]), (row, set()))[1].add(row["fact_id"])
         disputed = [row for row, said in members
-                    if any(said != word and _maybe_one_dose(row, other) for other, word in members)]
+                    if any(said != word and facts - {row["fact_id"]} and _maybe_one_dose(row, other)
+                           for (word, _), (other, facts) in kinds.items())]
         if axis == "use":   # an amount cannot stand where the use itself is open
             uses = {(row["fact_id"], row["at"]) for row in disputed}
             disputed += [row for row in rows if row["axis"] == "actual_dose" and (row["fact_id"], row["at"]) in uses]
@@ -173,7 +189,7 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
     earlier = [row for row in dated if row["state"] != "conflicting" and standing_before(row)
                and (row["state"] == "history" or row["report"].get("doubted"))]
     last, unsettled = _newest(standing), None
-    earlier += [row for row in standing if row not in last]
+    earlier += _without(standing, last)
     if last and not _agree(last):
         reason = "conflicting" if len({row["at"] for row in last}) == 1 else "order_unknown"
         unsettled, last = (reason, last), []
@@ -181,7 +197,7 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
                                    and not _before(row, last[0]) for row in dated)):
         earlier, last = earlier + last, []
     last = _with_repeated(last, earlier)
-    earlier = [row for row in earlier if row not in last]
+    earlier = _without(earlier, last)
     bound = last or (unsettled[1] if unsettled else [])
     previous = _newest([row for row in earlier if all(_before(row, other) for other in bound)])
     undecided = not _agree(previous)
@@ -225,8 +241,9 @@ def _about_patient(subject, item):
 def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels):
     """Every reason on its own, so one never hides another.
 
-    A later settled observation closes an older open one only when both name the same drug or symptom, and
-    never a disagreement: what was taken the next day does not tell which of two reports was right."""
+    A later settled observation closes an older open one only when both name the same drug or symptom, a pain
+    of the same place and side, or when neither names any and the item is no drug and no pain. It never closes
+    a disagreement: what was taken the next day does not tell which of two reports was right."""
     found = {}
 
     def add(reason, item, label, subject, *fact_ids):
@@ -234,17 +251,32 @@ def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels
                                  {"reason": reason, "item": item, "label": label, "subject": subject, "refs": []})
         entry["refs"] += [ref for ref in evidence.cite(*fact_ids) if ref not in entry["refs"]]
 
-    standing = {}
+    standing, read = {}, {}
     for report in assessed["reports"]:
         if report["state"] in _STANDING:
             for key in report["keys"]:
                 standing.setdefault(key, []).append(report)
 
+    def compared(report):
+        """The report under the names it is compared by, and where its pain is: None where the words leave it open."""
+        fid = report["fact"]["id"]
+        if fid not in read:
+            rows = by_fact.get(fid) or normalize_occurrences([{"state": "time_unknown", "day": None, **report}])
+            open_ = any({"site", "side"} & set(row["unclear"]) for row in rows)
+            read[fid] = alike(report, rows), None if open_ else {(row["conditions"].get("site"), row["conditions"].get("side")) for row in rows}
+        return read[fid]
+
+    def closes(known, report, key):
+        (known, there), (report, here) = compared(known), compared(report)
+        if key == "pain" and (here is None or there is None or not here <= there):
+            return False
+        named = names(known["fact"]), names(report["fact"])
+        return (bool(named[0] & named[1]) or not any(named) and key not in ("medication", "pain")) and same_matter(known, report)
+
     def closed(report):
         posted = (report["fact"].get("temporal") or {}).get("posted_day")
         return posted is not None and report.get("state") != "conflicting" and any(
-            known["day"] > posted and names(known["fact"]) & names(report["fact"]) and same_matter(known, report)
-            for key in report["keys"] for known in standing.get(key, ()))
+            known["day"] > posted and closes(known, report, key) for key in report["keys"] for known in standing.get(key, ()))
 
     def label(report, item):
         named = sorted({name for row in by_fact.get(report["fact"]["id"], ()) for name in row["names"]})
