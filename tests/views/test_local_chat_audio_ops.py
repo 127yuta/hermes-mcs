@@ -478,7 +478,11 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
     assert body2["aggregates"]["7d"]["recordings"]["total"] == 0
 
 
-@pytest.mark.parametrize("rows", [((1, 1, "failed"),), ((2, 1, "ready"), (1, 2, "failed"))])
+@pytest.mark.parametrize("rows", [
+    ((1, 1, "failed"),),
+    ((2, 1, "ready"), (1, 2, "failed")),
+    ((2, 1, "failed"), (2, 2, "ready")),
+])
 def test_status_ignores_diarization_of_an_older_transcript(tmp_path, monkeypatch, rows):
     env = _make_office(tmp_path, monkeypatch)
     now_ts = 1_700_000_000.0
@@ -506,7 +510,7 @@ def test_status_ignores_diarization_of_an_older_transcript(tmp_path, monkeypatch
             ).lastrowid
             db.execute(
                 "INSERT INTO visit_transcripts(audio_id, version, audio_version, model_digest, state, segment_count, "
-                "created_at, updated_at) VALUES(?, 2, 1, ?, 'ready', 0, ?, ?)",
+                "created_at, updated_at) VALUES(?, 2, 1, ?, 'ready', 1, ?, ?)",
                 (audio_id, "c" * 64, now_ts - 200, now_ts - 200),
             )
             for transcript_version, diarization_version, state in rows:
