@@ -534,7 +534,7 @@ def test_recovery_never_resends_a_changed_bundle_with_uncertain_local_ownership(
         db.close()
 
 
-def _reseed_post(db, body, *, initial=False):
+def _reseed_post(db, body, *, initial=False, reply_count=1):
     from semantic_testkit import _message as post, _patient
 
     if initial:
@@ -544,7 +544,7 @@ def _reseed_post(db, body, *, initial=False):
     else:
         posted = db.db.execute("SELECT posted_at FROM messages WHERE message_id=1").fetchone()[0]
         updated = post(1, body=body, posted_at=posted, unread=False)
-        updated.reply_count = 1
+        updated.reply_count = reply_count
         db.save_messages([updated], project_id=1, notify={"source": "history"}, semantic=True)
 
 

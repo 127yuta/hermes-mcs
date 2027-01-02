@@ -172,7 +172,20 @@ def _completed_policy(db, row, meta, bundle, owner, *, carry=False, after=0):
     return bool(targets)
 
 
-def _local_progress(db, row, meta, bundle, owner):
+def _extends_local_page(primary, prior, previous, mid, fp, policy, owner):
+    """A return to an older fingerprint must preserve every answer already bound to it."""
+    content, proof = prior["content"], prior["meta"]
+    if (proof.get("technical_status") not in ("pending", "retry_wait")
+            or proof.get("jev_input") != primary["meta"].get("jev_input")
+            or not semantic_store.fallback_judge_matches(owner, prior["model"], proof)
+            or not semantic_store._valid_primary_assessment(content, proof, prior["model"], mid, fp, policy, owner)
+            or not semantic_store._valid_primary_history(content, proof, previous, mid, fp, policy, owner)):
+        return False
+    answers = primary["content"]["verdicts"]
+    return all(answers.get(key) == value for key, value in content["verdicts"].items())
+
+
+def _local_progress(db, row, meta, bundle, owner, *, returning=False):
     """Verify an interrupted local request. Never promote progress to completion."""
     if not isinstance(meta, dict) or not semantic_store.valid_fingerprint(meta.get("fingerprint")):
         return None
@@ -207,14 +220,25 @@ def _local_progress(db, row, meta, bundle, owner):
                 or any(proof.get(key) != value for key, value in semantic_policy.judge_meta(owner).items())
                 or not semantic_store._valid_primary_history(content, proof, previous, mid, fp, policy, owner)):
             return None
-        if proof.get("technical_status") == "complete":
+        complete = proof.get("technical_status") == "complete"
+        if complete:
             if not _reusable_primary(db, bundle, mid, fp, policy, owner, history, primary):
                 return None
-            continue
-        if (proof.get("technical_status") not in ("pending", "retry_wait")
-                or not semantic_store._valid_primary_assessment(content, proof, primary["model"], mid, fp, policy, owner)
-                or len(content["verdicts"]) >= len(jev.active_propositions(owner))):
+        elif (proof.get("technical_status") not in ("pending", "retry_wait")
+              or not semantic_store._valid_primary_assessment(content, proof, primary["model"], mid, fp, policy, owner)
+              or len(content["verdicts"]) >= len(jev.active_propositions(owner))):
             return None
+        prior = None
+        if returning:
+            current_fp = bundle["source_fingerprint"]
+            prior, previous = semantic_store._primary_assessment_history(db, pid, mid, current_fp, policy, rows=history)
+            if prior is not None:
+                if prior["meta"].get("technical_status") == "complete":
+                    continue  # A finished target always keeps its own primary judgment.
+                if not _extends_local_page(primary, prior, previous, mid, current_fp, policy, owner):
+                    return None
+        if complete and prior is None:
+            continue  # The normal complete-answer path can carry this target.
         if content["verdicts"]:
             pages[mid] = primary
     return pages
@@ -280,7 +304,21 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, implici
                 continue
             if not semantic_store.fallback_judge_matches(candidate, row["model"], meta):
                 return None
-            return semantic_store.bundle_policy(db, bundle, scfg, policy=local_policy)
+            selected = semantic_store.bundle_policy(db, bundle, scfg, policy=local_policy)
+            if selected is None or carry is None:
+                return selected
+            # A reply count can go back to its original value. Its existing
+            # bundle proves the policy, but a later one may have more answers.
+            if (has_judge_usage(db, token, payload, after_bundle=carry[0]["artifact_id"])
+                    or cloud_request_guard.owns_any_request(db, route="semantic_backlog", project_id=pid,
+                                                           message_ids=targets)):
+                return None
+            pages = _local_progress(db, *carry, bundle, selected, returning=True)
+            if pages is None:
+                return None
+            if pages:
+                return {**selected, "_resume_local_bundle": (carry[0]["artifact_id"], row["artifact_id"])}
+            return selected
         if row["model"] == jev.model_in_use(candidate):
             # An old local job may continue under the very same local default.
             # Do not relabel it as an automatic switch or send it to Jev.
@@ -308,7 +346,7 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, implici
         if not _completed_local_policy(db, *carry, bundle, candidate, carry=True):
             if not _local_progress(db, *carry, bundle, candidate):
                 return None
-            candidate = {**candidate, "_resume_local_bundle": carry[0]["artifact_id"]}
+            candidate = {**candidate, "_resume_local_bundle": (carry[0]["artifact_id"], None)}
     elif not unavailable and not completed:
         return scfg
     if completed and not unavailable and has_judge_usage(db, token, payload):
@@ -515,7 +553,7 @@ class JobRun:
             timing=self.jev_timing, config_path=self.cfg_path,
             check_stop=lambda: semantic_jev_window.check_standing_stop(self.ledger, retryable=True))
 
-    def _rebind_pages_tx(self, artifact_id):
+    def _rebind_pages_tx(self, artifact_id, return_id):
         """Re-read progress and attach it atomically to the new source identity."""
         import cloud_request_guard
         db = self.ledger.db
@@ -530,7 +568,17 @@ class JobRun:
                 or cloud_request_guard.owns_any_request(db, route="semantic_backlog", project_id=self.pid,
                                                        message_ids=self.targets)):
             raise runtime.RuntimeStale("assessment_carry")
-        pages = _local_progress(db, row, strict_json(row["meta"]), self.bundle, self.scfg)
+        if return_id is not None:
+            # A revoked destination must never become a first-time carry.
+            target = db.execute("SELECT model,meta,content FROM artifacts WHERE artifact_id=? AND kind=? "
+                                "AND project_id=? AND message_id=?", (return_id, KIND_BUNDLE, self.pid, self.root)).fetchone()
+            proof = strict_json(target["meta"]) if target else None
+            if (not isinstance(proof, dict) or proof.get("fingerprint") != self.fp
+                    or proof.get("policy_fingerprint") != self.policy
+                    or not semantic_store.fallback_judge_matches(self.scfg, target["model"], proof)
+                    or not _saved_targets(target, proof, self.bundle, same_targets=True)):
+                raise runtime.RuntimeStale("assessment_carry")
+        pages = _local_progress(db, row, strict_json(row["meta"]), self.bundle, self.scfg, returning=return_id is not None)
         if not pages:
             raise runtime.RuntimeStale("assessment_carry")
         for mid, page in pages.items():
@@ -541,7 +589,7 @@ class JobRun:
                 meta={**meta, "fingerprint": self.fp, "carried_fingerprint": meta["fingerprint"], "jev_requests": 0})
 
     def record_bundle(self):
-        """Record the evaluated bundle once and select the targets with a full body."""
+        """Record a new input or checkpoint transfer and select the targets with a full body."""
         pl, bundle, scfg = self.pl, self.bundle, self.scfg
         root, fp, policy = self.root, self.fp, self.policy
         # provenance on the recorded bundle (spec §12.1): which stored
@@ -550,10 +598,12 @@ class JobRun:
             else {}
         bundle["origin_event_id"] = origin.get("event_id")
         bundle["capture_origin"] = origin.get("source")
-        if current_artifact(self.ledger.db, KIND_BUNDLE, root, fp, policy) is None:
+        if "_resume_local_bundle" in scfg or current_artifact(self.ledger.db, KIND_BUNDLE, root, fp, policy) is None:
             with self.ledger.db:
                 if "_resume_local_bundle" in scfg:
-                    self._rebind_pages_tx(scfg["_resume_local_bundle"])
+                    self._rebind_pages_tx(*scfg["_resume_local_bundle"])
+                # Record the new owner of the checkpoint even when this fingerprint
+                # occurred before, so another interruption resumes the latest page.
                 self.ledger.artifact_add_tx(
                     KIND_BUNDLE, json.dumps(bundle, ensure_ascii=False, separators=(',', ':')),
                     project_id=self.pid, message_id=root, model=jev.model_in_use(scfg),

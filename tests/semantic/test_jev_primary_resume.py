@@ -113,6 +113,88 @@ def test_reply_count_preserves_a_partial_local_page(tmp_path, monkeypatch, case)
         assert not external.requests_made and len(asked) == len(questions)
 
 
+@pytest.mark.parametrize("case", ["return", "repeat", "completed", "damaged", "reserved", "conflict",
+                                  "return_invalidated", "return_conflict"])
+def test_reply_count_return_uses_latest_local_progress(tmp_path, monkeypatch, case):
+    cfg = _cfg("assist", budget=0, max_questions_per_request=2, summary_mode="off")
+    questions = semantic_store.primary_questions(semantic_policy.runtime_config(cfg)[0])
+    asked = []
+    external = _FakeJev()
+
+    def answer(prompt, **kwargs):
+        if "Answer every question independently" in prompt:
+            batch = json.loads(prompt.rsplit("\nquestions:\n", 1)[1])
+            if set(batch) <= questions.keys():
+                asked.extend(batch)
+        return _local_judge_llm(prompt, **kwargs)
+
+    for index in range(4 if case == "repeat" else 2):
+        with closing(_ledger(tmp_path)) as ledger, monkeypatch.context() as patch:
+            if not index:
+                _reseed_post(ledger, BODY, initial=True)
+            else:
+                cfg["semantic"]["daily_request_budget"] = 50
+                _reseed_post(ledger, BODY, reply_count=index % 2)
+            if index and case == "completed":
+                assert _run_one(ledger, cfg, answer, external)["done"] == 1
+                break
+
+            def one_page(cutoff, attempt_s=0, *, limit=2 * (index + 1)):
+                if len(asked) >= limit:
+                    raise runtime.RuntimeBudgetShort("jev_next_call")
+
+            patch.setattr(runtime, "_jev_cutoff", one_page)
+            assert _run_one(ledger, cfg, answer, external)["done"] == 0
+            assert len(set(asked)) == len(asked) == 2 * (index + 1)
+
+    with closing(_ledger(tmp_path)) as ledger:
+        if case == "reserved":
+            job = runtime.JobToken.from_row(ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+            runtime.usage_reserver(ledger, job, kind="semantic_usage",
+                                   model=jev.default_model(), project_id=1, message_id=1)({}, 5)
+        if case in ("damaged", "conflict"):
+            page = ledger.artifacts(semantic_policy.KIND_ASSESS)[-1]
+            with ledger.db:
+                if case == "damaged":
+                    ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) WHERE artifact_id=?",
+                                      (page["artifact_id"],))
+                else:
+                    data = json.loads(page["content"])
+                    del data["verdicts"][asked[0]]
+                    ledger.db.execute("UPDATE artifacts SET content=? WHERE kind=? AND json_extract(meta,'$.fingerprint')=?",
+                                      (json.dumps(data), semantic_policy.KIND_ASSESS, json.loads(page["meta"])["fingerprint"]))
+        _reseed_post(ledger, BODY, reply_count=0)
+        if case.startswith("return_"):
+            from semantic_job_run import JobRun
+
+            record = JobRun.record_bundle
+
+            def race(run):
+                with ledger.db:
+                    if case == "return_invalidated":
+                        first = ledger.artifacts(semantic_policy.KIND_BUNDLE)[0]
+                        ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) WHERE artifact_id=?",
+                                          (first["artifact_id"],))
+                    else:
+                        first = ledger.artifacts(semantic_policy.KIND_ASSESS)[0]
+                        data = json.loads(first["content"])
+                        data["verdicts"][asked[0]] = {"noul": 1, "verdict": jev.verdict_for(1, 0.85, 0.15)}
+                        ledger.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?",
+                                          (json.dumps(data), first["artifact_id"]))
+                record(run)
+
+            monkeypatch.setattr(JobRun, "record_bundle", race)
+        result = _run_one(ledger, cfg, answer, external)
+        assert not external.requests_made and len(ledger.artifacts("semantic_usage")) == int(case == "reserved")
+        if case in ("damaged", "reserved", "conflict", "return_invalidated", "return_conflict"):
+            assert len(asked) == 4 and not result["done"] and not result["failed"]
+            assert len(ledger.artifacts(semantic_policy.KIND_BUNDLE)) == 2
+            return
+        assert sorted(asked) == sorted(questions), (len(asked), len(questions))
+        assert result["done"] == 1 and _run_one(ledger, cfg, answer, external)["done"] == 0
+        assert not external.requests_made and len(asked) == len(questions)
+
+
 @pytest.mark.parametrize("case", ["bundle", "assessed", "marked", "new_key", "reserved",
                                   "bad_input", "wrong_owner", "bad_model"])
 def test_legacy_implicit_local_resumes_only_under_the_same_local_policy(tmp_path, monkeypatch, case):
