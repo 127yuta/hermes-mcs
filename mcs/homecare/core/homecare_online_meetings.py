@@ -6,7 +6,6 @@
 - 取消は行を残したままの印で、実施の記録は訪問の記録と混ぜない"""
 from __future__ import annotations
 
-import sqlite3
 
 
 def record(db, patient_id, day, start_time=None, end_time=None, link=None, note=None, now=0):
