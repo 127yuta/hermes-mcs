@@ -18,6 +18,7 @@ from typing import Any
 import homecare_audio as audio
 import homecare_audio_approval as audio_approval
 import homecare_audio_locks as audio_locks
+import homecare_audio_pipeline as audio_pipeline
 import homecare_audio_registry as audio_registry
 import homecare_settings as settings
 import homecare_store as store
@@ -952,6 +953,53 @@ def _next_action_code(
     return "none"
 
 
+def latest_approval(
+    root: Path,
+    *,
+    config_digest: str,
+    diarizer_mode: str,
+    criteria_path: Path | None = None,
+    now: float | None = None,
+) -> audio_approval.ApprovalCheck | None:
+    """受領済み承認を新しい順に照合し、有効な結果を返す。無ければ最初の不合格、受領記録が無ければ None。"""
+    failure: audio_approval.ApprovalCheck | None = None
+    for rec in audio_pipeline._iter_receipts(root):
+        if rec["config_digest"] != config_digest or rec["diarizer_mode"] != diarizer_mode:
+            continue
+        checked = audio_approval.check_v2_readiness(
+            root,
+            config_digest=config_digest,
+            diarizer_mode=diarizer_mode,
+            report_digest=rec["report"],
+            criteria_path=criteria_path,
+            now=now,
+        )
+        if checked.ready:
+            return checked
+        failure = failure or checked
+    return failure
+
+
+def _switch_candidates(root: Path, discovery: audio_registry.RegistryInspection, *, now_ts: float) -> list[dict[str, Any]]:
+    """構成切替で選ぶ登録候補と承認状態を返す。比較は起動せず、モデル本体も照合し直さない。"""
+    out = []
+    for cand in discovery.candidates:
+        checked = latest_approval(
+            root,
+            config_digest=cand.config_digest,
+            diarizer_mode=str(cand.diarizer.get("method")),
+            now=now_ts,
+        )
+        if checked is not None and checked.ready:
+            state = "approved"
+        elif checked is not None and checked.state == "expired":
+            state = "expired"
+        else:
+            state = "unapproved"
+        out.append({**cand.public(), "approval_state": state})
+    return out
+
+
 def build_status_payload(
     root: Path | str,
     db,
@@ -1069,7 +1117,7 @@ def build_status_payload(
         installed=installed,
     )
 
-    return {
+    payload = {
         "at": now_ts,
         "settings_version": snap["version"],
         "settings_digest": snap["digest"],
@@ -1091,6 +1139,10 @@ def build_status_payload(
         "switch": switch_info,
         "aggregates": aggregates,
     }
+    # 切替が無効なら候補の承認照合は行わない。
+    if snap["flags"]["switch_enabled"]:
+        payload["candidates"] = _switch_candidates(root_path, discovery, now_ts=now_ts)
+    return payload
 
 
 def status(

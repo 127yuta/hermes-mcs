@@ -305,24 +305,12 @@ def _lookup_approved_target(
         return checked, cand
 
     # report_digest 未指定時は受領済み承認から最新の有効報告を照合する。
-    latest_failure: audio_approval.ApprovalCheck | None = None
-    for rec in audio_pipeline._iter_receipts(root):
-        if rec["config_digest"] != config_digest or rec["diarizer_mode"] != diarizer_mode:
-            continue
-        checked = audio_approval.check_v2_readiness(
-            root,
-            config_digest=config_digest,
-            diarizer_mode=diarizer_mode,
-            report_digest=rec["report"],
-            criteria_path=criteria_path,
-            now=now,
-        )
-        if checked.ready:
-            return checked, cand
-        if latest_failure is None:
-            latest_failure = checked
-
-    if latest_failure is not None and latest_failure.state == "expired":
+    latest = ops.latest_approval(
+        root, config_digest=config_digest, diarizer_mode=diarizer_mode, criteria_path=criteria_path, now=now,
+    )
+    if latest is not None and latest.ready:
+        return latest, cand
+    if latest is not None and latest.state == "expired":
         raise AudioSwitchError("approval_expired", status=409)
     raise AudioSwitchError("target_not_approved", status=409)
 
