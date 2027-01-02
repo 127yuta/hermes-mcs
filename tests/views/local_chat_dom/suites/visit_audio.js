@@ -1320,7 +1320,7 @@ async function checkConsentLiveUses(offered) {
       posts.push([op, JSON.parse(JSON.stringify(body)).values]);
       return {record: {}, pending_diarizations: 0};
     };
-    let tick = false;
+    let answer = "agreed", tick = false;
     sandbox.reviewAction = async ({controls, collect}) => {
       const nodes = Array.from(controls);
       const inputs = nodes.flatMap(node => Array.from(findAll(node, el => el.tagName === "input")));
@@ -1343,7 +1343,8 @@ async function checkConsentLiveUses(offered) {
         pick("agreed");
         assert.equal(boxes[0].disabled, false);
         boxes[0].checked = tick;
-      } else pick("agreed");
+      }
+      pick(answer);
       const version = inputs.find(el => el.type === "text");
       if (version) version.value = "v2.1";
       return collect();
@@ -1359,16 +1360,21 @@ async function checkConsentLiveUses(offered) {
       assert.match(content(card), /同意する　仮の文字表示も説明/);
       assert.match(content(panel), /録音中の話者表示\s+説明した/);
     } else assert.doesNotMatch(content(card), /仮の文字表示|録音中の話者表示/);
-    for (tick of offered ? [false, true] : [false]) {
+    // What is sent: the person's tick with an agreement, and nothing at all with a refusal or where nothing was asked.
+    const rounds = offered ? [["agreed", false, false], ["agreed", true, true], ["declined", true, undefined]]
+      : [["agreed", false, undefined]];
+    for (const [choice, ticked, sent] of rounds) {
+      answer = choice;
+      tick = ticked;
       posts.length = 0;
       await button(card, "同意を記録し直す").onclick();
       await settle();
       await button(panel, "話者分離の同意を記録し直す").onclick();
       await settle();
       assert.deepEqual(posts.map(([op, values]) => [op, values.live_preview_explained, values.live_speaker_explained]),
-        [["audio-consent.record", offered ? tick : undefined, undefined],
-          ["audio-diarization-consent.record", undefined, offered ? tick : undefined]]);
-      assert.equal(posts.some(([, values]) => Object.keys(values).some(key => key.endsWith("_explained"))), offered);
+        [["audio-consent.record", sent, undefined], ["audio-diarization-consent.record", undefined, sent]]);
+      assert.equal(posts.some(([, values]) => Object.keys(values).some(key => key.endsWith("_explained"))),
+        sent !== undefined);
     }
   });
 }

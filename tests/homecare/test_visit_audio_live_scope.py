@@ -21,6 +21,7 @@ from homecare_store import transaction
 from test_visit_audio_live_policy import REGISTRY, World, codes, session, set_switch
 
 PREVIEW, BOTH, NOTHING = {"live_preview"}, {"live_preview", "live_speaker"}, set()
+SWITCHES = (policy.LIVE_PREVIEW_KEY, policy.LIVE_SPEAKER_KEY)
 
 
 @pytest.fixture(autouse=True)
@@ -28,12 +29,19 @@ def transcription_ready(monkeypatch):
     monkeypatch.setattr(homecare_transcription, "ready", lambda db, **kwargs: True)
 
 
-def person(db):
-    actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+def add_patient(db, actor, project=11):
     patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
                              registry=REGISTRY)["patient_id"]
-    links.link(db, patient, 11, actor=actor)
-    return actor, patient
+    links.link(db, patient, project, actor=actor)
+    return patient
+
+
+def person(db):
+    """仮字幕と仮話者の設定を有効にした事業所の、職員と患者。"""
+    actor = records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=REGISTRY)["staff_id"]
+    for key in SWITCHES:
+        set_switch(db, actor, key)
+    return actor, add_patient(db, actor)
 
 
 def write(db, actor, patient, op, current, **body):
@@ -145,11 +153,40 @@ def test_the_row_shape_is_unchanged_and_the_audit_keeps_a_yes_or_no_only_where_i
     assert audited("audio_diarization_consent.record", "live_speaker_explained") == [(False, False), (True, False)]
 
 
-@pytest.mark.parametrize("route, key, answer_key, step", [
+def test_what_was_explained_to_one_patient_says_nothing_about_another(db):
+    actor, patient = person(db)
+    other = add_patient(db, actor, 12)
+    for step in (recording(True), speaker(True)):
+        step(db, actor, patient)
+    for step in (recording(), speaker()):
+        step(db, actor, other)
+    assert consent.explained_live_scope(db, patient) == BOTH
+    assert consent.explained_live_scope(db, other) == NOTHING
+    assert consent.live_preview_explained_versions(db, other) == NOTHING
+    assert diarization.live_speaker_explained_versions(db, other) == NOTHING
+
+
+@pytest.mark.parametrize("step, off, field", [
+    (recording, policy.LIVE_PREVIEW_KEY, "live_preview_explained"),
+    (speaker, policy.LIVE_SPEAKER_KEY, "live_speaker_explained"),
+    (speaker, policy.LIVE_PREVIEW_KEY, "live_speaker_explained"),
+], ids=["recording", "speaker", "speaker_without_preview"])
+def test_a_yes_is_not_stored_while_the_office_does_not_offer_the_feature(db, step, off, field):
+    actor, patient = person(db)
+    set_switch(db, actor, off, False)
+    with pytest.raises(records.InvalidFields) as refused:
+        step(True)(db, actor, patient)
+    assert refused.value.fields == [field]
+    assert consent.history(db, patient) == [] and diarization.history(db, patient) == []
+    assert step(False)(db, actor, patient)["version"] == 1
+
+
+@pytest.mark.parametrize("route, off, answer_key, step", [
     ("audio-consent", policy.LIVE_PREVIEW_KEY, "live_preview_explained_versions", recording),
     ("audio-diarization-consent", policy.LIVE_SPEAKER_KEY, "live_speaker_explained_versions", speaker),
-], ids=["recording", "speaker"])
-def test_the_screen_is_told_of_the_scope_only_where_the_feature_is_on(db, route, key, answer_key, step):
+    ("audio-diarization-consent", policy.LIVE_PREVIEW_KEY, "live_speaker_explained_versions", speaker),
+], ids=["recording", "speaker", "speaker_without_preview"])
+def test_the_screen_is_told_of_the_scope_only_while_the_feature_is_offered(db, route, off, answer_key, step):
     actor, patient = person(db)
     step()(db, actor, patient)
     step(True)(db, actor, patient)
@@ -157,10 +194,8 @@ def test_the_screen_is_told_of_the_scope_only_where_the_feature_is_on(db, route,
     def read():
         return homecare_api.read(db, route, {"patient": str(patient)}, registry=REGISTRY, allowed=None)
 
-    assert answer_key not in read()
-    set_switch(db, actor, key)
     assert read()[answer_key] == [2]
-    set_switch(db, actor, key, False)
+    set_switch(db, actor, off, False)
     assert answer_key not in read()
 
 
@@ -212,4 +247,4 @@ def test_an_explained_consent_removes_only_the_unknown_scope(db):
     assert codes(decide(world, capabilities=policy.no_capabilities)) == (
         None, None, "not_approved", "not_approved", "not_approved")
     set_switch(db, world.actor, policy.LIVE_PREVIEW_KEY, False)
-    assert codes(decide(world)) == (None, None, "off", None, None)
+    assert codes(decide(world)) == (None, None, "off", "off", "off")
