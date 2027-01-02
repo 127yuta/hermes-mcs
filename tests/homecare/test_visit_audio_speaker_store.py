@@ -518,5 +518,34 @@ def test_restore_reevaluation_reads_a_ledger_from_before_meeting_recordings(tmp_
     try:
         with transaction(db):
             assert diarization.reevaluate_after_restore_tx(db, restored_state=False)["withdrawn"] == 0
+        # 分離の行がある台帳でも、会議の列が無いまま再確認と表示の判定ができる。
+        actor = records.create(
+            db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+            actor=None, registry=REGISTRY,
+        )["staff_id"]
+        patient = records.create(
+            db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor, registry=REGISTRY,
+        )["patient_id"]
+        links.link(db, patient, 11, actor=actor)
+        _set_flag(db, audio.ENABLED_KEY, True, actor)
+        _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, True, actor)
+        homecare_api.write(
+            db, "audio-consent.record",
+            {"actor": actor, "patient": patient, "expected_version": 0,
+             "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},
+            registry=REGISTRY, allowed=None,
+        )
+        with transaction(db):
+            diarization.record_tx(
+                db, patient, {"explained_on": visits.site_today(), "explanation_version": "v1",
+                              "recipient": "self", "decision": "agreed"},
+                expected_version=0, actor=actor,
+            )
+        now = time.time() - 60.0
+        _visit_id, audio_id, _saved = _save_for_expiry(db, actor, patient, _diarization_registry(), now)
+        with transaction(db):
+            assert diarization.reevaluate_after_restore_tx(db, restored_state=False)["withdrawn"] == 0
+        assert diarization.visible_spans(db, audio_id, 1)["state"] == "ready"
+        assert diarization.listed_states(db, [(audio_id, 1, "ready")]) == {audio_id: "ready"}
     finally:
         db.close()

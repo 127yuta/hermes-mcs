@@ -956,3 +956,20 @@ def test_meeting_checks_the_patients_usable_configuration_before_recording(tmp_p
         assert started["state"] == "recording"
     finally:
         db.close()
+
+
+def test_a_meeting_stop_from_another_sign_in_keeps_a_gap(tmp_path):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        with transaction(db):
+            seg = audio.start_meeting_tx(db, reg, meeting["meeting_id"], meeting["version"], c1, actor=admin,
+                                         actor_context=_session(admin), now=1000.0, transcription_ready=True)
+            audio.piece_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, _pcm(), actor=admin,
+                                   actor_context=_session(admin), now=1001.0)
+        with transaction(db):
+            stopped = audio.stop_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, actor=admin,
+                                            actor_context=_session(admin, TAG_B), reason="stopped", now=1001.5)
+        assert (stopped["state"], stopped["has_gap"]) == ("interrupted", True)
+    finally:
+        db.close()

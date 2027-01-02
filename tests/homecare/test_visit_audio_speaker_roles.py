@@ -11,6 +11,7 @@ import pytest
 import homecare_api
 import homecare_audio as audio
 import homecare_audio_diarization_store as diarization
+import homecare_audio_manager as manager
 import homecare_audio_retention as retention
 import homecare_catalog
 import homecare_links as links
@@ -785,3 +786,76 @@ def test_switching_diarization_off_refuses_new_labels_and_hides_roles_without_de
             write(db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
                   expected_version=0, operation_id="op-off-label-001", actor=actor, actor_context=_session(actor),
                   now=now + 5, **extra)
+
+
+def _ready_speakers(db, audio_id, *, now):
+    with transaction(db):
+        diarization.save_diarization_tx(
+            db, audio_id=audio_id, transcript_version=1, config_digest="a" * 64, state="ready",
+            spans=[{"segment_n": 0, "char_start": 0, "char_end": 5, "start_sample": 0, "end_sample": 16000,
+                    "speaker_label": "S1", "kind": "single"}], now=now)
+
+
+def test_switching_diarization_off_hides_saved_roles_and_keeps_the_rows(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = 1000.0
+    audio_id = _recorded(db, actor, visit_id, now=now)
+    ctx = _session(actor)
+    _ready_speakers(db, audio_id, now=now + 3)
+    target = dict(patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1, actor_context=ctx)
+    with transaction(db):
+        curation.set_speaker_role_tx(db, speaker_label="S1", role="patient", display_name="合成ご本人",
+                                     expected_version=0, operation_id="op-off-keep-001", actor=actor,
+                                     now=now + 4, **target)
+    assert curation.effective_speakers_for_segments(db, now=now + 5, **target)["speaker_roles"]
+    _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, False, actor)
+    view = curation.effective_speakers_for_segments(db, now=now + 6, **target)
+    assert view["roles_visible"] is False and view["speaker_roles"] == {}
+    assert not any(span["display_name"] or span["speaker_label"] for span in view["segments"][0]["spans"])
+    assert db.execute("SELECT count(*) FROM visit_transcript_speaker_roles WHERE audio_id=?",
+                      (audio_id,)).fetchone()[0] == 1
+    with transaction(db):  # 番号を付けない発言単位の役割は書ける
+        curation.set_segment_speaker_tx(db, segment_n=0, speaker_label="", role="family", expected_version=0,
+                                        operation_id="op-off-keep-002", actor=actor, now=now + 7, **target)
+
+
+def test_speakers_are_not_offered_while_off_even_before_any_diarization(db):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _recorded(db, actor, visit_id, now=1000.0)
+    _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, False, actor)
+    view = curation.effective_speakers_for_segments(
+        db, patient_id=patient, visit_id=visit_id, audio_id=audio_id, transcript_version=1,
+        actor_context=_session(actor), now=1005.0)
+    assert view["roles_visible"] is False
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("failed_row", "failed"), ("job_of_newer_text", "failed"), ("text_not_ready", "none"), ("cancelled", "hidden"),
+])
+def test_the_list_and_the_text_screen_show_the_same_speaker_state(db, case, expected):
+    db, actor, patient = _world(db)
+    visit_id = _new_visit(db, actor, patient)
+    now = time.time() - 60.0
+    audio_id = _recorded(db, actor, visit_id, now=now)
+    with transaction(db):
+        diarization.save_diarization_tx(db, audio_id=audio_id, transcript_version=1, config_digest="a" * 64,
+                                        state="failed", spans=[], now=now + 3)
+    if case == "job_of_newer_text":
+        db.execute("UPDATE visit_transcripts SET version=2 WHERE audio_id=?", (audio_id,))
+        consent_id = db.execute("SELECT consent_id FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()[0]
+        db.execute(
+            "INSERT INTO visit_transcript_jobs(audio_id,audio_version,recording_consent_id,config_digest,"
+            "diarizer_mode,stage,diarization_state,updated_at) VALUES(?,1,?,?,'none','done','failed',?)",
+            (audio_id, consent_id, "b" * 64, now + 4))
+    elif case == "text_not_ready":
+        db.execute("UPDATE visit_transcripts SET state='failed',segment_count=0 WHERE audio_id=?", (audio_id,))
+    elif case == "cancelled":
+        db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (visit_id,))
+    listed = manager.list_recordings(db, registry=REGISTRY, allowed=None, actor=actor,
+                                     actor_context=_session(actor))["items"]
+    shown = homecare_api.read(db, "transcript", {"patient": str(patient), "visit": str(visit_id)},
+                              registry=REGISTRY, allowed=None, actor_context=_session(actor))["recordings"]
+    assert [item["diarization_state"] for item in listed] == [expected]
+    assert [item["diarization_state"] for item in shown] == [expected]

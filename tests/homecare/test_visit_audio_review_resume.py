@@ -446,3 +446,37 @@ def test_review_summary_route_refuses_arguments_it_would_ignore(world, extra):
     assert read({**query, "staff": str(staff_a)})["staff_id"] == staff_a
     with pytest.raises(ValueError):
         read({**query, **extra})
+
+
+@pytest.mark.parametrize("gone", ["cancelled", "purged"])
+def test_review_summary_drops_the_last_mark_of_a_recording_that_is_gone(world, gone):
+    db, staff_a, _staff_b, pat_in, _pat_out = world
+    base_ts = time.time() - 100
+    visit = _new_visit(db, staff_a, pat_in, staff_id=staff_a, start_time="09:00")
+    audio_id = _add_recording(db, staff_a, visit, transcript_state="ready", now=base_ts)
+    with transaction(db):
+        mark = projections.add_mark_tx(
+            db, visit_id=visit, patient_id=pat_in, audio_id=audio_id, sample_offset=8000,
+            operation_id="mark-gone-001", label="確認印", actor=staff_a, actor_context=_session(staff_a),
+            now=base_ts + 5,
+        )
+    with transaction(db):
+        projections.set_review_state_tx(
+            db, staff_id=staff_a, patient_id=pat_in, visit_id=visit, audio_id=audio_id, transcript_version=1,
+            state="deferred", last_segment_n=0, last_mark_id=mark["mark_id"], expected_version=None,
+            actor_context=_session(staff_a), allowed={31}, now=base_ts + 6,
+        )
+
+    def summary():
+        return projections.review_summary_for_visits(
+            db, [visit], staff_id=staff_a, allowed={31}, now=base_ts + 10)["by_visit"][visit]
+
+    assert (summary()["mark_count"], summary()["resume_target"]["last_mark_id"]) == (1, mark["mark_id"])
+    if gone == "cancelled":
+        db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (visit,))
+    else:
+        db.execute("UPDATE visit_audio SET state='deleted',deleted_at=?,deleted_reason='expired',purged_at=? "
+                   "WHERE audio_id=?", (base_ts + 7, base_ts + 8, audio_id))
+    after = summary()
+    assert after["mark_count"] == 0
+    assert (after["resume_target"] or {}).get("last_mark_id") is None

@@ -480,3 +480,25 @@ def test_corrupted_span_fails_closed_and_old_db_stays_readable(tmp_path):
         assert corrupted["items"][0]["text"] == "旧DBの会話"
     finally:
         upgraded.close()
+
+
+@pytest.mark.parametrize("route,extra", [
+    ("transcript-segments", "limit"),
+    ("transcript-segment-confirmed", "correction_version"),
+    ("transcript-segment-confirmed", "include_history"),
+])
+def test_text_reads_refuse_arguments_they_would_ignore(world, route, extra):
+    db, actor, patient, _other = world
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _recorded(db, actor, visit_id, now=time.time() - 60.0)
+    params = {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"}
+    if route == "transcript-segment-confirmed":
+        params["segment"] = "0"
+
+    def read(query):
+        return homecare_api.read(db, route, query, registry=REGISTRY, allowed={11}, actor_context=_session(actor))
+
+    read(params)
+    with pytest.raises(records.InvalidFields) as refused:
+        read({**params, extra: "1"})
+    assert refused.value.fields == [extra]

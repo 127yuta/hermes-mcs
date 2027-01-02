@@ -1,5 +1,7 @@
 """Staff-session and enrollment lifecycle for the resident screen, fully synthetic."""
+import sqlite3
 import time
+from pathlib import Path
 
 from types import SimpleNamespace
 
@@ -20,6 +22,19 @@ def db(tmp_path):
     conn.execute("PRAGMA foreign_keys=ON")
     yield conn, registry
     conn.close()
+
+
+def test_a_sign_in_is_checked_on_a_ledger_without_device_columns():
+    old = sqlite3.connect(":memory:")
+    old.executescript((Path(homecare_sessions.__file__).parent / "migrations" / "0004_sessions.sql").read_text())
+    old.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at) "
+                "VALUES(?,1,'synthetic@example.invalid',1,2000)", ("f" * 64,))
+    session_id = old.execute("SELECT rowid FROM staff_sessions").fetchone()[0]
+    assert homecare_sessions.live(old, session_id, 1, 1999) is True
+    assert homecare_sessions.live(old, session_id, 1, 2000) is False
+    old.execute("UPDATE staff_sessions SET revoked_at=1")
+    assert homecare_sessions.live(old, session_id, 1, 1999) is False
+    old.close()
 
 
 def test_tables_exist(db):
