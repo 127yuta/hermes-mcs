@@ -54,13 +54,15 @@ function nowState(row) {
   if (!nowNamed(row) || !nowSeen(current) || !nowSeen(previous) || !Array.isArray(row.missing))
     return nowUnread(row, [...nowRefs(current?.refs), ...nowRefs(previous?.refs)]);
   const value = seen => seen.text ?? "値を読み取れていません";
-  const before = previous ? `前回 ${value(previous)}（${nowWhen(previous.observed_at, previous.precision)}${previous.corrected ? "・訂正" : ""}）`
-    : comparison === "not_comparable" ? "前回の値は未確定" : "前回の記録は見つかりません";
+  // Only a value the server set against this one is called the last one. Another stays with its original, in the open row.
+  const last = previous && comparison === (current ? "comparable" : "no_current");
+  const before = last ? `前回 ${value(previous)}（${nowWhen(previous.observed_at, previous.precision)}${previous.corrected ? "・訂正" : ""}）`
+    : previous ? null : comparison === "no_previous" ? "前回の記録は見つかりません" : "前回の値は未確定";
   return {item: row.item, missing: row.missing, lines: [el("span", row.label), nowSubject(row.subject),
     el("strong", current ? value(current) : "直近の値は未確認", "state-values"),
     current && el("span", nowWhen(current.observed_at, current.precision)), current?.corrected && chip("訂正", "info"),
-    el("span", before, "hc-quiet"), current && previous && comparison !== "comparable" && chip("比較不可", "muted")],
-    parts: [["直近", current], ["前回", previous]].filter(([, seen]) => seen)
+    before ? el("span", before, "hc-quiet") : chip("比較不可", "muted")],
+    parts: [["直近", current], [last ? "前回" : "比較不可", previous]].filter(([, seen]) => seen)
       .map(([label, seen]) => ({label: `${label}　${nowWhen(seen.observed_at, seen.precision)}`, refs: seen.refs}))};
 }
 function nowConcern(row) {

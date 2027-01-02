@@ -150,7 +150,13 @@ const checkAttention = () => withSheet(async view => {
     state("pain", "痛み", null, seen("5/10", yesterday, "09:00", ["f1"]), {comparison: "no_current"}),
     state("sleep", "睡眠", seen("5時間", today, "", ["f1"]), seen("7時間", yesterday, "", ["f2"]), {comparison: "not_comparable", missing: ["sleep"]})]})));
   assert.match(content(box), /直近の値は未確認[\s\S]*前回 5\/10[\s\S]*5時間[\s\S]*今日（時刻不明）[\s\S]*比較不可/);
-  assert.match(content(await view.open(box, "5時間")), /原文から決められない項目　睡眠の区分/);
+  const sleep = rowWith(box, "5時間");
+  assert.match(content(sleep), /睡眠[\s\S]*5時間[\s\S]*比較不可/);
+  assert.doesNotMatch(content(sleep), /前回|7時間/, "a value under other conditions is not put beside this one");
+  await view.open(box, "5時間");
+  assert.match(content(sleep), /原文から決められない項目　睡眠の区分/);
+  assert.match(content(sleep), /直近　今日（時刻不明）[\s\S]*腰痛 3\/10[\s\S]*比較不可　[\s\S]*腰痛 6\/10/, "its original is one press away");
+  assert.doesNotMatch(content(sleep), /前回|7時間/);
 });
 const checkWithout = () => withSheet(async view => {
   const box = await view.show(brief(null));
@@ -400,6 +406,22 @@ const checkSubjects = () => withSheet(async view => {
     ["roommate", "未確認"], ["constructor", "未確認"], ["", "未確認"], [null, "未確認"], [undefined, "未確認"]])
     assert.deepEqual(await about(subject), [word, word], `subject ${subject}`);
 });
+const checkComparison = () => withSheet(async view => {
+  const current = seen("3/10", today, "10:30", ["f1"]), previous = seen("6/10", today, "07:30", ["f2"]);
+  const said = async (...row) => content(rowWith(await view.show(brief(now({rows: [state("pain", "痛み", ...row)]}))), "痛み"));
+  assert.match(await said(current, previous), /3\/10[\s\S]*前回 6\/10（07:30）/);
+  for (const comparison of ["not_comparable", "someday", undefined, null]) {
+    const text = await said(current, previous, {comparison});
+    assert.match(text, /3\/10[\s\S]*比較不可/, comparison);
+    assert.doesNotMatch(text, /前回|6\/10/, comparison);
+  }
+  assert.match(await said(current, null), /前回の記録は見つかりません/);
+  for (const comparison of ["not_comparable", "someday", undefined])
+    assert.match(await said(current, null, {comparison, missing: ["site"]}), /前回の値は未確定/, "an undecided one is not an absent one");
+  const unread = await said(seen(null, today, "", ["f1"]), previous, {comparison: "not_comparable", missing: ["value"]});
+  assert.match(unread, /値を読み取れていません[\s\S]*比較不可/);
+  assert.doesNotMatch(unread, /6\/10/);
+});
 
 module.exports = [
   collected("patient now examples on the sheet", checkExamples),
@@ -412,6 +434,7 @@ module.exports = [
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
+  collected("patient now compares only what the server compared", checkComparison),
   collected("patient now names whose record it is", checkSubjects),
   collected("patient now incomplete answers", checkShapes),
   collected("patient now incomplete answers in the MCS records", checkRoomShapes),
