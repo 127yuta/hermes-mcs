@@ -583,9 +583,11 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             match = ""
             args = (mid,)
             if dispatch or "_fallback_from_policy" in scfg:
+                # Local history work must not widen the external QC send gate.
+                access = patient_scope_value_sql(include_archived=not dispatch)
                 match = (" AND m.project_id=? AND m.body_text IS ? AND a.content IS ?"
                          " AND EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
-                         f" AND ({patient_scope_value_sql()})=1)")
+                         f" AND ({access})=1)")
                 args += (pid, state["target"]["text"], art[0])
             row = ledger.db.execute(
                 "SELECT m.content_hash,a.artifact_id FROM messages m JOIN artifacts a "

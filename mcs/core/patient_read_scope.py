@@ -35,10 +35,11 @@ def patient_available_sql(alias=""):
             f"AND COALESCE({prefix}fetch_reason, '') NOT IN ('forbidden', 'permission_denied', 'access_revoked'))")
 
 
-def patient_scope_value_sql():
-    """Return the strict availability expression for a row from patients."""
+def patient_scope_value_sql(*, include_archived=False):
+    """Check source access strictly, excluding archived patients by default."""
+    invalid_archive = "is_archived NOT IN (0,1)" if include_archived else "is_archived!=0"
     return (
-        "CASE WHEN typeof(is_archived)!='integer' OR is_archived!=0 "
+        f"CASE WHEN typeof(is_archived)!='integer' OR {invalid_archive} "
         "OR typeof(fetch_state) NOT IN ('null','text') "
         "OR typeof(fetch_reason) NOT IN ('null','text') "
         "OR COALESCE(octet_length(fetch_state),0)>1024 "

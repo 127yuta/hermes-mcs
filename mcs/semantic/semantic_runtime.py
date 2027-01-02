@@ -866,7 +866,10 @@ def guard(ledger, token: JobToken, *, deadline: float,
         raise RuntimeStale(stage + ':execution')
     # Existing standalone jobs may predate their patient row. Switching
     # judges requires positive proof, including when that row disappeared.
-    scope = ledger.db.execute(f'SELECT {patient_scope_value_sql()} FROM patients WHERE project_id=?',
+    # Archiving changes analysis priority, not source permission. Notice
+    # eligibility is checked separately and still excludes archived patients.
+    access = patient_scope_value_sql(include_archived=True)
+    scope = ledger.db.execute(f'SELECT {access} FROM patients WHERE project_id=?',
                               (token.project_id,)).fetchone()
     if semantic_patient_gate.patient_gate(
             _GUARD_GATE_ORDER,
