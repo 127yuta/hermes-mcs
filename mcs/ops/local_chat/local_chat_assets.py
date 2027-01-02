@@ -121,6 +121,7 @@ _CORE_SCRIPTS = (
     'office_board.js',
     'sites.js',
     'partners.js',
+    'cover_proposals.js',
     'shifts.js',
     'external_ids.js',
     'import_status.js',

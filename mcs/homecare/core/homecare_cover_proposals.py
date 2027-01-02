@@ -58,6 +58,9 @@ def proposals(db, absent_staff_id, day, *, qualifications_of=None):
     counts = {"staff_only": sum(1 for i in items if i["class"] == "staff_only"),
               "time_consult": sum(1 for i in items if i["class"] == "time_consult"),
               "unassigned": sum(1 for i in items if i["class"] == "unassigned")}
+    names = {row[0]: row[1] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items:
+        item["patient_name"] = names.get(item["patient_id"], "")
     return {"staff_id": absent_staff_id, "day": day, "items": items, "counts": counts,
             "total": len(items), "companion_only": companion_only,
             "note": "提案だけで元の予定・連絡履歴は変わりません。同行だけの欠勤では主担当を維持します。"
