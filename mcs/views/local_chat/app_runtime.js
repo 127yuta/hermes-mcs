@@ -311,7 +311,7 @@ function readingSnapshot() {
   if (!state.project || state.query || state.panel || $("message-search").value || $("patients").scrollTop > 2) return true;
   // The newest post leads the timeline. Anywhere else, above it or below, the reader stays put:
   // a new snapshot redraws the timeline from its start.
-  return !atPanelStart();
+  return !atPanelStart(true);
 }
 function pendingSnapshot(latest) {
   pendingSnapshotGeneration = latest;

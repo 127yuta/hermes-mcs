@@ -985,7 +985,8 @@ async function checkReviewFixes() {
   page.scrollTop = 0;
   assert.equal(run("atPanelStart()"), false, "a reader above the timeline is not pulled down to it");
   page.clientHeight = 900;
-  assert.equal(run("atPanelStart()"), true, "a page that cannot scroll shows the start of its timeline");
+  assert.equal(run("atPanelStart(true)"), true, "a page that cannot scroll shows the start of its timeline");
+  assert.equal(run("atPanelStart()"), false, "but no position is moved on that ground");
   delete page.clientHeight;
   page.scrollTop = 405;
   run("keepReadingPosition")(() => {gap = 80;});
