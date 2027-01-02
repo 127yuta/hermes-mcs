@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "Jevの復旧後もローカル判定済みの投稿を再利用",
+  "summary": "Jevを利用できない間に自動でローカル判定した投稿は、復旧後も判定器の切り替えだけでは再処理しません。同じスレッドにあるJevの判定と区別し、患者・原文・判定方針・モデルが一致する結果だけを使います。",
+  "upgrade": "追加操作は不要です。既存の判定記録や承認条件、通知の送信条件は変わりません。",
+  "refs": ["mcs/semantic/semantic_store.py", "mcs/semantic/semantic_publication.py"],
+  "meaning_contract": "unchanged"
+}

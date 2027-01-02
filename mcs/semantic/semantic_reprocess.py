@@ -190,6 +190,7 @@ def _reprocess_unbound_summary_generation(ledger, row, state, old, pl, scfg):
     bundle = semantic_store.thread_bundle(ledger.db, row['project_id'], root, [row['message_id']])
     if bundle is None:
         return False
+    scfg = semantic_store.target_policy(ledger.db, bundle, scfg, row['message_id'])
     summary = semantic_store.current_artifact(
         ledger.db, semantic_store.KIND_SUMMARY, row['message_id'],
         bundle['source_fingerprint'], semantic_store.policy_fingerprint(scfg))
