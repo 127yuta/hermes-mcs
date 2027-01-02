@@ -386,12 +386,13 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
-def state_items(db, ev, *, symptoms=False) -> dict:
+def state_items(db, ev, *, symptoms=False, reports=False) -> dict:
     """患者の状態: item rows of the published facts, checked again against the current posts.
 
     A fact whose post was edited or deleted since is left out and counted. Without a published
     reading, or when it cannot be projected (``published`` false), the same items are listed from
-    the source records, with no state."""
+    the source records, with no state. ``reports`` adds ``assessed``, the same reading before it
+    was made into rows, for patient_state_now (None without a published reading)."""
     import patient_state_items
 
     project_id = ev["project_id"]
@@ -402,7 +403,7 @@ def state_items(db, ev, *, symptoms=False) -> dict:
             if type(item.get("message_id")) is int}
     posts = {row[0]: row[1:] for row in db.execute(
         "SELECT m.message_id,m.content_hash,m.body_state,m.body_text,m.profession,"
-        "(SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=m.message_id) "
+        "(SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=m.message_id),m.first_seen "
         "FROM messages m WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))",
         (project_id, json.dumps(sorted(mids))))}
     professions = {mid: row[3] or None for mid, row in posts.items()}
@@ -426,37 +427,52 @@ def state_items(db, ev, *, symptoms=False) -> dict:
     result = None
     if ev["as_of"] is not None:
         try:
-            result = _published_states(db, ev, posts, professions, current, symptoms=symptoms)
+            result = _published_states(db, ev, posts, professions, current, symptoms=symptoms, reports=reports)
         except (LookupError, TypeError, ValueError, sqlite3.Error):
             pass   # the panel says the states are unavailable and lists the source records instead
     if result is None:
         items = [item for item in ev["items"] if current(item)]
         result = {"view": "states", "published": False, "replaced": 0,
                   "outdated": len(ev["items"]) - len(items),
-                  "rows": patient_state_items.source_rows(items, professions=professions, symptoms=symptoms)}
+                  "rows": patient_state_items.source_rows(items, professions=professions, symptoms=symptoms),
+                  **({"assessed": None} if reports else {})}
     for row in result["rows"]:
         if row["source"] == "chat":
             row["source_revision"] = posts[row["message_id"]][4]
     return result
 
 
-def _published_states(db, ev, posts, professions, current, *, symptoms):
+def _published_states(db, ev, posts, professions, current, *, symptoms, reports=False):
     import inference_dependency_loss
     import patient_state_items
 
     facts, lost = [], []
     for fact in ev["context_facts"]:
         (facts if current(fact) else lost).append(fact)
-    found = patient_state_items.project_items(
-        inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
-        professions=professions, invalidated=lost, symptoms=symptoms,
+    bodies = {mid: row[2] for mid, row in posts.items()}
+    assessed = patient_state_items.assess(
+        inference_dependency_loss.bind_facts(db, facts), bodies=bodies, invalidated=lost, symptoms=symptoms,
         dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
+    found = patient_state_items.item_rows(assessed, bodies=bodies, professions=professions)
     pages = {item["source_key"]: item for item in ev["items"]
              if item.get("source") == "attachment_ocr" and item.get("source_key")}
     for row in found["rows"]:
         page = pages.get(row["source_key"]) or {}
         row.update({key: page.get(key) for key in ("parent_message_id", "attachment_id", "page")})
+    if reports:
+        found["assessed"] = {**assessed, "bodies": bodies,
+                             "sources": {fact["id"]: _report_source(fact, posts, pages) for fact in facts}}
     return {"view": "states", "published": True, "outdated": len(ev["context_facts"]) - len(facts), **found}
+
+
+def _report_source(fact, posts, pages):
+    """Where a report's original opens, with the time it was written apart from the time it was acquired."""
+    source, mid = fact.get("source", "chat"), fact.get("message_id")
+    post, page = posts.get(mid) if source == "chat" else None, pages.get(fact.get("source_key")) or {}
+    return {"source": source, "message_id": mid or page.get("parent_message_id"),
+            "attachment_id": page.get("attachment_id"), "page": page.get("page"),
+            "revision": post[4] if post else None, "recorded_at": fact.get("posted_at_ts"),
+            "received_at": post[5] if post else None}
 
 
 def participant_posts(db, project_id, *, source_details=False):

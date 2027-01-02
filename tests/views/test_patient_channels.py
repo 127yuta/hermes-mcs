@@ -144,6 +144,22 @@ class PatientChannelsTest(unittest.TestCase):
             self.assertEqual(unnamed["name"], "MCS ID 12345")
             self.assertTrue(unnamed["name_is_id"])
 
+    def test_now_stays_apart_for_each_room_of_a_paired_patient(self):
+        import patient_state_now
+
+        off = chat.panel(self.view, None, 11, "states")
+        self.assertNotIn("now", off)
+        self.assertNotIn("now", chat.brief(self.view, None, 11))
+        with patch.object(patient_state_now, "PATIENT_NOW_ENABLED", True):
+            paired = chat.panel(self.view, None, 11, "states")
+            single = chat.panel(self.view, None, 33, "states")
+            brief = chat.brief(self.view, None, 11)
+        self.assertEqual([room["project_id"] for room in paired["now"]], [11, 22])
+        self.assertNotIn("now", paired["panel"])
+        self.assertEqual(paired["panel"], off["panel"])
+        self.assertEqual(single["now"], [{"project_id": 33, **single["panel"]["now"]}])
+        self.assertEqual([room["project_id"] for room in brief["now"]], [11, 22])
+
     def test_waiting_selection_uses_the_same_terms_across_both_rooms(self):
         with patch.object(chat, "_settings", return_value=({}, None)), \
                 patch.object(chat, "_live_waiting_reply_table", return_value=False) as live:

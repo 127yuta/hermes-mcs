@@ -33,6 +33,8 @@ EXPECTED = tuple(key for key in ITEMS if key != "unknown_wish")
 STATES = ("conflicting", "ongoing", "latest", "ended", "unconfirmed", "time_unknown", "plan", "history")
 _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_on", "valid_period", "due_text"})
 
+# One character to one, so a position in the folded text is the same position in the source.
+FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
 _NUM = r"[0-9０-９]"
 # 「N前」 by its parts: an amount, a unit, any rounding words, 前 (「半月前」「10日程前」「1年半以上前」「何日か前」).
 # Without an amount, only these words of distance are one (「だいぶ前」).
@@ -50,6 +52,16 @@ _NOT_A_TIME = re.compile(
     r"(?:と(?:比べ|比較|同じ|同様|同程度|変わ|変化)|に比べ|同様|同じ|並み|通り|どおり|より[^、。\s]{0,6}(?:増|減|多|少な|良|悪|改善|低下))"
     rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2-5２-５]|[2２][/／][3３5５]|[3３][/／][4４5５]|[4４][/／][5５])"
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
+# 「NRS 3/10」 is a score out of ten. It is one only right after the name of a scale or the condition it was
+# measured under, and where the words go on as after a score: 「NRS 3/10（水）5点」 and 「3/10に受診」 stay days, and
+# so does 「安静時3/10で受診」, which without a scale's name may be either. It is matched against the folded text.
+_TENTHS = r"(?:[0-9]{1,2}[~\-])?(?:10|[0-9](?:\.[0-9])?)[ 　]?/[ 　]?10(?![0-9/日])"
+_SCORE = re.compile(
+    rf"(?P<label>(?:(?P<scale>NRS|VAS|FPS|ペインスケール)|(?:安静|体動|労作|動作|歩行)時)[はがも:で 　]*)"
+    rf"{_TENTHS}(?:[ 　]*(?:→|⇒|から)[ 　]*{_TENTHS})*"
+    r"(?=[ 　]*(?:$|[、,](?![ 　]*[0-9]+点)|[。.)」』;\n]|点|です|でした|だ|と(?![ 　]*[0-9])|程度|くらい|ぐらい|ほど|あり"
+    r"|で(?(scale)|(?![^、,。\n]*(?:受診|訪問|往診|来局|入院|退院|診察|検査|測定|処置|連絡|電話|報告|相談)))"
+    r"|に(?:低下|減少|軽減|改善|増|悪化|上昇|上が|下が|なっ|変化|訂正)|の[^、。\n]{0,3}痛|(?:安静|体動|労作|動作|歩行)時))", re.I)
 # 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
 _SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
 # The shared reading finds 「昨日」 inside 「一昨日」 and would be a day late, so it never sees the word. 「一昨日から」
@@ -88,9 +100,13 @@ def _sentence(fact, body):
 
 
 def _masked(text, *patterns):
-    """The text with what the patterns match blanked out at the same positions."""
+    """The text with what the patterns match, but for its ``label``, blanked out at the same positions.
+
+    Full-width letters, digits and signs match as their half-width ones."""
     for pattern in patterns:
-        text = pattern.sub(lambda m: "＊" * len(m.group()), text)
+        for hit in pattern.finditer(text.translate(FOLD)):
+            start = hit.end("label") if "label" in pattern.groupindex else hit.start()
+            text = text[:start] + "＊" * (hit.end() - start) + text[hit.end():]
     return text
 
 
@@ -102,7 +118,7 @@ def _timed(fact):
     quote, temporal = fact.get("evidence") or "", fact.get("temporal") or {}
     corrections = temporal.get("corrections")   # their spans and the axes read around them stay as they are
     masked = _TWO_DAYS_AGO.sub(lambda m: "＊先週" + m[1] if m[1] else "＊＊＊",
-                               quote if corrections else _masked(quote, _NOT_A_TIME))
+                               quote if corrections else _masked(quote, _NOT_A_TIME, _SCORE))
     if not temporal or masked == quote:
         return fact
     alone = {**fact, "evidence_span": [0, len(quote)]}
@@ -124,7 +140,7 @@ def past_reference(fact, body=None):
     for ref in temporal.get("corrections", ()):   # the words of the record being corrected
         left, right = (at - offset for at in ref["span"])
         quote = quote[:left] + "＊" * (right - left) + quote[right:]
-    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SCORE, _SINCE)
     cues = [m.group() for m in _PAST.finditer(text)]
     if temporal.get("period") not in ("planned", "conditional"):
         cues += [m.group() for m in _WRITTEN_DAY.finditer(text)]
@@ -136,7 +152,7 @@ def past_reference(fact, body=None):
 
 def _source_kind(fact, body):
     quote, before, after = _sentence(fact, body)
-    text = _masked(before + quote + after, _NOT_A_TIME, _SINCE)
+    text = _masked(before + quote + after, _NOT_A_TIME, _SCORE, _SINCE)
     if _QUOTED_RECORD.search(text):
         return "quoted"
     if _PATIENT_SAID.search(text):
@@ -166,7 +182,7 @@ def _day(temporal):
     return temporal.get("event_day") or temporal.get("as_of_day")
 
 
-def _names(fact):
+def names(fact):
     return {d["value"] for d in fact.get("details") or () if d.get("key") in _NAME_KEYS and d.get("value")}
 
 
@@ -176,7 +192,7 @@ def _continuing(fact):
     if not t.get("ongoing") or t.get("negated") is True:
         return False
     return any(re.search(rf"{name}(?:[はがも]、)?[^、。\n]*?(?:{_CONTINUES})|(?:{_CONTINUES})[^、。\n]*?{name}", text)
-               for name in map(re.escape, _names(fact) or {""}))
+               for name in map(re.escape, names(fact) or {""}))
 
 
 def _state(fact, bucket, past):
@@ -213,7 +229,7 @@ def _values(details):
 
 
 def _item_keys(fact, subject, *, symptoms):
-    text = fact.get("evidence") or fact.get("quote") or fact.get("text") or ""
+    text = (fact.get("evidence") or fact.get("quote") or fact.get("text") or "").translate(FOLD)
     keys = []
     for key, categories in ITEMS.items():
         if fact.get("category") in categories and subject in _WISH_OWNER.get(key, (subject,)):
@@ -251,10 +267,7 @@ def _settle(reports, bound):
 
     matters, categories = {}, {}
     for report in reports:
-        fact = report["fact"]
-        report["day"] = _day(fact.get("temporal") or {}) if report["past"] is None else None
-        report["matter"] = patient_context_projection.dependency_entity(fact)
-        subject = report["subject"]
+        fact, subject = report["fact"], report["subject"]
         matters.setdefault((fact["category"], report["matter"], subject), []).append(report)
         if fact["id"] not in bound and _CORRECTING.search(fact.get("evidence") or ""):
             categories.setdefault((fact["category"], subject), []).append(report)
@@ -277,6 +290,17 @@ def _settle(reports, bound):
                 report["state"] = "unconfirmed" if last == "unconfirmed" else "history"
 
 
+def same_matter(report, later):
+    """Whether a later record may be about the same person's same item, and the same drug or symptom if both name one."""
+    if later["subject"] != report["subject"] and "unknown" not in (later["subject"], report["subject"]):
+        return False
+    if not set(later["keys"]) & set(report["keys"]):
+        return False
+    mine, theirs = names(report["fact"]), names(later["fact"])
+    return (not mine or not theirs or bool(mine & theirs)
+            or any(name in (later["fact"].get("evidence") or "") for name in mine))
+
+
 def _doubt(reports, invalidated, *, symptoms):
     """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
     settles nothing (its time, relation or content is undecided).
@@ -284,28 +308,27 @@ def _doubt(reports, invalidated, *, symptoms):
     A record known to be about another person is another matter; an unknown one may be the same person's.
     Within one item, two records are about different matters only when both name a drug or symptom
     and the names differ. A quote posted on the day of a direct observation does not lower it."""
-    open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
+    lost = []
     for fact in invalidated:
         subject = _subject(fact, None)
-        open_reports.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms), "lost": True})
+        lost.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms), "lost": True})
+    open_reports = [*(r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")), *lost]
     doubted = []
     for report in reports:
         if report["state"] not in ("latest", "ongoing", "ended"):
             continue
-        names = _names(report["fact"])
         for later in open_reports:
-            if later["subject"] != report["subject"] and "unknown" not in (later["subject"], report["subject"]):
+            if not same_matter(report, later):
                 continue
             fact = later["fact"]
             posted = (fact.get("temporal") or {}).get("posted_day")
             later_loss = later.get("lost") and (fact.get("posted_at_ts") or 0) >= (report["fact"].get("posted_at_ts") or 0)
-            if (posted is None or posted > report["day"] or later_loss) and set(later["keys"]) & set(report["keys"]):
-                theirs = _names(fact)
-                if not names or not theirs or names & theirs or any(n in (fact.get("evidence") or "") for n in names):
-                    doubted.append(report)
-                    break
+            if posted is None or posted > report["day"] or later_loss:
+                doubted.append(report)
+                break
     for report in doubted:
-        report["state"] = "unconfirmed"
+        report.update(state="unconfirmed", doubted=True)
+    return lost
 
 
 def _merge(rows):
@@ -326,39 +349,78 @@ def _ordered(rows, *, by_state):
     return rows
 
 
-def project_items(facts, *, bodies=None, professions=None, dependency_losses=(), invalidated=(), symptoms=False) -> dict:
-    """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id.
+def assess(facts, *, bodies=None, dependency_losses=(), invalidated=(), symptoms=False) -> dict:
+    """Reports with their settled state, before rows are made and same-worded ones are joined.
 
+    Each keeps its fact, so the quoted position and the time axes stay available to a reader
+    that needs more than a day. ``doubted`` marks a state only a later open record took back.
     A report that quotes an earlier record is history to the shared projection, so the day it was
-    posted never stands in for the day it was observed."""
-    bodies, professions = bodies or {}, professions or {}
+    posted never stands in for the day it was observed. ``taken_back`` has the replaced reports and
+    ``read`` what ``reassess`` starts from."""
+    bodies = bodies or {}
     facts = [_timed(fact) for fact in facts]
     past = {fact["id"]: past_reference(fact, bodies.get(fact.get("message_id"))) for fact in facts}
-    facts = [{**fact, "historical": True} if past[fact["id"]] is not None else fact for fact in facts]
-    projection = patient_context_projection.project(facts, dependency_losses=dependency_losses)
+    return _assess({"facts": facts, "past": past, "bodies": bodies, "dependency_losses": dependency_losses,
+                    "invalidated": invalidated, "symptoms": symptoms})
+
+
+def reassess(assessed, *, changed, omitted, apart) -> dict:
+    """``assess`` once more, for a reader that told observations of one day apart.
+
+    ``changed`` has the facts read differently, ``omitted`` the ids that are no report of their own any
+    more, and ``apart`` the states of reports that are about another moment or state nothing: they take no
+    part in settling the others. The rest passes every check of ``assess``, and ``assessed`` stays as it is."""
+    read = assessed["read"]
+    return _assess({**read, "facts": [changed.get(fact["id"], fact) for fact in read["facts"]]},
+                   omitted=omitted, apart=apart)
+
+
+def _assess(read, *, omitted=frozenset(), apart=None):
+    past, bodies, apart = read["past"], read["bodies"], apart or {}
+    facts = [{**fact, "historical": True} if past[fact["id"]] is not None or fact["id"] in apart or fact["id"] in omitted
+             else fact for fact in read["facts"]]
+    projection = patient_context_projection.project(facts, dependency_losses=read["dependency_losses"])
     buckets = {fid: group for group, ids in projection["groups"].items() for fid in ids}
     revisions = [r for r in projection["relations"] if r["type"] in ("corrects", "retracts")]
     replaced = {relation["target_fact_id"] for relation in revisions}
-    reports = []
+    reports, taken_back = [], []
     for fact in facts:
-        if fact["id"] not in replaced:
-            subject, earlier = _subject(fact, bodies.get(fact.get("message_id"))), past[fact["id"]]
-            reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms),
-                            "state": _state(fact, buckets[fact["id"]], earlier)})
-    _settle(reports, {relation["source_fact_id"] for relation in revisions})
+        fid, temporal = fact["id"], fact.get("temporal") or {}
+        if fid in omitted:
+            continue
+        subject = _subject(fact, bodies.get(fact.get("message_id")))
+        (taken_back if fid in replaced else reports).append({
+            "fact": fact, "past": past[fid], "subject": subject, "keys": _item_keys(fact, subject, symptoms=read["symptoms"]),
+            "state": apart.get(fid) or _state(fact, buckets[fid], past[fid]), "apart": fid in apart,
+            "day": _day(temporal) if past[fid] is None else None,
+            "matter": patient_context_projection.dependency_entity(fact)})
+    together = [report for report in reports if not report["apart"]]
+    _settle(together, {relation["source_fact_id"] for relation in revisions})
     # A missing or partially analysed observation cannot promote an older one to the current state.
     # Keep only its scope for comparison. Neither its excerpt nor its attributes leave this function.
     for report in reports:
         if report["fact"].get("extraction_partial"):
             report["state"] = "unconfirmed"
-    _doubt(reports, invalidated, symptoms=symptoms)
+    lost = _doubt(together, read["invalidated"], symptoms=read["symptoms"])
+    return {"reports": reports, "lost": lost, "relations": projection["relations"], "replaced": len(replaced),
+            "taken_back": taken_back, "read": read}
+
+
+def item_rows(assessed, *, bodies=None, professions=None) -> dict:
+    """The rows of ``assess``, one for one sentence of one source within one item."""
+    bodies, professions = bodies or {}, professions or {}
     rows = []
-    for report in reports:
+    for report in assessed["reports"]:
         fact, mid = report["fact"], report["fact"].get("message_id")
         row = _row(fact, subject=report["subject"], body=bodies.get(mid), profession=professions.get(mid),
                    state=report["state"], past=report["past"])
         rows += [{"item": key, **row, "values": list(row["values"])} for key in report["keys"]]
-    return {"rows": _ordered(_merge(rows), by_state=True), "replaced": len(replaced)}
+    return {"rows": _ordered(_merge(rows), by_state=True), "replaced": assessed["replaced"]}
+
+
+def project_items(facts, *, bodies=None, professions=None, **options) -> dict:
+    """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id."""
+    return item_rows(assess(facts, bodies=bodies, **options), bodies=bodies, professions=professions)
 
 
 def source_rows(items, *, professions=None, symptoms=False) -> list:
