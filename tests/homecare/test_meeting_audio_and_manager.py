@@ -973,3 +973,31 @@ def test_a_meeting_stop_from_another_sign_in_keeps_a_gap(tmp_path):
         assert (stopped["state"], stopped["has_gap"]) == ("interrupted", True)
     finally:
         db.close()
+
+
+@pytest.mark.parametrize("text_state", ["ready", "failed"])
+def test_the_list_and_the_meeting_text_show_the_same_speaker_state(tmp_path, text_state):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        now = time.time() - 60.0
+        with transaction(db):
+            seg = audio.start_meeting_tx(db, reg, meeting["meeting_id"], meeting["version"], c1, actor=admin,
+                                         actor_context=_session(admin), now=now, transcription_ready=True)
+            audio.piece_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, _pcm(), actor=admin,
+                                   actor_context=_session(admin), now=now + 1)
+            audio.stop_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, actor=admin,
+                                  actor_context=_session(admin), reason="stopped", now=now + 1.5)
+        _insert_transcript(db, seg["audio_id"], ["合成の発言です"], state=text_state)
+        db.execute(
+            "INSERT INTO visit_transcript_jobs(audio_id,audio_version,recording_consent_id,config_digest,"
+            "diarizer_mode,stage,diarization_state,updated_at) VALUES(?,1,?,?,'none','done','failed',?)",
+            (seg["audio_id"], c1, DIGEST64, now + 2))
+        listed = manager.list_recordings(db, registry=reg, allowed=None, actor=admin,
+                                         actor_context=_session(admin))["items"]
+        shown = transcription.meeting_transcript(db, meeting["meeting_id"], actor=admin,
+                                                 actor_context=_session(admin))["recordings"]
+        assert [item["diarization_state"] for item in listed] == ["failed"]
+        assert [item["diarization_state"] for item in shown] == ["failed"]
+    finally:
+        db.close()

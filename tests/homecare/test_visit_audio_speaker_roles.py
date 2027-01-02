@@ -859,3 +859,5 @@ def test_the_list_and_the_text_screen_show_the_same_speaker_state(db, case, expe
                               registry=REGISTRY, allowed=None, actor_context=_session(actor))["recordings"]
     assert [item["diarization_state"] for item in listed] == [expected]
     assert [item["diarization_state"] for item in shown] == [expected]
+    if case in ("failed_row", "cancelled"):  # 現行の文字版に行がある場合は、1件の判定とも一致する
+        assert diarization.screen_state(db, audio_id, 1) == expected
