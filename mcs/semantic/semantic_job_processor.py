@@ -28,7 +28,7 @@ from semantic_job_promotion import (
     commit_partial,
     promote,
 )
-from semantic_job_run import JobRun
+from semantic_job_run import JobRun, job_execution_generation
 from semantic_job_summary import (
     _obtain_summary as _obtain_summary,  # re-exported through semantic_drain
     summarize_targets,
@@ -156,7 +156,7 @@ def _process_job(ledger, scfg, job, jev_client, llm_fn, deadline,
                     try:
                         runtime.guard(ledger, token, deadline=deadline,
                             expected_config_generation=config_generation,
-                            expected_execution_generation=runtime.execution_generation(scfg),
+                            expected_execution_generation=job_execution_generation(scfg),
                             expected_mode=scfg["mode"], cfg_path=cfg_path,
                             load_cfg=load_config, parse_cfg=runtime_config,
                             source_fingerprint=fingerprint, current_source=source, stage="cloud")

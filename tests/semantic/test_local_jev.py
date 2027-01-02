@@ -1,4 +1,4 @@
-"""Synthetic contract and drain coverage for the opt-in local Jev-shaped judge."""
+"""Synthetic contract and drain coverage for explicit and automatic local judgments."""
 
 import json
 import time
@@ -12,7 +12,7 @@ import semantic_local_jev
 import semantic_policy
 from extract_testkit import _hash, _ledger, _message, _v2_artifact
 from local_jev_eval import compare_offline
-from semantic_testkit import _cfg, _llm, _seeded
+from semantic_testkit import _FakeJev, _cfg, _llm, _seeded
 
 
 def _question():
@@ -70,14 +70,16 @@ def _local_judge_llm(prompt, timeout=None, max_tokens=None, seen=None):
         return _llm(prompt)
     if seen is not None:
         seen.append({"timeout": timeout, "max_tokens": max_tokens})
-    prompt.split("\nstate:\n", 1)[1].split("\nquestions:\n", 1)[0]
+    state = json.loads(prompt.split("\nstate:\n", 1)[1].split("\nquestions:\n", 1)[0])
     questions_raw = prompt.rsplit("\nquestions:\n", 1)[1]
     questions = json.loads(questions_raw)
     answers = {}
     for qid, question in questions.items():
         if question.get("type") == "choice":
             options = list(question.get("criteria") or {})
-            if qid == "source_fact_coverage":
+            if qid in ("status", "polarity") and state["target"].get(qid) in options:
+                pick = state["target"][qid]
+            elif qid == "source_fact_coverage":
                 pick = "complete"
             elif qid.startswith("has_"):
                 pick = "present" if qid == "has_medication" else "absent"
@@ -184,3 +186,206 @@ def test_local_jev_rejects_ambiguous_inner_json_before_reporting_success():
     result = client.evaluate({}, questions, time.monotonic() + 5)
     assert result["answers"]["p"]["choice"] == "yes"
     assert client.requests_made == 2 and client.usage_totals["reported_requests"] == 1
+
+
+@pytest.mark.parametrize("reason", ["disabled", "not_configured", "daily_budget", "backlog_reserved",
+                                    "circuit_open", jev.REVIEW_HELD])
+def test_new_semantic_and_qc_jobs_use_local_judgments_without_changing_execution(tmp_path, monkeypatch, reason):
+    import semantic_runtime as runtime
+    import semantic_store
+
+    db = _seeded(tmp_path)
+    try:
+        _v2_artifact(db, 1, _hash(db))
+        cfg = _cfg("assist", budget=0 if reason == "disabled" else 10, extract_qc="annotate")
+        path = tmp_path / "settings.json"
+        path.write_text(json.dumps(cfg))
+        monkeypatch.setattr(jev, "api_key", lambda *a, **kw: None)
+        fake = None if reason in ("disabled", "not_configured") else _FakeJev()
+        if reason == "circuit_open":
+            db.artifact_add("semantic_circuit", json.dumps(
+                {"consecutive_failures": 6, "failure_class": "http_402", "open_until": time.time() + 300}))
+        if reason == jev.REVIEW_HELD:
+            monkeypatch.setattr(semantic_policy, "review_held", lambda *a: True)
+        if reason in ("daily_budget", "backlog_reserved"):
+            db.artifact_add("semantic_usage", "{}", meta={"jev_requests": 10 if reason == "daily_budget" else 9})
+        usage = semantic_store.jev_usage_today(db)
+        base, errors = semantic_policy.runtime_config(cfg)
+        assert not errors and base["judge"] == "jev"
+        generation = runtime.execution_generation(base)
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET payload=json_set(payload,'$.execution_contract',1,"
+                          "'$.execution_generation',?) WHERE kind='semantic'", (generation,))
+        out = semantic_drain.run_due(
+            db, cfg, {"errors": []}, time.monotonic() + 300, cfg_path=str(path),
+            lane="backlog" if reason == "backlog_reserved" else None, jev_client=fake, llm_fn=_local_judge_llm)
+        assert out["done"] == 2 and "jev_skipped" not in out
+        assert fake is None or fake.requests_made == 0
+        assert semantic_store.jev_usage_today(db) == usage
+        assert not db.artifacts("extract_qc_skipped")
+        assert not db.artifacts("semantic_jev_health_recovery")
+        assert bool(db.artifacts("semantic_circuit")) == (reason == "circuit_open")
+        candidate = semantic_policy.local_fallback_candidate(base)
+        policy = semantic_policy.policy_fingerprint(candidate)
+        primary = [row for row in db.artifacts("semantic_assess") if "fact_id" not in json.loads(row["meta"])]
+        assert len(primary) == 2
+        [bundle] = db.artifacts("semantic_bundle")
+        [qc] = db.artifacts("extract_qc")
+        for row in [bundle, qc, *primary]:
+            meta = json.loads(row["meta"])
+            assert row["model"] == jev.model_in_use(candidate)
+            assert semantic_policy.judge_meta(candidate).items() <= meta.items()
+            if row is not qc:
+                assert meta["policy_fingerprint"] == policy
+        assert all(json.loads(row["meta"])["technical_status"] == "complete" for row in primary)
+        assert json.loads(qc["content"])["coverage"]["checked"] > 0
+        for source in db.db.execute("SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
+                                    "JOIN patients p USING(project_id)"):
+            assert semantic_store.reprocess_target_state(db, source, base, cfg=cfg) == "current"
+        assert db.db.execute("SELECT json_extract(payload,'$.execution_generation') FROM fetch_jobs "
+                             "WHERE kind='semantic'").fetchone()[0] == generation
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("judge", ["jev", "local", "auto"])
+def test_saved_judgments_are_not_replaced_or_relabelled(tmp_path, judge):
+    db = _seeded(tmp_path)
+    try:
+        _v2_artifact(db, 1, _hash(db))
+        cfg = _cfg("assist", budget=0 if judge == "auto" else 10, extract_qc="annotate",
+                   **({} if judge == "auto" else {"judge": judge}))
+        out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                     jev_client=_FakeJev() if judge == "jev" else None, llm_fn=_local_judge_llm)
+        assert out["done"] == 2 and db.artifacts("semantic_assess") and db.artifacts("extract_qc")
+
+        def saved():
+            return [tuple(row) for row in db.db.execute(
+                "SELECT * FROM artifacts WHERE kind IN ('semantic_bundle','semantic_assess','extract_qc',"
+                "'extract_qc_skipped') ORDER BY artifact_id")]
+
+        before, calls = saved(), []
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET state='pending',next_try=0 WHERE kind IN ('semantic','extract_qc')")
+        semantic_drain.run_due(db, _cfg("assist", budget=0, extract_qc="annotate"),
+                               {"errors": []}, time.monotonic() + 300, llm_fn=calls.append)
+        assert not calls and saved() == before
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("kind,refused", [("semantic", True), ("extract_qc", True), ("extract_qc", False)])
+def test_interrupted_local_judgment_stays_local_after_jev_recovers(tmp_path, kind, refused):
+    import semantic_runtime as runtime
+    from semantic_testkit import _message as post
+
+    db = _seeded(tmp_path)
+    try:
+        cfg = _cfg("assist", extract_qc="annotate")
+        if kind == "extract_qc":
+            _v2_artifact(db, 1, _hash(db))
+            cfg["semantic"].update(summary_mode="off", loop_mode="off")
+
+        def interrupted(*args, **kwargs):
+            if refused:
+                raise runtime.LLMNotSent("llm_turn_busy")
+            return None
+
+        unavailable = _FakeJev()
+        unavailable.api_key = None
+        out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                     jev_client=unavailable, llm_fn=interrupted)
+        assert out["done"] == out["failed"] == unavailable.requests_made == 0
+        assert db.artifacts("semantic_bundle" if kind == "semantic" else "extract_qc_wait")
+        with db.db:
+            db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind=?", (kind,))
+        external = _FakeJev()
+        resumed = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                         jev_client=external, llm_fn=_local_judge_llm)
+        assert resumed["done"] == 1 and external.requests_made == 0
+        assert not db.artifacts("semantic_usage") and not db.artifacts("extract_qc_wait")
+        assert not db.artifacts("extract_qc_skipped")
+        db.save_messages([post(3)], project_id=1, semantic=True)
+        if kind == "extract_qc":
+            _v2_artifact(db, 3, _hash(db, 3))
+        fresh = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                       jev_client=external, llm_fn=_llm)
+        assert fresh["done"] == 1 and external.requests_made > 0
+        rows = db.artifacts("semantic_assess" if kind == "semantic" else "extract_qc")
+        assert {row["message_id"] for row in rows if row["model"].startswith("local-jev/")} == (
+            {1, 2} if kind == "semantic" else {1})
+        assert {row["message_id"] for row in rows if row["model"] == jev.default_model()} == {3}
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("hold", ["reserved", "stopped", "paused", "expired", "unreadable", "out_of_scope", "off"])
+def test_local_switch_never_overrides_an_existing_hold(tmp_path, hold):
+    import semantic_runtime as runtime
+
+    db = _seeded(tmp_path)
+    try:
+        cfg = _cfg("off" if hold == "off" else "assist", budget=0, project_ids=[2] if hold == "out_of_scope" else [1])
+        row = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+        token = runtime.JobToken.from_row(row)
+        if hold == "reserved":
+            runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
+                                   project_id=1, message_id=1)({}, 5)
+        elif hold == "stopped":
+            db.artifact_add("cloud_control", "stopped")
+        elif hold == "paused":
+            db.artifact_add("semantic_control", "paused", project_id=1)
+        elif hold == "expired":
+            cfg["semantic"]["until"] = "2000-01-01T00:00:00+00:00"
+        elif hold == "unreadable":
+            db.artifact_add("semantic_usage", "{}", meta={"jev_requests": -1})
+        calls = []
+        out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300, llm_fn=calls.append)
+        assert not calls and out["done"] == out["failed"] == 0
+        assert not db.artifacts("semantic_bundle") and not db.artifacts("semantic_assess")
+        assert tuple(db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()) == (
+            "pending", 0)
+    finally:
+        db.close()
+
+
+def test_partial_external_qc_is_not_consumed_by_a_local_judge(tmp_path):
+    import semantic_qc
+
+    db = _ledger(tmp_path)
+    try:
+        db.save_messages([_message(body="合成の記録。")])
+        _v2_artifact(db, 1, _hash(db))
+        semantic_qc._qc_seed(db, time.time())
+        job = db.db.execute("SELECT * FROM fetch_jobs WHERE kind='extract_qc'").fetchone()
+        prepared = semantic_qc._qc_input(db.db, job, time.time())
+        qid = next(key for key, q in prepared.questions.items() if q["type"] == "noul")
+        wait = db.artifact_add(semantic_qc.QC_WAIT_KIND, json.dumps(
+            {"answers": {qid: {"type": "noul", "noul": 0.1}}}), 1, 1, jev.default_model(),
+            {semantic_drain.VERSION_KEY: semantic_drain.CURRENT_VERSION, **prepared.binding})
+        calls = []
+        out = semantic_drain.run_due(db, _cfg("assist", budget=0, extract_qc="annotate"),
+                                     {"errors": []}, time.monotonic() + 300, llm_fn=calls.append)
+        assert not calls and out["done"] == 0
+        assert not db.artifacts("extract_qc") and not db.artifacts("extract_qc_skipped")
+        assert [row["artifact_id"] for row in db.artifacts(semantic_qc.QC_WAIT_KIND)] == [wait]
+    finally:
+        db.close()
+
+
+def test_a_new_payment_error_never_replays_the_job_locally(tmp_path):
+    db = _seeded(tmp_path)
+    try:
+        external = _FakeJev(error=jev.JevError("payment_required", "http_402", status=402))
+        calls = []
+        def llm(prompt):
+            calls.append(prompt)
+            return _local_judge_llm(prompt)
+        out = semantic_drain.run_due(db, _cfg("assist"), {"errors": []}, time.monotonic() + 300,
+                                     jev_client=external, llm_fn=llm)
+        assert external.requests_made == 1 and out["jev_blocked"] == "payment_required"
+        assert not any("Answer every question independently" in prompt for prompt in calls)
+        assert semantic_drain.jev_usage_today(db) == 1
+        assert db.artifacts("semantic_circuit")
+    finally:
+        db.close()

@@ -197,7 +197,7 @@ def test_backlog_lane_leaves_a_tenth_of_the_budget_to_realtime(tmp_path):
     db = _seeded(tmp_path)
     try:
         db.artifact_add("semantic_usage", "{}", meta={"jev_requests": 9})
-        config = _cfg("shadow", budget=10)
+        config = _cfg("shadow", judge="jev", budget=10)
         fake = _FakeJev()
         res = {"errors": []}
         out = semantic_drain.run_due(db, config, res, time.monotonic() + 300, lane="backlog",

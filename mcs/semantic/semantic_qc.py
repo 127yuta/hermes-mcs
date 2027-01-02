@@ -28,7 +28,7 @@ import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
 from semantic_local_jev import LOCAL_MODEL_PREFIX
-from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, runtime_config, waits_for_jev_quota, local_judge
+from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, judge_meta, runtime_config, waits_for_jev_quota, local_judge
 
 QC_MAX_ITEMS = 16
 # Answers a QC job obtained before Jev stopped it, bound to the extraction
@@ -423,6 +423,40 @@ def _qc_input(db, job, now) -> _QCInput | None:
     return _QCInput(art, ex, questions, layout, state, binding, answered)
 
 
+def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
+    """Keep each extraction on its first judge, including a prior quota wait."""
+    pid, mid = token.project_id, token.message_id
+    rows = db.execute("SELECT kind,model,meta,content FROM artifacts WHERE project_id=? AND message_id=? "
+                      "AND (kind=? OR (? AND kind IN (?,?))) ORDER BY artifact_id DESC",
+                      (pid, mid, QC_WAIT_KIND, unavailable, QC_ARTIFACT, "extract_qc_skipped"))
+    for row in rows:
+        meta = strict_json(row["meta"])
+        if not isinstance(meta, dict):
+            return None
+        if type(meta.get("source_artifact_id")) is not int:
+            if row["kind"] == QC_ARTIFACT and meta.get("hash") != payload.get("hash"):
+                continue
+            return None
+        if meta["source_artifact_id"] != payload.get("source_artifact_id"):
+            continue
+        if (not is_current(meta) or meta.get("hash") != payload.get("hash")
+                or meta.get("extract_version") != payload.get("ver") or row["kind"] == QC_ARTIFACT):
+            return None
+        if "fallback_from_policy" in meta:
+            if (row["kind"] != QC_WAIT_KIND or row["model"] != jev.model_in_use(candidate)
+                    or strict_json(row["content"]) != {"answers": {}}
+                    or any(meta.get(k) != v for k, v in judge_meta(candidate).items())):
+                return None
+            return {**candidate, "_qc_started": meta.get("questions")}
+        # In particular, never replace partial external answers with a skip.
+        return None if unavailable else scfg
+    if not unavailable:
+        return scfg
+    if token.attempts or "retry_command_id" in payload:
+        return None
+    return candidate
+
+
 def qc_work_due(db, scfg, now, due_by, *, checkpoint=None):
     """Whether a pending QC would ask the judge at least one question."""
     from mcs_queries import paused
@@ -492,6 +526,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
     a claimed row must never be left re-claimable after its result
     landed. Returns 'done'|'deferred'|'retry'|'stale'|'failed'."""
     import extract_llm
+    from semantic_job_run import judgment_stage
 
     if (jev_client is None and skip_reason is None) or scfg.get("extract_qc") != "annotate":
         return "deferred"
@@ -541,7 +576,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             expected_mode=scfg["mode"], cfg_path=None if dispatch else cfg_path,
             load_cfg=load_config, parse_cfg=runtime_config,
             source_fingerprint=f"{art[1]}:{art[2]}", current_source=current_source,
-            stage=stage)
+            stage=judgment_stage(ledger, scfg, stage, cfg_path))
 
     def drop_wait():
         ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
@@ -568,7 +603,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             drop_wait()
             meta = {VERSION_KEY: CURRENT_VERSION, "hash": art[1],
                     "extract_version": extract_llm.EXTRACT_VERSION,
-                    "source_artifact_id": art[2], "qc": qc, **(extra or {})}
+                    "source_artifact_id": art[2], "qc": qc, **judge_meta(scfg), **(extra or {})}
             ledger.artifact_add_tx(
                 QC_ARTIFACT, json.dumps(content, ensure_ascii=False),
                 project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
@@ -617,6 +652,17 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                               check_stop=lambda: semantic_jev_window.check_standing_stop(ledger, retryable=True))
     remaining = {qid: q for qid, q in questions.items() if qid not in answered}
     try:
+        if "_qc_started" in scfg and scfg["_qc_started"] != binding["questions"]:
+            return "deferred"
+        if "_fallback_from_policy" in scfg and "_qc_started" not in scfg and remaining:
+            # Persist the owner before unlocking for the first call. On a
+            # restart even a healthy Jev must leave this evaluation local.
+            with ledger.db:
+                guard("qc:start")
+                drop_wait()
+                ledger.artifact_add_tx(QC_WAIT_KIND, json.dumps({"answers": answered}),
+                                       project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
+                                       meta={VERSION_KEY: CURRENT_VERSION, **binding, **judge_meta(scfg)})
         scope = _active_qc.set((ledger, pid, guard))
         try:
             out = (jev.evaluate_chunked(client, state, remaining, deadline,
@@ -628,7 +674,9 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         with suppress(Exception):
             jev_client.last_error = error
         from semantic_audit_rules import jev_skip_reason
-        reason = jev_skip_reason(error)
+        # A failed local call must keep its local owner for bounded retry.
+        # A Jev skip would drop that owner and re-seed it on recovery.
+        reason = None if "_fallback_from_policy" in scfg else jev_skip_reason(error)
         if reason == "daily_budget" and waits_for_jev_quota(scfg, lane, QC_JOB_KIND):
             # the next quota window asks only what is still unanswered
             if diagnostics is not None:
@@ -658,7 +706,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         unevaluated = error.kind
     except runtime.RuntimeStale:
         return "stale"
-    except (runtime.RuntimeOff, runtime.RuntimeBudget):
+    except (runtime.RuntimeOff, runtime.RuntimeBudget, runtime.LLMNotSent):
         return "deferred"
     if unevaluated is not None:
         # a failed CAS here propagates, as it always has for this path

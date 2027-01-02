@@ -42,7 +42,8 @@ def _carry_assessment(ledger, scfg, bundle, pid, mid, fp, policy, rows, guard):
     is spent. Returns the verdicts, or None when the target must be asked."""
     meta = _assessment_meta(scfg, bundle, mid, fp, policy)
     carried = semantic_store._carried_primary_assessment(rows, mid, policy, scfg, meta["jev_input"])
-    if carried is None:
+    if (carried is None or ("_fallback_from_policy" in scfg
+            and not semantic_store.fallback_judge_matches(scfg, carried["model"], carried["meta"]))):
         return None
     guard("assessment_carry")
     target_verdicts = carried["content"]["verdicts"]
@@ -218,6 +219,9 @@ def _primary_assessment(run, mid, rows):
     try:
         prev, previous = semantic_store._primary_assessment_history(
             ledger.db, pid, mid, fp, policy, rows=rows)
+        if ("_fallback_from_policy" in scfg and prev is not None
+                and not semantic_store.fallback_judge_matches(scfg, prev["model"], prev["meta"])):
+            raise ValueError("semantic_judge_binding_invalid")
         # Read once: nothing between the two validations below writes the ledger.
         prefiltered = (prev is not None and prev["meta"].get("skipped") == "prefilter_no_signal"
                        and semantic_store._verified_prefilter(ledger, pid, mid))

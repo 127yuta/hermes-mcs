@@ -2,13 +2,14 @@
 from __future__ import annotations
 import json
 import sqlite3
-from mcs_util import load_config, loads_dict
+from mcs_util import load_config, loads_dict, strict_json
 from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
 import semantic_conversion as cohort
 import semantic_store
+import semantic_policy
 import semantic_transport
 from semantic_policy import (KIND_AUDIT, KIND_BUNDLE, KIND_FACTS, KIND_FACTS_V2, SCHEMA_VERSION,
                              policy_fingerprint, runtime_config, local_judge)
@@ -29,6 +30,75 @@ def _fixed_stop_reason(reason, fallback):
 
 def _fact_kind(scfg) -> str:
     return KIND_FACTS_V2 if scfg.get("fact_source", "legacy") == "canonical" else KIND_FACTS
+
+
+def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
+    """Choose a judge only for an untouched input, or resume its proven local bundle."""
+    import cloud_request_guard
+    pid, root = token.project_id, token.message_id
+    targets = payload.get("targets", [root])
+    if not unavailable and not db.execute(
+            "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+            "AND (model=? OR instr(meta,'fallback_from_policy')) LIMIT 1",
+            (KIND_BUNDLE, pid, root, jev.model_in_use(candidate))).fetchone():
+        return scfg
+    bundle = semantic_store.thread_bundle(db, pid, root, targets)
+    if bundle is None:
+        return scfg
+    fp = bundle["source_fingerprint"]
+    # Never treat an unverified local start as permission to try Jev. The
+    # bundle is committed before the first evaluation, even on a free defer.
+    for row in db.execute("SELECT model,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+                          "ORDER BY artifact_id DESC", (KIND_BUNDLE, pid, root)):
+        meta = strict_json(row["meta"])
+        if not isinstance(meta, dict) or not semantic_store.valid_fingerprint(meta.get("fingerprint")):
+            return None
+        if meta["fingerprint"] != fp:
+            continue
+        if "fallback_from_policy" in meta:
+            if not semantic_store.fallback_judge_matches(candidate, row["model"], meta):
+                return None
+            return semantic_store.bundle_policy(db, bundle, scfg, policy=policy_fingerprint(candidate))
+        if unavailable and row["model"] == jev.model_in_use(candidate):
+            return None  # A prior explicit local selection is not an automatic one.
+        return scfg
+    if not unavailable:
+        return scfg
+    if token.attempts or "retry_command_id" in payload:
+        return None
+    if cloud_request_guard.owns_any_request(db, route="semantic_backlog", project_id=pid,
+                                           message_ids=targets):
+        return None
+    # Do not spend a second judgment on a request still usable after a
+    # metadata-only change, or replace stages left without their bundle.
+    kinds = semantic_policy.RETIRE_PROGRESS_KINDS
+    for row in db.execute(
+            f"SELECT kind,message_id,meta FROM artifacts WHERE project_id=? AND kind IN ({','.join('?' * len(kinds))}) "
+            f"AND message_id IN ({','.join('?' * len(targets))})", (pid, *kinds, *targets)):
+        meta = strict_json(row["meta"])
+        if not isinstance(meta, dict) or meta.get("fingerprint") == fp:
+            return None
+        if (row["kind"] == semantic_policy.KIND_ASSESS and meta.get("jev_input")
+                and meta["jev_input"] == semantic_store.assessment_input(bundle, row["message_id"], scfg)):
+            return scfg
+    return candidate
+
+
+def job_execution_generation(scfg):
+    """A per-job judge changes evidence, never the queue's execution contract."""
+    return scfg.get("_fallback_execution_generation") or runtime.execution_generation(scfg)
+
+
+def judgment_stage(ledger, scfg, stage, cfg_path):
+    """A local attempt sends nothing to Jev, but cannot bypass a standing stop or expiry."""
+    if "_fallback_from_policy" in scfg and stage in runtime.JEV_SEND_STAGES:
+        try:
+            semantic_jev_window.check_standing_stop(ledger)
+            semantic_jev_window._jev_window_check(config_path=cfg_path)
+        except jev.JevError:
+            raise runtime.RuntimeOff(stage + ":jev_unverified") from None
+        return "local_judge"
+    return stage
 
 
 class JobRun:
@@ -125,11 +195,11 @@ class JobRun:
             runtime.guard(
                 ledger, self.token, deadline=self.deadline,
                 expected_config_generation=self.config_generation,
-                expected_execution_generation=runtime.execution_generation(scfg),
+                expected_execution_generation=job_execution_generation(scfg),
                 expected_mode=scfg["mode"], cfg_path=self.cfg_path,
                 load_cfg=load_config, parse_cfg=runtime_config,
                 source_fingerprint=fp, current_source=self.current_source_fp,
-                stage=stage)
+                stage=judgment_stage(ledger, scfg, stage, self.cfg_path))
         except runtime.RuntimeStale as error:
             # Keep the stale marker bound to the worker's original
             # fingerprint.  A fresh bundle must never be used to label an
@@ -205,8 +275,9 @@ class JobRun:
             self.ledger.artifact_add(
                 KIND_BUNDLE, json.dumps(bundle, ensure_ascii=False, separators=(',', ':')),
                 project_id=self.pid, message_id=root, model=jev.model_in_use(scfg),
-                meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(), "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
-                      })
+                meta={VERSION_KEY: CURRENT_VERSION, "inference_requests": semantic_transport.inference_requests(),
+                      "fingerprint": fp, "policy_fingerprint": policy, "schema": SCHEMA_VERSION,
+                      **(semantic_policy.judge_meta(scfg) if "_fallback_from_policy" in scfg else {})})
         self.all_targets = [t for t in (self.targets or [root])
                             if any(m["message_id"] == t
                                    and m['body_state'] == 'full' and m['body_original']

@@ -19,9 +19,9 @@ from test_patient_context_refresh import _raw_proof as _summary_raw_proof, seed
 from test_patient_context_refresh import runtime as runtime
 
 
-def _config(*, budget=50, fact_source="legacy"):
+def _config(*, budget=50, fact_source="legacy", **options):
     return _cfg("assist", summary_mode="off", loop_mode="assist",
-                budget=budget, fact_source=fact_source)
+                budget=budget, fact_source=fact_source, **options)
 
 
 def _empty_llm(_prompt):
@@ -223,7 +223,7 @@ def test_done_job_without_worker_receipt_is_not_completion(runtime):
 
 def test_disabled_jev_produces_explicit_skip_not_done(runtime):
     led = _seed(runtime)
-    cfg = _config(budget=0)
+    cfg = _config(budget=0, judge="jev")
     assert _run(led, cfg)["done"] == 1
     receipts = _receipts(led)
     assert receipts and json.loads(receipts[-1]["content"])["status"] == "SKIPPED"
@@ -234,7 +234,7 @@ def test_disabled_jev_produces_explicit_skip_not_done(runtime):
 @pytest.mark.parametrize('damage', ['invalidated', 'malformed', 'replacement'])
 def test_newer_unverified_loop_skip_never_reuses_old_receipt(runtime, damage):
     led = _seed(runtime)
-    cfg = _config(budget=0)
+    cfg = _config(budget=0, judge="jev")
     assert _run(led, cfg)['done'] == 1
     assert _state(led, cfg) == 'current_skipped'
     marker = led.artifacts('semantic_loop_skipped', project_id=1)[-1]
@@ -446,7 +446,7 @@ def test_failed_done_transition_rolls_back_completion_receipt(runtime, monkeypat
 @pytest.mark.parametrize("damage", ["other_reason", "invalid_reason", "invalid_status", "forged_done"])
 def test_skip_status_and_reason_must_match_the_worker_skip(runtime, damage):
     led = _seed(runtime)
-    cfg = _config(budget=0)
+    cfg = _config(budget=0, judge="jev")
     assert _run(led, cfg)["done"] == 1
     assert _state(led, cfg) == "current_skipped"
     receipt = _receipts(led)[-1]

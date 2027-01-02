@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "Jevを利用できない間も新しい投稿の判定と抽出結果の確認を継続",
+  "summary": "判定先を指定していない場合、送信前にJevの未設定、利用枠の不足、審査保留や障害による停止を確認すると、新しい投稿の意味解析と抽出結果の確認にこのMacのモデルを使います。Jevが復旧すると新しい処理から元に戻ります。保存済みの判定は切り替えず、外部送信の範囲や費用上限は変わりません。",
+  "upgrade": "追加操作は不要です。判定先を明示した設定、意味解析の停止、対象患者の指定、承認済みの判定先に限る抽出設定は維持します。",
+  "details": ["ローカル判定のモデルと切替元を保存し、中断した処理の再開時に照合します。ローカルでの判定はJevの利用回数に含めません。"],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_job_run.py", "mcs/semantic/semantic_qc.py"]
+}

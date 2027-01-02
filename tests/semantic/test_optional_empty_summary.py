@@ -233,7 +233,7 @@ def test_empty_target_after_its_one_repair_is_needs_review_without_hiding_other_
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     try:
-        config = _cfg("assist", budget=0, loop_mode="off")
+        config = _cfg("assist", judge="jev", budget=0, loop_mode="off")
         for _ in range(2):
             semantic_drain.run_due(db, config, {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
             job = db.db.execute("SELECT state,attempts FROM fetch_jobs WHERE kind='semantic'").fetchone()
@@ -303,7 +303,7 @@ def test_empty_result_settled_without_jev_is_not_audited_again_when_jev_returns(
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     try:
-        semantic_drain.run_due(db, _cfg("assist", budget=0, loop_mode="off"),
+        semantic_drain.run_due(db, _cfg("assist", judge="jev", budget=0, loop_mode="off"),
                                {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
         _assert_empty_settled(db)
         db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
@@ -506,7 +506,7 @@ def test_settled_empty_target_gets_no_notice_and_one_plan_stating_why(tmp_path, 
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     try:
         for _ in range(2):
-            semantic_drain.run_due(db, _cfg("enforce", budget=0, loop_mode="off"),
+            semantic_drain.run_due(db, _cfg("enforce", judge="jev", budget=0, loop_mode="off"),
                                    {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
             rows = db.db.execute("SELECT payload FROM notify_outbox WHERE kind='semantic_notice'").fetchall()
             # NEEDS_REVIEW is never noticed; the completed sibling is noticed once.
@@ -540,7 +540,7 @@ def test_held_empty_does_not_create_notice_without_arrival_origin(tmp_path, monk
     try:
         db.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE kind='new_messages'")
         db.db.commit()
-        semantic_drain.run_due(db, _cfg("enforce", budget=0, loop_mode="off"),
+        semantic_drain.run_due(db, _cfg("enforce", judge="jev", budget=0, loop_mode="off"),
                                {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
         assert db.artifacts("semantic_audit", message_id=2)
         assert not db.db.execute("SELECT 1 FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
@@ -571,7 +571,7 @@ def test_other_unfinished_target_prevents_partial_notice(tmp_path, monkeypatch):
     monkeypatch.setattr(semantic_drain, "summarize", summarize)
     monkeypatch.setattr(semantic_summary_stages, 'summarize', semantic_drain.summarize)
     try:
-        semantic_drain.run_due(db, _cfg("enforce", budget=0, loop_mode="off"),
+        semantic_drain.run_due(db, _cfg("enforce", judge="jev", budget=0, loop_mode="off"),
                                {"errors": []}, time.monotonic() + 300, llm_fn=_llm)
         assert db.artifacts("semantic_audit", message_id=2)
         assert not db.db.execute("SELECT 1 FROM notify_outbox WHERE kind='semantic_notice'").fetchone()

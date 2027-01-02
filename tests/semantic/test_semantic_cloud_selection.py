@@ -745,3 +745,17 @@ def test_cloud_selection_invalidates_replaced_database_inode(cloud, tmp_path, mo
     assert progress['binding'][0][1:] != old[0][1:]
     assert progress['binding'][1:] == old[1:]
     assert not calls and not led.db.in_transaction
+
+
+def test_cloud_only_drain_leaves_automatic_local_work_due(cloud, monkeypatch):
+    led, cfg, job, calls = cloud
+    cfg["semantic"].update(fact_source="legacy", daily_request_budget=0)
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_progress", None)
+    monkeypatch.setattr(semantic_drain.local_judge_module, "LocalJevClient",
+                        lambda **kwargs: pytest.fail("cloud lane built a local judge"))
+    with legacy_cloud_routes():
+        out = semantic_drain.run_due(led, cfg, {"errors": []}, time.monotonic() + 1200,
+                                     lane="backlog", cloud_only=True, max_jobs=1)
+    assert out["defer_reasons"] == {"local_judge": 1}
+    assert dict(led.db.execute("SELECT * FROM fetch_jobs WHERE job_id=?", (job["job_id"],)).fetchone()) == job
+    assert not calls and not rows(led, "semantic_bundle") and not rows(led, "semantic_usage")

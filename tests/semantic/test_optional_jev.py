@@ -433,7 +433,7 @@ def test_regular_jev_circuit_can_skip_without_clearing_it(tmp_path):
     try:
         db.artifact_add('semantic_circuit', json.dumps({'consecutive_failures': 3,
                         'open_until': time.time() + 300, 'failure_class': 'http_429'}))
-        out = semantic_drain.run_due(db, _cfg('assist', budget=0), {'errors': []},
+        out = semantic_drain.run_due(db, _cfg('assist', judge='jev', budget=0), {'errors': []},
                                      time.monotonic() + 300, llm_fn=_llm)
         assert out['done'] == 1 and out['jev_skipped']['circuit_open'] == 1
         assert len(db.artifacts('semantic_circuit')) == 1

@@ -56,7 +56,7 @@ def test_daily_budget_exhausted(tmp_path):
     db.artifact_add("semantic_usage", "{}", project_id=1, message_id=1,
                     meta={"jev_requests": 5})
     res = {"errors": []}
-    out = semantic_drain.run_due(db, _cfg("shadow", budget=5), res,
+    out = semantic_drain.run_due(db, _cfg("shadow", judge="jev", budget=5), res,
                            time.monotonic() + 60,
                            jev_client=_FakeJev(), llm_fn=_llm)
     assert out["done"] == 1
@@ -183,7 +183,7 @@ def test_skipped_assess_artifact_dedup(tmp_path):
     db = _seeded(tmp_path)
     res = {"errors": []}
     for _ in range(3):
-        semantic_drain.run_due(db, _cfg("shadow", budget=0), res,
+        semantic_drain.run_due(db, _cfg("shadow", judge="jev", budget=0), res,
                          time.monotonic() + 300,
                          jev_client=None, llm_fn=_llm)
         db.db.execute("UPDATE fetch_jobs SET next_try=0 "
