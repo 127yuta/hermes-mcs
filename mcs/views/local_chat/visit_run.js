@@ -167,6 +167,16 @@ function visitRunViews(section, resetPosition, proceed, spec) {
     if (key && section.dataset.visitPane !== key) section.selectPane(key);
   });
   section.selectPane = select;
+  // A link into another view follows the same guard as its button. The full layout shows every view, so nothing is left.
+  section.showPaneOf = (target, move) => {
+    const key = visitRunPane(target, spec);
+    if (!key || key === section.dataset.visitPane || group.offsetParent === null) return move();
+    return proceed(() => {
+      if (!group.isConnected) return;
+      select(key);
+      return move();
+    });
+  };
   select(section.dataset.visitPane || spec.defaultPane || views[0][0]);
   return group;
 }
