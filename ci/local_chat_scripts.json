@@ -313,7 +313,6 @@
     "patientReadDenied",
     "patientRef",
     "patientScopeDenied",
-    "patientTabs",
     "patientWriteGuard",
     "personText",
     "pickList",
@@ -5367,6 +5366,9 @@
     "patientDirectoryIndex",
     "patientListTransition",
     "patientOutlook",
+    "patientPlace",
+    "patientPlaceHeading",
+    "patientPlaces",
     "patientSections",
     "pendingBadges",
     "pendingDirectoryFilter",
@@ -5433,7 +5435,6 @@
      "rowTable",
      "setModal",
      "shortDate",
-     "tabs",
      "visibleListAnchor",
      "watchActionFocus"
     ],
@@ -5504,7 +5505,6 @@
      "openRoomInfo",
      "patientHeading",
      "patientScopeDenied",
-     "patientTabs",
      "pickList",
      "readLinkedPost",
      "refreshAfterWrite",
@@ -5595,8 +5595,7 @@
     "panels.js": [
      "loadSections",
      "loadSideStatus",
-     "openPost",
-     "revealTab"
+     "openPost"
     ],
     "ops.js": [
      "opsAvailable"

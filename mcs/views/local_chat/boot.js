@@ -206,9 +206,9 @@ if (globalThis.ResizeObserver) {
     // the separate fixed bar covers the bottom of the document.
     const navHeight = getComputedStyle(nav).position === "fixed" ? nav.offsetHeight : 0;
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
-    const tabs = sub.querySelector(".patient-tabs");
+    const place = sub.querySelector(".patient-place");
     const panel = $("timeline-panel");
-    for (const strip of [tabs, sub.querySelector(".collab-tabs"), panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+    for (const strip of [sub.querySelector(".collab-tabs"), panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
       if (!strip) continue;
       if (strip.scrollWidth > strip.clientWidth) {
         const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");
@@ -216,9 +216,9 @@ if (globalThis.ResizeObserver) {
       }
       strip.updateSelectionLabel?.();
     }
-    // Keep just the patient tabs below the name. The demographics above them
+    // Keep just the patient's entries below the name. The demographics above them
     // can scroll away, and short windows need space to read more than a few lines.
-    const prefix = tabs ? Math.max(0, Math.round(tabs.getBoundingClientRect().top -
+    const prefix = place ? Math.max(0, Math.round(place.getBoundingClientRect().top -
       sub.getBoundingClientRect().top - parseFloat(getComputedStyle(sub).paddingTop))) : 0;
     const font = parseFloat(getComputedStyle(document.documentElement).fontSize);
     // Text-only zoom can move the focused row without a window resize.
@@ -236,8 +236,8 @@ if (globalThis.ResizeObserver) {
     // On phones keep search and compose within reach only if at least half the
     // visible screen is left for the record. Count both rows of a wrapped header.
     const site = $("site-header").offsetHeight, tablet = touchTablet?.matches;
-    const controls = reading && (compact || tablet) ? bar : tabs && (compact || innerHeight <= 600) ? sub : null;
-    const besideName = tabs && getComputedStyle(sub).gridColumnStart === "2";
+    const controls = reading && (compact || tablet) ? bar : place && (compact || innerHeight <= 600) ? sub : null;
+    const besideName = place && getComputedStyle(sub).gridColumnStart === "2";
     const height = besideName ? 0 : controls ? controls.offsetHeight - prefix : 0;
     const viewport = globalThis.visualViewport;
     const visible = viewport?.scale === 1 ? Math.min(innerHeight, viewport.height) : innerHeight;
@@ -271,7 +271,7 @@ if (globalThis.ResizeObserver) {
     if (body.classList.contains("pin-site") !== Boolean(stuck)) {
       keepReadingPosition(() => body.classList.toggle("pin-site", Boolean(stuck)));
     }
-    setHeight("--patient-tabs-prefix", prefix);
+    setHeight("--patient-place-prefix", prefix);
     const toolsHeight = body.dataset.directory && (directoryTools.offsetHeight || patientForm.offsetHeight);
     const pinTools = toolsHeight && (keyboard ? visible - fixedHeading - toolsHeight >= 44 :
       innerHeight - navHeight - stuck - heading - toolsHeight >= Math.max(160, 8 * font));

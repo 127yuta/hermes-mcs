@@ -833,9 +833,9 @@ function restoreReadingAnchor(anchor) {
     const area = scroller(), next = item.getBoundingClientRect();
     area.scrollTop += next.top - readingEdge(area) - (fraction ? fraction * next.height : offset);
   }
-  // If tabs no longer fit above the text, keep keyboard navigation at the
+  // If the heading no longer fits above the text, keep keyboard navigation at the
   // visible article or section instead of leaving focus offscreen.
-  if (focus?.closest(".patient-tabs") && focus.getBoundingClientRect().bottom <= 0) {
+  if (focus?.closest(".patient-place") && focus.getBoundingClientRect().bottom <= 0) {
     item.tabIndex = -1;
     item.focus({preventScroll: true});
   }

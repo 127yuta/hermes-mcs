@@ -382,13 +382,14 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
+  // How the patient is now, beside the work to open. Narrow screens stack the same two columns.
+  const now = el("div", null, "sheet-state"), toolbar = el("div", null, "sheet-toolbar");
   for (const mod of hc.enabledModules()) {
     if (mod.stateReview) {
       const review = mod.stateReview(patient.patient_id, patientReader(patient.patient_id, current));
-      if (review) grid.append(review);
+      if (review) now.append(review);
     }
   }
-  const toolbar = el("div", null, "sheet-toolbar");
   for (const mod of visitWorkModules()) {
     const flow = mod.visitWork.patientFlow?.(patient.patient_id, current);
     if (flow) toolbar.append(flow);
@@ -409,7 +410,7 @@ function sheetOverview(data, current) {
   toolbar.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
   if (hc.enabledModules().some(mod => mod.evidenceSearch || mod.evidenceSources))
     toolbar.append(patientEvidenceSearch(patient, patientReader(patient.patient_id, current), current.signal));
-  grid.append(toolbar);
+  grid.append(el("div", null, "sheet-main", now, toolbar));
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
@@ -425,7 +426,7 @@ function sheetOverview(data, current) {
   overview.append(...[contactCard, patientTagCard(patient, current)].filter(Boolean));
   grid.append(overview);
   jump("連絡先", contactCard);
-  return {grid, overview, go, jump};
+  return {grid, now, overview, go, jump};
 }
 
 // Records past their keeping period, or without the day it is counted from. Only a declared kind of record is asked for.

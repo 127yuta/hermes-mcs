@@ -1978,6 +1978,7 @@ async function checkVisitTargetReads() {
       if (route === "hc/patient" || route === "hc/visits") reads.push([route, {...params}]);
       if (route === "hc/patient") return params.visits === "1"
         ? {patient, register: {visits: {params: {patient: "4", actor: "2"}, data: page}}} : {patient};
+      if (route === "hc/sheet") throw Error("合成の取得失敗");
       return route === "hc/visits" ? page : {items: []};
     };
     for (const target of [undefined, {date}]) {
@@ -1994,6 +1995,7 @@ async function checkVisitTargetReads() {
     for (const created of [123, 124]) {
       visit.created_at = created;
       await sandbox.showHcPatient(4, "synthetic", "", null, null, work);
+      await button(run('$("heading-actions")'), "患者情報へ戻る").onclick();
       await button(run('$("heading-actions")'), "訪問・業務").onclick();
       await hc.page.querySelector(".card").registerReady;
       parts.keep(hc.page.querySelector(".card"));
