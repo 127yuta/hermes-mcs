@@ -442,6 +442,10 @@ std::vector<Row> recognize(const char * model_path, const Input & input) {
     check(speech_transcribe(request.get()), "speech_transcribe");
     const speech_result * result = speech_request_result(request.get());
     if (!result) fail("the request has no result");
+    // A result stopped at a limit holds only part of the speech and must not pass for the whole of it.
+    if (speech_result_stop(result) != SPEECH_STOP_COMPLETE) {
+        fail("the recognition stopped early: " + chibi::stop_reason(result));
+    }
     return rows_of(result, input.total_samples);
 }
 

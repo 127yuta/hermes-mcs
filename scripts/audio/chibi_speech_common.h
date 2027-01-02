@@ -60,6 +60,12 @@ inline Request new_request(speech_model * model) {
     return Request(request, speech_request_free);
 }
 
+// Why the request ended, as the library names it: "complete", or what stopped it before that.
+inline std::string stop_reason(const speech_result * result) {
+    const char * name = speech_stop_name(speech_result_stop(result));
+    return name ? name : "unknown";
+}
+
 inline std::string quoted(const std::string & text) {
     std::string out = "\"";
     for (const char c : text) {

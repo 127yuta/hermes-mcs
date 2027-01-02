@@ -162,7 +162,7 @@ std::string measured(speech_model * model, const Config & config, const std::vec
     return "{\"audio_ms\":" + number(total_ms) + ",\"first_text\":" + first + ",\"tokens\":" + std::to_string(ends_at.size()) +
            ",\"token_delay_ms\":" + delay + ",\"tokens_settled_only_at_end\":" + std::to_string(only_at_end) +
            ",\"rewrites\":" + std::to_string(rewrites) + ",\"not_prefix_of_final\":" + std::to_string(not_prefix_of_final) +
-           ",\"final_text\":" + quoted(final_text) + ",\"batch_chunked_text\":" + quoted(chunked) +
+           ",\"stop\":" + quoted(chibi::stop_reason(result)) + ",\"final_text\":" + quoted(final_text) + ",\"batch_chunked_text\":" + quoted(chunked) +
            ",\"matches_batch_chunked\":" + (chunked == final_text ? "true" : "false") + ",\"batch_whole_text\":" + quoted(batch) +
            ",\"matches_batch_whole\":" + (batch == final_text ? "true" : "false") + ",\"processing_ms\":" + number(processing_ms) +
            ",\"processing_ratio\":" + std::to_string(processing_ms / total_ms) + ",\"timeline\":[" + timeline + "]}";
