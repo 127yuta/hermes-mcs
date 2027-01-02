@@ -5,7 +5,7 @@ never made current here, whatever the words say. Nothing is stored, generated or
 from datetime import datetime
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import different_doses, sites
+from patient_state_events import _DENIED, different_doses, sites
 from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -51,16 +51,19 @@ def _agree(rows):
 def _dispute(rows):
     """Mark the reports of one day that say yes and no about using one drug, unless they name different doses.
 
-    Two clock times do not settle it: 「8時30分、飲んでいません」 may be about the dose of eight o'clock."""
+    Two clock times do not settle it: 「8時30分、飲んでいません」 may be about the dose of eight o'clock. A use that
+    was not read counts as a no where its words may deny it (「飲み忘れました」)."""
+    def no(row):
+        return row["value"] == "使用なし" or row["value"] is None and _DENIED.search(row["report"]["fact"].get("evidence") or "")
+
     days = {}
     for row in rows:
-        if row["axis"] == "use" and row["at"] and row["value"] in ("使用あり", "使用中", "使用なし"):
+        if row["axis"] == "use" and row["at"] and (row["value"] in ("使用あり", "使用中") or no(row)):
             days.setdefault((row["subject"], tuple(row["names"]), row["at"][:10]), []).append(row)
     found = []
     for members in days.values():
-        denied = [row for row in members if row["value"] == "使用なし"]
-        pairs = [(row, other) for row in denied for other in members
-                 if other not in denied and not different_doses(row["doses"], other["doses"])]
+        pairs = [(row, other) for row in members if no(row) for other in members
+                 if not no(other) and row["fact_id"] != other["fact_id"] and not different_doses(row["doses"], other["doses"])]
         disputed = {id(row) for pair in pairs for row in pair}
         if disputed:
             found.append([row for row in members if id(row) in disputed])

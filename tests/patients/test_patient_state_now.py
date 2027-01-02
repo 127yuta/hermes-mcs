@@ -72,6 +72,7 @@ TOOK = "本日8時、合成薬Aを服用しました。"
 
 @pytest.mark.parametrize("used,unused", [
     (TOOK, "本日8時30分、合成薬Aは飲んでいません。"),
+    (TOOK, "本日9時、合成薬Aを飲み忘れました。"),
     (TOOK, "本日12時、合成薬Aは飲んでいません。"),                            # noon may be when it was noticed
     ("本日朝、合成薬Aを服用しました。", "本日12時、昼の訪問時に合成薬Aは飲んでいません。"),   # a visit's time is no dose
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、合成薬Aは飲んでいません。"),        # only one names its dose
