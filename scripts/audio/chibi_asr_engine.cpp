@@ -6,8 +6,8 @@
 // stdin:  "MCSAUDIO3\n", one line of JSON (the header of encode_stage_header), then total_samples of s16le 16 kHz mono.
 // stdout: the JSON array that validate_asr accepts, and nothing else. Failures exit 1 with an empty stdout.
 //
-// It runs under a sandbox that lets it read this executable and the model alone: it writes no file, opens no network
-// connection and reads no environment variable. Built by build_chibi_engine.sh.
+// It runs under the stage sandbox: it writes no file, opens no network connection and reads no environment variable.
+// Built by build_chibi_engine.sh.
 
 #include <algorithm>
 #include <charconv>
@@ -420,9 +420,11 @@ std::vector<Row> recognize(const char * model_path, const Input & input) {
           "speech_request_set_audio");
     check(speech_request_set_string(request.get(), SPEECH_OPT_LANGUAGE, "ja"), "set language");
     check(speech_request_set_bool(request.get(), SPEECH_OPT_TIMESTAMPS, 1), "set timestamps");
-    if (!input.decoding.empty()) {
-        check(speech_request_set_string(request.get(), SPEECH_OPT_DECODING, input.decoding.c_str()), "set decoding");
-    }
+    // The package's default, beam search, often writes a short word on audio without speech, and the parent fails the
+    // whole stage for a row over digital silence. Greedy decoding of whole audio wrote none on 120 stretches of silence
+    // and faint noise (speech.cpp docs/models/chibi-asr-v2.md). A configured beam_size asks for beam search.
+    const std::string decoding = !input.decoding.empty() ? input.decoding : input.beam_size > 0 ? "beam" : "greedy";
+    check(speech_request_set_string(request.get(), SPEECH_OPT_DECODING, decoding.c_str()), "set decoding");
     if (input.beam_size > 0) {
         check(speech_request_set_int(request.get(), SPEECH_OPT_BEAM_SIZE, input.beam_size), "set beam_size");
     }
@@ -442,7 +444,7 @@ std::string json_of(const std::vector<Row> & rows) {
     std::string out = "[";
     for (size_t n = 0; n < rows.size(); n++) {
         out += std::string(n ? "," : "") + "{\"n\":" + std::to_string(n) + ",\"start_sample\":" + std::to_string(rows[n].start) +
-               ",\"end_sample\":" + std::to_string(rows[n].end) + ",\"text\":" + quoted(rows[n].text) + "}";
+               ",\"end_sample\":" + std::to_string(rows[n].end) + ",\"text\":" + quoted(rows[n].text) + ",\"device\":\"cpu\"}";
     }
     return out + "]\n";
 }
