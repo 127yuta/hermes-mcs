@@ -2013,6 +2013,9 @@ def run_job_v2(
                             "align_failed",
                             diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
                         )
+                    # 例外で終わった工程は解放確認を通っていないので、確認できるまで区間表示へ進まない。
+                    if not isolation.clear_unreleased_handles().released:
+                        return _defer("audio_release_pending")
                     use_fallback_none = True
                     diar_outcome = "failed"
                     effective_config_digest = fb[0].config_digest
