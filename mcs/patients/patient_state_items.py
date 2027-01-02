@@ -166,7 +166,7 @@ def _day(temporal):
     return temporal.get("event_day") or temporal.get("as_of_day")
 
 
-def _names(fact):
+def names(fact):
     return {d["value"] for d in fact.get("details") or () if d.get("key") in _NAME_KEYS and d.get("value")}
 
 
@@ -176,7 +176,7 @@ def _continuing(fact):
     if not t.get("ongoing") or t.get("negated") is True:
         return False
     return any(re.search(rf"{name}(?:[はがも]、)?[^、。\n]*?(?:{_CONTINUES})|(?:{_CONTINUES})[^、。\n]*?{name}", text)
-               for name in map(re.escape, _names(fact) or {""}))
+               for name in map(re.escape, names(fact) or {""}))
 
 
 def _state(fact, bucket, past):
@@ -277,6 +277,17 @@ def _settle(reports, bound):
                 report["state"] = "unconfirmed" if last == "unconfirmed" else "history"
 
 
+def same_matter(report, later):
+    """Whether a later record may be about the same person's same item, and the same drug or symptom if both name one."""
+    if later["subject"] != report["subject"] and "unknown" not in (later["subject"], report["subject"]):
+        return False
+    if not set(later["keys"]) & set(report["keys"]):
+        return False
+    mine, theirs = names(report["fact"]), names(later["fact"])
+    return (not mine or not theirs or bool(mine & theirs)
+            or any(name in (later["fact"].get("evidence") or "") for name in mine))
+
+
 def _doubt(reports, invalidated, *, symptoms):
     """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
     settles nothing (its time, relation or content is undecided).
@@ -284,28 +295,27 @@ def _doubt(reports, invalidated, *, symptoms):
     A record known to be about another person is another matter; an unknown one may be the same person's.
     Within one item, two records are about different matters only when both name a drug or symptom
     and the names differ. A quote posted on the day of a direct observation does not lower it."""
-    open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
+    lost = []
     for fact in invalidated:
         subject = _subject(fact, None)
-        open_reports.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms), "lost": True})
+        lost.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms), "lost": True})
+    open_reports = [*(r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")), *lost]
     doubted = []
     for report in reports:
         if report["state"] not in ("latest", "ongoing", "ended"):
             continue
-        names = _names(report["fact"])
         for later in open_reports:
-            if later["subject"] != report["subject"] and "unknown" not in (later["subject"], report["subject"]):
+            if not same_matter(report, later):
                 continue
             fact = later["fact"]
             posted = (fact.get("temporal") or {}).get("posted_day")
             later_loss = later.get("lost") and (fact.get("posted_at_ts") or 0) >= (report["fact"].get("posted_at_ts") or 0)
-            if (posted is None or posted > report["day"] or later_loss) and set(later["keys"]) & set(report["keys"]):
-                theirs = _names(fact)
-                if not names or not theirs or names & theirs or any(n in (fact.get("evidence") or "") for n in names):
-                    doubted.append(report)
-                    break
+            if posted is None or posted > report["day"] or later_loss:
+                doubted.append(report)
+                break
     for report in doubted:
-        report["state"] = "unconfirmed"
+        report.update(state="unconfirmed", doubted=True)
+    return lost
 
 
 def _merge(rows):
@@ -326,12 +336,14 @@ def _ordered(rows, *, by_state):
     return rows
 
 
-def project_items(facts, *, bodies=None, professions=None, dependency_losses=(), invalidated=(), symptoms=False) -> dict:
-    """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id.
+def assess(facts, *, bodies=None, dependency_losses=(), invalidated=(), symptoms=False) -> dict:
+    """Reports with their settled state, before rows are made and same-worded ones are joined.
 
+    Each keeps its fact, so the quoted position and the time axes stay available to a reader
+    that needs more than a day. ``doubted`` marks a state only a later open record took back.
     A report that quotes an earlier record is history to the shared projection, so the day it was
     posted never stands in for the day it was observed."""
-    bodies, professions = bodies or {}, professions or {}
+    bodies = bodies or {}
     facts = [_timed(fact) for fact in facts]
     past = {fact["id"]: past_reference(fact, bodies.get(fact.get("message_id"))) for fact in facts}
     facts = [{**fact, "historical": True} if past[fact["id"]] is not None else fact for fact in facts]
@@ -351,14 +363,25 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=(),
     for report in reports:
         if report["fact"].get("extraction_partial"):
             report["state"] = "unconfirmed"
-    _doubt(reports, invalidated, symptoms=symptoms)
+    lost = _doubt(reports, invalidated, symptoms=symptoms)
+    return {"reports": reports, "lost": lost, "relations": projection["relations"], "replaced": len(replaced)}
+
+
+def item_rows(assessed, *, bodies=None, professions=None) -> dict:
+    """The rows of ``assess``, one for one sentence of one source within one item."""
+    bodies, professions = bodies or {}, professions or {}
     rows = []
-    for report in reports:
+    for report in assessed["reports"]:
         fact, mid = report["fact"], report["fact"].get("message_id")
         row = _row(fact, subject=report["subject"], body=bodies.get(mid), profession=professions.get(mid),
                    state=report["state"], past=report["past"])
         rows += [{"item": key, **row, "values": list(row["values"])} for key in report["keys"]]
-    return {"rows": _ordered(_merge(rows), by_state=True), "replaced": len(replaced)}
+    return {"rows": _ordered(_merge(rows), by_state=True), "replaced": assessed["replaced"]}
+
+
+def project_items(facts, *, bodies=None, professions=None, **options) -> dict:
+    """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id."""
+    return item_rows(assess(facts, bodies=bodies, **options), bodies=bodies, professions=professions)
 
 
 def source_rows(items, *, professions=None, symptoms=False) -> list:

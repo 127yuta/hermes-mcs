@@ -1,0 +1,310 @@
+"""状態の報告を、引用と構造化データから決められる範囲で観察1回ごとに分ける読取り専用の変換。
+
+Input is ``patient_state_items.assess``. A report's state, person and day are taken as they are;
+this only adds the clock time, the conditions and the written value that one clause ties together.
+What the words do not settle is named in ``missing`` and is never filled in."""
+from datetime import datetime
+import re
+
+from clinical_values import written_day
+from mcs_values import payload_hash
+import patient_context_projection
+from patient_medication_reports import _occasion
+from patient_state_items import names
+
+# One character to one, so a position in the folded text is the same position in the source.
+FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
+_BREAK = re.compile(r"[、。；;\n！!？?]|(?<!\d),|,(?!\d)")
+_CLOCK = re.compile(r"(?P<part>午前|午後|早朝|朝|昼|夕方?|夜|深夜|晩)?(?<!\d)(?P<hour>\d{1,2})"
+                    r"(?:時(?![間点期刻分])(?:半|\d{1,2}分)?|:\d{2}(?!\d))")
+# A rounded or open-ended time, a name (「8時の薬」) and an errand's time are not the moment of the observation.
+_NOT_A_MOMENT = re.compile(r"\s*(?:頃|ごろ|ころ|前|過ぎ|すぎ|以降|以後|まで|から|より|の|[~\-−ー–])")
+_ERRAND = re.compile(r"\s*に?(?:訪問|往診|受診|来局|電話|連絡|報告|相談)")
+_TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
+
+_MARKS = {
+    "meal": re.compile(r"朝食|昼食|夕食|間食"),
+    "component": re.compile(r"主食|副食|汁物|水分"),
+    "condition": re.compile(r"安静時|体動時|労作時|動作時|歩行時|夜間"),
+    "side": re.compile(r"左右|両側|左(?!記)|右(?!記)"),
+    "scale": re.compile(r"NRS|VAS|FPS", re.I),
+    "elimination": re.compile(r"排便|便通|排尿"),
+    "sleep": re.compile(r"昼寝|午睡|夜間|昨夜"),
+    "action": re.compile(r"歩行(?!器)|移乗|入浴|食事|排泄|更衣|階段|立位"),
+    "aid": re.compile(r"歩行器|車椅子|杖"),
+    "basis": re.compile(r"(?<![\d月])1[日回](?=\d|量|に|合計|総量)"),
+}
+_SAME_WORD = {"便通": "排便", "午睡": "昼寝", "昨夜": "夜間", "1日": "1日量", "1回": "1回量"}
+_ITEM_MARKS = {
+    "nutrition": ("meal", "component"), "excretion": ("elimination",), "sleep": ("sleep",),
+    "pain": ("condition", "side", "scale"), "mobility": ("action", "aid", "side"), "assistance": ("action", "aid"),
+}
+_NUM = r"(?<![\d.,])\d+(?:,\d{3})*(?:\.\d+)?(?![\d.]|,\d)"
+_AMOUNT = rf"(?:約)?{_NUM}(?:~{_NUM})?"
+_ROUND = r"(?:以上|以下|未満|程度|くらい|ぐらい|ほど|弱|強)?"
+_LEVEL = re.compile(r"(?P<v>全介助|一部介助|部分介助|最小介助|最大介助|中等度介助|軽介助|介助|見守り|自立)")
+# item -> (attribute, the written value). A ``presence`` is read only where no measured value is.
+_VALUES = {
+    "pain": (("score", re.compile(rf"(?:NRS|VAS|FPS|ペインスケール)[はが: 　で]*(?P<v>{_AMOUNT}(?:/{_NUM})?(?:点|mm|cm)?{_ROUND})"
+                                  r"(?!\s*(?:→|⇒|から|[/点以未程mc]))", re.I)),),
+    "nutrition": (("intake", re.compile(rf"(?P<v>完食|全量|半量|欠食|絶食|(?<![\d~])\d(?:~\d)?割{_ROUND}"
+                                   rf"|(?<![\d/])\d/\d(?:量|程度|ほど|くらい)|{_NUM}%{_ROUND})")),
+                  ("fluid", re.compile(rf"(?P<v>{_AMOUNT}(?:ml|cc|L){_ROUND})", re.I))),
+    "excretion": (("absence", re.compile(r"(?P<v>(?<!\d)\d+日間[^\d]{0,6}(?:なし|ない|ありません))"
+                                          r"|(?:排便|便通)[がはも]?(?P<w>\d+日(?:なし|ない|ありません))")),
+                  ("count", re.compile(rf"(?P<v>{_AMOUNT}回{_ROUND})")),
+                  ("volume", re.compile(rf"(?P<v>{_AMOUNT}(?:ml|cc){_ROUND})", re.I)),
+                  ("presence", re.compile(r"(?:排便|便通|排尿)[はがも]?(?P<v>あり(?!ません)|なし|ありません)"))),
+    "sleep": (("duration", re.compile(rf"(?P<v>{_AMOUNT}時間(?:半)?{_ROUND})(?!おき|ごと|前|後|半)")),
+              ("awakenings", re.compile(rf"覚醒\D{{0,3}}(?P<v>{_AMOUNT}回{_ROUND})|(?P<w>{_AMOUNT}回{_ROUND})\D{{0,4}}覚醒"))),
+    "mobility": (("level", _LEVEL),), "assistance": (("level", _LEVEL),),
+}
+# A limit, an order, a usual or compared amount, or a negated one is not what was observed.
+_NOT_MEASURED = re.compile(r"目標|制限|指示|予定|(?<!介助)(?<!介助が)(?<!見守り)(?<!見守りが)必要|不要|なし|拒否|ように|前回|普段|通常|以前|まで|できず|せず|ではな|じゃな|ない|ません")
+_DENIED = re.compile(r"ない|ませ|未|ず|拒否|忘れ|なし|なかった")
+_USE = re.compile(r"服用|内服|使用|投与|飲|貼|塗|吸入|点眼|注射")
+# What a difference needs to be stated before two values of this attribute are comparable.
+_NEEDS = {"score": ("condition", "scale"), "intake": ("meal",), "level": ("action",), "duration": ("sleep",),
+          "awakenings": ("sleep",), "volume": ("elimination",), "count": ("elimination", "window"), "fluid": ("window",),
+          "actual_dose": ("basis",)}
+_SOME_DAYS = re.compile(r"\d日")
+_WINDOW = re.compile(r"1日|24時間|終日")
+_UNIT = re.compile(r"(?:ml|cc|l|mm|cm|%)", re.I)
+_DETAIL_VALUES = ("actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "medication_manager",
+                  "self_management", "supporter", "storage_place", "swallowing", "food_texture")
+_CONDITION_DETAILS = ("condition", "body_site", "unit")
+_PRESENCE = {"present": "あり", "absent": "なし", "resolved": "消失", "not_resolved": "持続"}
+_USE_STATE = {"using": "使用中", "stopped": "中止", "held": "保留"}
+
+
+def series_key(project_id, subject, item, axis, drugs_or_symptoms, conditions) -> str:
+    """What makes two observations the same thing seen twice. A digest, so no name or value is in it."""
+    return payload_hash(["patient-now-series/1", project_id, subject, item, axis, sorted(drugs_or_symptoms),
+                         sorted((key, value) for key, value in conditions.items() if value)])
+
+
+def _clock(hit, text, planned):
+    """(hour, minute) of a clock time that names one moment, else None."""
+    if _NOT_A_MOMENT.match(text, hit.end()) or not planned and _ERRAND.match(text, hit.end()):
+        return None
+    part, hour = hit["part"], int(hit["hour"])
+    when = _occasion(hit.group()[len(part or ""):] if part not in ("午前", "午後") else hit.group())
+    if not isinstance(when, tuple) or when[0] > 23 or when[1] > 59:
+        return None
+    if part not in ("午前", "午後", "早朝", "朝") and hour < 12 and (part or hour < 7):
+        return None   # 「3時」 and 「夜8時」 do not say which half of the day
+    return when
+
+
+def _clauses(text):
+    found, start = [], 0
+    for hit in _BREAK.finditer(text):
+        found.append((start, hit.start()))
+        start = hit.end()
+    return [*found, (start, len(text))]
+
+
+class _Reading:
+    """The marks of one quote, each bound to the clause it stands in."""
+
+    def __init__(self, text, before, kinds, *, planned):
+        self.text, self.clauses = text, _clauses(text)
+        self.marks = {kind: [(hit.start(), _SAME_WORD.get(hit.group(), hit.group().upper()))
+                             for hit in _MARKS[kind].finditer(text)] for kind in kinds}
+        clocks = [(hit.start(), _clock(hit, text, planned)) for hit in _CLOCK.finditer(text)]
+        if not clocks:   # 「本日8時、」 right before a quote that starts after it
+            hit = next((m for m in _CLOCK.finditer(before) if re.fullmatch(r"(?:に(?:は)?|は)?[、,\s]*", before[m.end():])), None)
+            clocks = [(-1, _clock(hit, before, planned))] if hit else []
+        self.marks["clock"] = clocks
+
+    def read(self, kind, clause=None):
+        """(value, whether the words leave it undecided) for one clause, or for the whole quote."""
+        marks = self.marks.get(kind, ())
+        values = {value for _, value in marks}
+        if clause is not None:
+            left, right = self.clauses[clause]
+            own = {value for at, value in marks if left <= at < right}
+            if own:
+                return (next(iter(own)), None in own) if len(own) == 1 else (None, True)
+            # The only mark of the quote also covers the clauses after it, never the ones before.
+            if len(values) == 1 and min(at for at, _ in marks) >= right:
+                return None, True
+        return (next(iter(values)), None in values) if len(values) == 1 else (None, bool(values))
+
+    def clause_at(self, position):
+        return next(n for n, (left, right) in enumerate(self.clauses) if left <= position <= right)
+
+
+def _measured(reading, item):
+    """(attribute, clause, written value or None) for every value the item's own words give."""
+    found, covered = [], set()
+    for axis, pattern in _VALUES.get(item, ()):
+        if axis == "presence" and found:
+            continue
+        for n, (left, right) in enumerate(reading.clauses):
+            hits = list(pattern.finditer(reading.text, left, right))
+            if not hits:
+                continue
+            group = "v" if hits[0]["v"] is not None else "w"
+            unclear = (None if axis == "absence" else _SOME_DAYS if axis == "presence" else _NOT_MEASURED)
+            stated = len(hits) == 1 and not (unclear and unclear.search(reading.text, left, right))
+            found.append((axis, n, hits[0].span(group) if stated else None))
+            covered.add(n)
+    if found:   # a clause with a condition of its own but no value read is still an observation
+        for kind, marks in reading.marks.items():
+            for at, _ in marks:
+                n = reading.clause_at(max(at, 0))
+                if kind in ("meal", "condition", "sleep") and n not in covered and len({v for _, v in marks}) > 1:
+                    found.append(("unread", n, None))
+                    covered.add(n)
+    return found
+
+
+def _details(fact, reading, quote):
+    """The structured attributes, and for a drug whether it was used, one for each stated time."""
+    rows, temporal = [], fact.get("temporal") or {}
+    values = [(d["key"], d["value"]) for d in fact.get("details") or () if d.get("key") in _DETAIL_VALUES and d.get("value")]
+    word = _USE_STATE.get(temporal.get("use_state")) or {False: "使用あり", True: "使用なし"}.get(temporal.get("negated"))
+    drug = fact.get("category") == "medications"
+    timed = sorted({reading.clause_at(at) for at, when in reading.marks["clock"] if at >= 0 and when})
+    if len(timed) < 2 or len({when for _, when in reading.marks["clock"]}) < 2:
+        rows = [(key, None, value) for key, value in values]
+        return [*rows, ("use", None, word)] if drug and (temporal.get("use_state") or _USE.search(quote)) else rows
+    for clause, following in zip(timed, [*timed[1:], None]):   # from one clock time to the next
+        part = quote[reading.clauses[clause][0]:None if following is None else reading.clauses[following][0]]
+        amounts = [(key, clause, value) for key, value in values if value in part]
+        rows += amounts
+        if drug and (amounts or _USE.search(part)):   # one denial in the quote is not every time's
+            rows.append(("use", clause, word if temporal.get("negated") is False and not _DENIED.search(part) else None))
+    return rows
+
+
+def _attributes(fact, item, reading, quote):
+    """(attribute, clause, value) triples; one ``record`` without a value when nothing could be read."""
+    rows = [(axis, n, quote[span[0]:span[1]] if span else None) for axis, n, span in _measured(reading, item)]
+    if item in ("medication", "nutrition", "assistance"):
+        rows += _details(fact, reading, quote)
+    if item == "pain" and not rows:
+        value = next((d["value"] for d in fact.get("details") or () if d.get("key") == "value"), None)
+        word = _PRESENCE.get((fact.get("temporal") or {}).get("symptom_state"))
+        rows = [("value", None, value)] if value else [("presence", None, word)] if word else []
+    return rows or [("record", None, None)]
+
+
+def _basis(quote, temporal):
+    if not temporal.get("event_day"):
+        return "posted_as_current"
+    day = written_day(quote)
+    return "written" if day and day[0] == "ymd" else "relative" if _TODAY.search(quote) else "attribute"
+
+
+def _moment(report, clock, undecided):
+    """When it was observed, only as exactly as it is written. An unknown day stays empty."""
+    temporal, day = report["fact"].get("temporal") or {}, report["day"]
+    if report["state"] == "plan":
+        day = temporal.get("event_day")
+    if day is None:
+        return {"at": None, "precision": "unknown", "basis": None}
+    basis = _basis(report["fact"].get("evidence") or "", temporal)
+    if clock is None or undecided or temporal.get("ongoing"):   # a continuing state's clock is when it began
+        return {"at": day, "precision": "day", "basis": basis}
+    return {"at": f"{day}T{clock[0]:02d}:{clock[1]:02d}:00+09:00", "precision": "minute", "basis": basis}
+
+
+def _in_quote(body, start):
+    """Whether the position is inside 「」 or on a line of a quoted post."""
+    line = body[body.rfind("\n", 0, start) + 1:start].lstrip(" \t　")
+    return line.startswith((">", "＞")) or (max(body.rfind(mark, 0, start) for mark in "「『")
+                                          > max(body.rfind(mark, 0, start) for mark in "」』"))
+
+
+def _repeats(reports, bodies):
+    """{id of a report whose words another post quotes from an earlier one: the earlier report's id}.
+
+    Only the whole sentence counts. What the patient says again in the same short words is a new report."""
+    written, repeated = {}, {}
+    for report in sorted(reports, key=lambda r: (r["fact"].get("posted_at_ts") or 0, r["fact"].get("message_id") or 0)):
+        fact = report["fact"]
+        words, mid, span = (fact.get("evidence") or "").strip("。 　\n"), fact.get("message_id"), fact.get("evidence_span")
+        key, body = (fact.get("category"), words), bodies.get(mid)
+        if len(words) < 10 or not span or not body:
+            continue
+        if not _in_quote(body, span[0]):
+            written[key] = fact
+        elif key in written and written[key].get("message_id") != mid:
+            repeated[fact["id"]] = written[key]["id"]
+    return repeated
+
+
+def _assertion(report, value):
+    if report["state"] == "plan":
+        return "plan"
+    if report["state"] in ("unconfirmed", "time_unknown", "conflicting"):
+        return "unconfirmed"
+    return "unstated" if value is None else "denied" if (report["fact"].get("temporal") or {}).get("negated") is True else "observed"
+
+
+def normalize_occurrences(reports, *, bodies=None) -> list:
+    """Every observation the reports state, one for each time, condition and attribute.
+
+    ``event_id`` is equal only for the same thing at the same written time, so a post that quotes
+    another adds evidence and no event. Two records of one day without a clock time share it too:
+    nothing in them shows that they were two (``missing`` then has ``clock``)."""
+    bodies, found = bodies or {}, []
+    repeated = _repeats(reports, bodies)
+    for report in reports:
+        fact = report["fact"]
+        quote, span = fact.get("evidence") or "", fact.get("evidence_span")
+        body = bodies.get(fact.get("message_id"))
+        before = ""
+        if body and span and body[span[0]:span[1]] == quote:
+            before = re.split(r"[。！？!?\n]", body[:span[0]])[-1]
+        items = report["keys"][:1]   # one record of two items is still one observation
+        if not items and report["state"] == "plan":
+            items = [None]
+        for item in items:
+            kinds = (*_ITEM_MARKS.get(item, ()), *(("basis",) if item == "medication" else ()))
+            reading = _Reading(quote.translate(FOLD), before.translate(FOLD), kinds,
+                               planned=report["state"] == "plan")
+            for axis, clause, value in _attributes(fact, item, reading, quote):
+                found.append(_occurrence(report, item, axis, clause, value, reading, kinds,
+                                         repeats=repeated.get(fact["id"])))
+    return found
+
+
+def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
+    fact = report["fact"]
+    marks = {kind: reading.read(kind, clause) for kind in (*kinds, "clock")}
+    clock, undecided = marks.pop("clock")
+    if axis != "actual_dose":
+        marks.pop("basis", None)
+    elif fact.get("dose_scope") == "daily":
+        marks["basis"] = ("1日量", False)
+    conditions = {kind: word for kind, (word, _) in marks.items()}
+    conditions.update({d["key"]: d["value"] for d in fact.get("details") or ()
+                       if d.get("key") in _CONDITION_DETAILS and d.get("value")})
+    if value and axis in ("score", "fluid", "volume") and conditions.get("scale") != "NRS":
+        unit = _UNIT.search(value.translate(FOLD))
+        conditions.setdefault("unit", unit.group().lower() if unit else None)
+    missing = [kind for kind, (_, open_) in marks.items() if open_]
+    window = _WINDOW.search(reading.text)
+    missing += [kind for kind in _NEEDS.get(axis, ()) if kind not in missing
+                and not (window if kind == "window" else conditions.get(kind))]
+    moment = _moment(report, clock, undecided)
+    if moment["precision"] != "minute":
+        missing.append("clock" if moment["at"] else "day")
+    if value is None:
+        missing.append("value")
+    state = report["state"]
+    posted = fact.get("posted_at_ts")
+    if (moment["precision"] == "minute" and state not in ("plan", "conflicting") and posted is not None
+            and datetime.fromisoformat(moment["at"]).timestamp() > posted):
+        state = "unconfirmed"   # nothing can have been observed after it was posted
+    named = names(fact)
+    series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
+    evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
+    return {"series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
+            "conditions": {key: word for key, word in conditions.items() if word}, **moment,
+            "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,
+            "event_id": payload_hash([series, moment["at"] or evidence]), "evidence_id": evidence,
+            "fact_id": fact["id"], "repeats": repeats, "report": report}
