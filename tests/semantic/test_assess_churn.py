@@ -111,12 +111,14 @@ def test_new_reply_and_edit_still_ask_again(tmp_path):
         db.close()
 
 
-def test_skip_row_names_its_request_so_a_carry_stops_at_it(tmp_path):
+def test_skip_row_names_its_request_so_a_carry_stops_at_it(tmp_path, monkeypatch):
     db, _ = _thread(tmp_path)
     try:
         reply = _message(3, parent=1, body="合成の追加返信です。", posted_at=POSTED[2])
         db.save_messages([reply], project_id=1, notify={"source": "history"}, semantic=True)
-        _run(db, None)
+        with monkeypatch.context() as patch:
+            patch.setitem(CFG["semantic"], "judge", "jev")
+            _run(db, None)
         scfg = semantic_policy.runtime_config(CFG)[0]
         policy = semantic_policy.policy_fingerprint(scfg)
         bundle = semantic_store.thread_bundle(db.db, 1, 1, [1, 2, 3])
