@@ -6,7 +6,8 @@ const {collected} = require("../registry");
 
 const LINK = {project_id: 11, kind: "patient_room", since: 1768006800};
 const run = code => vm.runInContext(code, sandbox);
-const today = run("siteToday()"), yesterday = run("shiftDay")(today, -1);
+// Read when a check starts: an earlier suite can move the page's clock.
+let today, yesterday;
 const seen = (text, day, clock, refs, more = {}) => ({text, observed_at: clock ? `${day}T${clock}:00+09:00` : day,
   precision: clock ? "minute" : "day", refs, ...more});
 const state = (item, label, current, previous, more = {}) => ({series: "s-" + label, item, subject: "patient", label, current, previous,
@@ -31,6 +32,8 @@ const leaveDetail = () => {document.activeElement = document.getElementById("det
 // Compared by identity: a failed deepEqual would print the whole page.
 const focusOn = (node, why = "focus") => assert.ok(document.activeElement === node, why);
 async function withSheet(check) {
+  today = run("siteToday()");
+  yesterday = run("shiftDay")(today, -1);
   const hc = run("hc"), chat = run("state"), host = document.createElement("div"), focused = document.activeElement;
   const kept = Object.fromEntries(["modules", "meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly", "page", "mode", "resident"]
     .map(key => [key, hc[key]]));
