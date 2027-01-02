@@ -117,10 +117,12 @@ def read_transcript(db, params, ctx):
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
-            "diarization_state": diarization.screen_state(db, row["audio_id"], text["version"], now=now)
-            if state == "ready" else "none",
             "retryable": refusal == "",
             "blocked_reason": refusal if refusal in transcription.EXPLAINED_REFUSALS else ""})
+    states = diarization.listed_states(
+        db, [(item["audio_id"], item["version"], item["state"]) for item in recordings], now=now)
+    for item in recordings:
+        item["diarization_state"] = states[item["audio_id"]]
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 

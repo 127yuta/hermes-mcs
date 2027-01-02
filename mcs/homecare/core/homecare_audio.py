@@ -32,7 +32,7 @@ import homecare_sessions
 import homecare_settings
 import homecare_visits as visits
 from homecare_records import InvalidFields, require_actor
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, transaction, in_values
 from mcs_util import positive
 
 ENABLED_KEY = "core.audio.recording_enabled"
@@ -354,20 +354,34 @@ def _meeting_attendees(db, meeting_id):
     ]
 
 
+def refused_visits(db, visit_ids):
+    """The visits among ``visit_ids`` for which recording was refused."""
+    ids = sorted({value for value in visit_ids if positive(value)})
+    if not ids:
+        return set()
+    marks, params = in_values(ids)
+    return {row[0] for row in db.execute(
+        f"SELECT visit_id FROM visit_audio_refusals WHERE visit_id IN ({marks})", params)}
+
+
+def refused_meetings(db, meeting_ids):
+    """The meetings among ``meeting_ids`` for which recording was refused."""
+    ids = sorted({value for value in meeting_ids if positive(value)})
+    if not ids or db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_audio_refusals'"
+    ).fetchone() is None:
+        return set()
+    marks, params = in_values(ids)
+    return {row[0] for row in db.execute(
+        f"SELECT meeting_id FROM meeting_audio_refusals WHERE meeting_id IN ({marks})", params)}
+
+
 def refused(db, visit_id):
-    if not positive(visit_id):
-        return False
-    return db.execute("SELECT 1 FROM visit_audio_refusals WHERE visit_id=?", (visit_id,)).fetchone() is not None
+    return bool(refused_visits(db, [visit_id]))
 
 
 def meeting_refused(db, meeting_id):
-    if not positive(meeting_id):
-        return False
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meeting_audio_refusals'"
-    ).fetchone() is None:
-        return False
-    return db.execute("SELECT 1 FROM meeting_audio_refusals WHERE meeting_id=?", (meeting_id,)).fetchone() is not None
+    return bool(refused_meetings(db, [meeting_id]))
 
 
 def blocker(db, visit, *, starting, today=None):

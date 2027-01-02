@@ -363,10 +363,12 @@ def meeting_transcript(db, meeting_id, *, actor=None, actor_context=None, now=No
             "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now),
             "message": text["message"] if text else "",
-            "diarization_state": diarization.screen_state(db, row["audio_id"], text["version"], now=now)
-            if state == "ready" else "none",
             "retryable": state in ("failed", "unprocessed") and retryable(db, row["audio_id"]),
         })
+    states = diarization.listed_states(
+        db, [(item["audio_id"], item["version"], item["state"]) for item in recordings], now=now)
+    for item in recordings:
+        item["diarization_state"] = states[item["audio_id"]]
     return {"meeting_id": meeting_id, "patient_id": patient_id, "recordings": recordings}
 
 
