@@ -376,6 +376,24 @@ def test_pains_that_are_not_surely_the_same_stay_two_rows(one, other):
     assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
 
 
+@pytest.mark.parametrize("named", [True, False, None])   # by its own words, as 「疼痛」, or not at all
+@pytest.mark.parametrize("one,other", [
+    ("胸の痛み", "肋骨の痛み"), ("右ふくらはぎの痛み", "右すねの痛み"), ("腰痛", "腰椎の痛み"), ("頭痛", "こめかみの痛み"), ("首の痛み", "頸椎の痛み"),
+    ("頭の痛み", "後頭部の痛み"), ("腰痛", "腰椎圧迫骨折の痛み"), ("腰の痛み", "腰の圧迫骨折の痛み")])
+def test_a_part_of_a_place_is_another_pain_than_the_place(one, other, named):
+    now = _now(*(_ache(day + 1, f"本日、安静時の{words}はNRS {score}。", day=day,
+                       details=(("symptom", words),) if named else () if named is None else ACHE)
+                 for day, (score, words) in enumerate(((6, one), (3, other)))))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None or row["current"] is None for row in now["rows"])
+
+
+def test_the_pain_of_a_fracture_called_only_a_pain_is_not_the_low_back_pain():
+    now = _now(_pain(1, BED + "6。", "6"), _ache(2, "本日、安静時の腰椎圧迫骨折の痛みはNRS 3。", day=1))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
+    now = _now(_fact(1, "symptoms", "先週、肋骨の痛みあり。", details=ACHE), _ache(2, "本日、安静時の胸の痛みはNRS 3。", day=1))
+    assert ("time_unknown", ["fact-1"]) in _reasons(now)
+
+
 @pytest.mark.parametrize("name", ["合成薬Ａ", "合成薬 A", "合成薬a"])
 def test_a_drug_written_in_another_width_or_case_is_the_same_drug(name):
     details = (("drug_name", name),)

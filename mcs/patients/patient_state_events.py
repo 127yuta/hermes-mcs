@@ -33,20 +33,22 @@ _INTAKE = re.compile(r"内服|服用|服薬|頓服|投与|飲(?![水食料])|貼
 _TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
 
 # The place of a pain, one word for each. The more exact word stands first (「手首」 is neither 「手」 nor 「首」), and a
-# place that is not listed stays unread: two unread places are never compared.
+# place that is not listed stays unread: two unread places are never compared. Only words for the very same place
+# share an entry: a rib is not the chest, and the calf is not the shin.
 _SITES = {
-    "頭": r"(?<![念口冒])頭部?(?!文字)|こめかみ", "首": r"頸[部椎]?|頚[部椎]?|(?<!乳)首", "肩甲部": r"肩甲骨?部?", "肩": r"肩(?!書)",
-    "胸": r"胸部?|肋骨", "背中": r"背[中部]|背(?![景負])", "腰背部": r"腰背部?|背腰部?", "腰": r"腰[部椎]?(?!掛)",
+    "こめかみ": r"こめかみ", "後頭部": r"後頭部?", "側頭部": r"側頭部?", "前頭部": r"前頭部?", "頭頂部": r"頭頂部?",
+    "頭": r"(?<![念口冒])頭部?(?!文字)", "頸椎": r"[頸頚]椎", "首": r"[頸頚]部?|(?<!乳)首", "肩甲部": r"肩甲骨?部?", "肩": r"肩(?!書)",
+    "肋骨": r"肋骨", "胸椎": r"胸椎", "胸骨": r"胸骨", "前胸部": r"前胸部?", "胸": r"胸部?", "背中": r"背[中部]|背(?![景負])", "腰背部": r"腰背部?|背腰部?", "腰椎": r"腰椎", "腰": r"腰部?(?!掛)",
     "心窩部": r"心窩部?|みぞおち", "胃": r"胃部?(?![薬腸ろ瘻酸])", "上腹部": r"上腹部?", "下腹部": r"下腹部?", "側腹部": r"側腹部?|脇腹",
     "腹": r"(?<![空満])腹部?(?!薬)", "仙骨部": r"仙骨部?", "尾骨部": r"尾骨部?", "臀部": r"[臀殿]部|尻", "股関節": r"股", "鼠径部": r"[鼠鼡][径蹊]部?",
-    "大腿": r"大腿部?|太もも", "下腿": r"下腿部?|ふくらはぎ|すね", "膝": r"膝(?!掛)", "足首": r"足首|足関節", "踵": r"踵部?|かかと",
+    "大腿": r"大腿部?|太もも", "下腿": r"下腿部?", "ふくらはぎ": r"ふくらはぎ", "すね": r"すね", "膝": r"膝(?!掛)", "足首": r"足首|足関節", "踵": r"踵部?|かかと",
     "手首": r"手首|手関節", "趾": r"足の?指|[母小]?趾", "指": r"手の?指|指(?![示導摘定標数名])", "足": r"(?<![不満補充])足部?(?![りす台踏])",
     "下肢": r"下肢", "上肢": r"上肢", "上腕": r"上腕部?", "肘": r"肘", "腕": r"腕",
     "手": r"(?<![上下相歌])手部?(?![術伝す摺段当配続帳順技動渡元引前数間洗入])", "歯": r"歯(?![科磨み])", "口": r"(?<![経入窓])口(?![頭座])(?!腔ケア)",
     "喉": r"喉|のど|咽頭", "目": r"(?<!点)眼(?![科鏡前])|(?<![\d回日番度人])目(?![標的安立覚薬途処])", "耳": r"耳(?!鼻)",
     "創部": r"創部?(?![作設])|傷(?!病)", "陰部": r"陰部", "肛門": r"肛門",
 }
-_PAIRED = frozenset({"肩甲部", "肩", "側腹部", "臀部", "股関節", "鼠径部", "大腿", "下腿", "膝", "足首", "踵", "手首", "足", "下肢", "上肢",
+_PAIRED = frozenset({"こめかみ", "側頭部", "肋骨", "ふくらはぎ", "すね", "肩甲部", "肩", "側腹部", "臀部", "股関節", "鼠径部", "大腿", "下腿", "膝", "足首", "踵", "手首", "足", "下肢", "上肢",
                      "上腕", "肘", "腕", "手", "目", "耳"})   # which of the two is meant has to be written
 _SEVERAL = frozenset({"趾", "指", "歯", "創部"})   # one word for several places, so it never shows the same one twice
 _SITE = re.compile("|".join(f"(?P<s{n}>{words})" for n, words in enumerate(_SITES.values())))
@@ -55,8 +57,11 @@ _ABSENT = re.compile(r"なし|ない|ません|(?<!変わり)なく")
 # A place, or a side, is that of a pain only where nothing but these words stands between the two: 「右膝の強い痛み」,
 # 「腰は安静時NRS 6」, 「痛みは腰、」. In 「右手で食事摂取」 and 「頭はしっかり」 it is that of something else.
 _PLACE = "左右|両側|左|右|" + "|".join(_SITES.values())
+# What makes it the pain of something at the place, and not of the place: 「腰の圧迫骨折の痛み」.
+_PART = r"周囲|周辺|付近|あたり|関節|筋肉|神経|術後|骨折|圧迫骨折"
+_OF_A_PART = re.compile(rf"(?:{_PLACE})[の部側]*(?:{_PART})")
 _ACHE = r"(?:(?<!鎮)痛(?!風|薬|み?止)|NRS|VAS|FPS|ペインスケール)"
-_TO_ACHE = re.compile(rf"(?:{_PLACE}|第?\d+(?=[趾指])|[のにがはも側と・や、: 　()]|周囲|周辺|付近|あたり|全体|関節|筋肉|神経|術後|骨折|圧迫骨折"
+_TO_ACHE = re.compile(rf"(?:{_PLACE}|第?\d+(?=[趾指])|[のにがはも側と・や、: 　()]|{_PART}|全体"
                       r"|[疼鈍激圧]|(?:安静|体動|労作|動作|歩行)時|夜間|軽度|中等度|重度|軽い|強い|鋭い|鈍い|少し|やや|かなり|時々|ズキズキ)*+"
                       + _ACHE, re.I)
 _PLAIN_ACHE = re.compile(rf"(?:{_PLACE}|[の部側])*+(?:疼痛|痛み?)")   # a name that says no more than where it hurts
@@ -199,12 +204,14 @@ def _part_of_day(minutes):
     return "朝" if minutes < 11 * 60 else "昼" if minutes < 16 * 60 else "夕"
 
 
-def _known_as(item, named, conditions, missing):
+def _known_as(item, named, conditions, missing, written):
     """The names to compare, where only the way of writing is different: never another strength, form or kind.
 
-    A pain that is named by its place alone is the pain of that place, 「腰痛」 as 「腰部痛」 or 「疼痛」 of the back."""
+    A pain that is named by its place alone is the pain of that place, 「腰痛」 as 「腰部痛」 or 「疼痛」 of the back.
+    Where the name gives no place, what is ``written`` must not tell of a part of it."""
     if (item == "pain" and conditions.get("site") and not {"site", "side"} & set(missing)
-            and all(_PLAIN_ACHE.fullmatch(name.translate(FOLD)) for name in named)):
+            and all(_PLAIN_ACHE.fullmatch(name.translate(FOLD)) for name in named)
+            and (any(map(sites, named)) or not _OF_A_PART.search(written))):
         return [(conditions.get("side") or "") + conditions["site"]]
     return sorted({fold_surface(name) for name in named})
 
@@ -449,9 +456,10 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     conditions = {kind: word for kind, (word, _) in marks.items()}
     conditions.update({d["key"]: d["value"] for d in fact.get("details") or ()
                        if d.get("key") in _CONDITION_DETAILS and d.get("value")})
-    needs = _NEEDS.get(axis, ())
+    needs, written = _NEEDS.get(axis, ()), reading.text
     if item == "pain":   # its place is read as ``site``, however it was given
         place = conditions.pop("body_site", None)
+        written += f"。{(place or '').translate(FOLD)}"
         if place and not conditions.get("side") and (side := _MARKS["side"].search(place)):
             conditions["side"] = side.group()
         needs = ("site", *(("side",) if conditions.get("site") in _PAIRED else ()), *needs)
@@ -480,7 +488,7 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     if early and state not in ("plan", "conflicting"):
         state = "unconfirmed"   # nothing can have been observed after it was posted
     named = names(fact)
-    known = _known_as(item, named, conditions, missing)
+    known = _known_as(item, named, conditions, missing, written)
     series = series_key(fact.get("project_id"), report["subject"], item, axis, known, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
     part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
