@@ -5242,3 +5242,6 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 .outbox-state-approved { color: var(--accent-ink); border-color: var(--accent); }
 .outbox-state-unknown { font-weight: 700; }
 .outbox-body { white-space: pre-wrap; font: inherit; margin: var(--space-4) 0; padding: var(--space-4); background: var(--paper, Canvas); border-radius: var(--radius); }
+
+/* 会議の欠席者への照会（#797）: 行の中の入力は幅いっぱいに落とす */
+.inquiry-inline-form { flex-basis: 100%; width: 100%; margin-block-start: var(--space-4); }

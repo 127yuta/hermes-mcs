@@ -123,6 +123,7 @@ _CORE_SCRIPTS = (
     'partners.js',
     'cover_proposals.js',
     'online_meetings.js',
+    'meeting_inquiries.js',
     'shifts.js',
     'external_ids.js',
     'import_status.js',
