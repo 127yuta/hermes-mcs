@@ -295,8 +295,12 @@ class Worker:
         """定期巡回を待たずに tick するときだけ真。"""
         return self._woken.is_set() or (time.time() if now is None else now) >= self._retry_at
 
+    def busy(self):
+        """実行中。この間の tick は何もしないので、呼出元は DB を開かずに待てる。"""
+        return self.thread is not None and self.thread.is_alive()
+
     def tick(self, db):
-        if self.thread and self.thread.is_alive():
+        if self.busy():
             return  # 合図は消さず、終わった後の周回で引き取る
         self._woken.clear()
         self._retry_at = math.inf

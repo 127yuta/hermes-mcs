@@ -107,6 +107,31 @@ def _service(monkeypatch, db_path, worker):
     return server, patrols
 
 
+def _count_service_connects(monkeypatch) -> list:
+    """常駐の周回（このスレッド）が開いた接続を数える。実行スレッドの接続は含めない。"""
+    opened, real, me = [], hc.homecare_store.connect, threading.get_ident()
+
+    def connect(*args, **kwargs):
+        if threading.get_ident() == me:
+            opened.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(hc.homecare_store, "connect", connect)
+    return opened
+
+
+def _real_intake(env, monkeypatch) -> None:
+    """受け口の書込みから本物の受付まで通す（合成の構成と固定した時計）。"""
+    root = env["root"]
+    clock = SimpleNamespace(time=lambda: NOW_BASE + 10, monotonic=time.monotonic)
+    for module in (approval, audio, pipeline, homecare_api):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare = pipeline.prepare_intake
+    monkeypatch.setattr(pipeline, "prepare_intake", lambda conn: prepare(conn, root=root))
+
+
 def test_four_stops_run_one_by_one_without_waiting_for_the_patrol(env, monkeypatch):
     db = env["db"]
     visit_id = _new_visit(db, env["actor"], env["patient"])
@@ -219,6 +244,83 @@ def test_a_wake_during_a_run_is_kept_for_the_next_pass(env, monkeypatch):
         worker.close()
 
 
+def test_a_wake_during_a_run_opens_no_database_until_the_run_ends(env, monkeypatch):
+    db = env["db"]
+    _queue(env, _new_visit(db, env["actor"], env["patient"]), 0)
+    runs, entered, release = [], threading.Event(), threading.Event()
+
+    def run_one(db, **kwargs):
+        runs.append(1)
+        entered.set()
+        release.wait(10)
+        return False
+
+    monkeypatch.setattr(transcription, "run_one", run_one)
+    worker, db_path = _worker(env, monkeypatch)
+    server, _patrols = _service(monkeypatch, db_path, worker)
+    hc._BG_SYNC_NEXT[str(db_path.resolve())] = math.inf
+    opened = _count_service_connects(monkeypatch)
+    try:
+        worker.wake()
+        assert hc.background_sync(server) is False
+        first = worker.thread
+        assert entered.wait(10)
+        worker.wake()
+        for _ in range(5):
+            assert hc.background_sync(server) is False
+        assert len(opened) == 1 and worker.thread is first and worker.due()
+        release.set()
+        first.join(timeout=10)
+        # 残した合図は、終わった後の周回で取りこぼさず処理する。
+        assert hc.background_sync(server) is False
+        assert len(opened) == 2 and worker.thread is not first
+        worker.thread.join(timeout=10)
+        assert runs == [1, 1] and not worker.due()
+    finally:
+        release.set()
+        worker.close()
+
+
+def test_a_long_llm_run_follows_the_backoff_without_spinning(env, monkeypatch):
+    db = env["db"]
+    audio_id = _queue(env, _new_visit(db, env["actor"], env["patient"]), 0)
+    start = NOW_BASE + 100
+    now = [start]
+    clock = SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
+    for module in (hc, transcription, pipeline):
+        monkeypatch.setattr(module, "time", clock)
+    real, runs = pipeline.run_one_v2, []
+
+    def run_one_v2(db, *, root, stopped):
+        runs.append(now[0] - start)
+        return real(
+            db, root=env["root"], stopped=stopped, host_lock_ctx=_busy_host, now_fn=lambda: now[0],
+            criteria_path=env["criteria_path"],
+        )
+
+    monkeypatch.setattr(pipeline, "run_one_v2", run_one_v2)
+    worker, db_path = _worker(env, monkeypatch)
+    server, _patrols = _service(monkeypatch, db_path, worker)
+    opened = _count_service_connects(monkeypatch)
+    try:
+        # 常駐の1秒周回を211回。20秒の巡回はそのまま動かす。
+        for second in range(211):
+            now[0] = start + second
+            hc.background_sync(server)
+            if worker.thread is not None:
+                worker.thread.join(timeout=10)
+                assert not worker.thread.is_alive()
+        assert runs == [0, 30, 90, 210]
+        # 巡回11回と、期限に起こした3回だけ。
+        assert len(opened) == 14
+        assert tuple(db.execute(
+            "SELECT stage,defer_count,failure_count,next_attempt_at FROM visit_transcript_jobs WHERE audio_id=?",
+            (audio_id,),
+        ).fetchone()) == ("deferred", 4, 0, start + 450)
+    finally:
+        worker.close()
+
+
 def test_a_deferred_job_wakes_the_worker_at_its_deadline(env, monkeypatch):
     db = env["db"]
     _queue(env, _new_visit(db, env["actor"], env["patient"]), 0)
@@ -250,6 +352,23 @@ def test_the_longest_waiting_due_job_is_taken_first(env):
     order += [_run(env, recovered)["audio_id"] for _ in range(3)]
     assert order == [first, second, third, fourth]
     assert set(_states(db).values()) == {"ready"}
+
+
+def test_the_same_intake_time_and_deadline_fall_back_to_the_recording_number(env):
+    db = env["db"]
+    visit_id = _new_visit(db, env["actor"], env["patient"])
+    first = _record_audio(db, env["actor"], visit_id, now=NOW_BASE)
+    second = _record_audio(db, env["actor"], visit_id, now=NOW_BASE + 10)
+    assert first < second
+    for audio_id in (second, first):  # 受付の呼出し順には依らない
+        assert pipeline.enqueue_v2(
+            db, audio_id, root=env["root"], now=NOW_BASE + 20, criteria_path=env["criteria_path"],
+        ) is True
+    t = NOW_BASE + 100
+    assert [_busy(env, t)["audio_id"] for _ in range(2)] == [first, second]
+    deadline = t + pipeline.DEFER_BASE_SECONDS
+    assert [row[0] for row in db.execute("SELECT next_attempt_at FROM visit_transcript_jobs")] == [deadline] * 2
+    assert [_run(env, deadline)["audio_id"] for _ in range(2)] == [first, second]
 
 
 def test_resource_waits_alone_take_12330_seconds_and_keep_the_recording(env):
@@ -323,16 +442,10 @@ def test_leftover_work_folders_are_removed_only_under_the_ledger_lock(env, tmp_p
     ("c" * 32, "interrupted", 1),  # 始めたサインインと違う停止は欠けありで閉じる
 ])
 def test_a_committed_stop_starts_the_text_without_the_patrol(env, monkeypatch, stop_tag, closed, has_gap):
-    db, actor, root = env["db"], env["actor"], env["root"]
+    db, actor = env["db"], env["actor"]
     visit_id = _new_visit(db, actor, env["patient"])
     audio_id = _record_audio(db, actor, visit_id, stop_reason=None)
-    clock = SimpleNamespace(time=lambda: NOW_BASE + 10, monotonic=time.monotonic)
-    for module in (approval, audio, pipeline, homecare_api):
-        monkeypatch.setattr(module, "time", clock)
-    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
-    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
-    prepare = pipeline.prepare_intake
-    monkeypatch.setattr(pipeline, "prepare_intake", lambda conn: prepare(conn, root=root))
+    _real_intake(env, monkeypatch)
     worker, db_path = _worker(env, monkeypatch)
     _real_pipeline(env, monkeypatch)
     server, patrols = _service(monkeypatch, db_path, worker)
@@ -366,3 +479,31 @@ def test_a_committed_stop_starts_the_text_without_the_patrol(env, monkeypatch, s
         assert patrols == []
     finally:
         worker.close()
+
+
+def test_a_committed_retry_request_wakes_the_worker(env, monkeypatch):
+    db, actor = env["db"], env["actor"]
+    visit_id = _new_visit(db, actor, env["patient"])
+    audio_id = _queue(env, visit_id, 0)
+    db.execute("UPDATE visit_transcripts SET state='failed' WHERE audio_id=?", (audio_id,))
+    db.execute("UPDATE visit_transcript_jobs SET stage='failed' WHERE audio_id=?", (audio_id,))
+    version = db.execute("SELECT version FROM visit_transcripts WHERE audio_id=?", (audio_id,)).fetchone()[0]
+    _real_intake(env, monkeypatch)
+    seen: list[tuple] = []
+
+    def wake():
+        seen.append(tuple(db.execute(
+            "SELECT t.state,j.stage,j.attempt FROM visit_transcripts t "
+            "JOIN visit_transcript_jobs j USING(audio_id) WHERE t.audio_id=?", (audio_id,)).fetchone()))
+
+    server = SimpleNamespace(
+        homecare=Path(db.execute("PRAGMA database_list").fetchone()["file"]), homecare_registry=REGISTRY,
+        snapshot=None, allowed=None, tailnet_host="synthetic.example", route_settings=None,
+        transcription=SimpleNamespace(wake=wake),
+    )
+    hc.answer(
+        server, "POST", "audio.transcribe",
+        body={"actor": actor, "visit": visit_id, "audio": audio_id, "expected_version": version},
+        session_member=actor, session_tag=TAG,
+    )
+    assert seen == [("queued", "queued", 2)]
