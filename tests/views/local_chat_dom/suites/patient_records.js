@@ -1122,6 +1122,60 @@ async function checkProfileIndex() {
   });
 }
 
+// 閉じた区分の欄が保存で断られたら、入力を残したまま区分を開いてその欄へ移る。
+async function checkHiddenProfileProblem() {
+  await withProfileEditor("", async ({editor, form}) => {
+    await runTimers();
+    const field = name => editor.querySelector(`[name="profile-${name}"]`);
+    const type = (input, value) => {input.value = value; input.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+    const until = field("remaining_until"), group = until.closest("details"), posts = [];
+    const save = async error => {
+      sandbox.hcPost = async (op, body) => {posts.push([op, body]); throw Object.assign(new Error("合成の拒否"), error);};
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+    };
+    type(field("remaining_note"), "合成の残薬メモ");
+    type(field("living_note"), "合成の住まい");
+    type(until, "2026-02-01");
+    group.tagName = "DETAILS"; // The browser's tagName used by revealEditorField.
+    group.open = false;
+    editor.querySelector('[type="submit"]')?.focus();
+    await save({code: "invalid_fields", fields: ["profile_remaining_until"]});
+    assert.equal(posts.length, 1);
+    assert.equal(group.open, true, "the closed part opens");
+    assert.ok(document.activeElement === until, "the focus is on the refused field");
+    assert.equal(until.getAttribute("aria-invalid"), "true");
+    const summary = editor.querySelector(".form-problems");
+    assert.equal(summary.hidden, false, "the list of every problem stays");
+    assert.match(content(summary), /服薬.*残薬の最終日.*確認してください/s);
+    assert.deepEqual(["remaining_note", "living_note", "remaining_until"].map(name => field(name).value),
+      ["合成の残薬メモ", "合成の住まい", "2026-02-01"]);
+    assert.equal(form.dataset.unsaved, "true");
+    // 基本情報の欄も同じ。直せばエラーは消え、ほかの入力は残る。
+    type(until, "2026-02-02");
+    assert.equal(summary.hidden, true);
+    await save({code: "invalid_fields", fields: ["name"]});
+    assert.ok(document.activeElement === editor.querySelector('[name="name"]'));
+    assert.equal(field("living_note").value, "合成の住まい");
+  });
+  // ほかの記録のフォームは、今まで通りエラーの一覧へ移る。
+  const original = sandbox.hcPost, hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const form = vm.runInContext("recordForm", sandbox)("organization", [["name", "名称（必須）", "text"]], null, () => {});
+  document.body.append(form);
+  try {
+    hc.actor = 1;
+    sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["name"]});};
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.ok(document.activeElement === form.querySelector(".form-problems"));
+  } finally {
+    sandbox.trackEditor(form, false);
+    form.remove();
+    sandbox.hcPost = original;
+    hc.actor = actor;
+  }
+}
+
 module.exports = [
   direct(checkFacilityKindForm),
   direct(checkKeypersonContacts),
@@ -1131,6 +1185,7 @@ module.exports = [
   direct(checkPatientProfile),
   direct(checkPatientFiles),
   collected("the patient editor lists its parts in the register's table of contents", checkProfileIndex),
+  collected("a refused field inside a closed part of the patient editor opens and keeps every input", checkHiddenProfileProblem),
   direct(checkRecordActions),
   direct(checkSheetPrescriptions),
   direct(checkRegisterNavigation),

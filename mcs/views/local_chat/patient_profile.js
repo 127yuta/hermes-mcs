@@ -72,7 +72,7 @@ const PROFILE_ERROR_TEXT = {
 };
 function profileEditor(schema, previous = {}) {
   const entries = new Map(), counters = [];
-  function editorGroup(group) {
+  function editorGroup(group, page) {
     const count = el("span", null, "profile-count");
     const details = el("details", null, "profile-group", {open: true},
       el("summary", null, "", el("span", group.title), count));
@@ -81,6 +81,7 @@ function profileEditor(schema, previous = {}) {
       const row = el("div", null, "profile-row profile-cols-" + fields.length);
       for (const spec of fields) {
         const item = profileField(spec, previous[spec.key]);
+        item.part = page.title;
         entries.set(spec.key, item);
         items.push(item); row.append(item.box);
       }
@@ -95,7 +96,7 @@ function profileEditor(schema, previous = {}) {
     counters.push(countAnswers);
     return details;
   }
-  const pages = schema.pages.map(page => ({...page, groups: page.groups.map(editorGroup)}));
+  const pages = schema.pages.map(page => ({...page, groups: page.groups.map(group => editorGroup(group, page))}));
   const recount = () => counters.forEach(update => update());
   recount();
   function collect(form, draft) {
@@ -110,10 +111,10 @@ function profileEditor(schema, previous = {}) {
   }
   function problems(error) {
     const issues = [];
-    for (const [key, {input, spec}] of entries) {
+    for (const [key, {input, spec, part}] of entries) {
       if (!error.fields?.includes("profile_" + key)) continue;
       const text = PROFILE_ERROR_TEXT[key] || (spec.kind === "tel" ? "数字と + - ( ) 空白で入力してください。" : "入力を確認してください。");
-      issues.push({input, prefix: spec.label + "　", text});
+      issues.push({input, prefix: `${part}　${spec.label}　`, text});
     }
     return issues;
   }
