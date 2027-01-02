@@ -2,6 +2,7 @@
 import base64
 from contextlib import closing
 import fcntl
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -246,18 +247,23 @@ def _process(db, job, root, stopped):
 
 
 def run_one(db, *, root=HOME, stopped=lambda: False):
+    """1件を進める。続けて次を引き取ってよいとき（1件が待ち行列を抜けたとき）だけ真。
+
+    資源待ちの保留では偽を返す。続けると、混雑1回で後ろの録音の保留回数まで進む。
+    """
     if _pipeline_v2().has_runnable_v2(db):
-        _pipeline_v2().run_one_v2(db, root=root, stopped=stopped)
-        return
+        result = _pipeline_v2().run_one_v2(db, root=root, stopped=stopped)
+        return result is not None and result["status"] in ("ready", "silent", "failed")
     path = audio.root_for(db).parent / _pipeline_v2().V2_LEDGER_LOCK_NAME
     with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+b") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            return
+            return False
         job = _claim(db, root)
         if job:
             _process(db, job, root, stopped)
+        return job is not None
 
 
 def _has_v1_work(db):
@@ -277,19 +283,40 @@ class Worker:
         self.registry = registry
         self.stop = threading.Event()
         self.thread = None
+        self._woken = threading.Event()
+        self._retry_at = math.inf  # 次の保留の再試行時刻（time.time）
+
+    def wake(self):
+        """受付の確定後に呼ぶ。合図を残すだけで認識は待たない。失われても定期巡回が拾う。"""
+        self._woken.set()
+
+    def due(self, now=None):
+        """定期巡回を待たずに tick するときだけ真。"""
+        return self._woken.is_set() or (time.time() if now is None else now) >= self._retry_at
 
     def tick(self, db):
-        if (self.path.resolve() != store.default_path(HOME).resolve() or self.stop.is_set()
-                or (self.thread and self.thread.is_alive())):
+        if self.thread and self.thread.is_alive():
+            return  # 合図は消さず、終わった後の周回で引き取る
+        self._woken.clear()
+        self._retry_at = math.inf
+        if self.path.resolve() != store.default_path(HOME).resolve() or self.stop.is_set():
             return
         if _pipeline_v2().has_runnable_v2(db) or _has_v1_work(db):
             self.thread = threading.Thread(target=self._run, daemon=True)
             self.thread.start()
+        else:
+            self._schedule_retry(db)
+
+    def _schedule_retry(self, db):
+        self._retry_at = _pipeline_v2().next_retry_at_v2(db) or math.inf
 
     def _run(self):
         try:
             with closing(store.connect(self.path, self.registry.modules, migrate=False)) as db:
-                run_one(db, stopped=self.stop.is_set)
+                # 1件が終わったら巡回を待たず次へ進む。実行はこのスレッドの1件ずつ。
+                while not self.stop.is_set() and run_one(db, stopped=self.stop.is_set):
+                    pass
+                self._schedule_retry(db)
         except (OSError, sqlite3.Error, ValueError):
             pass
 
