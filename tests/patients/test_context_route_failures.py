@@ -70,7 +70,8 @@ def _failed_cloud_draft(runtime, cloud):
     return json.loads(failure["meta"])
 
 
-def test_local_rebuild_waits_for_pass_and_keeps_the_previous_publication(runtime, cloud):
+def test_local_rebuild_waits_for_pass_and_keeps_the_previous_publication(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, calls = runtime
     seed(led, body="完全合成の居住記録です。")
     drain(runtime)
@@ -120,7 +121,8 @@ def test_legacy_skip_cannot_publish_the_same_failed_input_on_another_route(runti
         assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alias(runtime, cloud):
+def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alias(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, _, _ = runtime
     seed(led, body="完全合成の居住記録です。")
     with patch.object(semantic_jev, "api_key", return_value=None):
@@ -141,7 +143,8 @@ def test_existing_skip_distinguishes_a_different_input_from_a_whole_patient_alia
         assert readiness.context_view_input(led.db, 1, cfg=CFG) is None
 
 
-def test_later_pass_on_another_route_allows_skip_until_the_next_failure(runtime, cloud):
+def test_later_pass_on_another_route_allows_skip_until_the_next_failure(runtime, cloud, monkeypatch):
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, _ = runtime
     seed(led, body="完全合成の居住記録です。")
     doc, meta = _cloud_draft(runtime)

@@ -483,7 +483,7 @@ def _stored_unit_key(meta, chunk_span):
 # What an audit, its hold or a retry records on a scan row. The rest of the row is the scan's own result.
 _scan_audit_fields = frozenset((
     "audited", "audited_chunks_sig", "source_quality_audit_key", "source_quality_state",
-    "quality_state", "quality_hold_key", "quality_repeats", "quality_reask_at", "quality_refused_sig",
+    "quality_state", "quality_hold_key", "quality_repeats", "quality_reask_at", "quality_reask_local", "quality_refused_sig",
     "failure", "failure_breakdown", "failure_at", "held", "attempts", "next_try",
     "checks", "retry_generation", "retry_model", "same_reason", "same_reason_streak"))
 
@@ -859,28 +859,28 @@ def _receipt_policies(cfg):
     if errors:
         return [], errors
     block = cfg.get("semantic", {})
-    paused = block.get("mode") == "off"
-    if "judge" in block or ("mode" in block and not paused):
+    if "judge" in block:
         return [primary], []
-    if paused:
-        # Reconstruct the actual automatic policy, including its candidate
-        # fingerprint. Pinning judge=local would identify a different candidate.
-        cfg = {**cfg, "semantic": {k: v for k, v in block.items() if k != "mode"}}
+    if block.get("mode") != "off":
+        local = semantic_policy.local_fallback_candidate(primary)
+        return ([primary, local] if local is not None else [primary]), []
+    # Reconstruct the actual automatic policy, including its candidate
+    # fingerprint. Pinning judge=local would identify a different candidate.
+    cfg = {**cfg, "semantic": {k: v for k, v in block.items() if k != "mode"}}
     local_policy, local_errors = semantic_policy.semantic_config(cfg, key_present=False)
     if local_errors or local_policy["judge"] == primary["judge"]:
         return [primary], []
     policies = [primary, local_policy]
-    if paused:
-        # Shadow binds the judge selection rule as well as the actual judge.
-        # The explicit off mode names fixed Jev, while an automatic Jev PASS
-        # carries the pre-pause fingerprint. Canonical uses its approved rule.
-        if primary["fact_source"] == "shadow":
-            automatic_jev, jev_errors = semantic_policy.jev_scope_policy(cfg)
-            if not jev_errors and automatic_jev["candidate_fingerprint"] != primary["candidate_fingerprint"]:
-                policies.append(automatic_jev)
-        for policy in policies[1:]:
-            for key in ("mode", "project_ids", "daily_request_budget"):
-                policy[key] = primary[key]
+    # Shadow binds the judge selection rule as well as the actual judge.
+    # The explicit off mode names fixed Jev, while an automatic Jev PASS
+    # carries the pre-pause fingerprint. Canonical uses its approved rule.
+    if primary["fact_source"] == "shadow":
+        automatic_jev, jev_errors = semantic_policy.jev_scope_policy(cfg)
+        if not jev_errors and automatic_jev["candidate_fingerprint"] != primary["candidate_fingerprint"]:
+            policies.append(automatic_jev)
+    for policy in policies[1:]:
+        for key in ("mode", "project_ids", "daily_request_budget"):
+            policy[key] = primary[key]
     return policies, []
 
 

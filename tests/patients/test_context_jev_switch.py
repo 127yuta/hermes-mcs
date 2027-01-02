@@ -18,6 +18,7 @@ if __name__ == "__main__":
     import _mcs_path  # noqa: F401
 
 import bounded_http
+import cloud_circuit
 import extract_llm
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from mcs_contract import Message, UnreadPatient
@@ -29,6 +30,7 @@ import semantic_jev
 import semantic_policy
 import semantic_runtime
 import semantic_store
+import semantic_transport
 import test_cloud_switch_settlement as settlement
 
 
@@ -58,26 +60,208 @@ class ContextJevSwitch(unittest.TestCase):
         self.assertEqual((url, method), (semantic_jev.JEV_ENDPOINT, "POST"))
         self.posts += 1
         self.after_post()
+        answers = self.answers(body["questions"])
+        return 200, {}, json.dumps(dict(model=body["model"], answers=answers,
+                                        usage=dict(input_tokens=1, output_tokens=1))).encode()
+
+    @staticmethod
+    def answers(questions):
         answers = {}
-        for name, question in body["questions"].items():
+        for name, question in questions.items():
             options = question["criteria"]
             choice = next(o for o in ("supports", "omission_ok", "complete", "routine") if o in options)
             answers[name] = dict(type="choice", choice=choice, confidence=1.0,
                                  probabilities={o: float(o == choice) for o in options})
-        return 200, {}, json.dumps(dict(model=body["model"], answers=answers,
-                                        usage=dict(input_tokens=1, output_tokens=1))).encode()
+        return answers
 
     def seed(self):
         self.fixture.seed_summary()
         self.fixture.on_post = lambda: None
 
-    def run_context(self, ticks=8):
+    def run_context(self, ticks=8, *, admit_local=False, seconds=61):
         for _ in range(ticks):
             result = refresh.run_due(self.ledger, self.cfg, deadline=time.monotonic() + 600, admit=lambda: True,
-                                     local_admit=lambda: False, role="any", record_status_enabled=False)
-            self.now += 61
+                                     local_admit=lambda: admit_local, role="any", record_status_enabled=False)
+            self.now += seconds
             if result.get("reason") == refresh.NOTHING_DUE_REASON:
                 break
+        return result
+
+    def automatic(self):
+        self.cfg["semantic"].pop("judge")
+        self.seed()
+        self.local_calls = 0
+
+        def evaluate(prompt, timeout=None, max_tokens=None):
+            self.local_calls += 1
+            questions = json.loads(prompt.rsplit("\nquestions:\n", 1)[1])
+            return json.dumps({"answers": self.answers(questions)})
+
+        self.enterContext(patch.object(semantic_transport, "llm_chat", evaluate))
+
+    def assert_local_checks(self):
+        usage = self.ledger.artifacts("semantic_usage")
+        self.assertEqual((self.posts, self.local_calls, len(usage)), (0, 3, 3))
+        self.assertEqual(semantic_store.jev_usage_today(self.ledger), 0)
+        self.assertTrue(all(row["model"].startswith("local-jev/") for row in usage))
+        self.assertTrue(all(json.loads(row["meta"])["judge_provider"] == "local" for row in usage))
+        self.assertEqual(len(self.ledger.artifacts(state.QUALITY_PASS)), 1)
+        self.assertEqual(len(self.ledger.artifacts("patient_context_source_quality_pass_v1")), 1)
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+        self.assertEqual(len(self.fixture.posts), 2)
+
+    def test_missing_quality_grant_uses_local_and_recovery_reuses_both_passes(self):
+        self.automatic()
+        self.switch()
+        self.run_context(admit_local=True)
+        self.assert_local_checks()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.assertEqual(self.run_context(admit_local=True)["done"], 0)
+        self.assert_local_checks()
+
+    def test_open_payment_circuit_uses_local_without_resetting_the_circuit(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        for _ in range(6):
+            cloud_circuit.record_circuit_result(self.ledger, semantic_jev.JevError("payment_required", status=402))
+        self.assertTrue(cloud_circuit.circuit_open(self.ledger))
+        self.run_context(admit_local=True, seconds=1)
+        self.assert_local_checks()
+        self.assertTrue(cloud_circuit.circuit_open(self.ledger))
+
+    def test_zero_external_budget_uses_local_only(self):
+        self.cfg["semantic"]["daily_request_budget"] = 0
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(admit_local=True)
+        self.assert_local_checks()
+
+    def test_off_and_out_of_scope_never_dispatch_a_fallback(self):
+        for setting in ({"mode": "off"}, {"project_ids": [2]}):
+            with self.subTest(setting=setting), ExitStack() as stack:
+                self.open_case(stack.enter_context)
+                self.cfg["semantic"].update(setting)
+                self.automatic()
+                self.switch()
+                self.run_context(admit_local=True)
+                self.assertEqual((self.posts, self.local_calls), (0, 0))
+                self.assertFalse(self.ledger.artifacts("semantic_usage"))
+
+    def test_local_source_timeout_reasks_once_without_a_jev_key(self):
+        self.automatic()
+        self.switch()
+        self.run_context(3, admit_local=True)
+        first = self.now
+        with patch.object(semantic_transport, "llm_chat", side_effect=TimeoutError) as request:
+            self.assertEqual(self.run_context(1, admit_local=True)["reason"], "source_quality_unknown")
+            self.now = first + 21599
+            self.assertEqual(self.run_context(1, admit_local=True)["done"], 0)
+            request.assert_called_once()
+        self.now = first + 21600
+        self.assertEqual(self.run_context(1, admit_local=True).get("lane"), "C")
+        self.run_context(admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (0, 3))
+        self.assertEqual(semantic_store.jev_usage_today(self.ledger), 0)
+        self.assertEqual(len(self.ledger.artifacts("patient_context_source_quality_pass_v1")), 1)
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+        self.assertEqual(self.run_context(admit_local=True)["done"], 0)
+        self.assertEqual(len(self.ledger.artifacts("semantic_usage")), 4)
+
+    def test_healthy_then_disabled_keeps_settled_jev_results(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(admit_local=True)
+        self.assert_checked()
+        self.switch()
+        self.run_context(admit_local=True)
+        self.assert_checked()
+        self.assertEqual(self.local_calls, 0)
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+
+    def test_recovery_during_source_pages_finishes_locally_then_prefers_jev(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(3, admit_local=True)
+        self.assertTrue(self.ledger.artifacts(state.QUALITY_PASS))
+        self.switch()
+        self.assertEqual(self.run_context(1, admit_local=True)["lane"], "C")
+        self.assertEqual((self.posts, self.local_calls), (1, 1))
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (1, 2))
+        self.assertEqual(len(self.ledger.artifacts("semantic_usage")), 3)
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+
+    def test_recovery_after_first_local_summary_routes_new_source_to_jev(self):
+        self.automatic()
+        self.switch()
+        self.run_context(2, admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (0, 1))
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (2, 1))
+        self.assertEqual(len(self.ledger.artifacts("semantic_usage")), 3)
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+
+    def test_jev_answers_can_finish_without_sending_again_after_switch_off(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(2, admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (1, 0))
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
+        self.switch()
+        self.run_context(admit_local=True)
+        self.assertTrue(self.ledger.artifacts(state.QUALITY_PASS))
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
+        self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
+        self.assertEqual((self.posts, self.local_calls), (1, 2))
+        self.assertEqual(semantic_store.jev_usage_today(self.ledger), 1)
+
+    def test_local_admission_is_required_and_unspent_work_can_resume(self):
+        self.automatic()
+        self.switch()
+        self.run_context(4)
+        self.assertEqual((self.posts, self.local_calls), (0, 0))
+        self.assertFalse(self.ledger.artifacts("semantic_usage"))
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
+        self.now += 3600
+        self.run_context(admit_local=True)
+        self.assert_local_checks()
+
+    def test_automatic_external_partial_keeps_its_original_questions(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.run_context(4, admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (2, 0))
+        self.switch()
+        self.run_context(3, admit_local=True)
+        self.assertEqual((self.posts, self.local_calls), (2, 0))
+        self.assertFalse(self.ledger.artifacts("patient_context_source_quality_skipped_v1"))
+        self.switch("MCS_JEV_ENABLED=on\n")
+        self.now += 3600
+        self.run_context(admit_local=True)
+        self.assert_checked()
+
+    def test_unanswered_jev_reservation_is_not_resent_to_a_local_judge(self):
+        self.automatic()
+        self.switch("MCS_JEV_ENABLED=on\n")
+
+        def timeout():
+            raise TimeoutError
+
+        self.after_post = timeout
+        self.run_context(2, admit_local=True)
+        self.assertEqual(self.posts, 1)
+        self.switch()
+        self.run_context(4, admit_local=True)
+        attempts = [json.loads(r["meta"]) for r in self.ledger.artifacts("semantic_usage")
+                    if json.loads(r["meta"])["operation"] == "patient_summary_quality"]
+        self.assertEqual(len(attempts), 1)
+        self.assertNotIn("quality_result", attempts[0])
+        self.assertEqual(self.posts, 1)
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
+        self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
+        self.assertIsNone(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
 
     def assert_checked(self):
         usage = [json.loads(row["meta"]) for row in self.ledger.artifacts("semantic_usage")]

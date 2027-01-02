@@ -1,0 +1,12 @@
+{
+  "category": "changed",
+  "title": "Jevを使えない間もこのMacで患者の資料と概況を確認",
+  "summary": "判定先を指定していない場合は、Jevに新しい依頼を送れない間、このMacで患者の資料と概況の品質を確認します。Jevが復旧すると、新しい確認からJevを優先します。",
+  "upgrade": "設定の変更は不要です。患者の対象範囲、意味解析の停止、外部送信の許可と費用上限は変わりません。",
+  "details": [
+    "確認を始めた資料や概況は、途中で別の判定先に送り直しません。保存済みの回答と原典を照合し、有効な判定を引き続き使います。",
+    "このMacで資料の確認中に応答が途絶えた場合も、従来の再照会の期限と回数を守ります。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/patient_context_quality_controller.py", "mcs/semantic/semantic_usage_receipts.py"]
+}

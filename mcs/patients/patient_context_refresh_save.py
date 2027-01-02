@@ -37,10 +37,14 @@ _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
                           *, expected=None, alternate_input_keys=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
+    import semantic_policy
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
-            or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)
-            or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy)):
+            or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)):
         return "save_policy_changed"
+    if identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy):
+        live_policy = semantic_policy.local_fallback_candidate(live_policy)
+        if live_policy is None or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy):
+            return "save_policy_changed"
     if ((not patient_context_quality_receipts._quality_skip_receipt(
             db, pid, identity, selected, live_policy["match_threshold"], alternate_input_keys=alternate_input_keys)
          if skipped else not patient_context_quality_receipts._quality_passed(db, pid, identity, expected=expected))
@@ -738,7 +742,7 @@ def _save_summary_quality_wait(u, quality, wait):
 # The failure state of a scan row, as ``patient_context_refresh_readiness._reopened`` clears it (``next_try``,
 # also part of it, is rewritten by the hold). An audit hold is no failure of the scan: a failure kept with
 # the hold would refuse the next audit of the row again.
-_AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at")
+_AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at", "quality_reask_local")
 
 
 def _save_audit_hold(u, *, clock=None):
@@ -752,9 +756,17 @@ def _save_audit_hold(u, *, clock=None):
         # question: an in-flight reask stays unknown but has no further reask time.
         import semantic_runtime
         try:
+            assessment = patient_context_refresh_state._quality_assessment_for_config(cfg)
+            if saved.get("quality_reask_local") is True:
+                import semantic_policy
+                policies, errors = patient_context_refresh_state._receipt_policies(cfg)
+                local = next((policy for policy in policies if semantic_policy.local_judge(policy)), None)
+                if errors or local is None:
+                    return
+                assessment = patient_context_refresh_state._quality_assessment(local)
+                u.source_quality_reask_local = True
             identity = patient_context_refresh_sources._source_quality_capture(
-                ledger.db, pid, cfg, context_plan.source_key(source),
-                patient_context_refresh_state._quality_assessment_for_config(cfg), route=u.snapshot["route"],
+                ledger.db, pid, cfg, context_plan.source_key(source), assessment, route=u.snapshot["route"],
                 rescan_signal_key=u.rescan_signal_key if u.rescan else None)["identity"]
             due = semantic_runtime.patient_source_reask_at(ledger.db, pid, identity, identity["fact_ids"])
             unresolved = due is not None or semantic_runtime.patient_summary_request_problem(
@@ -788,6 +800,8 @@ def _save_audit_hold(u, *, clock=None):
          "quality_hold_key": key,
          "quality_repeats": repeats,
          "quality_reask_at": u.source_quality_reask_at if waits else None}
+    if waits and u.source_quality_reask_at is not None and u.source_quality_reask_local:
+        content["quality_reask_local"] = True
     # Read the clock after the save-time rechecks so they cannot consume the wait.
     retry_from = max(u.now, clock()) if clock is not None else u.now
     content["next_try"] = u.now if quality == "pending" else retry_from + wait

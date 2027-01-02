@@ -245,7 +245,7 @@ def _jev_share_left(scfg, purpose, used):
                 or semantic_policy.patient_context_jev_cap(scfg["daily_request_budget"], purpose) > used)
 
 
-def _source_reask_blocked(db, pid, cfg):
+def _source_reask_blocked(db, pid, cfg, *, local=False):
     """Whether no source check of this patient can be asked now, as far as it shows without a key:
     the settings, the judge's patient scope and today's share. An unreadable answer counts as
     blocked, so no waiting place is shown on a guess."""
@@ -254,8 +254,14 @@ def _source_reask_blocked(db, pid, cfg):
     from semantic_store import jev_usage_today
     try:
         scfg, errs = semantic_policy.jev_scope_policy(cfg)
-        if (errs or not semantic_policy.judge_available(scfg, True)
-                or semantic_policy.jev_scope_excludes(scfg, pid)):
+        if errs or semantic_policy.jev_scope_excludes(scfg, pid):
+            return True
+        if local and not semantic_policy.local_judge(scfg):
+            import cloud_policy
+            scfg = semantic_policy.local_fallback_candidate(scfg)
+            if scfg is None or cloud_policy.stopped(SimpleNamespace(db=db)):
+                return True
+        if not semantic_policy.judge_available(scfg, True):
             return True
         used = None if semantic_policy.local_judge(scfg) else jev_usage_today(SimpleNamespace(db=db))
         return not _jev_share_left(scfg, "source", used)
@@ -278,7 +284,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     counts = dict.fromkeys(("total", "eligible", "scanned", "audited", "skipped", "pending", "held", "failed",
                            "incomplete", "excluded", "observed_empty"), 0)
     quality = {"held": 0, "failed": 0, "summary": None}
-    reask_blocked = None
+    reask_blocked = {}
     usable = 0
     publishable = 0
     gaps = 0
@@ -309,9 +315,10 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 waits = scan.get("_quality_held")
                 # A question due to be asked again still waits while the worker cannot ask it.
                 if not waits and patient_context_refresh_sources._reask_due(scan):
-                    if reask_blocked is None:
-                        reask_blocked = _source_reask_blocked(db, pid, cfg)
-                    waits = reask_blocked
+                    local = scan.get("quality_reask_local") is True
+                    if local not in reask_blocked:
+                        reask_blocked[local] = _source_reask_blocked(db, pid, cfg, local=local)
+                    waits = reask_blocked[local]
                 if waits:
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
@@ -1104,12 +1111,19 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     quality_required = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
     summary_skipped = meta.get("quality_audit_status") == "SKIPPED"
     source_skipped = any(scan.get("_audit_skipped") for scan in scans)
-    # A source question left without an answer may be asked once more only while Jev can take it.
+    # Only a due local question may bypass the external recheck gates. This is
+    # a scheduling hint. The claim holder proves the original reservation again.
     prior_source_failure = None
+    local_blocked = None
     def _needs_source_reask(scan):
-        nonlocal prior_source_failure
+        nonlocal prior_source_failure, local_blocked
         if not patient_context_refresh_sources._reask_due(scan):
             return False
+        if scan.get("quality_reask_local") is True:
+            if local_blocked is None:
+                local_blocked = _source_reask_blocked(db, pid, cfg, local=True)
+            if not local_blocked:
+                return False
         if context_artifacts.cloud_requested(scan.get("_source_meta") or {}):
             return True
         if prior_source_failure is None:

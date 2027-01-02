@@ -558,6 +558,30 @@ def patient_summary_usage_prunable(db, project_id, raw):
     return _quality_answer_evidence(db, project_id, request, dict.fromkeys(invalid), purpose=purpose)
 
 
+def patient_quality_started_judge(db, pid, identity):
+    """Pin subsequent pages to the original judge, including an unanswered reservation.
+
+    The audit key includes the judge. Compare the input and candidate instead,
+    so that recovering Jev cannot restart a local page (or vice versa).
+    """
+    operation, _ = _quality_purpose(identity.get("purpose", "summary"))
+    rows = db.execute(
+        "SELECT meta FROM artifacts WHERE project_id=? AND kind='semantic_usage' "
+        "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.quality_request.input_key')=? "
+        "AND json_extract(meta,'$.quality_request.candidate_key')=? ELSE 1 END "
+        "ORDER BY artifact_id DESC", (pid, identity["input_key"], identity["candidate_key"]))
+    for raw, in rows:
+        meta = _quality_json(raw)
+        request = _quality_bound(meta)
+        if request is None or meta.get("operation") != operation:
+            raise ValueError("patient_summary_request_invalid")
+        if (_unasked_key(meta.get("quality_result")) == "not_sent"
+                and _quality_result_parts(meta, request) is not None):
+            continue
+        return "local" if meta.get("judge_provider") == "local" else "jev"
+    return None
+
+
 def patient_summary_request_problem(db, pid, identity, fact_ids, *, purpose="summary"):
     """Return a durable unknown or exhausted-invalid reason for logical questions."""
     if purpose == "source":
