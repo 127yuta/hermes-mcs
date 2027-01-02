@@ -12,15 +12,19 @@ import homecare_audio_diarization_store as diarization
 import homecare_audio_live_policy as policy
 import homecare_catalog
 import homecare_links as links
+import homecare_modules
 import homecare_records as records
+import homecare_store
+import homecare_testkit
 import homecare_transcription
 import homecare_visits as visits
-from homecare_store import transaction
+from homecare_store import Conflict, transaction
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 TAG = "a" * 32
 ALL = ("live_preview", "precompute", "live_speaker")
 OK = (None, None, None, None, None)
+REAL_READY = homecare_transcription.ready
 
 
 @pytest.fixture(autouse=True)
@@ -161,7 +165,9 @@ def test_one_live_permission_missing_keeps_the_recording(world, change, expected
 def test_saved_transcription_unready_refuses_a_new_recording_but_not_a_running_one(world, monkeypatch):
     world.audio_id = world.start()
     monkeypatch.setattr(homecare_transcription, "ready", lambda db, **kwargs: False)
-    assert codes(world.decide()) == ("transcription_not_ready",) * 5
+    fresh = new_visit(world.db, world.actor, world.patient, "11:00")
+    assert codes(world.decide(visit_id=fresh, actor_context=session(world.actor, "b" * 32))) == (
+        "transcription_not_ready",) * 5
     assert codes(world.running()) == (None, "transcription_not_ready", None, "transcription_not_ready", None)
 
 
@@ -244,3 +250,160 @@ def test_a_ledger_without_the_new_settings_is_off(world):
                      (policy.LIVE_PREVIEW_KEY, policy.PRECOMPUTE_KEY, policy.LIVE_SPEAKER_KEY))
     assert codes(world.decide()) == (None, None, "off", "off", "off")
     assert world.source.calls == 0
+
+
+def sql(db, statement, *values):
+    db.execute(statement, values)
+
+
+@pytest.mark.parametrize("change, code", [
+    (lambda w: refuse(w), "refused"),
+    (lambda w: write(w.db, w.actor, "audio-consent.record", {
+        "patient": w.patient, "expected_version": 1,
+        "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "declined"}}), "no_consent"),
+    (lambda w: sql(w.db, "UPDATE visits SET status='done' WHERE visit_id=?", w.visit), "visit_closed"),
+    (lambda w: sql(w.db, "UPDATE visits SET status='cancelled' WHERE visit_id=?", w.visit), "visit_closed"),
+    (lambda w: sql(w.db, "UPDATE visits SET visit_date='2020-01-01' WHERE visit_id=?", w.visit), "not_today"),
+    (lambda w: sql(w.db, "UPDATE visits SET staff_id=NULL WHERE visit_id=?", w.visit), "unassigned"),
+], ids=["refused", "declined", "done", "cancelled", "another_day", "unassigned"])
+def test_a_visit_that_may_not_be_started(world, change, code):
+    change(world)
+    assert codes(world.decide()) == (code,) * 5
+    assert world.source.calls == 0
+
+
+def refuse(world):
+    with transaction(world.db):
+        audio.refuse_tx(world.db, world.visit, actor=world.actor)
+
+
+def test_a_patient_without_any_consent(world):
+    other = records.create(world.db, "patient", {"name": "合成 太郎", "phone": "0"}, actor=world.actor,
+                           registry=REGISTRY)["patient_id"]
+    links.link(world.db, other, 12, actor=world.actor)
+    assert world.decide(visit_id=new_visit(world.db, world.actor, other, "11:00")).recording == "no_consent"
+
+
+def test_the_start_reports_what_the_intake_would_refuse(world):
+    world.audio_id = world.start()
+    assert world.decide().recording == "audio_not_allowed"
+    second = new_visit(world.db, world.actor, world.patient, "11:00")
+    assert world.decide(visit_id=second).recording == "audio_busy"
+    # 途切れた録音は、開始を妨げない
+    assert world.decide(now=time.time() + audio.IDLE_SECONDS + 5).recording is None
+    with pytest.raises(Conflict, match="audio_not_allowed"):
+        world.start()
+    sql(world.db, "UPDATE visit_audio SET state='sealed',samples=? WHERE audio_id=?",
+        audio.VISIT_MAX_SAMPLES, world.audio_id)
+    assert world.decide().recording == "audio_too_long"
+    assert not world.db.in_transaction
+
+
+def test_an_expired_recording_has_ended(world):
+    world.audio_id = world.start()
+    sql(world.db, "UPDATE visit_audio SET delete_after=1 WHERE audio_id=?", world.audio_id)
+    assert world.running().recording == "recording_ended"
+
+
+@pytest.mark.parametrize("column", ["revoked_at", "expires_at", "idle_deadline"])
+def test_an_ended_sign_in_is_asked_to_sign_in_before_anything_else(world, column):
+    world.audio_id = world.start()
+    ids = {}
+    for index, actor in enumerate((world.actor, world.other)):
+        ids[actor] = world.db.execute(
+            "INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at) "
+            "VALUES(?,?,'synthetic@example.invalid',1,?)", (str(index) * 64, actor, time.time() + 3600)).lastrowid
+
+    def context(actor):
+        return {**session(actor), "session_id": ids[actor]}
+
+    assert world.running(phase="infer", actor_context=context(world.actor)).recording is None
+    sql(world.db, f"UPDATE staff_sessions SET {column}=1")
+    for actor in (world.actor, world.other):
+        assert world.running(phase="infer", actor_context=context(actor)).recording == "auth_required"
+
+
+@pytest.mark.parametrize("change", [
+    lambda w: sql(w.db, "UPDATE visits SET version=version+1 WHERE visit_id=?", w.visit),
+    lambda w: sql(w.db, "DELETE FROM staff_qualifications WHERE staff_id=?", w.actor),
+    # 職種を外して戻すと、職種は同じでも職員の版が進む
+    lambda w: sql(w.db, "UPDATE staff SET version=version+2 WHERE staff_id=?", w.actor),
+    lambda w: sql(w.db, "UPDATE homecare_settings SET version=version+2 WHERE key=?", audio.ENABLED_KEY),
+    lambda w: sql(w.db, "UPDATE homecare_settings SET version=version+2 WHERE key=?",
+                  diarization.DIARIZATION_ENABLED_KEY),
+], ids=["visit_version", "qualifications", "staff_version", "recording_switch", "diarization_switch"])
+def test_a_changed_input_makes_a_new_generation(world, change):
+    world.audio_id = world.start()
+    before = world.running().generation
+    change(world)
+    decision = world.running(generation=before)
+    assert decision.generation != before and decision.live_preview == "generation_changed"
+
+
+def test_a_new_diarization_consent_discards_only_the_speaker_results(world):
+    world.audio_id = world.start()
+    first = world.running()
+    revoke_diarization(world)
+    with transaction(world.db):
+        diarization.record_tx(world.db, world.patient, {
+            "explained_on": visits.site_today(), "explanation_version": "v1", "recipient": "self",
+            "decision": "agreed"}, expected_version=2, actor=world.actor)
+    decision = world.running(generation=first.generation, speaker_generation=first.speaker_generation)
+    assert codes(decision) == (None, None, None, None, "generation_changed")
+    assert decision.speaker_generation not in (None, first.speaker_generation)
+
+
+@pytest.mark.parametrize("digest", [None, "", "c" * 63, "z" * 64])
+def test_without_a_configuration_identity_nothing_live_is_approved(world, digest):
+    decision = world.decide(config_digest=digest)
+    assert codes(decision) == (None, None, "not_approved", "not_approved", "not_approved")
+
+
+@pytest.mark.parametrize("arguments", [
+    {"instance": ""}, {"instance": 1}, {"phase": "respond", "audio_id": True}, {"phase": "respond", "audio_id": "1"},
+    {"phase": "respond"}, {"audio_id": 1}, {"generation": "a"}, {"speaker_generation": "a"}, {"phase": "later"},
+])
+def test_malformed_arguments_are_refused(world, arguments):
+    with pytest.raises(ValueError, match="bad_request"):
+        world.decide(**arguments)
+
+
+def test_the_callers_readiness_is_used_without_reading_the_configuration_again(world, monkeypatch):
+    def unread(db, **kwargs):
+        raise AssertionError("configuration read again")
+
+    monkeypatch.setattr(homecare_transcription, "ready", unread)
+    assert codes(world.decide(transcription_ready=True)) == OK
+    assert codes(world.decide(transcription_ready=False)) == ("transcription_not_ready",) * 5
+
+
+def test_transcription_turned_off_refuses_a_start(world, monkeypatch):
+    monkeypatch.setattr(homecare_transcription, "ready", REAL_READY)
+    set_switch(world.db, world.actor, homecare_transcription.ENABLED, False)
+    assert codes(world.decide()) == ("transcription_not_ready",) * 5
+
+
+def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path):
+    core = homecare_testkit.through(homecare_modules.CORE, "delivered_documents", tmp_path / "core_0085")
+    db = homecare_store.connect(tmp_path / "legacy.db", (core, *REGISTRY.modules[1:]))
+    try:
+        actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=REGISTRY)["staff_id"]
+        patient = records.create(db, "patient", {"name": "合成 花子", "phone": "0"}, actor=actor,
+                                 registry=REGISTRY)["patient_id"]
+        links.link(db, patient, 11, actor=actor)
+        visit = new_visit(db, actor, patient)
+        for key in (audio.ENABLED_KEY, policy.LIVE_SPEAKER_KEY):
+            set_switch(db, actor, key)
+        consent_id = write(db, actor, "audio-consent.record", {
+            "patient": patient, "expected_version": 0,
+            "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},
+        )["record"]["consent_id"]
+        values = {"demo": False, "actor_context": session(actor), "visit_id": visit}
+        assert codes(policy.decide(db, phase="start", **values)) == (None, None, "off", "off", "no_diarization")
+        audio_id = write(db, actor, "audio.start", {
+            "visit": visit, "expected_visit_version": 1, "consent_id": consent_id})["segment"]["audio_id"]
+        decision = policy.decide(db, phase="respond", audio_id=audio_id, **values)
+        assert codes(decision) == (None, "not_checked", "off", "off", "no_diarization") and decision.generation
+    finally:
+        db.close()
