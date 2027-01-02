@@ -119,6 +119,8 @@ _CORE_SCRIPTS = (
     'duty.js',
     'notice_outbox.js',
     'office_board.js',
+    'sites.js',
+    'partners.js',
     'shifts.js',
     'external_ids.js',
     'import_status.js',
