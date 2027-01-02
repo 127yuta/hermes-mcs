@@ -130,6 +130,10 @@ def _make_complete_synthetic_record(**overrides) -> dict:
                 )
             )
 
+    for row in measurements[1:]:
+        # 構成ごとの分離方式の事前定義。baseline は現行基準（ここでは分離なし）。
+        row["conditions"]["separation"] = acc.PROFILE_SEPARATIONS.get(row["candidate_profile"], "none")
+
     record = {
         "schema_version": acc.SCHEMA_VERSION,
         "tracking_issue": acc.TRACKING_ISSUE,
@@ -146,7 +150,7 @@ def _make_complete_synthetic_record(**overrides) -> dict:
         "measured_at": NOW_TS - 3600.0,
         "max_age_days": 30,
         "criteria": {"max_oldest_queue_wait_seconds": 60.0, "defined_at": NOW_TS - 86400.0},
-        "target_conditions": {**CONDITIONS, "actual_device": "coreml_ane"},
+        "target_conditions": {**CONDITIONS, "separation": "fluidaudio_standard", "actual_device": "coreml_ane"},
         "environment": {
             "hardware_model": "Mac M4 16GB",
             "memory_gb": 16,
@@ -377,8 +381,8 @@ def test_provisional_targets_critical_examples_recovery_and_midrun_failure_trigg
 @pytest.mark.parametrize("field, value", [("max_seconds", 451.0), ("peak_memory_gb", 6.1)])
 def test_without_a_selection_one_candidate_must_meet_targets_under_coexistence_too(field, value):
     record = _make_complete_synthetic_record(selected_candidate=None)
-    # 目標デバイスは、合格させる baseline の実デバイスに合わせる。
-    record["target_conditions"]["actual_device"] = "cpu"
+    # 目標デバイスと分離方式は、合格させる baseline の実測に合わせる。
+    record["target_conditions"].update({"actual_device": "cpu", "separation": "none"})
     together = [row for row in record["measurements"] if row["load_condition"] == "coexistence"]
     # 1候補でも音声単独・同居の両方で目標内なら、保留にしない。
     for row in together[1:]:
@@ -616,5 +620,26 @@ def test_a_boolean_is_not_a_schema_version():
 def test_normal_operations_must_use_the_same_llm():
     result = _decide(lambda record, _row: record["measurements"][0]["conditions"].update(
         {"llm_model": "other-llm"}))
+    assert result["decision"] == "hold"
+    assert "condition_mismatch" in result["reasons"]
+
+
+def test_required_comparisons_may_use_their_own_separation():
+    record = _make_complete_synthetic_record()
+    assert {row["conditions"]["separation"] for row in record["measurements"][1:]} == set(
+        acc.PROFILE_SEPARATIONS.values())
+    assert acc.evaluate_acceptance_record(record, now=NOW_TS)["decision"] == "review_ready"
+
+
+@pytest.mark.parametrize("profile, value", [
+    ("diarization_none", "fluidaudio_standard"),  # 構成の事前定義と違う
+    ("baseline", "fluidaudio_standard"),  # 音声単独と同居で違う
+])
+def test_a_comparison_row_must_keep_its_own_separation(profile, value):
+    def patch(record, _row):
+        next(r for r in record["measurements"] if r["candidate_profile"] == profile)["conditions"].update(
+            {"separation": value})
+
+    result = _decide(patch)
     assert result["decision"] == "hold"
     assert "condition_mismatch" in result["reasons"]

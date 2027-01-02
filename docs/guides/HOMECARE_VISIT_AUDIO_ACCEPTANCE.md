@@ -65,6 +65,16 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 4. `fluidaudio_standard`: FluidAudio 設定 1（標準設定）
 5. `fluidaudio_short_turn`: FluidAudio 設定 2（短発話向け設定）
 
+各構成の測定には、`conditions.separation`（分離方式）を次の値で記録します。違う値は条件不一致です。
+
+| 構成 | `separation` |
+| --- | --- |
+| `diarization_none` | `none` |
+| `pyannote_mps` | `pyannote_community_1` |
+| `fluidaudio_standard` | `fluidaudio_standard` |
+| `fluidaudio_short_turn` | `fluidaudio_short_turn` |
+| `baseline` | 現行基準の分離方式。音声単独と同居で同じ値 |
+
 ### 分離する 3 負荷条件
 
 1. `normal_ops_only`: 通常業務単独（音声処理を動かさない基準負荷）
@@ -103,7 +113,7 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 各測定には次を記録します。
 
 - `test_kind`: `normal` か `overload`。過負荷試験は通常性能の合格に数えません。過負荷でも、重大な誤帰属と原音の欠けは保留します。
-- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目、通常業務単独は `llm_model`・`llm_quantization`・`llm_context_tokens`・`admission` が `target_conditions` と完全に一致する必要があります。
+- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目、通常業務単独は `llm_model`・`llm_quantization`・`llm_context_tokens`・`admission` が `target_conditions` と完全に一致する必要があります。`separation` だけは例外で、`target_conditions` との一致は選んだ候補に求め、ほかの候補は上の表の値で記録します。候補を選んでいない場合、`separation` が一致しない候補は合格に数えません。
 - `actual_device` は、選んだ候補では `target_conditions` と一致する必要があります。候補を選んでいない場合、一致しない候補は合格に数えません。
 - `llm_generation_overlap_seconds`: 音声処理と通常 LLM の生成が実際に重なった秒数。同居で0なら保留します（モデルの常駐だけの測定は数えません）。
 - `min_headroom_bytes`、`max_pressure_level`（1・2・4）、`max_swap_delta_bytes`（開始時との差の最大）、`resource_observation_failures`。空き2GiB未満、圧迫度が1を超える、swap 増が256MiBを超える、観測失敗のいずれかで保留します。schema 1 の `memory_pressure_level`・`swap_delta_mb` を混ぜると保留します。

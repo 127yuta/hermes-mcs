@@ -617,3 +617,37 @@ def test_live_speaker_updates_other_shown_utterances_when_a_binding_changes():
     res = score.score_live_speaker(ref, events)
     assert res["final_wrong_count"] == 0
     assert res["correction_delays_sec"] == [0.5]
+
+
+@pytest.mark.parametrize(("spoken", "heard", "check"), [
+    ("合成薬Aは5mgを中止。合成薬Bは5mgを継続", "合成薬Aは5mgを継続。合成薬Bは5mgを中止", "negation_mismatch"),
+    ("合成薬Aは飲んでいません。合成薬Bは飲んでいます", "合成薬Aは飲んでいます。合成薬Bは飲んでいません",
+     "negation_mismatch"),
+    ("合成薬Aは5mg。合成薬Bは10mg", "合成薬Bは5mg。合成薬Aは10mg", "speaker_final_value_mismatch"),
+])
+def test_same_dose_drugs_are_not_interchangeable(spoken, heard, check):
+    words = [{"term": name, "kind": "drug"} for name in ("合成薬A", "合成薬B")]
+    checks, judgment = _checks(
+        [_seg("r1", "A", 0.0, 1.0, spoken, keywords=words)], [_seg("h1", "A", 0.0, 1.0, heard)],
+    )
+    assert checks[check] > 0
+    assert judgment["status"] == "hold"
+
+
+@pytest.mark.parametrize("heard", ["5 mg ではない", "5mg ではない", "5mg では ない", "5　mgではない"])
+def test_spaces_do_not_detach_a_negation_from_its_quantity(heard):
+    checks, _ = _checks([_seg("r1", "A", 0.0, 1.0, "5mgではない")], [_seg("h1", "A", 0.0, 1.0, heard)])
+    assert set(checks.values()) == {0}
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("残数は1 5mg", [("1", ""), ("5", "mg")]),
+    ("5mg 10mg", [("5", "mg"), ("10", "mg")]),
+    ("5mg B剤", [("5", "mg")]),
+])
+def test_removing_spaces_does_not_join_separate_numbers(text, expected):
+    assert score._parse_speech(text)[0] == [(Decimal(value), unit) for value, unit in expected]
+
+
+def test_a_space_before_iie_still_reads_the_negation():
+    assert sum(score._parse_speech("はい いいえ")[2].values()) == 1

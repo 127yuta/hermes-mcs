@@ -104,6 +104,13 @@ REQUIRED_CANDIDATE_PROFILES = (
     "fluidaudio_standard",
     "fluidaudio_short_turn",
 )
+# 比較構成ごとの分離方式の事前定義。``baseline`` は現行基準なので固定しない。
+PROFILE_SEPARATIONS = {
+    "diarization_none": "none",
+    "pyannote_mps": "pyannote_community_1",
+    "fluidaudio_standard": "fluidaudio_standard",
+    "fluidaudio_short_turn": "fluidaudio_short_turn",
+}
 REQUIRED_LOAD_CONDITIONS = (
     "normal_ops_only",
     "audio_only",
@@ -539,8 +546,14 @@ def _runtime_checks(
     wait_limit: float | None,
     target: dict[str, Any] | None,
     reasons: set[str],
+    *,
+    profile: str,
+    selected: bool,
 ) -> tuple[set[str], dict[str, Any]]:
     """schema 2 の測定1件を検査する。
+
+    分離方式だけは構成ごとに違うので、構成の事前定義に照合し、採用条件との一致は採用候補に求める。
+    ほかの条件は全候補で採用条件と一致させる。
 
     欠測・単位混在・条件不一致は ``reasons`` へ直接加える。値の超過は候補ごとの不合格理由として返し、
     採用対象に当たるかは呼出し側が決める。
@@ -592,7 +605,13 @@ def _runtime_checks(
     facts["conditions"] = valid
     if not all(name in valid for name in keys):
         reasons.add("conditions_missing")
-    if target is not None and any(name in valid and valid[name] != target[name] for name in keys):
+    if target is not None and any(
+        name in valid and valid[name] != target[name]
+        for name in keys if selected or name != "separation"
+    ):
+        reasons.add("condition_mismatch")
+    expected = PROFILE_SEPARATIONS.get(profile)
+    if "separation" in keys and expected and valid.get("separation", expected) != expected:
         reasons.add("condition_mismatch")
     if load_cond == "normal_ops_only":
         return problems, facts
@@ -640,6 +659,7 @@ def _validate_measurements(
     selected_candidate = record.get("selected_candidate")
     selected_30m_ok: bool | None = None
     exceeded_profiles: set[str] = set()  # 音声単独・同居のどちらかで暫定目標を超えた候補
+    separations: dict[str, set[str]] = {}
 
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -824,7 +844,10 @@ def _validate_measurements(
         problems: set[str] = set()
         facts: dict[str, Any] = {}
         if not legacy:
-            problems, facts = _runtime_checks(item, load_cond, wait_limit, target, reasons)
+            problems, facts = _runtime_checks(
+                item, load_cond, wait_limit, target, reasons,
+                profile=profile_norm, selected=selected_candidate == profile_norm,
+            )
             # 通常業務単独の超過は基準負荷そのものが使えないので、候補に関係なく保留にする。
             if load_cond == "normal_ops_only" or selected_candidate == profile_norm:
                 reasons |= problems
@@ -836,6 +859,16 @@ def _validate_measurements(
             elif off_target and selected_candidate is None:
                 # 未選定なら、目標のデバイスで測っていない候補は合格に数えない。
                 exceeded_profiles.add(profile_norm)
+            separation = facts["conditions"].get("separation")
+            if load_cond != "normal_ops_only" and separation is not None:
+                # 同じ構成の音声単独と同居は、同じ分離方式で測る。
+                separations.setdefault(profile_norm, set()).add(separation)
+                if len(separations[profile_norm]) > 1:
+                    reasons.add("condition_mismatch")
+                    has_hold_trigger = True
+                if selected_candidate is None and target is not None and separation != target["separation"]:
+                    # 未選定なら、目標の分離方式でない候補は合格に数えない。
+                    exceeded_profiles.add(profile_norm)
             if load_cond != "normal_ops_only":
                 pair_devices.setdefault((profile_norm, "audio"), set()).add(str(actual_device))
                 if len(pair_devices[(profile_norm, "audio")]) > 1:
