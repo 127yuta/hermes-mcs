@@ -20,6 +20,7 @@ import homecare_store
 import ledger
 import local_chat_files
 import local_chat_homecare
+import local_chat_previews
 import local_chat_requests
 import mcs_local_chat as chat
 import tailnet_client
@@ -664,6 +665,240 @@ def test_an_attachment_outside_the_payload_directory_or_without_integrity_is_not
             assert not sent
     finally:
         store.close()
+
+
+# ---------- inline previews: only images, only to the reader of a recorded page ----------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic image bytes"
+
+
+def _store_file(store, kept, data, name):
+    import hashlib
+    kept.write_bytes(data)
+    with store.db:
+        store.db.execute("UPDATE attachments SET name=?, bytes=?, sha256=? WHERE attachment_id=7",
+                         (name, len(data), hashlib.sha256(data).hexdigest()))
+
+
+def _seed_image(store, root, data=PNG, name="synthetic.png"):
+    """Replace the seeded PDF of attachment 7 by ``data`` under ``name``."""
+    kept = _seed_attachment(store, root, "downloaded")
+    _store_file(store, kept, data, name)
+    return kept
+
+
+def _preview_handler(db, root, *, resident):
+    obj, sent, jsoned, errors = _attachment_handler(db, root)
+    obj.server = SimpleNamespace(tailnet_host="unit.test.ts.net" if resident else None, allowed=None,
+                                 read_only=False, preview_grants=local_chat_previews.PreviewGrants())
+    obj.login = "synthetic@example.test"
+    if not resident:
+        obj.user = None
+
+    def send(status, data=b"", *rest):
+        if hasattr(data, "read"):
+            data = b"".join(iter(lambda: data.read(4), b""))
+        sent.append((status, data, *rest))
+
+    obj._send = send
+    return obj, sent, jsoned, errors
+
+
+def test_a_normal_launch_previews_a_stored_image_and_nothing_else(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        _seed_image(store, tmp_path)
+        obj, sent, _jsoned, errors = _preview_handler(store.db, tmp_path, resident=False)
+        local_chat_files.mcs_attachment_preview(obj, "id=7&project=1")
+        assert not errors and sent[0][0] == 200 and sent[0][1] == PNG and sent[0][2] == "image/png"
+        assert ("Cache-Control", "no-store") in sent[0][3]
+        assert not obj.audits, "a normal launch keeps no access log"
+        # The original route stays closed outside the resident mode.
+        local_chat_files.mcs_attachment(obj, "id=7")
+        assert sent[-1][0] == 404
+        for query in ("id=7", "id=7&project=1&message=1", "id=x&project=1", "id=7&project=1&project=1"):
+            errors.clear()
+            local_chat_files.mcs_attachment_preview(obj, query)
+            assert errors == [(400, "bad_request")], query
+        for query, allowed in (("id=7&project=2", None), ("id=8&project=1", None), ("id=7&project=1", {2})):
+            errors.clear()
+            obj.server.allowed = allowed
+            local_chat_files.mcs_attachment_preview(obj, query)
+            assert errors == [(404, "not_found")], query
+        assert len(sent) == 2 and not obj.audits
+    finally:
+        store.close()
+
+
+def test_a_preview_is_never_a_pdf_an_oversized_image_or_a_pruned_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        kept = _seed_image(store, tmp_path, b"%PDF-1.4 synthetic", "disguised.png")
+        obj, sent, _jsoned, errors = _preview_handler(store.db, tmp_path, resident=False)
+        local_chat_files.mcs_attachment_preview(obj, "id=7&project=1")
+        assert errors == [(415, "unsupported_media_type")] and not sent
+        errors.clear()
+        monkeypatch.setattr(local_chat_previews, "MAX_PREVIEW_BYTES", len(PNG) - 1)
+        _store_file(store, kept, PNG, "synthetic.png")
+        local_chat_files.mcs_attachment_preview(obj, "id=7&project=1")
+        assert errors == [(413, "file_too_large")] and not sent
+        errors.clear()
+        monkeypatch.setattr(local_chat_previews, "MAX_PREVIEW_BYTES", len(PNG))
+        with store.db:
+            store.db.execute("UPDATE attachments SET state='pruned' WHERE attachment_id=7")
+        local_chat_files.mcs_attachment_preview(obj, "id=7&project=1")
+        assert errors == [(404, "not_found")] and not sent
+    finally:
+        store.close()
+
+
+def test_a_resident_preview_needs_the_grant_of_a_recorded_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_chat_files, "ATTACH_DIR", str(tmp_path))
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        _seed_image(store, tmp_path)
+        obj, sent, _jsoned, errors = _preview_handler(store.db, tmp_path, resident=True)
+        page = {"items": [{"project_id": 1, "attachment_files": [
+            {"attachment_id": 7, "name": "synthetic.png", "state": "downloaded", "bytes": len(PNG)},
+            {"attachment_id": 8, "name": "synthetic.pdf", "state": "downloaded", "bytes": 9},
+            {"attachment_id": 9, "name": "pending.png", "state": "pending", "bytes": None},
+            {"attachment_id": 10, "name": "large.JPG", "state": "downloaded",
+             "bytes": local_chat_previews.MAX_PREVIEW_BYTES + 1}]}]}
+        local_chat_previews.offer_previews(obj, "timeline", "project=1", page)
+        files = page["items"][0]["attachment_files"]
+        assert [("preview" in file) for file in files] == [True, False, False, False]
+        assert [(args, kw["patients"], kw["outcome"]) for args, kw in obj.audits] == [
+            (("view", "mcs_attachment_list"), [1], "ok")], "one record for the page, whatever it shows"
+        route, query = files[0]["preview"].split("?")
+        assert route == "api/mcs-attachment-preview"
+        local_chat_files.mcs_attachment_preview(obj, query)
+        assert not errors and sent[0][0] == 200 and sent[0][1] == PNG
+        assert len(obj.audits) == 1, "the images of a recorded page are not recorded one by one"
+        # Without the grant, with another attachment, as another staff member or on a read-only server: nothing.
+        reader, other = obj.user, dict(obj.user, staff_id=2)
+        for asked, user, read_only in (("id=7&project=1", reader, False), (query.replace("id=7", "id=8"), reader, False),
+                                       (query + "x", reader, False), (query, other, False), (query, reader, True)):
+            sent.clear()
+            errors.clear()
+            obj.user, obj.server.read_only = user, read_only
+            local_chat_files.mcs_attachment_preview(obj, asked)
+            assert errors == [(404, "not_found")] and not sent, (asked, user, read_only)
+        errors.clear()
+        obj.user, obj.server.read_only = None, False
+        local_chat_files.mcs_attachment_preview(obj, query)
+        assert sent == [(403, b"")] and not errors
+    finally:
+        store.close()
+
+
+def test_a_page_that_cannot_be_recorded_offers_no_preview(tmp_path):
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        def page():
+            return {"items": [{"project_id": 1, "attachment_files": [
+                {"attachment_id": 7, "name": "synthetic.png", "state": "downloaded", "bytes": 9}]}],
+                    "replies": [{"project_id": 2, "attachment_files": [
+                        {"attachment_id": 11, "name": "synthetic.webp", "state": "downloaded", "bytes": 9}]}]}
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        obj._audit = lambda *args, **kw: False
+        failed = page()
+        local_chat_previews.offer_previews(obj, "chats", "", failed)
+        assert failed == page()
+        for change in ({"user": None}, {"read_only": True}):
+            obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+            obj.user = change.get("user", obj.user)
+            obj.server.read_only = change.get("read_only", False)
+            unoffered = page()
+            local_chat_previews.offer_previews(obj, "chats", "", unoffered)
+            assert unoffered == page() and not obj.audits
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        both = page()
+        local_chat_previews.offer_previews(obj, "chats", "", both)
+        # Every patient's column is a cross-patient screen: its record keeps the range and the count, no room.
+        record = obj.audits[0][1]
+        assert len(obj.audits) == 1 and "patients" not in record
+        assert (record["project_id"], record["shown"], record["channel"]) == (None, 2, "scope=all")
+        assert "grant=" in both["items"][0]["attachment_files"][0]["preview"]
+        assert "grant=" in both["replies"][0]["attachment_files"][0]["preview"]
+        # The same screen with an image in one room only still names no room.
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        one = {"items": page()["items"]}
+        local_chat_previews.offer_previews(obj, "chats", "", one)
+        record = obj.audits[0][1]
+        assert "grant=" in one["items"][0]["attachment_files"][0]["preview"] and "patients" not in record
+        assert (record["project_id"], record["shown"], record["channel"]) == (None, 1, "scope=all")
+        # One patient's page names its room, and a searched page says so without the search term.
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        local_chat_previews.offer_previews(obj, "senders", "project=1&q=x", {"items": page()["items"]})
+        record = obj.audits[0][1]
+        assert (record["project_id"], record["patients"], record["query"]) == (1, [1], True)
+        # A normal launch has no staff member and no access log: the loopback page gets plain links.
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=False)
+        local_page = page()
+        local_chat_previews.offer_previews(obj, "chats", "", local_page)
+        assert local_page["items"][0]["attachment_files"][0]["preview"] == "api/mcs-attachment-preview?id=7&project=1"
+        assert not obj.audits
+        # One post's attachment list names its room in the query.
+        listed = {"items": [{"attachment_id": 7, "name": "synthetic.gif", "state": "downloaded", "bytes": 9}]}
+        local_chat_previews.offer_previews(obj, "attachments", "project=3&message=1", listed)
+        assert listed["items"][0]["preview"] == "api/mcs-attachment-preview?id=7&project=3"
+        # A search by sender name is a page of posts too; a read that shows no posts is left alone.
+        named, context = page(), page()
+        local_chat_previews.offer_previews(obj, "senders", "project=1&q=x", named)
+        local_chat_previews.offer_previews(obj, "context", "project=1", context)
+        assert "preview" in named["items"][0]["attachment_files"][0] and context == page()
+    finally:
+        store.close()
+
+
+def test_a_patient_chart_offers_the_previews_of_its_own_posts(tmp_path):
+    store = ledger.Ledger(str(tmp_path / "ledger.db"))
+    try:
+        def page():
+            return {"items": [{"project_id": 1, "attachment_files": [
+                {"attachment_id": 7, "name": "synthetic.png", "state": "downloaded", "bytes": 9}]}]}
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        chart = {"patient": {"patient_id": 5}, "mcs": {"project_id": 1}, "timeline": page()}
+        local_chat_previews.offer_sheet_previews(obj, "sheet-timeline", "patient=5&project=1", chart)
+        assert "grant=" in chart["timeline"]["items"][0]["attachment_files"][0]["preview"]
+        # One patient's chart names its room, as the chart's own read does.
+        assert [(args, kw["project_id"], kw["patients"]) for args, kw in obj.audits] == [
+            (("view", "mcs_attachment_list"), 1, [1])]
+        listed = {"patient_id": 5, "data": {"project_id": 1, "items": [
+            {"attachment_id": 7, "name": "synthetic.jpeg", "state": "downloaded", "bytes": 9}]}}
+        local_chat_previews.offer_sheet_previews(obj, "sheet-post", "patient=5&project=1&message=2&part=attachments", listed)
+        assert listed["data"]["items"][0]["preview"].startswith("api/mcs-attachment-preview?id=7&project=1&grant=")
+        # A chart whose room could not be verified carries no page, and no other chart read is touched.
+        for route, query, answer in (("sheet-timeline", "patient=5", {"patient": {}, "mcs": {"project_id": None}}),
+                                     ("sheet-post", "patient=5&project=1&message=2&part=evidence", {"data": page()}),
+                                     ("sheet", "patient=5", {"timeline": page()})):
+            before = json.dumps(answer, sort_keys=True)
+            local_chat_previews.offer_sheet_previews(obj, route, query, answer)
+            assert json.dumps(answer, sort_keys=True) == before, route
+        assert len(obj.audits) == 2
+        obj._audit = lambda *args, **kw: False
+        unrecorded = {"timeline": page()}
+        local_chat_previews.offer_sheet_previews(obj, "sheet-timeline", "patient=5&project=1", unrecorded)
+        assert unrecorded == {"timeline": page()}
+    finally:
+        store.close()
+
+
+def test_a_preview_grant_ends_on_its_own_and_the_oldest_gives_way():
+    now = [0.0]
+    grants = local_chat_previews.PreviewGrants(clock=lambda: now[0])
+    token = grants.issue((1, "a"), [7])
+    assert grants.allows(token, (1, "a"), 7)
+    assert not grants.allows(token, (1, "a"), 8) and not grants.allows(token, (2, "a"), 7)
+    assert not grants.allows("", (1, "a"), 7)
+    now[0] = local_chat_previews.PREVIEW_GRANT_SECONDS
+    assert not grants.allows(token, (1, "a"), 7)
+    first = grants.issue((1, "a"), [7])
+    for _ in range(local_chat_previews.PREVIEW_GRANTS):
+        last = grants.issue((1, "a"), [7])
+    assert not grants.allows(first, (1, "a"), 7) and grants.allows(last, (1, "a"), 7)
 
 
 # ---------- fix 10: a malformed BackendState is unconfirmed, never a TypeError ----------

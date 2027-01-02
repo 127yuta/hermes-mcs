@@ -507,8 +507,11 @@
     "actorStates",
     "attachmentChip",
     "attachmentEntry",
+    "attachmentKind",
     "attachmentOriginalUrl",
+    "attachmentPreview",
     "attachmentSearchMark",
+    "attachmentTiles",
     "checkPatientRead",
     "checkPatientStateScope",
     "chronological",
@@ -655,7 +658,8 @@
      "shortDate",
      "visibleListAnchor",
      "watchActionFocus",
-     "watchVisibleArea"
+     "watchVisibleArea",
+     "workspaceRequest"
     ],
     "homecare_registry.js": [
      "careScopeGuard",

@@ -1,4 +1,7 @@
-"""患者ファイルの上げる・返す経路とMCS添付原本の閲覧経路: 常駐モードの認証済み職員だけ。通常起動では経路そのものがない。"""
+"""患者ファイルの上げる・返す経路とMCS添付原本の閲覧経路: 常駐モードの認証済み職員だけ。通常起動では画像の縮小表示だけを返す。
+
+投稿の一覧に出す画像の縮小表示（api/mcs-attachment-preview）は通常起動でも返す。常駐モードでは、記録済みの読取りが
+返した画像に限って返す（提示と許可は local_chat_previews）。"""
 from contextlib import closing
 import hashlib
 import os
@@ -12,6 +15,7 @@ import homecare_auth
 import homecare_files
 import homecare_store
 import local_chat_homecare
+import local_chat_previews
 from mcs_util import ATTACH_DIR, strict_json
 
 # Upload bodies may carry a photo; the JSON ceiling of every other write stays as it is.
@@ -229,7 +233,7 @@ class _AttachmentBody:
             self._fd = None
 
 
-def _open_mcs_file(attachment_id, local_path, expected_bytes, expected_sha256):
+def _open_mcs_file(attachment_id, local_path, expected_bytes, expected_sha256, limit=MAX_MCS_ATTACHMENT):
     """Open one downloaded MCS attachment without following symlinks, verify size and sha256, then rewind it."""
     if type(attachment_id) is not int or attachment_id <= 0:
         raise ValueError("attachment_unavailable")
@@ -259,7 +263,7 @@ def _open_mcs_file(attachment_id, local_path, expected_bytes, expected_sha256):
             raise ValueError("attachment_unavailable")
         if info.st_size < 1:
             raise ValueError("attachment_unavailable")
-        if info.st_size > MAX_MCS_ATTACHMENT:
+        if info.st_size > limit:
             raise ValueError("file_too_large")
         if info.st_size != expected_bytes:
             raise ValueError("attachment_mismatch")
@@ -324,6 +328,68 @@ def _require_attachment_context(handler, view, row, context):
                                                   projects=projects, chat=chat)
 
 
+def _attachment_row(handler, attachment_id, requested_project, context=None):
+    """The stored row of an attachment that may be served now, or None once the refusal was answered."""
+    server = handler.server
+    try:
+        with handler._view() as view:
+            row = view.db.execute(
+                "SELECT a.attachment_id, a.message_id, a.local_path, a.bytes, a.sha256, a.state, "
+                "m.project_id, m.body_state, p.fetch_state, p.fetch_reason "
+                "FROM attachments a JOIN messages m ON m.message_id = a.message_id "
+                "JOIN patients p ON p.project_id = m.project_id "
+                "WHERE a.attachment_id = ?",
+                (attachment_id,),
+            ).fetchone()
+            if row is not None and context and (server.allowed is None or row["project_id"] in server.allowed):
+                _require_attachment_context(handler, view, row, context)
+    except ValueError:
+        handler._error(404, "not_found")
+        return None
+    except (OSError, sqlite3.Error):
+        handler._error(503, "snapshot_unavailable")
+        return None
+    if row is None:
+        handler._error(404, "not_found")
+        return None
+    project_id = row["project_id"]
+    if requested_project is not None and project_id != requested_project:
+        handler._error(404, "not_found")
+        return None
+    if server.allowed is not None and project_id not in server.allowed:
+        # Only a resident server keeps an access log.
+        if server.tailnet_host:
+            handler._audit("view", "mcs_attachment", project_id=project_id,
+                           patients=[project_id], outcome="project_not_allowed")
+        handler._error(404, "not_found")
+        return None
+    # Only a currently downloaded original is served. A row pruned when its retention
+    # expired can keep local_path because the file deletion failed; serving it anyway
+    # would outlive the retention the prune already recorded.
+    if (row["body_state"] == "deleted" or row["state"] != "downloaded"
+            or row["fetch_state"] == "forbidden"
+            or row["fetch_reason"] in ("forbidden", "permission_denied", "access_revoked")):
+        handler._error(404, "not_found")
+        return None
+    return row
+
+
+def _attachment_file(handler, row, limit=MAX_MCS_ATTACHMENT):
+    """(verified body, its first bytes) of a servable row, or None once the refusal was answered."""
+    try:
+        return _open_mcs_file(row["attachment_id"], row["local_path"], row["bytes"], row["sha256"], limit)
+    except FileNotFoundError:
+        handler._error(404, "not_found")
+    except ValueError as exc:
+        if str(exc) == "file_too_large":
+            handler._error(413, "file_too_large")
+        else:
+            handler._error(404, "attachment_unavailable")
+    except OSError:
+        handler._error(404, "attachment_unavailable")
+    return None
+
+
 def mcs_attachment(handler, query):
     """Serve one downloaded MCS attachment (PDF or image) to a resident authenticated staff member.
 
@@ -345,59 +411,14 @@ def mcs_attachment(handler, query):
     except ValueError:
         handler._error(400, "bad_request")
         return
-    try:
-        with handler._view() as view:
-            row = view.db.execute(
-                "SELECT a.attachment_id, a.message_id, a.local_path, a.bytes, a.sha256, a.state, "
-                "m.project_id, m.body_state, p.fetch_state, p.fetch_reason "
-                "FROM attachments a JOIN messages m ON m.message_id = a.message_id "
-                "JOIN patients p ON p.project_id = m.project_id "
-                "WHERE a.attachment_id = ?",
-                (attachment_id,),
-            ).fetchone()
-            if row is not None and context and (server.allowed is None or row["project_id"] in server.allowed):
-                _require_attachment_context(handler, view, row, context)
-    except ValueError:
-        handler._error(404, "not_found")
-        return
-    except (OSError, sqlite3.Error):
-        handler._error(503, "snapshot_unavailable")
-        return
+    row = _attachment_row(handler, attachment_id, requested_project, context)
     if row is None:
-        handler._error(404, "not_found")
         return
+    opened = _attachment_file(handler, row)
+    if opened is None:
+        return
+    data, head = opened
     project_id = row["project_id"]
-    if requested_project is not None and project_id != requested_project:
-        handler._error(404, "not_found")
-        return
-    if server.allowed is not None and project_id not in server.allowed:
-        handler._audit("view", "mcs_attachment", project_id=project_id,
-                       patients=[project_id], outcome="project_not_allowed")
-        handler._error(404, "not_found")
-        return
-    # Only a currently downloaded original is served. A row pruned when its retention
-    # expired can keep local_path because the file deletion failed; serving it anyway
-    # would outlive the retention the prune already recorded.
-    if (row["body_state"] == "deleted" or row["state"] != "downloaded"
-            or row["fetch_state"] == "forbidden"
-            or row["fetch_reason"] in ("forbidden", "permission_denied", "access_revoked")):
-        handler._error(404, "not_found")
-        return
-    try:
-        data, head = _open_mcs_file(attachment_id, row["local_path"], row["bytes"], row["sha256"])
-    except FileNotFoundError:
-        handler._error(404, "not_found")
-        return
-    except ValueError as exc:
-        code = str(exc)
-        if code == "file_too_large":
-            handler._error(413, "file_too_large")
-        else:
-            handler._error(404, "attachment_unavailable")
-        return
-    except OSError:
-        handler._error(404, "attachment_unavailable")
-        return
     try:
         mime = _attachment_mime(head)
         if mime is None:
@@ -411,5 +432,47 @@ def mcs_attachment(handler, query):
         if mime == "application/pdf":
             headers.append(("Content-Security-Policy", "default-src 'none'; sandbox"))
         handler._send(200, data, mime, tuple(headers))
+    finally:
+        data.close()
+
+
+def mcs_attachment_preview(handler, query):
+    """Serve one stored image for its inline preview: the image itself, which the page scales down.
+
+    A normal launch answers its own loopback page. A resident server answers only the staff member and the
+    images of a list read it recorded (``local_chat_previews``), so each image is not recorded again. Scope,
+    state, size and sha256 are verified as for the original; anything but an image is refused."""
+    server = handler.server
+    try:
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=3)
+        if not set(params) <= {"id", "project", "grant"}:
+            raise ValueError("bad_request")
+        attachment_id = _positive_query_id(params, "id", required=True)
+        requested_project = _positive_query_id(params, "project", required=True)
+    except ValueError:
+        handler._error(400, "bad_request")
+        return
+    if server.tailnet_host:
+        if handler.user is None:
+            handler._send(403)
+            return
+        grants, token = getattr(server, "preview_grants", None), params.get("grant", [""])
+        if (getattr(server, "read_only", False) or grants is None or len(token) != 1
+                or not grants.allows(token[0], local_chat_previews.preview_actor(handler), attachment_id)):
+            handler._error(404, "not_found")
+            return
+    row = _attachment_row(handler, attachment_id, requested_project)
+    if row is None:
+        return
+    opened = _attachment_file(handler, row, local_chat_previews.MAX_PREVIEW_BYTES)
+    if opened is None:
+        return
+    data, head = opened
+    try:
+        mime = _attachment_mime(head)
+        if mime is None or not mime.startswith("image/"):
+            handler._error(415, "unsupported_media_type")
+            return
+        handler._send(200, data, mime, (("Cache-Control", "no-store"), ("Content-Disposition", "inline")))
     finally:
         data.close()

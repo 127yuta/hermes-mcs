@@ -1053,6 +1053,10 @@ def _context_item(item, category):
 SUMMARY_UNKNOWN_LABEL = "要約 " + PROCESSING_STATUS_LABELS["unknown"]
 
 
+# How many of a post's attachments its card shows as tiles; the rest are counted.
+ATTACHMENT_TILES = 4
+
+
 class _PageReads:
     """The per-post reads of one page done once for all its posts, whichever rooms they come from: senders,
     parents present, newest replies, observed edits, who pressed each stamp, attachment OCR states and the
@@ -1095,10 +1099,14 @@ class _PageReads:
         self.confirmations = confirmation_view.confirmation_states(
             db, ids, as_of=view.meta["generated_at"],
             stamp_states={mid: self.actors[mid]["state"] for mid in ids})
-        self.files = {}
-        for r in db.execute(f"SELECT attachment_id,message_id FROM attachments WHERE message_id IN ({marks}) "
-                            "ORDER BY attachment_id", ids):
+        # message -> its attachment ids, and the first few files a post card shows as tiles
+        self.files, self.file_tiles = {}, {}
+        for r in db.execute(f"SELECT attachment_id,message_id,name,state,bytes FROM attachments "
+                            f"WHERE message_id IN ({marks}) ORDER BY attachment_id", ids):
             self.files.setdefault(r[1], []).append(r[0])
+            tiles = self.file_tiles.setdefault(r[1], [])
+            if len(tiles) < ATTACHMENT_TILES:
+                tiles.append({"attachment_id": r[0], "name": r[2], "state": r[3], "bytes": r[4]})
         self._cfg = None
         self._db = db
         # The own office's station IDs (empty when unknown), for the 自事業所宛て condition.
@@ -1225,6 +1233,8 @@ def _message(view, row, reads):
     result["last_reply"] = None if row.get("parent_id") else _last_reply(view, row, reads)
     result["attachments_ocr"] = _attachments_ocr(db, row["project_id"], [] if deleted else reads.files.get(mid, []),
                                                  reads)
+    # Each answer gets its own rows: the server marks the images this reader may see inline.
+    result["attachment_files"] = [] if deleted else [dict(file) for file in reads.file_tiles.get(mid, [])]
     revision = reads.revisions.get(mid)
     result["change_observed_at"] = revision[1] if revision and revision[0] == "full" else None
     result["deleted_observed_at"] = revision[1] if revision and revision[0] == "deleted" else None

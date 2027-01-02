@@ -2,9 +2,12 @@
 """Create a completely synthetic snapshot for the local patient chat demonstration."""
 import argparse
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: E402,F401
@@ -27,7 +30,35 @@ _SUMMARY = {
 }
 
 
-def create(output, *, admission_example=False):
+def _picture(width, height, colour):
+    """A small synthetic PNG: one colour growing lighter from top to bottom."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\x00" + bytes(min(255, part + y * 2) for part in colour) * width for y in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def _store_pictures(db, folder):
+    """Two stored pictures on post 7, so the page has images to show. ``folder`` must be new."""
+    folder = Path(folder)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=False)
+    for attachment_id, name, colour in ((9001, "合成_食事の写真.png", (196, 150, 90)),
+                                        (9002, "合成_歩行の様子.png", (90, 150, 170))):
+        data, path = _picture(96, 72, colour), folder / str(attachment_id)
+        path.write_bytes(data)
+        path.chmod(0o600)
+        # The ledger tells a post's files apart by file_id.
+        db.execute("INSERT INTO attachments(attachment_id,message_id,file_id,name,state,bytes,sha256,local_path) "
+                   "VALUES(?,7,?,?,'downloaded',?,?,?)",
+                   (attachment_id, f"synthetic-{attachment_id}", name, len(data), hashlib.sha256(data).hexdigest(),
+                    str(path)))
+
+
+def create(output, *, admission_example=False, attachment_dir=None):
+    """Build the snapshot under the new directory ``output``. ``attachment_dir`` also stores two synthetic
+    pictures there; it must be the attachment folder of the root the page is served from, and must not exist."""
     output = Path(output)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     path = output / "synthetic-ledger.db"
@@ -57,6 +88,8 @@ def create(output, *, admission_example=False):
         with store.db:
             store.db.execute("INSERT INTO attachments(message_id,name,state,bytes,error) "
                              "VALUES(7,'合成_訪問記録.pdf','failed',0,'download_failed')")
+            if attachment_dir is not None:
+                _store_pictures(store.db, attachment_dir)
             for message in messages:
                 store.db.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=?",
                                  (int(datetime.fromisoformat(message.posted_at).timestamp()), message.message_id))
@@ -79,4 +112,10 @@ def create(output, *, admission_example=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="New directory; existing paths are refused")
-    print(create(parser.parse_args().output))
+    parser.add_argument("--synthetic-attachments", action="store_true",
+                        help="Also store two synthetic pictures in the attachment folder of MCS_ROOT, which must "
+                             "not exist yet; use only with a scratch MCS_ROOT")
+    args = parser.parse_args()
+    if args.synthetic_attachments:
+        from mcs_util import ATTACH_DIR
+    print(create(args.output, attachment_dir=ATTACH_DIR if args.synthetic_attachments else None))

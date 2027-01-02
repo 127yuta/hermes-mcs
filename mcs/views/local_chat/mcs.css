@@ -910,6 +910,39 @@ button.chip-urgent:hover { background: #82241d; }
 .chat-reply-card .chat-reply-quote-text,
 :is(.chat-reply-card, .thread-reply, .chat-inline-thread) .post-original .post-body { background: var(--bg); }
 .post[data-density="compact"] .chat-reply-quote-text { -webkit-line-clamp: 1; }
+/* A post's attachments as tiles: a stored image scaled down, otherwise its kind and state in words. */
+.post-files { display: flex; flex-wrap: wrap; gap: var(--space-8); margin-block-start: var(--space-8); }
+.post-file {
+  display: grid; gap: var(--space-2); flex: none; inline-size: calc(var(--size-48) * 2); min-inline-size: 0;
+  padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+}
+.post-file-face {
+  position: relative; display: grid; place-items: center; aspect-ratio: 1; overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-soft);
+  color: var(--ink-2); font-size: var(--fs-sm); font-weight: 650;
+}
+.post-file:hover .post-file-face { border-color: var(--line-strong); }
+.post-file:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-sm); }
+.post-file-image { inline-size: 100%; block-size: 100%; object-fit: cover; }
+.post-file-state {
+  position: absolute; inset-inline: 0; inset-block-end: 0; padding: var(--space-2) var(--space-4);
+  background: var(--warn-bg); color: var(--warn-ink); font-size: var(--fs-xs); font-weight: 600; text-align: center;
+}
+.post-file-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-size: var(--fs-xs); }
+.post-file-more .post-file-face { border-style: dashed; color: var(--accent-ink); }
+:is(.chat-reply-card, .thread-reply, .chat-inline-thread) .post-file-face { background: var(--bg); }
+/* On a phone the tiles stay on one row and scroll sideways; a wide window has room for larger ones. */
+@media (max-width: 699px) {
+  .post-files { flex-wrap: nowrap; overflow-x: auto; padding-block-end: var(--space-2); }
+  .post-file { inline-size: calc(var(--size-40) * 2); }
+  /* The scrolling row clips what is drawn outside a tile. */
+  .post-file:focus-visible { outline-offset: -2px; }
+}
+@media (min-width: 1200px) { .post-file { inline-size: calc(var(--size-48) * 2 + var(--space-16)); } }
+.attachment-preview {
+  display: block; max-inline-size: 100%; max-block-size: 50vh; margin-block: var(--space-6);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
 /* Under a root post: who answered last and how the answer begins, on one quiet line. */
 .post-latest-reply {
   flex-wrap: wrap;

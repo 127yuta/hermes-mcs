@@ -754,6 +754,10 @@ def test_timeline_counts_attachment_ocr_states_per_post(snapshot, monkeypatch):
     state = _message(snapshot, 10)["attachments_ocr"][0]["state"]
     assert state in ("complete", "empty", "unprocessed", "failed", "unsupported", "unavailable", "rejected_by_policy")
     assert _message(snapshot, 12)["attachments_ocr"] == []             # deleted
+    tiles = items[10]["attachment_files"]
+    assert [(tile["name"], tile["state"], tile["bytes"]) for tile in tiles] == [("合成資料.pdf", "downloaded", None)]
+    assert "preview" not in tiles[0], "only a stored image is shown inline"
+    assert items[20]["attachment_files"] == [] and _message(snapshot, 12)["attachment_files"] == []
 
 
 def test_timeline_reads_each_post_detail_once_per_page(snapshot, monkeypatch):
