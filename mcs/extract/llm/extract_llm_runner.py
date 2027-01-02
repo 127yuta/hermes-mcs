@@ -579,13 +579,19 @@ class _ExtractPass:
             self.skipped += row_skipped
             self.context_blocked += row_blocked
             self._hold_refused_heads(refused, _LOCAL_PREPARE_HOLDS)
-            if self.jobs or not any(reason in _LOCAL_PREPARE_HOLDS
-                                    or reason in cloud_backlog_codes._SET_ASIDE_DEFER_REASONS
-                                    for _, reason in refused) or time.monotonic() >= self.deadline:
+            reasons = {reason for _, reason in refused}
+            if (self.jobs or time.monotonic() >= self.deadline
+                    or reasons & {"prepare_deadline", "prepare_database_unavailable"}):
+                break
+            # _prepare_jobs drops a missing or unreadable QC audit without a
+            # claim or a deferral. Like a dictionary change it affects one row.
+            missing_audit = row_skipped + row_blocked < len(candidates) and any(r["qc_src"] for r in candidates)
+            if not (missing_audit or "prepare_medication_changed" in reasons
+                    or reasons & _LOCAL_PREPARE_HOLDS or reasons & cloud_backlog_codes._SET_ASIDE_DEFER_REASONS):
                 break
             # A rejected head must not spend the healthy-job limit. Seeing a source
             # once per pass and the existing deadline bound an all-held backlog; a
-            # set-aside row (no claim) is excluded from the refill by ``seen``.
+            # row without a claim is excluded from the refill by ``seen``.
             candidates, extra_fresh = _select_pending(
                 self.ledger, self.limit, self.admitted_ids, self.shard, self.oldest_first,
                 archived_first=self.archived_first, fair_oldest=self.fair_oldest,
