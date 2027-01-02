@@ -83,6 +83,19 @@ def proposals(db, registry, day, *, capacity=CAPACITY_DEFAULT, visit_ids=None):
                           "reason": "入れられる職員がいません",
                           "rejected": {str(sid): why for sid, why in reasons.items() if why}})
     unassigned = sum(1 for item in items if item["state"] == "unassigned")
-    return {"day": day, "items": items, "unassigned": unassigned,
+    staff_names = {row[0]: row[1] for row in db.execute("SELECT staff_id, name FROM staff")}
+    patient_names = {row[0]: row[1] for row in db.execute("SELECT patient_id, name FROM patients")}
+    visit_rows = {row["visit_id"]: row for row in rows}
+    for item in items:
+        visit = visit_rows.get(item["visit_id"])
+        if visit is not None:
+            item["patient_id"] = visit["patient_id"]
+            item["patient_name"] = patient_names.get(visit["patient_id"], "")
+            item["start_time"] = visit["start_time"]
+            item["kind"] = visit["kind"]
+        if item.get("staff_id") is not None:
+            item["staff_name"] = staff_names.get(item["staff_id"], "")
+    rejected_names = {str(sid): staff_names.get(sid, str(sid)) for row in staff_rows for sid in [row["staff_id"]]}
+    return {"day": day, "items": items, "unassigned": unassigned, "staff_names": rejected_names,
             "note": "案だけで予定は変わりません。理由は区分で、原因の推測ではありません。"
                     "資格・時刻・勤務の決まりは最小限で、担当の優先・固定・移動時間は確定の側で扱います。"}
