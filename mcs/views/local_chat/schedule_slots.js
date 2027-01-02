@@ -23,7 +23,9 @@ function daySlotWindows(reply, date, days, minimum) {
       if (!windows || !(start >= (windows.at(-1)?.[1] ?? 0) && end - start >= minimum) || row.minutes !== end - start) {
         throw new Error("bad_window");
       }
-      windows.push([start, end]);
+      const item = [start, end];
+      item.detail = row;
+      windows.push(item);
     }
   }
   return open;
@@ -65,7 +67,11 @@ function sharedDaySlots(open, ids, minutes, after, lunch) {
     while (i < common.length && j < windows.length) {
       const start = Math.max(common[i][0], windows[j][0], after);
       const end = Math.min(common[i][1], windows[j][1]);
-      if (end - start >= minutes) next.push([start, end]);
+      if (end - start >= minutes) {
+        const slot = [start, end];
+        if (windows[j].detail) slot.detail = windows[j].detail;
+        next.push(slot);
+      }
       if (common[i][1] <= windows[j][1]) i++;
       else j++;
     }
@@ -330,7 +336,7 @@ function dayAvailability(date, selected, draft, signal, openDay) {
 // Show alternatives in the visit editor. Inspecting a day never changes the draft.
 function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) {
   let minutes, minimum;
-  const note = el("p", null, "hc-quiet"), scope = "変更する訪問と移動時間は除きます。開始時刻が未定なら空欄にできます。";
+  const note = el("p", null, "hc-quiet"), scope = "変更する訪問の旧枠は除きます。開始時刻が未定なら空欄にできます。";
   // The reply names the minutes for the searched day, which a facility stay can change.
   const assume = found => {
     minutes = found.minutes; minimum = Math.max(5, minutes);
@@ -357,11 +363,12 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
   const status = el("p", null, "hc-quiet", {role: "status", tabIndex: -1});
   const other = el("button", null, "button visit-slot-other", {type: "button", hidden: true});
   const slots = el("div", null, "visit-move-slots");
+  const excludedBox = el("div", null, "visit-slot-excluded");
   box.append(el("div", null, "visit-slot-tools", search, seven),
-    note, filters, week, status, other, slots);
+    note, filters, week, status, other, slots, excludedBox);
   const inScope = careScopeGuard(), view = hc.view;
   const reads = sectionRuntime({request: 0}, "request");
-  let open = null, selected = "", taken = [];
+  let open = null, selected = "", taken = [], excluded = {}, patientDays = {};
   // Saving warns about the same overlap. The time stays on offer, because who goes along can still be changed.
   const joint = (day, start) => taken.some(([date, from, to]) => date === day && from < start + minutes && start < to) ?
     "同行の職員と重なります" : "";
@@ -369,19 +376,56 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
   const clear = () => {
     reads.cancel();
     open = null; selected = ""; clock.update(null);
-    slots.replaceChildren(); week.replaceChildren(); status.textContent = "";
+    slots.replaceChildren(); excludedBox.replaceChildren(); week.replaceChildren(); status.textContent = "";
     other.hidden = true; other.onclick = null;
     busy(false); describe();
     seven.hidden = date.value > "9999-12-25";
   };
   const current = () => box.isConnected && inScope() && view === hc.view && !hc.readOnly;
-  const choose = (day, [start, end, person]) => {
+  const travelPart = (side, minutesValue, seconds, metres) => {
+    if (minutesValue == null) return side + "は目安なし";
+    const detailText = Number.isInteger(seconds) && Number.isInteger(metres) ? `（${metres}m・${seconds}秒）` : "";
+    return side + minutesValue + "分" + detailText;
+  };
+  const choose = (day, option) => {
+    const [start, end, person] = option, detail = option.detail;
     const name = staffOptionLabel(person), when = slotClock(start), clash = joint(day, start);
-    const pick = el("button", null, "button", {type: "button",
-      "aria-label": longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力" + (clash && "。" + clash)},
+    const pick = el("button", null, "button", {type: "button"},
       el("span", name), el("span", when + "〜" + slotClock(start + minutes), "slot-range"));
+    const spoken = [];
     if (end > start + minutes) pick.append(el("span", slotClock(end) + "まで空き", "hc-quiet"));
-    if (clash) pick.append(el("span", clash, "hc-caution"));
+    if (detail?.time_only) {
+      const timeOnly = "患者の位置が未確定のため時間のみ空き";
+      pick.append(el("span", timeOnly, "hc-caution"));
+      spoken.push(timeOnly);
+      if (detail.patient_unknown?.length) {
+        pick.append(el("span", detail.patient_unknown.join("。"), "hc-caution"));
+        spoken.push(...detail.patient_unknown);
+      }
+    } else if (detail && ("travel_before" in detail || "travel_after" in detail)) {
+      const uncertain = detail.provisional?.length || detail.patient_unknown?.length;
+      const selectable = uncertain ? "暫定で選べます" : "前後の移動を入れて置けます";
+      pick.append(el("span", selectable, uncertain ? "hc-caution" : "hc-quiet"));
+      const parts = [travelPart("前", detail.travel_before, detail.travel_before_seconds, detail.distance_before_m),
+        travelPart("後", detail.travel_after, detail.travel_after_seconds, detail.distance_after_m)];
+      const estimate = "移動目安 " + parts.join("・");
+      const headroom = detail.headroom_minutes == null ? "次の固定予定なし" :
+        `次の固定予定まで余裕${detail.headroom_minutes}分`;
+      pick.append(el("span", estimate, uncertain ? "hc-caution" : "hc-quiet"));
+      spoken.push(selectable, estimate);
+      if (detail.patient_unknown?.length) {
+        pick.append(el("span", detail.patient_unknown.join("。"), "hc-caution"));
+        spoken.push(...detail.patient_unknown);
+      }
+      pick.append(el("span", headroom, "hc-quiet"));
+      spoken.push(headroom);
+    }
+    if (clash) {
+      pick.append(el("span", clash, "hc-caution"));
+      spoken.push(clash);
+    }
+    pick.setAttribute("aria-label", longDay(day) + " " + name + " " + when + "から" + minutes + "分で入力" +
+      (spoken.length ? "。" + spoken.join("。") : ""));
     pick.onclick = () => {
       if (!current() || !pick.isConnected || !open || day !== selected) return;
       if (clock.expired(day, start, render, status)) return;
@@ -399,23 +443,49 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     };
     return pick;
   };
+  const showExcluded = (day, choices) => {
+    const rows = [];
+    for (const [id, list] of Object.entries(excluded)) {
+      if (assigned.checked && id !== staff.value || companionIds(visit).includes(Number(id))) continue;
+      const person = hc.staff.find(row => row.staff_id === Number(id));
+      if (!person) continue;
+      for (const row of list || []) {
+        if (row?.date === day && row.original_start && row.original_end) rows.push([row, person]);
+      }
+    }
+    if (!rows.length) {
+      excludedBox.replaceChildren();
+      return;
+    }
+    const body = el("div");
+    for (const [row, person] of rows) {
+      body.append(el("p", `${row.original_start}〜${row.original_end} ${staffOptionLabel(person)}: ` +
+        (row.reasons || []).join("。"), "hc-quiet"));
+    }
+    excludedBox.replaceChildren(el("details", null, "hc-details",
+      el("summary", `移動が入らない時間帯と理由（${rows.length}件）`), body));
+  };
   const show = (day, choices, focus = false) => {
     if (!current()) return;
     selected = day;
     const options = choices.get(day);
     slots.replaceChildren(...options.map(option => choose(day, option)));
+    showExcluded(day, choices);
     const available = options.length ? [] : [...choices.keys()].filter(key => choices.get(key).length);
     const alternative = available.find(key => key > day) || available.at(-1);
     other.hidden = !alternative;
     other.onclick = null;
+    const patientCondition = patientDays[day];
+    const conditionText = patientCondition ?
+      " 患者側: " + [...(patientCondition.reasons || []), ...(patientCondition.unknown || [])].join("。") : "";
     if (options.length) {
-      status.textContent = `${dayLabel(day)}　${options.length}件。選ぶと日時と担当が入ります。`;
+      status.textContent = `${dayLabel(day)}　${options.length}件。選ぶと日時と担当が入ります。` + conditionText;
     } else if (alternative) {
-      status.textContent = dayLabel(day) + "は条件に合う候補がありません。";
+      status.textContent = dayLabel(day) + "は条件に合う候補がありません。" + conditionText;
       other.textContent = dayLabel(alternative) + " " + slotClock(choices.get(alternative)[0][0]) + "〜の候補を見る";
       other.onclick = () => show(alternative, choices, true);
     } else {
-      status.textContent = (choices.size > 1 ? "この7日間" : dayLabel(day)) + "に条件に合う変更先がありません。";
+      status.textContent = (choices.size > 1 ? "この7日間" : dayLabel(day)) + "に条件に合う変更先がありません。" + conditionText;
     }
     for (const [i, key] of [...choices.keys()].entries()) {
       const button = week.children[i];
@@ -445,7 +515,8 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
       for (const id of windows.keys()) {
         // Someone who goes along cannot take the visit over as well.
         if (assigned.checked && id !== Number(staff.value) || companionIds(visit).includes(id)) continue;
-        for (const [start, end] of sharedDaySlots(windows, [id], minimum, earliest, lunch.checked)) {
+        for (const slot of sharedDaySlots(windows, [id], minimum, earliest, lunch.checked)) {
+          const [start, end] = slot;
           if (fixed.checked && start !== atTime) continue;
           let at = start;
           if (day === visit.visit_date && id === visit.staff_id && slotClock(at) === visit.start_time) {
@@ -453,7 +524,14 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
             if (fixed.checked || end - start <= minimum) continue;
             at += Math.min(5, end - start - minimum);
           }
-          options.push([at, end, people.get(id)]);
+          const option = [at, end, people.get(id)];
+          if (slot.detail) {
+            option.detail = {...slot.detail};
+            if (at !== start && option.detail.headroom_minutes != null) {
+              option.detail.headroom_minutes = Math.max(0, option.detail.headroom_minutes - (at - start));
+            }
+          }
+          options.push(option);
         }
       }
       choices.set(day, options.sort((a, b) => a[0] - b[0] || a[2].staff_id - b[2].staff_id));
@@ -481,6 +559,13 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
       if (companionIds(visit).length && !Array.isArray(reply.companion_busy)) throw new Error("companions_unknown");
       taken = reply.companion_busy || [];
       if (reply.visit_minutes) assume(reply.visit_minutes);
+      if (reply.slots?.travel?.note) {
+        const coefficient = reply.slots.travel.coefficient_seconds_per_meter;
+        note.textContent += " " + reply.slots.travel.note +
+          (typeof coefficient === "number" ? `係数は直線1mあたり${coefficient}秒です。` : "");
+      }
+      excluded = reply.slots?.excluded || {};
+      patientDays = reply.slots?.patient?.days || {};
       open = daySlotWindows(reply, day, days, minimum);
       render();
     } catch {

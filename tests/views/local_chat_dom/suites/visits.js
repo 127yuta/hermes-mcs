@@ -856,8 +856,18 @@ async function checkVisitSlots() {
   const clock = vm.runInContext("Date", sandbox), realNow = clock.now;
   const visit = {visit_id: 8, patient_id: 3, patient_name: "合成 三", visit_date: "2026-12-04",
     staff_id: 1, staff_name: "合成 一", start_time: "13:00", planned_minutes: 3, time_confirmed: true, status: "planned", kind: "visit", version: 3};
-  const window = {date: visit.visit_date, start: "08:00", end: "09:00", minutes: 60};
-  const reply = {visit_id: 8, version: 3, days: 1, slots: {day: visit.visit_date, minutes: 5, staff: {1: [window], 2: [window]}}};
+  const window = {date: visit.visit_date, start: "08:00", end: "09:00", minutes: 60,
+    original_start: "08:00", original_end: "09:00", time_only: false, travel_before: 5, travel_after: 6,
+    travel_before_seconds: 300, travel_after_seconds: 360, distance_before_m: 450, distance_after_m: 500,
+    headroom_minutes: 10, provisional: []};
+  const timeOnly = {...window, time_only: true, travel_before: null, travel_after: null, reasons: ["時間のみ空き"]};
+  const reply = {visit_id: 8, version: 3, days: 1, slots: {day: visit.visit_date, minutes: 5,
+    travel: {note: "移動の目安は直線の距離に係数を掛けたもので、道路の経路計算ではありません。",
+      coefficient_seconds_per_meter: 0.12},
+    patient: {days: {[visit.visit_date]: {reasons: ["患者の希望の時間帯ではありません"], unknown: []}}},
+    excluded: {1: [{date: visit.visit_date, start: "08:00", end: "08:00", minutes: 0,
+      original_start: "07:30", original_end: "08:00", reasons: ["前後の移動と帰着が入りません"]}]},
+    staff: {1: [window], 2: [timeOnly]}}};
   try {
     clock.now = () => Date.parse("2026-12-04T07:50:00+09:00");
     home.staff = [1, 2].map(staff_id => ({staff_id, name: visit.staff_name, active: true}));
@@ -882,7 +892,20 @@ async function checkVisitSlots() {
     finish(reply); await pending;
     assert.equal(document.activeElement, choices.firstChild);
     assert.match(content(choices.firstChild), /職員ID 1/);
+    assert.match(content(choices.firstChild), /前後の移動を入れて置けます/);
+    assert.match(content(choices.firstChild), /移動目安 前5分（450m・300秒）・後6分（500m・360秒）/);
+    assert.match(content(choices.firstChild), /次の固定予定まで余裕10分/);
+    assert.match(choices.firstChild.getAttribute("aria-label"), /前後の移動を入れて置けます/);
+    assert.match(choices.firstChild.getAttribute("aria-label"), /450m・300秒/);
+    assert.match(choices.firstChild.getAttribute("aria-label"), /次の固定予定まで余裕10分/);
     assert.match(content(choices.lastChild), /職員ID 2/);
+    assert.match(content(choices.lastChild), /患者の位置が未確定のため時間のみ空き/);
+    assert.match(choices.lastChild.getAttribute("aria-label"), /時間のみ空き/);
+    assert.match(content(box), /道路の経路計算ではありません/);
+    assert.match(content(box), /係数は直線1mあたり0.12秒です/);
+    assert.match(content(box), /患者側: 患者の希望の時間帯ではありません/);
+    assert.match(content(box.querySelector(".visit-slot-excluded")), /移動が入らない時間帯と理由（1件）/);
+    assert.match(content(box.querySelector(".visit-slot-excluded")), /07:30〜08:00[\s\S]*前後の移動と帰着が入りません/);
     const fromNow = box.querySelector(".slot-from-now");
     assert.equal(fromNow.checked, true);
     assert.equal(fromNow.parentNode.hidden, false);

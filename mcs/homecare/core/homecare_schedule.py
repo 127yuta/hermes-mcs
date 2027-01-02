@@ -14,10 +14,13 @@ import homecare_availability
 import homecare_constraints as constraints
 import homecare_facilities as facilities
 import homecare_links as links
+import homecare_locations
 import homecare_preferences
 import homecare_records as records
 from homecare_records import clock_minutes as _minutes_of
+import homecare_series
 import homecare_settings
+import homecare_slot_travel
 import homecare_store
 import homecare_visits
 
@@ -251,11 +254,49 @@ def _person_warnings(db, registry, visit, check_visits, *, prefix="staff", who="
     return warnings
 
 
+def travel_warning(db, registry, visit):
+    """A non-blocking warning when saved positions prove that travel cannot fit an exact manual time.
+
+    Unknown positions and unknown working hours produce no warning: they never count as zero travel.
+    The result carries neither coordinates nor another patient's identity."""
+    staff_id, day, start_time = visit.get("staff_id"), visit.get("visit_date"), visit.get("start_time")
+    if staff_id is None or not day or not start_time:
+        return []
+    hours = homecare_availability.working_hours(db, [staff_id], ()).get(staff_id)
+    if hours is None or datetime.date.fromisoformat(day).weekday() not in weekday_set(hours["weekdays"]):
+        return []
+    start_min = _minutes_of(start_time)
+    end_min = start_min + separate_minutes(db, visit, day).value
+    if end_min > 1440:
+        return []
+    positions = _positions_on(db, day)
+    patient_point = positions.get(visit.get("patient_id"))
+    if patient_point is None:
+        return []
+    details = _fixed_detail_calendar(db, registry, [staff_id], day, day, include_done=True,
+                                     moving_visit=visit.get("visit_id")).get((staff_id, day), [])
+    fit = homecare_slot_travel.slot_travel_fit(
+        start_min, end_min, details, positions, _travel_coefficient(db, registry),
+        patient_point=patient_point, office_point=_office_point(db, registry),
+        work_start=_minutes_of(hours["start_time"]), work_end=_minutes_of(hours["end_time"]))
+    sides = []
+    if fit["before_ok"] is False:
+        sides.append("前の予定または出発")
+    if fit["after_ok"] is False:
+        sides.append("次の固定予定または帰着")
+    if not sides:
+        return []
+    return [{"code": "staff_travel_tight",
+             "label": "保存済みの位置から直線で見積もると、" + "と".join(sides) + "までの移動が入りません",
+             "basis": "straight_line_estimate"}]
+
+
 def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
     """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
     return (event_warnings(db, registry, visit, check_visits=True)
             + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
-            + homecare_preferences.warnings_for_visit(db, visit))
+            + homecare_preferences.warnings_for_visit(db, visit)
+            + travel_warning(db, registry, visit))
 
 
 def event_conflicts(db, registry, event_row, *, patients=None):
@@ -503,6 +544,197 @@ def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, 
                              moving_visit=moving_visit, shared=shared, rules=rules).get((staff_id, day), [])
 
 
+def _booking_detail_entries(rows, rules):
+    """Timed stops with the patient needed only to find their already saved position."""
+    planned = []
+    for row in rows:
+        if row["actual_start_time"]:
+            start, end = _actual_span(row, rules)
+            yield {"visit_id": row["visit_id"], "patient_id": row["patient_id"],
+                   "start_min": start, "end_min": end}
+        else:
+            planned.append(row)
+    for start, end, group in timed_stops(planned, rules):
+        first = group[0]
+        yield {"visit_id": first["visit_id"], "patient_id": first["patient_id"],
+               "start_min": start, "end_min": end}
+
+
+def _fixed_detail_calendar(db, registry, staff_ids, first, last, *, include_done, moving_visit):
+    """The fixed items surrounding open windows, keeping visits distinct from positionless commitments."""
+    details, rules = {}, VisitRules(db)
+    days = _booking_days(db, staff_ids, _previous_or_first(first), last, include_done=include_done)
+    for (staff_id, day), rows in days:
+        remaining = (row for row in rows if row["visit_id"] != moving_visit)
+        for entry in _booking_detail_entries(remaining, rules):
+            for date, start, finish in _daily_spans(day, entry["start_min"], entry["end_min"]):
+                if first <= date <= last:
+                    details.setdefault((staff_id, date), []).append(
+                        {**entry, "start_min": start, "end_min": finish})
+    for (staff_id, date), span, _ in _blocked_calendar(db, registry, staff_ids, first, last):
+        start, finish = span
+        details.setdefault((staff_id, date), []).append(
+            {"visit_id": None, "patient_id": None, "start_min": start, "end_min": finish})
+    return details
+
+
+def _saved_point(value):
+    if (isinstance(value, tuple) and len(value) == 2
+            and homecare_locations.valid_coordinates(value[1], value[0])):
+        return {"lat": value[1], "lon": value[0]}
+    return None
+
+
+def _positions_on(db, day):
+    positions = {}
+    for patient_id, point, _ in homecare_locations.patient_points(db, day=day, parking=True):
+        saved = _saved_point(point)
+        if saved is not None:
+            positions[patient_id] = saved
+    return positions
+
+
+def _office_point(db, registry):
+    lat = homecare_settings.value(db, registry, "core.office.lat")
+    lon = homecare_settings.value(db, registry, "core.office.lon")
+    if homecare_locations.valid_coordinates(lat, lon):
+        return {"lat": lat, "lon": lon}
+    return None
+
+
+def _travel_coefficient(db, registry):
+    value = homecare_settings.value(db, registry, "core.schedule.travel_seconds_per_meter")
+    fallback = homecare_settings.CORE_SCHEMA["core.schedule.travel_seconds_per_meter"]["default"]
+    return value if type(value) in (int, float) and value > 0 else fallback
+
+
+PATIENT_CONDITION_LABELS = {
+    "patient_inactive": "患者が利用中ではありません",
+    "patient_absent": "入院などで不在です",
+    "outside_preferred_day": "患者の希望の曜日ではありません",
+    "outside_preferred_time": "患者の希望の時間帯ではありません",
+    "external_visit": "他の事業所の予定があります",
+    "external_visit_untimed": "他の事業所の予定の時刻が未定です",
+    "own_visit": "患者の別の訪問があります",
+}
+
+
+def _condition_day(days, day):
+    return days.setdefault(day, {"blocked": [], "reasons": set(), "unknown": set()})
+
+
+def _close_condition(days, day, code):
+    condition = _condition_day(days, day)
+    condition["blocked"].append((0, 1440))
+    condition["reasons"].add(code)
+
+
+def _patient_visit_rows(db, patient_id, first, last, *, include_done):
+    return [dict(row) for row in db.execute(
+        "SELECT v.staff_id,v.visit_id,v.patient_id,v.visit_date,v.kind,v.status,p.status AS patient_status,"
+        "v.start_time,v.planned_minutes,v.round_id,r.facility_id,v.actual_start_time,v.actual_end_time,"
+        "v.actual_end_next_day "
+        f"FROM {homecare_visits.STAFF_VISITS} v JOIN patients p USING(patient_id) "
+        "LEFT JOIN patient_residencies r ON r.patient_id=v.patient_id AND " + facilities.RESIDENT_ON_VISIT +
+        " WHERE v.patient_id=? AND v.visit_date BETWEEN ? AND ? AND ((v.status='planned' AND v.start_time IS NOT NULL)"
+        " OR (? AND v.status='done' AND (v.start_time IS NOT NULL OR v.actual_start_time IS NOT NULL)))"
+        " ORDER BY v.visit_date,v.start_time,v.visit_id",
+        (patient_id, first, last, include_done))]
+
+
+def _external_rows_for_patient(db, patient_id, day):
+    """Active external rows for one scheduling day, including facility rows only while resident there."""
+    own = [dict(row) for row in db.execute(
+        "SELECT * FROM external_visits WHERE patient_id=? AND active=1", (patient_id,))]
+    own_keys = {(row["kind"], row["organization_id"]) for row in own}
+    rows = {row["external_id"]: row for row in own}
+    stay = facilities.residencies_on(db, [patient_id], day).get(patient_id)
+    if stay:
+        for row in db.execute("SELECT * FROM external_visits WHERE facility_id=? AND active=1",
+                              (stay["facility_id"],)):
+            key = (row["kind"], row["organization_id"])
+            if key not in own_keys:
+                rows.setdefault(row["external_id"], dict(row))
+    return rows.values()
+
+
+def _patient_conditions(db, patient_id, dates, *, include_done, moving_visit):
+    """Certain patient-side blocks and uncertain external appointments for the slot search.
+
+    Preferences narrow the candidates, never refuse a manual choice. An untimed external appointment
+    is uncertain rather than a whole-day block: the search must not invent a duration for it."""
+    first, last = dates[0].isoformat(), dates[-1].isoformat()
+    patient = db.execute("SELECT status FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
+    if patient is None:
+        raise ValueError("not_found")
+    days = {}
+    if patient["status"] != "active":
+        for current in dates:
+            _close_condition(days, current.isoformat(), "patient_inactive")
+    for row in db.execute(
+            "SELECT started_on,ended_on FROM patient_absences WHERE patient_id=? AND started_on<=? "
+            "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, last, first)):
+        end = row["ended_on"] or last
+        for current in dates:
+            day = current.isoformat()
+            if max(first, row["started_on"]) <= day <= min(last, end):
+                _close_condition(days, day, "patient_absent")
+    preference = homecare_preferences.of_patient(db, patient_id)
+    preferred_days = weekday_set(preference["preferred_weekdays"])
+    pref_start = _minutes_of(preference["preferred_start"]) if preference["preferred_start"] else None
+    pref_end = _minutes_of(preference["preferred_end"]) if preference["preferred_end"] else None
+    for current in dates:
+        day = current.isoformat()
+        condition = _condition_day(days, day)
+        if preferred_days and current.weekday() not in preferred_days:
+            _close_condition(days, day, "outside_preferred_day")
+        else:
+            if pref_start:
+                condition["blocked"].append((0, pref_start))
+                condition["reasons"].add("outside_preferred_time")
+            if pref_end:
+                condition["blocked"].append((pref_end, 1440))
+                condition["reasons"].add("outside_preferred_time")
+    for current in dates:
+        day = current.isoformat()
+        for row in _external_rows_for_patient(db, patient_id, day):
+            if row["rule"]:
+                occurred = homecare_series.expand_window(row["rule"], row["weekday"], row["start_date"],
+                                                         row["end_date"], day, day)
+            else:
+                occurred = [row["start_date"]] if row["start_date"] == day else []
+            if day not in occurred:
+                continue
+            condition = _condition_day(days, day)
+            if row["start_time"] and row["end_time"]:
+                condition["blocked"].append((_minutes_of(row["start_time"]), _minutes_of(row["end_time"])))
+                condition["reasons"].add("external_visit")
+            else:
+                condition["unknown"].add("external_visit_untimed")
+    rules = VisitRules(db)
+    rows = _patient_visit_rows(db, patient_id, _previous_or_first(first), last, include_done=include_done)
+    for day, group in itertools.groupby(rows, key=lambda row: row["visit_date"]):
+        remaining = (row for row in group if row["visit_id"] != moving_visit)
+        for entry in _booking_detail_entries(remaining, rules):
+            for date, start, finish in _daily_spans(day, entry["start_min"], entry["end_min"]):
+                if first <= date <= last:
+                    condition = _condition_day(days, date)
+                    condition["blocked"].append((start, finish))
+                    condition["reasons"].add("own_visit")
+    return days
+
+
+def _public_patient_conditions(days):
+    public = {}
+    for day, condition in days.items():
+        reasons = sorted(condition["reasons"])
+        unknown = sorted(condition["unknown"])
+        if reasons or unknown:
+            public[day] = {"reasons": [PATIENT_CONDITION_LABELS[code] for code in reasons],
+                           "unknown": [PATIENT_CONDITION_LABELS[code] for code in unknown]}
+    return {"days": public} if public else None
+
+
 def around_stops(db, registry, staff_id, day, stops, *, tolerance, since=0, rules=None):
     """Separate the work at selected stops from other bookings, without exposing identities.
 
@@ -600,16 +832,22 @@ def _busy_calendar(db, registry, working, *, include_done, moving_visit):
 
 
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
-               include_done=False, include_empty=False, moving_visit=None):
+               include_done=False, include_empty=False, moving_visit=None, patient_id=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
     (the office's minutes, or a provisional 60, if absent), blocking events occupy their own span.
-    Windows where travel time cannot be estimated are not adjusted — positions and the office's
-    travel factor are #694's reading. A read only: nothing leaves the machine."""
+    With ``patient_id``, saved positions narrow each window by the straight-line travel estimate
+    before and after the visit. Unknown positions stay provisional and are never read as zero
+    travel. A read only: nothing leaves the machine."""
     first = datetime.date.fromisoformat(day)
     if not_before is not None and not records.clock_time(not_before):
         raise ValueError("bad_request")
+    if patient_id is not None:
+        try:
+            patient_id = records.record_id(patient_id)
+        except ValueError:
+            raise ValueError("bad_request") from None
     horizon = min(max(horizon_days, 1), 7, (datetime.date.max - first).days + 1)
     dates = [first + datetime.timedelta(days=offset) for offset in range(horizon)]
     needed = set()
@@ -622,12 +860,25 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
         days = weekday_set(row["weekdays"])
         working[staff_id] = [current.isoformat() for current in dates if current.weekday() in days]
     calendar = _busy_calendar(db, registry, working, include_done=include_done, moving_visit=moving_visit)
+    travel = None
+    patient_conditions = None
+    if patient_id is not None:
+        roster = [staff_id for staff_id, days in working.items() if days]
+        details = _fixed_detail_calendar(db, registry, roster, dates[0].isoformat(), dates[-1].isoformat(),
+                                         include_done=include_done, moving_visit=moving_visit) if roster else {}
+        positions = {current.isoformat(): _positions_on(db, current.isoformat()) for current in dates}
+        travel = {"positions": positions, "office": _office_point(db, registry),
+                  "coefficient": _travel_coefficient(db, registry), "details": details}
+        patient_conditions = _patient_conditions(db, patient_id, dates, include_done=include_done,
+                                                 moving_visit=moving_visit)
     out = {}
+    excluded = {}
     for staff_id, workdays in working.items():
         availability_row = hours[staff_id]
         windows = []
         for day_text in workdays:
-            busy = sorted(calendar.get((staff_id, day_text), ()))
+            patient_day = patient_conditions.get(day_text, {}) if patient_conditions is not None else {}
+            busy = sorted(list(calendar.get((staff_id, day_text), ())) + list(patient_day.get("blocked", ())))
             cursor = _minutes_of(availability_row["start_time"])
             if not_before is not None and day_text == first.isoformat():
                 cursor = max(cursor, _minutes_of(not_before))
@@ -640,9 +891,37 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                 cursor = max(cursor, end_min)
                 if cursor >= close:
                     break
+        if travel is not None:
+            checked = []
+            for window in windows:
+                day_positions = travel["positions"].get(window["date"], {})
+                row = homecare_slot_travel.annotate_windows(
+                    [window], travel["details"].get((staff_id, window["date"]), []), day_positions,
+                    travel["coefficient"], minutes, patient_point=day_positions.get(patient_id),
+                    moving_visit_id=moving_visit, office_point=travel["office"])[0]
+                condition = patient_conditions.get(window["date"], {})
+                if condition.get("unknown"):
+                    row["patient_unknown"] = [PATIENT_CONDITION_LABELS[code] for code in sorted(condition["unknown"])]
+                    row["reasons"].extend(row["patient_unknown"])
+                if row["feasible"] and row["minutes"] >= minutes:
+                    checked.append(row)
+                else:
+                    excluded.setdefault(staff_id, []).append(row)
+            windows = checked
         if windows or include_empty:
             out[staff_id] = windows
-    return {"day": day, "minutes": minutes, "staff": out, "note": "所要時間が未入力の訪問は、事業所の設定か60分の目安で計算します。"}
+    result = {"day": day, "minutes": minutes, "staff": out,
+              "note": "所要時間が未入力の訪問は、事業所の設定か60分の目安で計算します。"}
+    if travel is not None:
+        result["travel"] = {"basis": "straight_line_estimate",
+                            "coefficient_seconds_per_meter": travel["coefficient"],
+                            "note": homecare_slot_travel.NOTE}
+        patient_public = _public_patient_conditions(patient_conditions)
+        if patient_public is not None:
+            result["patient"] = patient_public
+        if excluded:
+            result["excluded"] = excluded
+    return result
 
 
 def busy_spans(db, registry, staff_ids, day, *, horizon_days, moving_visit):

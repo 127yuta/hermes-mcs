@@ -1,15 +1,21 @@
 """空きの検索: 稼働の時間帯から予定と訪問以外の予定を引いた窓 — 完全合成。所要時間は60分の目安。"""
 import datetime
+import hashlib
+import json
 
 import pytest
 
 import homecare_api
 import homecare_availability
 import homecare_catalog
+import homecare_external_visits
+import homecare_facilities
 import homecare_links
 import homecare_meetings
+import homecare_preferences
 import homecare_records
 import homecare_schedule
+import homecare_slot_travel
 import homecare_store
 import homecare_testkit
 import homecare_visits
@@ -219,3 +225,202 @@ def test_windows_never_cross_close_even_with_late_visits(world):
     windows = homecare_schedule.free_slots(db, REGISTRY, day, 30)["staff"][actor]
     assert all(window["end"] <= "17:30" for window in windows)
 
+
+def _located_patient(db, actor, name, lat, lon):
+    address = "合成市" + name
+    pid = homecare_records.create(db, "patient", {"name": name, "phone": "0", "address": address},
+                                  actor=actor, registry=REGISTRY)["patient_id"]
+    db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,?)",
+               (pid, hashlib.sha256(address.encode()).hexdigest(), lon, lat, 0.0))
+    return pid
+
+
+def _office_settings(db, actor, coefficient=1.0):
+    for key, value in (("core.office.lat", 35.0), ("core.office.lon", 135.0),
+                       ("core.schedule.travel_seconds_per_meter", coefficient)):
+        db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                   "VALUES(?,?,?,?,0,0)", (key, "core", json.dumps(value), actor))
+
+
+def test_move_slots_narrow_the_window_by_saved_travel_points(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.0)
+    before_patient = _located_patient(db, actor, "合成 前", 35.0, 135.001)
+    after_patient = _located_patient(db, actor, "合成 後", 35.0, 134.999)
+    homecare_links.link(db, target, 11, actor=actor)
+    _office_settings(db, actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "planned_minutes": 30}
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=before_patient, start_time="09:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=after_patient, start_time="11:00"), actor=actor)
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=target, start_time="15:00"), actor=actor)
+    other_staff = homecare_records.create(db, "staff", {"name": "合成 別の薬剤師",
+                                                         "qualifications": ["pharmacy.pharmacist"]},
+                                          actor=actor, registry=REGISTRY)["staff_id"]
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, moving_visit=moving["visit_id"],
+                                          patient_id=target)
+    assert other_staff in result["staff"]  # 担当だけを変える候補も、資格のある別担当で返る
+    window = next(row for row in result["staff"][actor]
+                  if row["original_start"] == "09:30" and row["original_end"] == "11:00")
+    target_point = {"lat": 35.0, "lon": 135.0}
+    before = homecare_slot_travel.travel_minutes({"lat": 35.0, "lon": 135.001}, target_point, 1.0)
+    after = homecare_slot_travel.travel_minutes(target_point, {"lat": 35.0, "lon": 134.999}, 1.0)
+    assert (window["travel_before"], window["travel_after"]) == (before, after)
+    assert window["start"] == homecare_schedule.clock_text(570 + before)
+    assert window["end"] == homecare_schedule.clock_text(660 - after)
+    assert window["provisional"] == [] and window["time_only"] is False
+    assert result["travel"]["basis"] == "straight_line_estimate"
+    assert result["travel"]["coefficient_seconds_per_meter"] == 1.0
+    assert "合成" not in str(result) and "patient_id" not in str(result)
+
+    reply = homecare_api.read(db, "visit-move-slots", {"id": str(moving["visit_id"])},
+                              registry=REGISTRY, allowed={11})
+    assert reply["slots"]["travel"]["note"] == homecare_slot_travel.NOTE
+    same = next(row for row in reply["slots"]["staff"][actor] if row.get("original_start") == "09:30")
+    assert (same["start"], same["end"]) == (window["start"], window["end"])
+
+
+def test_move_slots_keep_unknown_positions_provisional_and_unlocated_patient_time_only(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.0)
+    before_patient = homecare_records.create(db, "patient", {"name": "合成 前", "phone": "0"},
+                                             actor=actor, registry=REGISTRY)["patient_id"]
+    after_patient = homecare_records.create(db, "patient", {"name": "合成 後", "phone": "0"},
+                                            actor=actor, registry=REGISTRY)["patient_id"]
+    _office_settings(db, actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "planned_minutes": 30}
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=before_patient, start_time="09:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=after_patient, start_time="11:00"), actor=actor)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=target)
+    window = next(row for row in result["staff"][actor]
+                  if row["original_start"] == "09:30" and row["original_end"] == "11:00")
+    assert (window["start"], window["end"]) == ("09:30", "11:00")
+    assert window["provisional"] == ["before", "after"]
+    assert window["travel_before"] is None and window["travel_after"] is None
+    assert homecare_slot_travel.PROVISIONAL in window["reasons"]
+
+    unlocated = homecare_records.create(db, "patient", {"name": "合成 位置なし", "phone": "0"},
+                                        actor=actor, registry=REGISTRY)["patient_id"]
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=unlocated)
+    window = next(row for row in result["staff"][actor]
+                  if row["original_start"] == "09:30" and row["original_end"] == "11:00")
+    assert (window["start"], window["end"]) == ("09:30", "11:00")
+    assert window["time_only"] is True and homecare_slot_travel.TIME_ONLY in window["reasons"]
+
+
+
+
+
+def test_travel_that_cannot_fit_is_reported_with_the_original_window(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.0)
+    before_patient = _located_patient(db, actor, "合成 前", 35.0, 135.01)
+    after_patient = _located_patient(db, actor, "合成 後", 35.0, 134.99)
+    _office_settings(db, actor, coefficient=1.0)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "planned_minutes": 20}
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=before_patient, start_time="09:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=after_patient, start_time="09:50"), actor=actor)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 20, patient_id=target)
+    row = next(row for row in result["excluded"][actor]
+               if row["original_start"] == "09:20" and row["original_end"] == "09:50")
+    assert homecare_slot_travel.TOO_TIGHT in row["reasons"]
+    assert row["minutes"] < 20
+
+
+def test_patient_conditions_narrow_the_search_and_keep_untimed_external_visits_uncertain(world):
+    db, actor, pid = world
+    day = "2026-12-21"  # Monday
+    with homecare_store.transaction(db):
+        homecare_preferences.set_tx(db, pid, {"preferred_weekdays": "0", "preferred_start": "10:00",
+                                              "preferred_end": "16:00", "avoid_note": ""},
+                                    expected_version=0, actor=actor)
+    homecare_api.write(db, "external-visit.create", {"actor": actor, "values": {
+        "patient_id": pid, "kind": "nursing", "start_date": day, "start_time": "12:00", "end_time": "13:00"}},
+        registry=REGISTRY, allowed=None)
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid)
+    assert [(row["start"], row["end"]) for row in result["staff"][actor]] == [("10:00", "12:00"), ("13:00", "16:00")]
+    assert all(row["time_only"] for row in result["staff"][actor])
+    assert result["patient"]["days"][day]["reasons"] == ["他の事業所の予定があります", "患者の希望の時間帯ではありません"]
+
+    homecare_api.write(db, "external-visit.create", {"actor": actor, "values": {
+        "patient_id": pid, "kind": "house_call", "start_date": day}}, registry=REGISTRY, allowed=None)
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid)
+    assert result["staff"][actor][0]["patient_unknown"] == ["他の事業所の予定の時刻が未定です"]
+    assert "他の事業所の予定の時刻が未定です" in result["staff"][actor][0]["reasons"]
+
+
+def test_patient_absence_and_another_visit_close_the_patient_side(world):
+    db, actor, pid = world
+    day = "2026-12-21"
+    other_staff = homecare_records.create(db, "staff", {"name": "合成 別担当", "qualifications": ["core.clerk"]},
+                                          actor=actor, registry=REGISTRY)["staff_id"]
+    homecare_visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": other_staff, "kind": "pharmacy.home_visit",
+                                          "visit_date": day, "start_time": "10:00", "planned_minutes": 30,
+                                          "status": "planned"}, actor=actor)
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid)
+    assert [(row["start"], row["end"]) for row in result["staff"][actor]] == [("09:00", "10:00"), ("10:30", "18:00")]
+    assert result["patient"]["days"][day]["reasons"] == ["患者の別の訪問があります"]
+
+    db.execute("INSERT INTO patient_absences(patient_id,kind,started_on,created_at,updated_at) VALUES(?,?,?,0,0)",
+               (pid, "hospital", day))
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid)
+    assert actor not in result["staff"]
+    assert "入院などで不在です" in result["patient"]["days"][day]["reasons"]
+
+
+def test_manual_time_warns_only_when_saved_travel_proves_the_gap_too_short(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.0)
+    before_patient = _located_patient(db, actor, "合成 前", 35.0, 135.001)
+    after_patient = _located_patient(db, actor, "合成 後", 35.0, 134.999)
+    homecare_links.link(db, target, 11, actor=actor)
+    _office_settings(db, actor)
+    base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "planned_minutes": 20}
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=before_patient, start_time="09:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=after_patient, start_time="09:50"), actor=actor)
+    moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=target, start_time="15:00"), actor=actor)
+
+    def preview(start_time):
+        return homecare_api.read(db, "visit-move-preview", {"id": str(moving["visit_id"]), "start_time": start_time},
+                                 registry=REGISTRY, allowed={11})
+
+    tight = preview("09:21")
+    tight_travel = [row for row in tight["warnings"] if row["code"] == "staff_travel_tight"]
+    assert len(tight_travel) == 1
+    assert "前の予定または出発" in tight_travel[0]["label"]
+    assert tight_travel[0]["basis"] == "straight_line_estimate"
+    assert "patient_id" not in str(tight_travel) and "合成" not in str(tight_travel)
+    assert not [row for row in preview("09:22")["warnings"] if row["code"] == "staff_travel_tight"]
+
+    unlocated = homecare_records.create(db, "patient", {"name": "合成 位置なし", "phone": "0"},
+                                        actor=actor, registry=REGISTRY)["patient_id"]
+    homecare_links.link(db, unlocated, 12, actor=actor)
+    other = homecare_visits.create(db, REGISTRY, dict(base, patient_id=unlocated, start_time="15:00"), actor=actor)
+    unsure = homecare_api.read(db, "visit-move-preview", {"id": str(other["visit_id"]), "start_time": "09:21"},
+                               registry=REGISTRY, allowed={12})
+    assert not [row for row in unsure["warnings"] if row["code"] == "staff_travel_tight"]
+
+
+def test_facility_external_visit_applies_only_while_the_patient_is_resident(world):
+    db, actor, pid = world
+    first, second = "2026-12-21", "2026-12-22"
+    facility = homecare_facilities.create_facility(db, {"name": "合成施設", "address": "合成市1-1"}, actor=actor)
+    with homecare_store.transaction(db):
+        homecare_external_visits.create_tx(db, REGISTRY, {"facility_id": facility["facility_id"], "kind": "house_call",
+                                                          "start_date": second, "start_time": "12:00", "end_time": "13:00"},
+                                           actor=actor)
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (pid, facility["facility_id"], second, second))
+
+    result = homecare_schedule.free_slots(db, REGISTRY, first, 30, horizon_days=2, patient_id=pid)
+    windows = result["staff"][actor]
+    assert [(row["date"], row["start"], row["end"]) for row in windows] == [
+        (first, "09:00", "18:00"), (second, "09:00", "12:00"), (second, "13:00", "18:00")]
+    assert result["patient"]["days"][second]["reasons"] == ["他の事業所の予定があります"]
+    assert first not in result["patient"]["days"]

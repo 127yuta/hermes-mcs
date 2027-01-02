@@ -162,6 +162,14 @@ CORE_SCHEMA = {
         "description": "所要時間が未入力の訪問に使います。空き時間・予定の重なり・ルートに反映します。未設定なら60分が目安です。",
         "admin_only": True, "implemented": True,
     },
+    "core.schedule.travel_seconds_per_meter": {
+        "topic": "訪問予定",
+        "label": "直線距離から移動時間を見積もる係数（秒/メートル）", "type": "number", "default": 0.12,
+        "min": 0.01, "max": 1.0,
+        "description": "空き時間の検索で、保存済みの位置どうしの直線距離に掛けて移動時間の目安にします。"
+                       "0.12 は直線距離を時速30kmで進んだ場合の秒数です。道路の経路計算ではありません。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.facility_fixed_minutes": {
         "topic": "訪問予定",
         "label": "施設の訪問の固定時間（分）", "type": "int", "default": None, "nullable": True,

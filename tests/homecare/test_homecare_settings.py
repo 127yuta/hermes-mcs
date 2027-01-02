@@ -141,7 +141,7 @@ def test_settings_api_includes_topics_in_declaration_order(db, staff):
     assert list(entries) == [key for module in REGISTRY.modules for key in module.settings]
     assert (entries[key]["topic"], entries[key]["value"], entries[key]["version"]) == ("報告書", "合成の固定文言", 1)
     expected = {
-        "core": {"事業所情報": 10, "操作権限とファイル管理": 3, "タスクと患者の管理": 2, "訪問予定": 6,
+        "core": {"事業所情報": 10, "操作権限とファイル管理": 3, "タスクと患者の管理": 2, "訪問予定": 7,
                  "訪問前の連絡": 3, "記録と帳票": 2, "録音と文字起こし": 6},
         "pharmacy": {"報告書": 2, "記録・報告の支援": 9, "訪問の間隔と計画": 3, "処方・調剤・配達": 4,
                      "処方のお知らせ": 4, "訪問薬剤管理の届出": 4, "協力薬局と連絡先": 6},
