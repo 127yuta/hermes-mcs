@@ -509,3 +509,14 @@ def test_delayed_save_guard_restore_reevaluation_and_offsite_exclusion(world):
     assert (offsite_view["state"], offsite_view["visible"], offsite_view["reason"], offsite_view["spans"]) == (
         "offsite_excluded", False, "offsite_excluded", [],
     )
+
+
+def test_restore_reevaluation_reads_a_ledger_from_before_meeting_recordings(tmp_path):
+    core_before = homecare_testkit.through(homecare_modules.CORE, "visit_transcript_roles_and_edits",
+                                           tmp_path / "core_0090")
+    db = homecare_store.connect(tmp_path / "before_meetings.db", (core_before, *REGISTRY.modules[1:]))
+    try:
+        with transaction(db):
+            assert diarization.reevaluate_after_restore_tx(db, restored_state=False)["withdrawn"] == 0
+    finally:
+        db.close()

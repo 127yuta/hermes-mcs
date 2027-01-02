@@ -134,6 +134,13 @@ def _has_table(db, name):
     ).fetchone() is not None
 
 
+def _meeting_sql(db):
+    """会議の患者を引く列と JOIN。会議録音（0091）より前の台帳へ戻した後は列が無いので、NULL にして JOIN を省く。"""
+    if audio._has_meeting_column(db) and _has_table(db, "patient_meetings"):
+        return "m.patient_id", "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+    return "NULL", ""
+
+
 def _has_control(text):
     return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
 
@@ -593,12 +600,13 @@ def save_diarization_tx(
     if not diarization_enabled(db):
         raise ValueError("module_disabled")
 
+    meeting_patient, meeting_join = _meeting_sql(db)
     audio_row = db.execute(
         "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
-        "m.patient_id AS meeting_patient_id "
+        f"{meeting_patient} AS meeting_patient_id "
         "FROM visit_audio a "
         "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        f"{meeting_join}"
         "WHERE a.audio_id=?",
         (audio_id,),
     ).fetchone()
@@ -770,12 +778,13 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
             audio_id, transcript_version, row, state="hidden", visible=False, reason="disabled",
         )
 
+    meeting_patient, meeting_join = _meeting_sql(db)
     audio_row = db.execute(
         "SELECT a.*, v.status AS visit_status, v.patient_id AS visit_patient_id, "
-        "m.patient_id AS meeting_patient_id "
+        f"{meeting_patient} AS meeting_patient_id "
         "FROM visit_audio a "
         "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        f"{meeting_join}"
         "WHERE a.audio_id=?",
         (audio_id,),
     ).fetchone()
@@ -1066,14 +1075,16 @@ def reevaluate_after_restore_tx(db, *, registry=None, now=None, restored_state=N
         )
     expired_ids = discard_diarization_tx(db, reason="expired", registry=reg, now=now)
     withdrawn_ids = []
+    meeting_patient, meeting_join = _meeting_sql(db)
+    meeting_id = "a.meeting_id" if meeting_join else "NULL"
     active = db.execute(
-        "SELECT d.diarization_id,d.audio_id,a.visit_id,a.meeting_id,a.patient_id,a.consent_id,"
+        f"SELECT d.diarization_id,d.audio_id,a.visit_id,{meeting_id} AS meeting_id,a.patient_id,a.consent_id,"
         "a.state AS audio_state,a.deleted_at AS audio_deleted_at,a.deleted_reason AS audio_deleted_reason,"
-        "v.status AS visit_status,v.patient_id AS visit_patient_id,m.patient_id AS meeting_patient_id "
+        f"v.status AS visit_status,v.patient_id AS visit_patient_id,{meeting_patient} AS meeting_patient_id "
         "FROM visit_transcript_diarizations d "
         "JOIN visit_audio a ON a.audio_id=d.audio_id "
         "LEFT JOIN visits v ON v.visit_id=a.visit_id "
-        "LEFT JOIN patient_meetings m ON m.meeting_id=a.meeting_id "
+        f"{meeting_join}"
         "WHERE d.deleted_at IS NULL ORDER BY d.diarization_id"
     ).fetchall()
     for row in active:
