@@ -10,6 +10,7 @@ import time
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_audio_diarization_store as diarization
 import homecare_settings as settings
 import homecare_store as store
 import homecare_transcription_engine as engine
@@ -342,16 +343,6 @@ def meeting_transcript(db, meeting_id, *, actor=None, actor_context=None, now=No
         raise ValueError("actor_required")
     now = time.time() if now is None else now
     texts = {row["audio_id"]: row for row in meeting_status(db, meeting_id)}
-    diar_states = {}
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_diarizations'"
-    ).fetchone() is not None:
-        for drow in db.execute(
-            "SELECT d.audio_id, d.state FROM visit_transcript_diarizations d "
-            "JOIN visit_audio a USING(audio_id) WHERE a.meeting_id=?",
-            (meeting_id,),
-        ):
-            diar_states[drow["audio_id"]] = drow["state"]
     recordings = []
     for row in db.execute("SELECT * FROM visit_audio WHERE meeting_id=? ORDER BY audio_id", (meeting_id,)):
         sound_kept = row["state"] != "deleted" and row["delete_after"] > now
@@ -372,7 +363,8 @@ def meeting_transcript(db, meeting_id, *, actor=None, actor_context=None, now=No
             "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now),
             "message": text["message"] if text else "",
-            "diarization_state": diar_states.get(row["audio_id"], "none") if state == "ready" else "none",
+            "diarization_state": diarization.screen_state(db, row["audio_id"], text["version"], now=now)
+            if state == "ready" else "none",
             "retryable": state in ("failed", "unprocessed") and retryable(db, row["audio_id"]),
         })
     return {"meeting_id": meeting_id, "patient_id": patient_id, "recordings": recordings}

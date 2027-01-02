@@ -12,6 +12,7 @@ import base64
 import time
 
 import homecare_audio as audio
+import homecare_audio_diarization_store as diarization
 import homecare_links as links
 import homecare_registry
 import homecare_transcript_curation as curation
@@ -94,16 +95,6 @@ def read_transcript(db, params, ctx):
     _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
-    diar_states = {}
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_diarizations'"
-    ).fetchone() is not None:
-        for drow in db.execute(
-            "SELECT d.audio_id, d.state FROM visit_transcript_diarizations d "
-            "JOIN visit_audio a USING(audio_id) WHERE a.visit_id=?",
-            (visit_id,),
-        ):
-            diar_states[drow["audio_id"]] = drow["state"]
     recordings = []
     for row in db.execute("SELECT * FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)):
         text = texts.get(row["audio_id"])
@@ -119,7 +110,8 @@ def read_transcript(db, params, ctx):
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
-            "diarization_state": diar_states.get(row["audio_id"], "none") if state == "ready" else "none",
+            "diarization_state": diarization.screen_state(db, row["audio_id"], text["version"], now=now)
+            if state == "ready" else "none",
             "retryable": refusal == "",
             "blocked_reason": refusal if refusal in transcription.EXPLAINED_REFUSALS else ""})
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}

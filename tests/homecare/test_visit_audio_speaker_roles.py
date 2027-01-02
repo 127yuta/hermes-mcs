@@ -770,11 +770,14 @@ def test_switching_diarization_off_refuses_new_labels_and_hides_roles_without_de
     visit_id = _new_visit(db, actor, patient)
     now = 1000.0
     audio_id = _recorded(db, actor, visit_id, now=now)
+    assert diarization.screen_state(db, audio_id, 1, now=now + 3) == "none"
     with transaction(db):
         diarization.save_diarization_tx(db, audio_id=audio_id, transcript_version=1, config_digest="a" * 64,
                                         state="failed", spans=[], now=now + 3)
+    assert diarization.screen_state(db, audio_id, 1, now=now + 4) == "failed"
     _set_flag(db, diarization.DIARIZATION_ENABLED_KEY, False, actor)
     assert diarization.visible_spans(db, audio_id, 1, now=now + 4)["reason"] == "disabled"
+    assert diarization.screen_state(db, audio_id, 1, now=now + 4) == "hidden"
     for write, extra in ((curation.set_speaker_role_tx, {"speaker_label": "S1", "role": "patient"}),
                          (curation.set_segment_speaker_tx, {"segment_n": 0, "speaker_label": "S1",
                                                             "role": "patient"})):

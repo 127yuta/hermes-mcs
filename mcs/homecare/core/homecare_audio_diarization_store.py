@@ -725,7 +725,13 @@ def _visibility_result(audio_id, transcript_version, row, *, state, visible, rea
     }
 
 
-def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None):
+def screen_state(db, audio_id, transcript_version, *, now=None):
+    """一覧へ返す、その文字版の話者分離の状態。分離していなければ "none"。表示の条件は ``visible_spans`` と同じ。"""
+    state = visible_spans(db, audio_id, transcript_version, state_only=True, now=now)["state"]
+    return "none" if state == "unprocessed" else state
+
+
+def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None, state_only=False):
     """Return speaker spans with explicit state so callers distinguish unprocessed, failed, offsite-excluded,
     and hidden-by-policy results. Hides immediately on expiry, revocation, visit cancellation, restore hold,
     feature stop, or corrupted references."""
@@ -837,6 +843,9 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
         return _visibility_result(
             audio_id, transcript_version, row, state="hidden", visible=False, reason="withdrawn",
         )
+
+    if state_only:  # 発言と区間の整合は、中身を返すときに確かめる
+        return _visibility_result(audio_id, transcript_version, row, state="ready", visible=True, reason=None)
 
     seg_rows = db.execute(
         "SELECT n,start_sample,end_sample,text FROM visit_transcript_segments WHERE audio_id=?",

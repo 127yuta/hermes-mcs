@@ -536,13 +536,14 @@ def _build_item(
     defer_count = job["defer_count"] if job is not None else 0
     failure_count = job["failure_count"] if job is not None else 0
 
-    diar = lookups["diarizations"].get(audio_id)
     if t_state == "offsite_excluded":
         diar_state = "offsite_excluded"
-    elif diar is not None:
-        diar_state = "hidden" if (is_restored and diar["state"] == "ready") else diar["state"]
+    elif audio_id in lookups["diarizations"]:
+        # 現行の文字版の最新の分離版を、中身を出すときと同じ条件で判定する。
+        diar_state = diarization.screen_state(db, audio_id, t_version, now=now) if positive(t_version) else "none"
     elif job is not None and job.get("diarization_state"):
-        diar_state = job["diarization_state"]
+        # 分離の行が無いのに ready の記録は、前の文字版のもの。
+        diar_state = "none" if job["diarization_state"] == "ready" else job["diarization_state"]
     else:
         diar_state = "none"
 
@@ -894,7 +895,6 @@ def _detail_transcript(
     item: dict,
     signed_in: bool,
     caller_reason: str | None,
-    is_restored: bool,
     cursor: int,
     limit: int,
     now: float,
@@ -961,45 +961,35 @@ def _detail_transcript(
     seg_ns = [seg["n"] for seg in page]
 
     corrections_by_seg = _page_corrections(db, row["audio_id"], t_version, seg_ns)
-    diar_visible = False
-    diar_state = item["diarization_state"]
-    diar_reason = None
     spans_by_seg: dict[int, list[dict]] = {}
     effective_by_seg: dict[int, dict] = {}
-
-    if row["visit_id"] is not None:
-        vis = diarization.visible_spans(db, row["audio_id"], t_version, segment_ns=seg_ns, now=now)
-        diar_visible = vis["visible"]
-        diar_state = vis["state"]
-        diar_reason = vis["reason"]
-        if diar_visible:
-            for span in vis["spans"]:
-                spans_by_seg.setdefault(span["segment_n"], []).append(span)
-        if seg_ns and actor_context is not None:
-            try:
-                eff_res = curation.effective_speakers_for_segments(
-                    db,
-                    patient_id=row["patient_id"],
-                    visit_id=row["visit_id"],
-                    audio_id=row["audio_id"],
-                    transcript_version=t_version,
-                    segment_ns=seg_ns,
-                    actor_context=actor_context,
-                    allowed=allowed,
-                    now=now,
-                )
-            except (ValueError, LookupError):
-                eff_res = None
-            if eff_res is not None:
-                diar_visible = bool(eff_res["diarization_visible"])
-                diar_state = eff_res["diarization_state"]
-                effective_by_seg = {entry["segment_n"]: entry for entry in eff_res["segments"]}
-    else:
-        if is_restored:
-            diar_state = "hidden"
-            diar_reason = "restored_hold"
-        else:
-            diar_reason = "unprocessed" if diar_state in ("none", "not_run") else None
+    vis = diarization.visible_spans(db, row["audio_id"], t_version, segment_ns=seg_ns, now=now)
+    diar_visible = vis["visible"]
+    diar_state = vis["state"]
+    diar_reason = vis["reason"]
+    if diar_visible:
+        for span in vis["spans"]:
+            spans_by_seg.setdefault(span["segment_n"], []).append(span)
+    # 職員の割当ては訪問の録音だけにある。
+    if row["visit_id"] is not None and seg_ns and actor_context is not None:
+        try:
+            eff_res = curation.effective_speakers_for_segments(
+                db,
+                patient_id=row["patient_id"],
+                visit_id=row["visit_id"],
+                audio_id=row["audio_id"],
+                transcript_version=t_version,
+                segment_ns=seg_ns,
+                actor_context=actor_context,
+                allowed=allowed,
+                now=now,
+            )
+        except (ValueError, LookupError):
+            eff_res = None
+        if eff_res is not None:
+            diar_visible = bool(eff_res["diarization_visible"])
+            diar_state = eff_res["diarization_state"]
+            effective_by_seg = {entry["segment_n"]: entry for entry in eff_res["segments"]}
 
     enriched = []
     for seg in page:
@@ -1307,7 +1297,6 @@ def get_recording_detail(
         item=item,
         signed_in=signed_in,
         caller_reason=caller_reason,
-        is_restored=is_restored,
         cursor=after,
         limit=limit,
         now=now_ts,
