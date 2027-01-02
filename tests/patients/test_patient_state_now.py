@@ -205,6 +205,11 @@ def test_two_hundred_ordered_days_cite_only_the_last_two_values():
     assert now["attention"] == [] and set(now["sources"]) == {"fact-799", "fact-800"}
 
 
+def test_the_time_of_a_dose_does_not_order_the_pain_after_it():
+    now = _now(_pain(1, f"本日10時、{NRS}6。", "6"), _pain(2, f"本日8時に内服、その後{NRS}3。", "3", hours=9))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
 def _withdrawal(fact):
     """A signed withdrawal of this one record, as the projection reads it."""
     return [{"entity": projection.dependency_entity(fact), "axis": axis, "day": "2026-10-15",

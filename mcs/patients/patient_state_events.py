@@ -10,7 +10,7 @@ from clinical_values import written_day
 from mcs_values import payload_hash
 import patient_context_projection
 from patient_medication_reports import _occasion
-from patient_state_items import _SCORE, _masked, names
+from patient_state_items import _SCORE, ITEMS, _masked, names
 
 # One character to one, so a position in the folded text is the same position in the source.
 FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
@@ -27,6 +27,8 @@ _DOSE_TIMES = {"朝": ("朝",), "昼": ("昼",), "夕": ("夕",), "夜": ("夕",
 _NAMED_DOSE = re.compile(r"(?P<when>[朝昼夕夜晩])(?:食(?:直?[前後]|間)|(?:の|分の?)(?:頓服|薬|分|服用|内服|定時))|(?P<bed>眠前|就寝前|寝る前)")
 _BARE_DOSE = re.compile(r"(?P<when>[朝昼夕夜晩])方?(?=[はもに、]|\d)")
 _NOT_A_DOSE = re.compile(r"訪問|往診|受診|来局|来所|電話|連絡|報告|相談|確認|聴取|時点|現在|まだ")
+# Taking a drug at a clock time says nothing of when a pain, a meal or a sleep after it was observed.
+_INTAKE = re.compile(r"内服|服用|服薬|頓服|投与|飲(?![水食料])|貼付|塗布|吸入|点眼|注射|[坐座]薬|(?<!杖)(?<!杖を)(?<!車椅子)(?<!車椅子を)(?<!歩行器)(?<!歩行器を)使用")
 _TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
 
 # The place of a pain, one word for each. The more exact word stands first (「手首」 is neither 「手」 nor 「首」), and a
@@ -185,7 +187,10 @@ class _Reading:
         self.text, self.clauses = text, _clauses(text)
         self.marks = {kind: [(hit.start(), _site_word(hit) if kind == "site" else _SAME_WORD.get(hit.group(), hit.group().upper()))
                              for hit in _MARKS[kind].finditer(text)] for kind in kinds}
-        clocks = [(hit.start(), _clock(hit, text, planned)) for hit in _CLOCK.finditer(text)]
+        hits = list(_CLOCK.finditer(text))
+        clocks = [(hit.start(), _clock(hit, text, planned)) for hit in hits]
+        self.clock_ends = {hit.start(): hit.end() for hit in hits}
+        self.values_at = {}   # clause -> where its first value starts
         if not clocks:   # 「本日8時、」 right before a quote that starts after it
             hit = next((m for m in _CLOCK.finditer(before) if re.fullmatch(r"(?:に(?:は)?|は)?[、,\s]*", before[m.end():])), None)
             clocks = [(-1, _clock(hit, before, planned))] if hit else []
@@ -204,6 +209,26 @@ class _Reading:
             if len(values) == 1 and min(at for at, _ in marks) >= right:
                 return None, True
         return (next(iter(values)), None in values) if len(values) == 1 else (None, bool(values))
+
+    def moment(self, clause, item):
+        """``read`` for the clock time, left undecided where the time is that of another event before the value.
+
+        It reaches a later clause only when its own says nothing else, or speaks of the item itself."""
+        when, undecided = self.read("clock", clause)
+        if when is None or item == "medication":   # a drug's time is when it was taken
+            return when, undecided
+        right = len(self.text) if clause is None else self.clauses[clause][1]
+        at = max(at for at, _ in self.marks["clock"] if at <= right)
+        start, n = self.clock_ends.get(at, 0), self.clause_at(max(at, 0))
+        rest = self.text[start:self.clauses[n][1]].strip("には :　")
+        words = [pattern for pattern in ITEMS.get(item, {}).values() if pattern]
+        if words:
+            related = any(pattern.search(rest) for pattern in words)
+        else:   # every record of the category is the item's: its own marks tell, unless they have a value of their own
+            related = clause is None or n not in self.values_at and any(
+                n == self.clause_at(max(at, 0)) for kind, marks in self.marks.items() if kind != "clock" for at, _ in marks)
+        other = rest and n != clause and not related
+        return (None, True) if other or _INTAKE.search(self.text, start, self.values_at.get(clause, right)) else (when, False)
 
     def site(self, clause, fact):
         """``read`` for the place of a pain, which the symptom's name or the extraction may give as well."""
@@ -238,6 +263,7 @@ def _measured(reading, item):
             unclear = (None if axis == "absence" else _SOME_DAYS if axis == "presence" else _NOT_MEASURED)
             stated = len(hits) == 1 and not (unclear and unclear.search(reading.text, left, right))
             found.append((axis, n, hits[0].span(group) if stated else None))
+            reading.values_at[n] = min(hits[0].start(), reading.values_at.get(n, right))
             covered.add(n)
     if found:   # a clause with a condition of its own but no value read is still an observation
         for kind, marks in reading.marks.items():
@@ -363,8 +389,8 @@ def normalize_occurrences(reports, *, bodies=None) -> list:
 
 def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     fact = report["fact"]
-    marks = {kind: reading.site(clause, fact) if kind == "site" else reading.read(kind, clause) for kind in (*kinds, "clock")}
-    clock, undecided = marks.pop("clock")
+    marks = {kind: reading.site(clause, fact) if kind == "site" else reading.read(kind, clause) for kind in kinds}
+    clock, undecided = reading.moment(clause, item)
     if axis != "actual_dose":
         marks.pop("basis", None)
     elif fact.get("dose_scope") == "daily":

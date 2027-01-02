@@ -128,3 +128,23 @@ def test_the_series_key_carries_no_word_of_the_record():
     ("手術後の痛み", set()), ("2回目の痛み", set()), ("点眼", set()), ("経口", set()), ("足りない", set()), ("関節痛", set()), ("鎮痛薬", set())])
 def test_a_place_is_read_only_from_a_word_of_the_body(text, place):
     assert sites(text) == place
+
+
+@pytest.mark.parametrize("category,text,clock", [
+    ("symptoms", "本日8時に内服、その後安静時の腰痛はNRS 3。", None),
+    ("symptoms", "本日8時、合成薬Aを服用し、その後安静時の腰痛はNRS 3。", None),
+    ("symptoms", "本日8時に使用後の安静時の腰痛はNRS 3。", None),
+    ("symptoms", "本日8時に入浴、その後安静時の腰痛はNRS 3。", None),
+    ("symptoms", "本日8時に入浴、腰痛あり。", None),
+    ("excretion", "本日8時に浣腸、排便1回。", None),
+    ("nutrition", "本日8時に朝食は全量、昼食は半量。", None),
+    ("symptoms", "本日8時に内服、10時に安静時の腰痛はNRS 3。", "10:00"),
+    ("symptoms", "本日10時、安静時の腰痛はNRS 3のため内服。", "10:00"),
+    ("symptoms", "本日10時に腰痛の訴え、安静時NRS 3。", "10:00"),
+    ("nutrition", "本日10時、水分は300 mL。", "10:00"),
+    ("nutrition", "本日10時に間食を摂取。", "10:00"),
+    ("excretion", "本日10時に排便、量は200 mL。", "10:00"),
+    ("medications", "本日8時に合成薬Aを内服しました。", "08:00")])
+def test_the_time_of_another_event_is_not_when_the_value_was_observed(category, text, clock):
+    row = _one(category, text, {"symptoms": PAIN, "medications": DRUG_A}.get(category, ()))[-1]
+    assert row["at"] == (f"2026-10-15T{clock}:00+09:00" if clock else "2026-10-15") and ("clock" in row["missing"]) is (clock is None)
