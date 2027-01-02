@@ -7,9 +7,11 @@ import homecare_audio_registry as audio_registry
 import pytest
 
 
-def _script():
-    spec = importlib.util.spec_from_file_location(
-        "check_chibi_engine", Path(__file__).resolve().parents[2] / "scripts/audio/check_chibi_engine.py")
+SCRIPTS = Path(__file__).resolve().parents[2] / "scripts/audio"
+
+
+def _script(name="check_chibi_engine"):
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -55,3 +57,19 @@ def test_synthetic_registry_is_an_available_candidate_for_the_production_path(tm
 
     assert audio_registry.stage_engine(candidate.artifacts, "asr").relpath == "asr_engine"
     assert [a.role for a in candidate.artifacts if not a.executable] == ["asr_weights"]
+
+
+def test_sandbox_variants_keep_only_the_rules_that_are_needed(monkeypatch):
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    variants = _script("sandbox_variants")
+
+    def passes(names):
+        return {"b", "d"} <= set(names)
+
+    assert variants.find_minimum([("a",), ("a", "b", "c", "d")], passes) == ("b", "d")
+    assert variants.find_minimum([("a", "b")], passes) is None
+    assert variants.narrowed(("root", "cryptex_read"), lambda names: "preboot_os" in names) == ("root", "preboot_os")
+    assert variants.narrowed(("cryptex_map",), lambda names: False) == ("cryptex_map",)
+    assert variants.classify(-6, "", False) == "signal_6"
+    assert variants.classify(65, "sandbox-exec: unbound variable", False) == "profile_error"
+    assert variants.classify(71, "sandbox-exec: execvp() of 'x' failed: Operation not permitted", False) == "failed"
