@@ -256,7 +256,9 @@ def open_signals(db, project_id, *, limit=50, page=0) -> dict:
 
 
 def _visit_now(db, project_id, *, cfg, now):
-    """The same ``now`` as the 患者の状態 panel, from the evidence the visit sections already read."""
+    """The same ``now`` as the 患者の状態 panel, in the same published snapshot as the visit sections.
+
+    The sections do not keep what they read, so this reads the evidence and its states once more."""
     import patient_context_status
     import patient_context_view
     import patient_state_now
