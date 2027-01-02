@@ -67,8 +67,9 @@ def _judge_usage_id(db, token, payload, *, after_bundle=None):
     return None
 
 
-def _completion_kind(db, pid, mid, fp, prior, row, targets, *, after=0):
+def _completion_kind(db, saved, mid, fp, prior, row, targets, *, after=0, skipped=None):
     """The last receipt under the old policy decides, even if the reader modes changed."""
+    pid = saved["project_id"]
     for receipt in db.execute(
             "SELECT kind,model,meta,content FROM artifacts WHERE project_id=? AND message_id=? "
             "AND kind IN (?,?) AND artifact_id>? ORDER BY artifact_id DESC",
@@ -83,13 +84,25 @@ def _completion_kind(db, pid, mid, fp, prior, row, targets, *, after=0):
                 or proof.get("invalidated") or proof.get("stale") or proof.get("schema") != SCHEMA_VERSION):
             return None
         if receipt["kind"] == KIND_AUDIT:
+            if skipped and (content.get("status") != "SKIPPED" or proof.get("jev_skip_reason") != skipped
+                            or proof.get("registry") != saved["registry_version"]
+                            or proof.get("jev_evaluated") is not False or proof.get("code_checks") != "passed"
+                            or type(proof.get("jev_requests")) is not int or proof["jev_requests"] != 0):
+                return None
             if (content.get("status") not in ("PASS", "NEEDS_REVIEW", "SKIPPED")
                     or proof.get("audit_status") != content["status"] or type(content.get("target_message_id")) is not int
                     or content["target_message_id"] != mid or proof.get("audit_content_hash") != payload_hash(content)):
                 return None
-        elif (content.get("status") != "DONE" or proof.get("loop_status") != "DONE"
-              or proof.get("content_hash") != payload_hash(content) or content.get("target_ids") != sorted(targets)):
-            return None
+        else:
+            expected = "SKIPPED" if skipped else "DONE"
+            if (content.get("status") != expected or proof.get("loop_status") != expected
+                    or proof.get("content_hash") != payload_hash(content) or content.get("target_ids") != sorted(targets)):
+                return None
+            if skipped:
+                ref = semantic_store._loop_skip_ref(db, pid, saved["root_id"], fp, prior, skipped)
+                if (ref is None or content.get("skip_ref") != ref or proof.get("skip_reason") != skipped
+                        or content.get("skip_reason") != skipped):
+                    return None
         return receipt["kind"]
     return None
 
@@ -154,25 +167,39 @@ def _completed_policy(db, row, meta, bundle, owner, *, carry=False, after=0, reg
     saved = _saved_targets(row, meta, bundle, same_targets=carry or after or registry is not None, registry=registry)
     if not saved:
         return False
-    _, targets = saved
+    original, targets = saved
     fp, prior = meta["fingerprint"], meta["policy_fingerprint"]
     kind = None
     rows = semantic_store._assessment_history_rows(db, bundle["project_id"], targets)
     for mid in targets:
         history = rows.get(mid, ())
         primary, _ = semantic_store._primary_assessment_history(db, bundle["project_id"], mid, fp, prior, rows=history)
-        if (primary is None or primary["meta"].get("technical_status") != "complete"
+        if (primary is None
                 or primary["model"] != row["model"]
                 or (registry is not None and primary["meta"].get("registry") != registry)
                 or not is_current(primary["meta"]) or primary["meta"].get("invalidated")
                 or primary["meta"].get("stale") or type(primary["content"].get("target_message_id")) is not int
                 or primary["content"]["target_message_id"] != mid):
             return False
+        skipped = None
+        if primary["meta"].get("technical_status") != "complete":
+            # A documented no-send skip closes an old registry only. Never
+            # reuse its verdicts or let it settle an outstanding reservation.
+            proof = primary["meta"]
+            skipped = proof.get("jev_skip_reason")
+            if (not registry or registry == jev.REGISTRY_VERSION or after or carry or local_judge(owner)
+                    or proof.get("technical_status") != "skipped" or not isinstance(skipped, str)
+                    or skipped not in jev.SKIP_REASONS
+                    or proof.get("model") != row["model"] or proof.get("schema") != SCHEMA_VERSION
+                    or not semantic_store.valid_fingerprint(proof.get("jev_input"))
+                    or primary["content"].get("verdicts") != {}):
+                return False
         if local_judge(owner) and not semantic_store.fallback_judge_matches(owner, primary["model"], primary["meta"]):
             return False
         if carry and not _reusable_primary(db, bundle, mid, fp, prior, owner, history, primary):
             return False
-        receipt_kind = _completion_kind(db, bundle["project_id"], mid, fp, prior, row, targets, after=after)
+        receipt_kind = _completion_kind(db, original, mid, fp, prior, row, targets,
+                                        after=after, skipped=skipped)
         if receipt_kind is None or (kind is not None and kind != receipt_kind):
             return False
         kind = receipt_kind
@@ -285,6 +312,23 @@ def _local_progress(db, row, meta, bundle, owner, *, returning=False):
     return pages
 
 
+def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
+    """A matching bundle proves input identity, not receipt of the last response."""
+    reserved = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"])
+    if reserved is None or reserved <= row["artifact_id"]:
+        return True
+    kinds = (semantic_policy.KIND_ASSESS, semantic_policy.KIND_COVERAGE, semantic_policy.KIND_FACT_AUDIT, KIND_AUDIT)
+    for item in db.execute(
+            "SELECT meta FROM artifacts WHERE artifact_id>? AND project_id=? AND model=? "
+            f"AND kind IN (?,?,?,?) AND message_id IN ({','.join('?' * len(targets))}) ORDER BY artifact_id DESC",
+            (reserved, token.project_id, row["model"], *kinds, *targets)):
+        proof = strict_json(item["meta"])
+        if (isinstance(proof, dict) and proof.get("fingerprint") == fp and proof.get("policy_fingerprint") == policy
+                and is_current(proof) and not proof.get("invalidated") and not proof.get("stale")):
+            return True  # The stage validates its own answer before reuse or continuation.
+    return False
+
+
 def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, implicit_local=None):
     """Choose a judge only for an untouched input, or resume its proven local bundle."""
     import cloud_request_guard
@@ -390,6 +434,8 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, implici
                     or _local_progress(db, row, meta, bundle, implicit_local) is None):
                 return None
             return implicit_local
+        if not external or not _external_progress_recorded(db, token, payload, row, fp, external_policy, targets):
+            return None
         return scfg
     if reserved_fp is not None:
         # Re-registration changed the generation, not the request. An external

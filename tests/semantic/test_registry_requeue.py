@@ -14,7 +14,7 @@ import semantic_jev as jev
 import semantic_policy
 import semantic_runtime as runtime
 import semantic_store
-from semantic_testkit import _ReservingJev, _cfg, _ledger, _llm, _message, _patient
+from semantic_testkit import _FakeJev, _ReservingJev, _cfg, _ledger, _llm, _message, _patient
 
 BUMPED = "2099-01-01"
 ORIGINS = ("live_arrival", "history_import", "initial_history", "reprocess_seed")
@@ -450,3 +450,108 @@ def test_local_registry_recheck_resumes_only_without_a_new_reservation(store, mo
     assert _job(store)["state"] == ("pending" if intervening else "done")
     assert not external.requests_made
     assert [dict(row) for row in store.artifacts("semantic_usage")] == charges
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_new_registry_jev_interruption_never_replays_an_unanswered_reservation(store, monkeypatch, restored):
+    class Interrupted(_FakeJev):
+        def evaluate(self, *args, **kwargs):
+            super().evaluate(*args, **kwargs)
+            raise runtime.RuntimeBudget("jev_result")
+
+    cfg = _cfg(loop_mode="off")
+    _evaluated(store, cfg, "history_import")
+    monkeypatch.setattr(jev, "REGISTRY_VERSION", BUMPED)
+    _settle(store, cfg)
+    previous = len(store.artifacts("semantic_usage"))
+    first = _ReservingJev(Interrupted())
+    result = drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300, jev_client=first, llm_fn=_llm)
+    assert not result["done"] and first.requests_made == 1
+    reserved = [dict(row) for row in store.artifacts("semantic_usage")]
+    assert len(reserved) == previous + 1
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+    cfg["semantic"]["daily_request_budget"] = 50 if restored else 0
+    assert _counted_drain(store, cfg) == (0, 0)
+    assert _job(store)["state"] == "pending"
+    assert [dict(row) for row in store.artifacts("semantic_usage")] == reserved
+
+
+def test_new_registry_jev_continues_after_a_durable_primary_answer(store, monkeypatch):
+    import semantic_job_assessment
+
+    cfg = _cfg(loop_mode="off")
+    _evaluated(store, cfg, "history_import")
+    monkeypatch.setattr(jev, "REGISTRY_VERSION", BUMPED)
+    _settle(store, cfg)
+
+    def interrupt(*args):
+        raise runtime.RuntimeBudget("after_assessment")
+
+    with monkeypatch.context() as stop:
+        stop.setattr(semantic_job_assessment, "_target_facts", interrupt)
+        assert _counted_drain(store, cfg, rounds=1)[1] > 0
+    assert _job(store)["state"] == "pending"
+    answer = _per_post_assessment(store)
+    assert answer["registry"] == BUMPED and answer["technical_status"] == "complete"
+
+    def primary_answers():
+        return [dict(row) for row in store.artifacts("semantic_assess") if "fact_id" not in json.loads(row["meta"])]
+
+    saved = primary_answers()
+    with store.db:
+        store.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+    _drain(store, cfg)
+    assert _job(store)["state"] == "done" and _state(store, cfg) == "current"
+    assert primary_answers() == saved
+    assert _counted_drain(store, cfg) == (0, 0)
+
+
+@pytest.mark.parametrize("fault", [None, "unknown_reason", "missing_receipt", "mismatched_reason", "reserved",
+                                   "checked", "invalid_type", "loop_only", "missing_loop_skip"])
+def test_prior_registry_skip_must_be_proven_before_local_recheck(store, monkeypatch, fault):
+    from test_local_jev import _local_judge_llm
+    from test_loop_only_readiness import _config, _empty_llm, _raw_proof
+
+    loop = fault in ("loop_only", "missing_loop_skip")
+    cfg = _config(judge="jev", budget=0) if loop else _cfg(loop_mode="off", judge="jev", budget=0)
+    store.save_messages([_message(1)], project_id=1, semantic=not loop)
+    if loop:
+        _raw_proof(store, 1, 1)
+        _settle(store, cfg)  # Loop-only reprocessing requires an execution marker.
+        assert json.loads(_job(store)["payload"])["execution_contract"] == 1
+    llm = _empty_llm if loop else _llm
+    assert drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300, llm_fn=llm)["done"] == 1
+    assert _state(store, cfg) == "current_skipped" and not store.artifacts("semantic_usage")
+    with store.db:
+        if fault == "unknown_reason":
+            store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.jev_skip_reason','invalid') "
+                             "WHERE kind='semantic_assess'")
+        elif fault == "mismatched_reason":
+            store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.jev_skip_reason','daily_budget') "
+                             "WHERE kind='semantic_audit'")
+        elif fault == "missing_receipt":
+            store.db.execute("DELETE FROM artifacts WHERE kind='semantic_audit'")
+        elif fault == "checked":
+            store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.jev_evaluated',json('true')) "
+                             "WHERE kind='semantic_audit'")
+        elif fault == "invalid_type":
+            store.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.jev_skip_reason',json('[]')) "
+                             "WHERE kind='semantic_assess'")
+        elif fault == "missing_loop_skip":
+            store.db.execute("DELETE FROM artifacts WHERE kind='semantic_loop_skipped'")
+    if fault == "reserved":
+        runtime.usage_reserver(store, runtime.JobToken.from_row(_job(store)), kind="semantic_usage",
+                               model=jev.default_model(), project_id=1, message_id=1)({}, 5)
+    cfg["semantic"].pop("judge")
+    monkeypatch.setattr(jev, "REGISTRY_VERSION", BUMPED)
+    _settle(store, cfg)
+    if fault and fault != "loop_only":
+        assert _counted_drain(store, cfg) == (0, 0)
+        assert _job(store)["state"] == "pending"
+        return
+    result = drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300, llm_fn=_local_judge_llm)
+    assert result["done"] == 1 and _state(store, cfg) == "current"
+    assert _per_post_assessment(store)["registry"] == BUMPED
+    assert store.artifacts("semantic_bundle")[-1]["model"].startswith("local-jev/")
+    assert not store.artifacts("semantic_usage")
