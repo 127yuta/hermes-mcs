@@ -11,7 +11,7 @@ import semantic_policy
 import semantic_store
 import semantic_transport
 from semantic_prior_registry import latest_post_assessment, prior_registry_remaining
-from semantic_testkit import _FakeJev, _cfg, _ledger, _llm, _message, _patient
+from semantic_testkit import _ReservingJev, _cfg, _ledger, _llm, _message, _patient
 
 
 BUMPED = "2099-01-01"
@@ -36,7 +36,7 @@ def _evaluated(store):
     store.save_messages([_message(1)], project_id=1, semantic=True)
     for _ in range(3):
         semantic_drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
-                               jev_client=_FakeJev(), llm_fn=_llm)
+                               jev_client=_ReservingJev(), llm_fn=_llm)
     assert store.db.execute("SELECT state FROM fetch_jobs WHERE kind='semantic'").fetchone()[0] == "done"
     _, meta = latest_post_assessment(store.db, 1, 1)
     assert meta["registry"] == semantic_jev.REGISTRY_VERSION
@@ -75,7 +75,7 @@ def test_old_registry_is_runnable_with_patient_context_disabled(store, monkeypat
         pytest.fail("bounded synthetic reprocess did not settle")
     for _ in range(3):
         semantic_drain.run_due(store, cfg, {"errors": []}, time.monotonic() + 300,
-                               jev_client=_FakeJev(), llm_fn=_llm)
+                               jev_client=_ReservingJev(), llm_fn=_llm)
     assert prior_registry_remaining(store, cfg) == _counts()
 
 

@@ -13,7 +13,7 @@ import mcs_view
 import notify_flush
 from mcs_util import payload_hash
 from semantic_testkit import (_canonical_cfg, _cfg, _FakeJev, _llm, _llm_v2,
-                              _PassJev, _seeded, _seeded_two)
+                              _PassJev, _ReservingJev, _seeded, _seeded_two)
 
 
 def test_policy_change_rechecks_analysis_and_freezes_old_notification(tmp_path, monkeypatch):
@@ -21,7 +21,7 @@ def test_policy_change_rechecks_analysis_and_freezes_old_notification(tmp_path, 
     try:
         original = _cfg("enforce")
         semantic_drain.run_due(db, original, {"errors": []}, time.monotonic() + 300,
-                         jev_client=_FakeJev(), llm_fn=_llm)
+                         jev_client=_ReservingJev(), llm_fn=_llm)
         old_summary = db.artifacts("semantic_summary", message_id=1)[-1]
         event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' LIMIT 1").fetchone()
         assert event is not None
@@ -114,7 +114,7 @@ def test_fact_source_switch_holds_old_notice_and_rechecks_receipts(
     try:
         original = _canonical_cfg() if canonical else _cfg("enforce", loop_mode="off")
         semantic_drain.run_due(db, original, {"errors": []}, time.monotonic() + 300,
-                         jev_client=_PassJev() if canonical else _FakeJev(),
+                         jev_client=_ReservingJev(_PassJev()) if canonical else _FakeJev(),
                          llm_fn=_llm_v2 if canonical else _llm)
         old = db.artifacts("semantic_summary", message_id=1)[-1]
         event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice' "

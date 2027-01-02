@@ -63,7 +63,7 @@ def _fact_v2_fingerprint_prompts():
     return f'v2-meaning:{meaning}', f'v2-repair-meaning:{meaning}'
 
 
-def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
+def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL, *, registry: str | None = None) -> str:
     """Content+context revision fingerprint: any body edit, context
     change, registry/schema bump invalidates prior results (INV-15).
     Canonical JSON — never a lossy string concat. Neither the local model
@@ -84,7 +84,7 @@ def bundle_fingerprint(members: list, model: str = jev.JEV_MODEL) -> str:
         # enter this identity, so raising one keeps every stored input current.
         "prompts": [semantic_llm._FACT_PROMPT, semantic_llm._SUMMARY_PROMPT,
                     semantic_llm._REPAIR_SUFFIX, *_fact_v2_fingerprint_prompts()],
-        "registry": jev.REGISTRY_VERSION,
+        "registry": jev.REGISTRY_VERSION if registry is None else registry,
         "schema": SCHEMA_VERSION,
         "policy": POLICY_VERSION,
         "chunk_plan": PLAN_VERSION,
