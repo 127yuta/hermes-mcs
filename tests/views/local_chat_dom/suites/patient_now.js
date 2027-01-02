@@ -436,6 +436,52 @@ const checkUndecided = () => withSheet(async view => {
     assert.equal(await said([], refs), null);
   }
 });
+const checkCorrected = () => withSheet(async view => {
+  const fixed = seen("300 mL", today, "11:00", ["f3"], {corrected: true, correction_refs: ["f1", "f2", "f3"]});
+  const box = await view.show(brief(now({rows: [state("nutrition", "水分量", fixed, null)]}))), row = rowWith(box, "水分量");
+  assert.match(content(row), /300 mL[\s\S]*訂正/);
+  assert.doesNotMatch(content(row), /訂正前/, "the closed row states only the corrected value");
+  await view.open(box, "水分量");
+  const [newest, before] = row.querySelectorAll(".now-source").reduce((kept, node) => {
+    kept[content(node).includes("訂正前の記録") ? 1 : 0].push(content(node));
+    return kept;
+  }, [[], []]);
+  assert.equal(newest.length, 1);
+  assert.match(newest[0], /訂正します。300 mL/);
+  assert.match(before.join("\n"), /腰痛 3\/10[\s\S]*腰痛 6\/10/, "each earlier version opens as an original");
+  assert.equal(before.length, 2);
+  const plain = await view.show(brief(now({rows: [state("nutrition", "水分量", {...fixed, correction_refs: undefined}, null)]})));
+  assert.match(content(await view.open(plain, "水分量")), /訂正します/);
+});
+const checkUnknownWords = () => withSheet(async view => {
+  const at = `${yesterday}T14:00:00+09:00`, plan = more => ({kind: "other", item: null, label: "用件", at, precision: "minute", passed: null, refs: ["f6"], ...more});
+  for (const word of ["someday", "constructor", undefined, null, 4]) {
+    const box = await view.show(brief(now({status: word, attention: [concern(word, "薬Z", ["f4"])], pending: [{reason: word, count: null}], plans: [plan({kind: word})],
+      rows: [state("pain", "痛み", {...seen("3/10", yesterday, "10:30", ["f1"]), precision: word}, null)]})));
+    assert.match(content(box), /患者のいまは未確認です/, word);
+    assert.match(content(rowWith(box, "薬Z")), /要確認/);
+    assert.match(content(rowWith(box, "痛み")), /3\/10[\s\S]*時点 未確認/);
+    assert.doesNotMatch(content(rowWith(box, "痛み")), /10:30/, "a time of unknown precision is not put in order");
+    assert.match(content(rowWith(box, "用件")), /予定・条件/);
+    assert.match(content(box), /状況不明/);
+  }
+  for (const [kind, word] of [["visit", "予定"], ["other", "予定"], ["conditional", "条件付き"]])
+    assert.ok(rowWith(await view.show(brief(now({plans: [plan({kind})]}))), "用件").querySelectorAll(".chip").some(node => node.textContent === word), kind);
+  // An answer that says it read something and holds nothing is neither a finding nor an empty record.
+  const bare = {rows: [], attention: [], plans: [], pending: []};
+  let text = content(await view.show(brief(now({...bare, status: "ok"}))));
+  assert.match(text, /患者のいまは未確認です/);
+  assert.doesNotMatch(text, /見つかりません/);
+  text = content(await view.show(brief(now({status: "empty"}))));
+  assert.match(text, /患者のいまは未確認です[\s\S]*3\/10/);
+  assert.match(content(await view.show(brief(now({...bare, status: "empty"})))), /該当する記録は見つかりません/);
+});
+const checkRooms = () => withRoom({project_ids: [11, 12]}, [{project_id: 11, ...now({attention: [DISAGREE]})}, {project_id: 12, ...now()}], async (_view, panel) => {
+  const [medical, patient] = panel.querySelectorAll(".patient-now").map(box => box.querySelectorAll(".now-entry"));
+  assert.deepEqual([medical.length, patient.length], [3, 2]);
+  for (const row of medical) assert.match(content(row.querySelector("summary")), /医療者側/);
+  for (const row of patient) assert.match(content(row.querySelector("summary")), /患者側/);
+});
 
 module.exports = [
   collected("patient now examples on the sheet", checkExamples),
@@ -448,6 +494,9 @@ module.exports = [
   collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
+  collected("patient now opens what was corrected", checkCorrected),
+  collected("patient now keeps words it does not know", checkUnknownWords),
+  collected("patient now names the room of every row", checkRooms),
   collected("patient now names every undecided item", checkUndecided),
   collected("patient now compares only what the server compared", checkComparison),
   collected("patient now names whose record it is", checkSubjects),

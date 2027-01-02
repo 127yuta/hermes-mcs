@@ -13,6 +13,9 @@ const NOW_SUBJECTS = {family: "家族", other: "ほかの人", unknown: "未確�
 const NOW_MISSING = {site: "部位", meal: "食事の区分", component: "食事の種類", condition: "測定条件", scale: "尺度", side: "左右",
   action: "動作", aid: "補助具", sleep: "睡眠の区分", elimination: "排泄の区分", window: "集計期間", basis: "1回量・1日量の別", unit: "単位",
   clock: "時刻", day: "日付", value: "値"};
+const NOW_PLANS = {conditional: "条件付き", visit: "予定", other: "予定"};
+const NOW_STATUS = {ok: "", partial: "一部の記録は未反映か未確認です。", empty: "この範囲で該当する記録は見つかりません。"};
+const NOW_UNSURE = "患者のいまは未確認です。必要な記録は原文で確認してください。";
 const NOW_UNREAD = "MCSの投稿で確認してください。";
 // Every part is checked before it is read: one that is not as agreed is named as unconfirmed, and the rest stays on screen.
 const nowRefs = refs => Array.isArray(refs) ? refs.filter(ref => typeof ref === "string") : [];
@@ -28,7 +31,8 @@ function nowWhen(at, precision) {
   if (at === null) return "日時不明";
   const day = typeof at === "string" ? at.slice(0, 10) : "";
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(day))) return "時点 未確認";
-  const clock = precision === "minute" ? at.slice(11, 16) : "";
+  const clock = precision === "minute" ? /^T(\d{2}:\d{2})/.exec(at.slice(10))?.[1] : "";
+  if (precision !== "day" && !clock) return "時点 未確認";
   if (day === siteToday()) return clock || "今日（時刻不明）";
   return [dayLabel(day), clock].filter(Boolean).join(" ");
 }
@@ -62,18 +66,20 @@ function nowState(row) {
     el("strong", current ? value(current) : "直近の値は未確認", "state-values"),
     current && el("span", nowWhen(current.observed_at, current.precision)), current?.corrected && chip("訂正", "info"),
     before ? el("span", before, "hc-quiet") : chip("比較不可", "muted")],
-    parts: [["直近", current], [last ? "前回" : "比較不可", previous]].filter(([, seen]) => seen)
-      .map(([label, seen]) => ({label: `${label}　${nowWhen(seen.observed_at, seen.precision)}`, refs: seen.refs}))};
+    parts: [["直近", current], [last ? "前回" : "比較不可", previous]].filter(([, seen]) => seen).flatMap(([label, seen]) => [
+      {label: `${label}　${nowWhen(seen.observed_at, seen.precision)}`, refs: seen.refs},
+      // What was corrected is opened as an original only. Its value is no longer one.
+      {label: `訂正前の記録（${label}）`, refs: nowRefs(seen.correction_refs).filter(ref => !seen.refs.includes(ref))}])};
 }
 function nowConcern(row) {
-  const chips = row.reasons.map(reason => chip(...(NOW_REASONS[reason] || ["要確認", "warn"])));
+  const chips = row.reasons.map(reason => chip(...nowWord(NOW_REASONS, reason, ["要確認", "warn"])));
   if (!row.sound) return {...nowUnread(row, row.refs, chips), reasons: row.reasons};
   return {item: row.item, reasons: row.reasons, parts: [{refs: row.refs}], lines: [el("span", row.label), nowSubject(row.subject), ...chips]};
 }
 function nowPlan(row) {
   if (!nowNamed(row) || !Array.isArray(row.refs)) return nowUnread(row, nowRefs(row?.refs));
   return {item: row.item, parts: [{refs: row.refs}], lines: [el("span", row.label), el("span", nowWhen(row.at, row.precision)),
-    chip(row.kind === "conditional" ? "条件付き" : "予定", "planned"),
+    chip(nowWord(NOW_PLANS, row.kind, "予定・条件"), "planned"),
     row.passed && el("span", "予定の日時を過ぎています。実施は未確認です。", "state-note")]};
 }
 // ``data`` is the checked answer that carries ``now``, a list with one entry for each readable room. ``ctx`` is the reader:
@@ -156,8 +162,8 @@ function patientNow(data, ctx) {
   }
   let count = 0;
   // A row opens in place, so closing it, by its heading or Escape, is the way back. Nothing under it outlives it.
-  function entry({lines, parts, item, reasons = [], missing = []}, room) {
-    const line = el("span", null, "state-lines", ...lines.filter(Boolean));
+  function entry({lines, parts, item, reasons = [], missing = []}, room, side) {
+    const line = el("span", null, "state-lines", ...lines.filter(Boolean), side ? el("span", side, "hc-quiet") : null);
     const undecided = [...new Set(missing.map(key => nowWord(NOW_MISSING, key, "その他の項目")))];
     const unsettled = undecided.length ? el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet") : null;
     if (!parts.some(part => part.refs.length)) return el("div", null, "now-fixed", line, unsettled);
@@ -223,10 +229,11 @@ function patientNow(data, ctx) {
     const groups = [...(attention ? [["要確認", concerns.filter(row => !caution(row)).map(nowConcern)],
       ["薬剤の注意", concerns.filter(caution).map(nowConcern)]] : [["要確認・薬剤の注意", null]]),
       ["いまの状態", listed(room.rows, nowState)], ["予定", listed(room.plans, nowPlan)],
-      ["未反映", listed(room.pending, entry => ({parts: [], lines: [el("span", (NOW_PENDING[entry?.reason] || "状況不明") +
+      ["未反映", listed(room.pending, entry => ({parts: [], lines: [el("span", nowWord(NOW_PENDING, entry?.reason, "状況不明") +
         (Number.isSafeInteger(entry?.count) ? `　${entry.count}件` : ""))]}))]].filter(([, rows]) => !rows || rows.length);
-    const note = {ok: "", partial: "一部の記録は未反映か未確認です。", empty: "この範囲で該当する記録は見つかりません。"}[room.status]
-      ?? "患者のいまは未確認です。必要な記録は原文で確認してください。";
+    // An answer whose word and rows disagree is neither a finding nor an empty record.
+    const agreed = room.status === "partial" || (room.status === "ok") === groups.length > 0;
+    const note = agreed ? nowWord(NOW_STATUS, room.status, NOW_UNSURE) : NOW_UNSURE;
     if (note) box.append(el("p", note, room.status === "empty" ? "hc-quiet" : "state-note"));
     if (!room.sources || typeof room.sources !== "object") box.append(el("p", `原文との対応は未確認です。${NOW_UNREAD}`, "state-note"));
     const headings = groups.map(([label, rows]) => el("h4", `${label}（${rows ? `${rows.length}件` : "未確認"}）`, "", {tabIndex: -1}));
@@ -237,7 +244,7 @@ function patientNow(data, ctx) {
         heading.scrollIntoView({block: "start"});
       }}))));
     groups.forEach(([, rows], index) => box.append(headings[index],
-      ...(rows ? rows.map(row => entry(row, room)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
+      ...(rows ? rows.map(row => entry(row, room, side)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
   });
   return cards;
 }
