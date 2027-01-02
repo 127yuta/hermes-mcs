@@ -478,3 +478,35 @@ def test_every_reference_quote_matches_its_position_in_the_script():
     assert refs
     for case, ref in refs:
         assert case["turns"][ref["turn"]]["text"][ref["start"]:ref["end"]] == ref["quote"], case["id"]
+
+
+def _record_case(case_id: str, split: str, speaker: str, script: str) -> dict:
+    return {
+        "case_id": case_id,
+        "split": split,
+        "speaker_ids": [speaker],
+        "script_sha256": script * 64,
+        "pcm_sha256": "c" * 64,
+        "ground_truth_sha256": "d" * 64,
+    }
+
+
+def _record(cases: list[dict]) -> dict:
+    return corpus.build_evaluation_record(
+        cases=cases, seed=1, critical_terms=["5mg"], drug_terms=["合成薬A"], exclusions=[],
+        denominators={"cer": "ref_chars"}, tolerances={"critical_error_count_max": None},
+    )
+
+
+def test_evaluation_record_separates_splits_and_keys_each_contrast():
+    tuning = _record_case("t1", "tuning", "spk1", "a")
+    for clash in (_record_case("h1", "heldout", "spk1", "b"), _record_case("h1", "heldout", "spk2", "a")):
+        with pytest.raises(ValueError, match="split_overlap"):
+            _record([tuning, clash])
+    record = _record([tuning, _record_case("h1", "heldout", "spk2", "b")])
+    fixed = {"case_id": "h1", "engine": "engine_x", "beam": 1, "vad": "v1",
+             "weights_sha256": "e" * 64, "settings_sha256": "f" * 64}
+    keys = {corpus.compute_contrast_key(record, variant=v, **fixed) for v in corpus.CONTRAST_VARIANTS}
+    assert len(keys) == len(corpus.CONTRAST_VARIANTS)
+    with pytest.raises(ValueError, match="invalid_evaluation_record"):
+        corpus.compute_contrast_key({**record, "seed": 2}, variant="no_interim", **fixed)

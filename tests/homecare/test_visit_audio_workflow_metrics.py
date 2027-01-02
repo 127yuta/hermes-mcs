@@ -501,3 +501,47 @@ def test_comparison_still_accepts_a_valid_explicit_reference_with_its_own_script
     assert wf.compare_modes(trials, baseline=baseline)["passed"] is True
     trials[1]["script_version"] = "1.0.0"
     assert wf.compare_modes(trials, baseline=baseline)["gate_status"] == "unmeasured_or_incomplete"
+
+
+def _recognition_row(uid: str, *, status: str = "completed", source: str = "ci_mock", **values) -> dict:
+    return {
+        "measurement_source": source,
+        "condition_key": "cond-1",
+        "stage": "endpoint",
+        "status": status,
+        "utterance_id": uid,
+        "metrics": values,
+    }
+
+
+def test_recognition_conditions_keep_failures_missing_and_sources_apart():
+    rows = [_recognition_row(f"u{i}", edits=i, ref_chars=100, cer=i / 100) for i in range(1, 21)]
+    rows.append(_recognition_row("u-failed", status="failed", edits=99, ref_chars=1, cer=99.0))
+    rows.append(_recognition_row("u-real", source="real_model", edits=0, ref_chars=0, cer=None))
+    mock, real = wf.aggregate_recognition_conditions(rows)
+    assert (mock["attempted_count"], mock["completed_count"], mock["failed_count"]) == (21, 20, 1)
+    assert mock["rates"]["cer"] == {"numerator": 210, "denominator": 2000, "rate": 0.105}
+    cer = mock["distributions"]["cer"]
+    assert (cer["measured_count"], cer["missing_count"]) == (20, 1)
+    assert cer["median"] == pytest.approx(0.105)
+    assert cer["p95"] == pytest.approx(0.19)
+    assert cer["worst"] == {"value": 0.2, "utterance_id": "u20"}
+    assert real["measurement_source"] == "real_model"
+    assert real["silence_count"] == 1
+    assert real["rates"]["cer"]["rate"] is None
+    assert real["distributions"]["cer"]["p95"] is None
+
+    with pytest.raises(ValueError, match="invalid_recognition_row"):
+        wf.aggregate_recognition_conditions([_recognition_row("u", source="published")])
+
+
+def test_unset_unmeasured_and_exceeded_tolerances_hold():
+    unset = wf.judge_recognition_tolerances({}, critical_error_count=0, correction_seconds=1.0)
+    assert unset["status"] == "hold"
+    limits = {"critical_error_count_max": 0, "correction_seconds_max": 60}
+    assert wf.judge_recognition_tolerances(
+        limits, critical_error_count=1, correction_seconds=None,
+    )["hold_reasons"] == ["critical_error_count_exceeded", "correction_seconds_unmeasured"]
+    assert wf.judge_recognition_tolerances(
+        limits, critical_error_count=0, correction_seconds=60,
+    )["status"] == "within_tolerance"

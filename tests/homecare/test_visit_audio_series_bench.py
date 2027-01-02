@@ -1311,3 +1311,18 @@ def test_a_failure_of_the_first_state_save_releases_the_locks(tmp_path, monkeypa
         with pytest.raises(OSError, match="synthetic save failure"):
             _run_one_candidate(tmp_path, "run-first-save", _measure)
     assert _run_one_candidate(tmp_path, "run-first-save", _measure)["state"]["succeeded"] is True
+
+
+def test_engine_candidates_run_the_full_pipeline_without_baseline_reuse():
+    plan = bench.build_series_plan(
+        candidates=bench.engine_series_candidates("engine_x", diarizer_profiles=("none", "fluidaudio_short_turn")),
+        device_profile="synthetic_ci",
+    )
+    assert [c["candidate_id"] for c in plan["candidates"]] == [
+        "e2e:engine_x:none", "e2e:engine_x:fluidaudio_short_turn",
+    ]
+    assert all(c["asr_profile"] == "engine_x" for c in plan["candidates"])
+    assert not any(c["depends_on_baseline_asr"] or c["reuses_baseline_asr"] for c in plan["candidates"])
+    for engine in ("baseline_asr", "", "a b"):
+        with pytest.raises(ValueError, match="bad_plan"):
+            bench.engine_series_candidates(engine)

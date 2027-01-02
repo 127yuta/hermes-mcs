@@ -585,6 +585,34 @@ def default_series_candidates() -> list[dict[str, Any]]:
     ]
 
 
+def engine_series_candidates(engine: str, *, diarizer_profiles: tuple[str, ...] = ("none",)) -> list[dict[str, Any]]:
+    """指定した認識エンジンで全工程を実行する候補を返す。
+
+    基準 ASR の結果は再利用せず、Qwen 固定の比較 ID（``default_series_candidates``）とは別の ID で記録する。
+    ``engine`` は構成台帳の ASR の方式名。
+    """
+    import homecare_audio_asr as audio_asr
+
+    if (
+        type(engine) is not str or not TOKEN_RE.fullmatch(engine)
+        or engine in ("baseline_asr", audio_asr.BASELINE_CANDIDATE_ID)
+        or any(profile not in DIARIZER_PROFILE_TO_GROUP for profile in diarizer_profiles)
+    ):
+        raise ValueError("bad_plan")
+    return [
+        {
+            "candidate_id": f"e2e:{engine}:{profile}",
+            "display_name": f"{engine} 全工程（話者分離 {profile}）",
+            "stage_group": STAGE_GROUP_ASR_SWAP if profile == "none" else STAGE_GROUP_FULL_COMBINATION,
+            "mode": MODE_END_TO_END,
+            "asr_profile": engine,
+            "aligner_profile": "baseline_aligner",
+            "diarizer_profile": profile,
+        }
+        for profile in diarizer_profiles
+    ]
+
+
 def build_series_plan(
     *,
     candidates: list[dict[str, Any]],
@@ -2769,6 +2797,7 @@ def _build_candidate_summary(
             "diarizer_profile": cand["diarizer_profile"],
             "config_digest": cand["config_digest"],
         },
+        "asr_source": "baseline_reused" if cand["reuses_baseline_asr"] else "full_pipeline",
         "status": st_row["status"],
         "excluded_reason": st_row.get("excluded_reason"),
         "error_code": st_row.get("error_code"),

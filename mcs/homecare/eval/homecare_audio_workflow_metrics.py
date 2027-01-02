@@ -11,6 +11,8 @@
 - 患者混入・誤薬確定・二重保存・同意違反・権限外閲覧・手入力消失などの重大誤操作が
   1件でも発生した場合、実作業秒の短縮によって相殺せずゲート不合格とする。
 - 単体の測定結果では本番承認にならない（``APPROVAL_ELIGIBLE = False``）。
+
+認識の比較（``aggregate_recognition_conditions``）は出所・条件・段階ごとの別集計で、職員の操作時間とは混ぜない。
 """
 from __future__ import annotations
 
@@ -305,6 +307,111 @@ def _summarize_numeric(values: list[float | int | None]) -> dict:
         "mean": sum(measured) / len(measured),
         "median": statistics.median(measured),
         "max": max(measured),
+    }
+
+
+MEASUREMENT_SOURCES = ("ci_mock", "real_model", "staff_operation")
+RECOGNITION_STAGES = ("partial", "endpoint", "postprocess")
+RECOGNITION_STATUSES = ("completed", "failed")
+_DISTRIBUTION_FIELDS = ("cer", "first_char_latency_sec", "stable_latency_sec", "correction_count")
+# 率の名前: (分子の欄, 分母の欄)
+_RECOGNITION_RATES = {
+    "cer": ("edits", "ref_chars"),
+    "drug_omission_rate": ("drug_omitted", "drug_total"),
+    "drug_insertion_rate": ("drug_inserted", "drug_insertion_opportunities"),
+    "number_unit_missing_rate": ("number_unit_missing", "number_unit_total"),
+    "negation_flip_rate": ("negation_flips", "negation_total"),
+}
+
+
+def _distribution(rows: list[dict], field: str) -> dict:
+    """件数・欠測・中央値・p95（順位 ``ceil(0.95n)``）・最悪例。値が大きいほど悪い指標に使う。"""
+    values = [row.get("metrics", {}).get(field) for row in rows]
+    summary = _summarize_numeric(values)
+    measured = sorted(
+        ((float(value), str(row["utterance_id"])) for value, row in zip(values, rows) if value is not None),
+    )
+    return {
+        "measured_count": summary["measured_count"],
+        "missing_count": summary["unmeasured_count"],
+        "median": summary["median"],
+        "p95": measured[math.ceil(len(measured) * 95 / 100) - 1][0] if measured else None,
+        "worst": {"value": measured[-1][0], "utterance_id": measured[-1][1]} if measured else None,
+    }
+
+
+def aggregate_recognition_conditions(rows: list[dict]) -> list[dict]:
+    """認識の試行を、測定の出所・条件キー・段階（途中仮説・区間末・後処理）ごとに分けて集計する。
+
+    1行は ``measurement_source``・``condition_key``・``stage``・``status``・``utterance_id`` と、
+    採点値の ``metrics``（``score_utterance_recognition`` と ``score_partial_stream`` の結果）を持つ。
+    CI の模擬値・実モデル・職員操作は混ぜない。失敗試行は件数と欠測に残し、率の分母へは入れない。
+    """
+    groups: dict[tuple[str, str, str], list[dict]] = {}
+    for row in rows:
+        if (
+            row.get("measurement_source") not in MEASUREMENT_SOURCES
+            or row.get("stage") not in RECOGNITION_STAGES
+            or row.get("status") not in RECOGNITION_STATUSES
+        ):
+            raise ValueError("invalid_recognition_row")
+        key = (row["measurement_source"], str(row["condition_key"]), row["stage"])
+        # 失敗試行の採点値は使わない。
+        groups.setdefault(key, []).append(row if row["status"] == "completed" else {**row, "metrics": {}})
+
+    result = []
+    for (source, condition_key, stage), members in sorted(groups.items()):
+        completed = [row for row in members if row["status"] == "completed"]
+        metrics = [row.get("metrics", {}) for row in completed]
+        rates = {}
+        for name, (numerator, denominator) in _RECOGNITION_RATES.items():
+            measured = [m for m in metrics if m.get(numerator) is not None and m.get(denominator) is not None]
+            top = sum(m[numerator] for m in measured)
+            bottom = sum(m[denominator] for m in measured)
+            rates[name] = {"numerator": top, "denominator": bottom, "rate": (top / bottom) if bottom else None}
+        result.append({
+            "measurement_source": source,
+            "condition_key": condition_key,
+            "stage": stage,
+            "attempted_count": len(members),
+            "completed_count": len(completed),
+            "failed_count": len(members) - len(completed),
+            "no_recognition_count": sum(bool(m.get("no_recognition")) for m in metrics),
+            "silence_count": sum(m.get("ref_chars") == 0 for m in metrics),
+            "inserted_chars": sum(m.get("inserted_chars") or 0 for m in metrics),
+            "number_unit_inserted": sum(m.get("number_unit_inserted") or 0 for m in metrics),
+            "rates": rates,
+            "distributions": {field: _distribution(members, field) for field in _DISTRIBUTION_FIELDS},
+        })
+    return result
+
+
+def judge_recognition_tolerances(
+    tolerances: dict,
+    *,
+    critical_error_count: int | None,
+    correction_seconds: float | None,
+) -> dict:
+    """保存用の重大な誤りと修正時間を、試験前に決めた許容差で判定する。
+
+    許容差の未設定・未測定・超過は採用保留。範囲内でも承認にはならない。
+    """
+    reasons = []
+    for name, observed in (
+        ("critical_error_count", critical_error_count),
+        ("correction_seconds", correction_seconds),
+    ):
+        limit = tolerances.get(f"{name}_max")
+        if limit is None:
+            reasons.append(f"{name}_tolerance_unset")
+        elif observed is None:
+            reasons.append(f"{name}_unmeasured")
+        elif observed > limit:
+            reasons.append(f"{name}_exceeded")
+    return {
+        "status": "hold" if reasons else "within_tolerance",
+        "hold_reasons": reasons,
+        "approval_eligible": APPROVAL_ELIGIBLE,
     }
 
 

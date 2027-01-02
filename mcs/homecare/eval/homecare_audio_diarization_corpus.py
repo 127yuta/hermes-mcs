@@ -877,6 +877,91 @@ def check_comparable_manifests(manifest_a: dict, manifest_b: dict) -> dict:
     }
 
 
+# 評価前に固定する記録と対照条件。
+EVALUATION_SPLITS = ("tuning", "heldout")
+CONTRAST_VARIANTS = ("no_interim", "no_dictionary", "patient_dictionary", "unspoken_term_injected")
+CONTRAST_BEAMS = (1, 8)
+_RECORD_CASE_KEYS = ("case_id", "split", "speaker_ids", "script_sha256", "pcm_sha256", "ground_truth_sha256")
+
+
+def build_evaluation_record(
+    *,
+    cases: list[dict],
+    seed: int,
+    critical_terms: list[str],
+    drug_terms: list[str],
+    exclusions: list[str],
+    denominators: dict[str, str],
+    tolerances: dict,
+) -> dict:
+    """評価前に固定する条件を検査し、指紋を付けて返す。
+
+    ``cases`` は1件ごとに ``case_id``・``split``・``speaker_ids``・台本と PCM と正解標本位置の
+    SHA-256 を持つ。調整用（tuning）と未使用評価用（heldout）は、話者と台本を共有できない。
+    ``tolerances`` の未設定（``None``）は記録できるが、採否判定では保留になる。
+    """
+    if type(seed) is not int or not cases:
+        raise ValueError("invalid_evaluation_record")
+    used = {split: {"speaker_ids": set(), "script_sha256": set()} for split in EVALUATION_SPLITS}
+    seen: set[str] = set()
+    for case in cases:
+        if (
+            set(case) != set(_RECORD_CASE_KEYS)
+            or case["split"] not in EVALUATION_SPLITS
+            or not case["speaker_ids"]
+            or case["case_id"] in seen
+        ):
+            raise ValueError("invalid_evaluation_record")
+        seen.add(case["case_id"])
+        used[case["split"]]["speaker_ids"].update(case["speaker_ids"])
+        used[case["split"]]["script_sha256"].add(case["script_sha256"])
+    for key in ("speaker_ids", "script_sha256"):
+        if used["tuning"][key] & used["heldout"][key]:
+            raise ValueError(f"split_overlap:{key}")
+    record = {
+        "synthetic": True,
+        "cases": [{**case, "speaker_ids": sorted(case["speaker_ids"])} for case in cases],
+        "seed": seed,
+        "critical_terms": sorted(critical_terms),
+        "drug_terms": sorted(drug_terms),
+        "exclusions": sorted(exclusions),
+        "denominators": dict(denominators),
+        "tolerances": dict(tolerances),
+    }
+    return {**record, "record_sha256": _sha256_json(record)}
+
+
+def compute_contrast_key(
+    record: dict,
+    *,
+    case_id: str,
+    variant: str,
+    engine: str,
+    beam: int,
+    vad: str,
+    weights_sha256: str,
+    settings_sha256: str,
+) -> str:
+    """固定記録の同じ入力に対する対照条件を区別するキー。記録が書き換わっていたら拒否する。"""
+    body = {key: value for key, value in record.items() if key != "record_sha256"}
+    case = next((c for c in body.get("cases", []) if c["case_id"] == case_id), None)
+    if case is None or record.get("record_sha256") != _sha256_json(body):
+        raise ValueError("invalid_evaluation_record")
+    if variant not in CONTRAST_VARIANTS or beam not in CONTRAST_BEAMS or not engine:
+        raise ValueError("invalid_contrast_condition")
+    return _sha256_json({
+        "record_sha256": record["record_sha256"],
+        "case_id": case_id,
+        "pcm_sha256": case["pcm_sha256"],
+        "variant": variant,
+        "engine": engine,
+        "beam": beam,
+        "vad": vad,
+        "weights_sha256": weights_sha256,
+        "settings_sha256": settings_sha256,
+    })
+
+
 def render_with_system_say(work_dir: Path, voice: str, text: str, *, speed: int = DEFAULT_SPEED) -> bytes:
     """実機手動測定専用で ``/usr/bin/say`` により1発話の 16kHz mono s16le PCM を生成する。"""
     import resource
