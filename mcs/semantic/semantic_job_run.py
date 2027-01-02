@@ -83,6 +83,22 @@ def _completion_kind(db, pid, mid, fp, prior, row, targets):
     return None
 
 
+def _reusable_primary(db, bundle, mid, fp, policy, scfg, history, primary):
+    """The writer must find this same answer, or verify the prefilter without a call."""
+    if primary is None or primary["meta"].get("technical_status") != "complete":
+        return False
+    request = semantic_store.assessment_input(bundle, mid, scfg)
+    meta = primary["meta"]
+    if meta.get("skipped") == "prefilter_no_signal":
+        return (request is not None and meta.get("jev_input") == request
+                and primary["content"].get("verdicts") == {}
+                and semantic_store._verified_prefilter_db(db, bundle["project_id"], mid)
+                and semantic_store._valid_primary_assessment(
+                    primary["content"], meta, primary["model"], mid, fp, policy, scfg, prefiltered=True))
+    carried = semantic_store._carried_primary_assessment(history, mid, policy, scfg, request)
+    return carried is not None and carried["meta"] == meta
+
+
 def _completed_local_policy(db, row, meta, bundle, candidate, *, carry=False):
     """Verify a complete automatic owner before changing policy or carrying its answers."""
     prior = meta.get("policy_fingerprint")
@@ -123,12 +139,8 @@ def _completed_local_policy(db, row, meta, bundle, candidate, *, carry=False):
                 or primary["meta"].get("stale") or type(primary["content"].get("target_message_id")) is not int
                 or primary["content"]["target_message_id"] != mid):
             return False
-        if carry:
-            # The writer must find this very answer for the new bundle.
-            carried = semantic_store._carried_primary_assessment(
-                history, mid, prior, candidate, semantic_store.assessment_input(bundle, mid, candidate))
-            if not carried or carried["meta"] != primary["meta"]:
-                return False
+        if carry and not _reusable_primary(db, bundle, mid, fp, prior, candidate, history, primary):
+            return False
         receipt_kind = _completion_kind(db, bundle["project_id"], mid, fp, prior, row, targets)
         if receipt_kind is None or (kind is not None and kind != receipt_kind):
             return False
@@ -142,9 +154,10 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
     pid, root = token.project_id, token.message_id
     targets = payload.get("targets", [root])
     if not unavailable and not db.execute(
-            "SELECT 1 FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
-            "AND (model=? OR instr(meta,'fallback_from_policy')) LIMIT 1",
-            (KIND_BUNDLE, pid, root, jev.model_in_use(candidate))).fetchone():
+            "SELECT 1 FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id=? "
+            "AND (kind=? OR model=? OR instr(meta,'fallback_from_policy')) LIMIT 1",
+            (KIND_BUNDLE, semantic_policy.KIND_USAGE, pid, root, semantic_policy.KIND_USAGE,
+             jev.model_in_use(candidate))).fetchone():
         return scfg
     bundle = semantic_store.thread_bundle(db, pid, root, targets)
     if bundle is None:
@@ -154,6 +167,8 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
     # bundle is committed before the first evaluation, even on a free defer.
     completed = set()
     carry = None
+    reserved_fp = None
+    external_policy = policy_fingerprint(scfg)
     local_policy = policy_fingerprint(candidate)
     for row in db.execute("SELECT artifact_id,model,meta,content FROM artifacts "
                           "WHERE kind=? AND project_id=? AND message_id=? ORDER BY artifact_id DESC",
@@ -162,13 +177,19 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
         if not isinstance(meta, dict) or not semantic_store.valid_fingerprint(meta.get("fingerprint")):
             return None
         if meta["fingerprint"] != fp:
-            if carry is None and (meta.get("policy_fingerprint") == local_policy
-                                  or semantic_store.fallback_judge_matches(candidate, row["model"], meta)):
+            if carry is None:
                 # One target's state includes the whole thread. Confirm the
                 # exact question set and saved answer for every target below.
                 saved = strict_json(row["content"])
-                if semantic_store.jev_state(saved, targets[0]) == semantic_store.jev_state(bundle, targets[0]):
+                if semantic_store.jev_state(saved, targets[0]) != semantic_store.jev_state(bundle, targets[0]):
+                    continue
+                if (meta.get("policy_fingerprint") == local_policy
+                        or semantic_store.fallback_judge_matches(candidate, row["model"], meta)):
                     carry = row, meta
+                elif (meta.get("policy_fingerprint") == external_policy
+                      and has_judge_usage(db, token, payload, after_bundle=row["artifact_id"])):
+                    reserved_fp = meta["fingerprint"]
+                    break  # An older bundle cannot release this reservation.
             continue
         if "fallback_from_policy" in meta:
             if meta.get("policy_fingerprint") != local_policy:
@@ -181,6 +202,17 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
             return semantic_store.bundle_policy(db, bundle, scfg, policy=local_policy)
         if row["model"] == jev.model_in_use(candidate):
             return None  # A prior explicit local selection is not an automatic one.
+        return scfg
+    if reserved_fp is not None:
+        # Re-registration changed the generation, not the request. An external
+        # reservation without a stored answer cannot be replayed by either judge.
+        rows = semantic_store._assessment_history_rows(db, pid, targets)
+        for mid in targets:
+            history = rows.get(mid, ())
+            primary, _ = semantic_store._primary_assessment_history(
+                db, pid, mid, reserved_fp, external_policy, rows=history)
+            if not _reusable_primary(db, bundle, mid, reserved_fp, external_policy, scfg, history, primary):
+                return None
         return scfg
     if carry is not None:
         if (has_judge_usage(db, token, payload, after_bundle=carry[0]["artifact_id"])
