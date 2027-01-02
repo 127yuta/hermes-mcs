@@ -1019,6 +1019,7 @@ function meetingEntry(patient, meeting, refresh) {
   }
   if (actions.controls.childElementCount) entry.append(actions.box);
   if (typeof meetingVoice === "function") entry.append(meetingVoice(meeting, patient));
+  if (typeof meetingInquiriesBlock === "function") entry.append(meetingInquiriesBlock(patient, meeting, refresh));
   if (edit) entry.append(edit.area);
   return registerRecord(entry, meeting, "meeting_id");
 }
