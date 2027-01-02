@@ -27,15 +27,16 @@ def _row(db, reply_id):
 
 
 def create_tx(db, patient_id, project_id, parent_post, parent_version, text, *,
-              machine_generated=False, now=None):
+              machine_generated=False, now=None, link_generation=None):
     """人が書いた本文の下書きを保存する。AI や内部メモの転記は受け付けない。"""
     now = time.time() if now is None else now
     if machine_generated or not text or not text.strip():
         raise ValueError("approval_required")
     cur = db.execute(
         "INSERT INTO reply_drafts(patient_id, project_id, parent_post, parent_version, body,"
-        " state, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)",
-        (patient_id, project_id, parent_post, parent_version, text.strip(), "draft", now, now))
+        " state, created_at, updated_at, link_generation) VALUES(?,?,?,?,?,?,?,?,?)",
+        (patient_id, project_id, parent_post, parent_version, text.strip(), "draft", now, now,
+         link_generation))
     db.commit()
     return {"reply_id": cur.lastrowid}
 
