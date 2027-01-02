@@ -515,10 +515,14 @@ def _job_policy(db, cfg, scfg, token, payload, skip):
                  semantic_policy.local_fallback_candidate(reference))
     if candidate is None:
         return None if implicit else scfg
-    choose = semantic_qc.automatic_judge if token.kind == QC_JOB_KIND else semantic_job_run.automatic_judge
     alternate = "execution_generation" in payload and _alternate_execution(cfg, scfg, payload)
-    selected = choose(db, token, payload, reference, candidate,
-                      unavailable=implicit is not None or alternate or skip is not None)
+    unavailable = implicit is not None or alternate or skip is not None
+    if token.kind == QC_JOB_KIND:
+        selected = semantic_qc.automatic_judge(db, token, payload, reference, candidate, unavailable=unavailable)
+    else:
+        selected = semantic_job_run.automatic_judge(
+            db, token, payload, reference, candidate, unavailable=unavailable,
+            implicit_local=scfg if implicit and not alternate else None)
     if selected is None:
         return None
     if not local_judge(selected):
@@ -1082,7 +1086,7 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 runtime.transition(ledger, token, "defer", retry_in=300)
                 _defer_note(out, "jev_skip_unverified")
                 continue
-            fallback = "_fallback_from_policy" in job_scfg
+            fallback = semantic_policy.automatic_local_job(job_scfg)
             if fallback and (cloud_only or llm_health["down"] or llm_availability.circuit_open_s(ledger.db)):
                 # Leave it immediately available to a worker with a local model.
                 if cloud_only:

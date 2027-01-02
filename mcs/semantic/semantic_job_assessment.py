@@ -127,7 +127,7 @@ def _assess_target(ledger, scfg, bundle, jev_client, pid, mid, fp, policy,
             out = jev.evaluate_chunked(
                 jev_client, state, qs, deadline,
                 scfg["max_questions_per_request"],
-                on_progress=checkpoint if guard is not None and "_fallback_from_policy" in scfg else None)
+                on_progress=checkpoint if guard is not None and semantic_policy.automatic_local_job(scfg) else None)
             answers = out["answers"]
         except jev.JevError as e:
             meta_base["technical_status"] = (

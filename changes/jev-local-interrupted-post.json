@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "返信数が変わっても中断した投稿の判定を続行",
+  "summary": "このMacで投稿の判定中に返信数だけが変わった場合、判定先、対象の投稿、設問と回答を照合し、同じモデルで未回答の設問から再開します。更新前からこのMacで判定していた投稿も、判定先を指定せず同じ設定で使い続けている場合は処理を再開できます。",
+  "upgrade": "追加操作は不要です。過去の判定や送信予約は保持します。処理を引き継げるか確認できない場合は、Jevに送り直さず保留します。",
+  "details": [
+    "引き継ぐ回答と新しい投稿の版を一緒に保存します。途中で保存に失敗しても、元の回答から再開できます。",
+    "従来のローカル判定を、Jevから自動で切り替えた結果として扱いません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_job_run.py", "mcs/semantic/semantic_job_assessment.py", "mcs/semantic/semantic_policy.py"]
+}

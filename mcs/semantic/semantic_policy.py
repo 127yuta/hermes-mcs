@@ -395,6 +395,11 @@ def local_fallback_policy(cfg, scfg, reason):
     return local_fallback_candidate(scfg)
 
 
+def automatic_local_job(scfg):
+    """Apply the same runtime guards to new fallbacks and resumed implicit local jobs."""
+    return "_fallback_from_policy" in scfg or "_fallback_execution_generation" in scfg
+
+
 def judge_meta(scfg: dict) -> dict:
     """Explicit provenance stored only for local judgments."""
     if not local_judge(scfg):

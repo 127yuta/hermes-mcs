@@ -11,8 +11,164 @@ import semantic_jev as jev
 import semantic_policy
 import semantic_runtime as runtime
 import semantic_store
-from semantic_testkit import _FakeJev, _cfg, _ledger, _seeded
-from test_local_jev import _local_judge_llm
+from semantic_testkit import BODY, _FakeJev, _cfg, _ledger, _seeded
+from test_local_jev import _automatic_generation, _local_judge_llm, _reseed_post
+
+
+def _run_one(ledger, cfg, answer, external=None, *, errors=None):
+    with ledger.db:
+        ledger.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+    return semantic_drain.run_due(ledger, cfg, {"errors": [] if errors is None else errors}, time.monotonic() + 300,
+                                  jev_client=external, llm_fn=answer, max_jobs=1, lane="backlog")
+
+
+@pytest.mark.parametrize("case", ["unavailable", "recovered", "second_stop", "reserved", "damaged",
+                                  "invalidated", "wrong_model", "new_policy", "other_source",
+                                  "reservation_race", "bad_answer", "rollback"])
+def test_reply_count_preserves_a_partial_local_page(tmp_path, monkeypatch, case):
+    body = BODY
+    cfg = _cfg("assist", budget=0, max_questions_per_request=2, summary_mode="off")
+    questions = semantic_store.primary_questions(semantic_policy.runtime_config(cfg)[0])
+    asked = []
+    external = _FakeJev()
+
+    def answer(prompt, **kwargs):
+        if "Answer every question independently" in prompt:
+            batch = json.loads(prompt.rsplit("\nquestions:\n", 1)[1])
+            if set(batch) <= questions.keys():
+                asked.extend(batch)
+        return _local_judge_llm(prompt, **kwargs)
+
+    def one_page(cutoff, attempt_s=0):
+        if asked:
+            raise runtime.RuntimeBudgetShort("jev_next_call")
+
+    with closing(_ledger(tmp_path)) as ledger, monkeypatch.context() as patch:
+        _reseed_post(ledger, body, initial=True)
+        patch.setattr(runtime, "_jev_cutoff", one_page)
+        assert _run_one(ledger, cfg, answer, external)["done"] == 0
+        [prior] = ledger.artifacts(semantic_policy.KIND_ASSESS)
+        assert len(asked) == 2 and json.loads(prior["meta"])["technical_status"] == "pending"
+        job = runtime.JobToken.from_row(ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        if case == "reserved":
+            runtime.usage_reserver(ledger, job, kind="semantic_usage",
+                                   model=jev.default_model(), project_id=1, message_id=1)({}, 5)
+        if case == "bad_answer":
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET content=json_set(content,?,2) WHERE artifact_id=?",
+                                  (f"$.verdicts.{asked[0]}.noul", prior["artifact_id"]))
+        if case in ("damaged", "invalidated", "wrong_model"):
+            key, value = {"damaged": ("jev_input", "0" * 64), "invalidated": ("invalidated", 1),
+                          "wrong_model": ("judge_model", "different")}[case]
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,?,?) WHERE artifact_id=?",
+                                  ("$." + key, value, prior["artifact_id"]))
+        _reseed_post(ledger, body + ("追記。" if case == "other_source" else ""))
+        current = runtime.JobToken.from_row(ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+        assert current.job_id == job.job_id and current.generation != job.generation
+    if case == "new_policy":
+        cfg["semantic"]["match_threshold"] = 0.86
+    if case != "unavailable":
+        cfg["semantic"]["daily_request_budget"] = 50
+    if case == "second_stop":
+        with closing(_ledger(tmp_path)) as ledger, monkeypatch.context() as patch:
+            patch.setattr(runtime, "_jev_cutoff", one_page)
+            assert _run_one(ledger, cfg, answer, external)["done"] == 0
+            assert len(asked) == 2
+    with closing(_ledger(tmp_path)) as ledger:
+        if case == "reservation_race":
+            from semantic_job_run import JobRun
+
+            record = JobRun.record_bundle
+
+            def reserve_then_record(run):
+                runtime.usage_reserver(ledger, run.token, kind="semantic_usage",
+                                       model=jev.default_model(), project_id=1, message_id=1)({}, 5)
+                record(run)
+
+            monkeypatch.setattr(JobRun, "record_bundle", reserve_then_record)
+        if case == "rollback":
+            ledger.db.execute("CREATE TEMP TRIGGER reject_bundle BEFORE INSERT ON artifacts "
+                              "WHEN NEW.kind='semantic_bundle' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            errors = []
+            assert _run_one(ledger, cfg, answer, external, errors=errors)["done"] == 0
+            assert len(errors) == 1 and errors[0].endswith("IntegrityError")
+            assert len(ledger.artifacts(semantic_policy.KIND_BUNDLE)) == 1
+            assert len(ledger.artifacts(semantic_policy.KIND_ASSESS)) == 1 and len(asked) == 2
+            ledger.db.execute("DROP TRIGGER reject_bundle")
+        result = _run_one(ledger, cfg, answer, external)
+        if case == "other_source":
+            assert result["done"] == 1 and external.requests_made > 0 and len(asked) == 2
+            return
+        assert not external.requests_made
+        assert len(ledger.artifacts("semantic_usage")) == int(case in ("reserved", "reservation_race"))
+        if case not in ("unavailable", "recovered", "second_stop", "rollback"):
+            assert result["done"] == result["failed"] == 0 and result["deferred"] == 1
+            assert len(asked) == 2 and len(ledger.artifacts(semantic_policy.KIND_BUNDLE)) == 1
+            return
+        assert result["done"] == 1
+        assert sorted(asked) == sorted(questions)
+        assert dict(prior) == dict(ledger.artifacts(semantic_policy.KIND_ASSESS)[0])
+        assert _run_one(ledger, cfg, answer, external)["done"] == 0
+        assert not external.requests_made and len(asked) == len(questions)
+
+
+@pytest.mark.parametrize("case", ["bundle", "assessed", "marked", "new_key", "reserved",
+                                  "bad_input", "wrong_owner", "bad_model"])
+def test_legacy_implicit_local_resumes_only_under_the_same_local_policy(tmp_path, monkeypatch, case):
+    import semantic_job_processor
+
+    cfg = _cfg("assist", loop_mode="off")
+    with closing(_seeded(tmp_path)) as ledger, monkeypatch.context() as patch:
+        _automatic_generation(ledger, cfg, monkeypatch, key=False)
+        # The previous default wrote the same, unmarked records as a fixed
+        # local judge. Interrupt it either before a question or before summary.
+        legacy = {"semantic": {**cfg["semantic"], "judge": "local"}}
+
+        def interrupt(*args, **kwargs):
+            raise runtime.RuntimeBudgetShort("before_summary")
+
+        patch.setattr(semantic_job_processor, "summarize_targets", interrupt)
+        assert _run_one(ledger, legacy, interrupt if case == "bundle" else _local_judge_llm)["done"] == 0
+        [bundle] = ledger.artifacts(semantic_policy.KIND_BUNDLE)
+        assert "fallback_from_policy" not in json.loads(bundle["meta"])
+        assert bool(ledger.artifacts(semantic_policy.KIND_ASSESS)) == (case != "bundle")
+        if case == "reserved":
+            job = ledger.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone()
+            runtime.usage_reserver(ledger, runtime.JobToken.from_row(job), kind="semantic_usage",
+                                   model=jev.default_model(), project_id=1, message_id=1)({}, 5)
+        with ledger.db:
+            if case == "bad_input":
+                ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.jev_input',?) WHERE kind='semantic_assess'",
+                                  ("0" * 64,))
+            if case == "wrong_owner":
+                ledger.db.execute("UPDATE artifacts SET content=json_set(content,'$.project_id',2) WHERE kind='semantic_bundle'")
+            if case == "marked":
+                ledger.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.fallback_from_policy',?) "
+                                  "WHERE kind='semantic_assess'", ("0" * 64,))
+    if case == "bad_model":
+        cfg["local_llm"] = {"model": "synthetic-local-b"}
+    external = _FakeJev() if case == "new_key" else None
+    monkeypatch.setattr(semantic_policy, "runtime_key_present", lambda *a: external is not None)
+    seen = []
+    questions = semantic_store.primary_questions(semantic_policy.runtime_config(cfg)[0])
+
+    def answer(prompt, **kwargs):
+        batch = json.loads(prompt.rsplit("\nquestions:\n", 1)[1]) if "Answer every question independently" in prompt else {}
+        seen.append(bool(questions.keys() & batch.keys()))
+        return _local_judge_llm(prompt, **kwargs)
+
+    with closing(_ledger(tmp_path)) as ledger:
+        result = _run_one(ledger, cfg, answer, external)
+        assert not external or external.requests_made == 0
+        assert len(ledger.artifacts("semantic_usage")) == int(case == "reserved")
+        if case not in ("bundle", "assessed"):
+            assert not seen and result["done"] == result["failed"] == 0
+            return
+        assert result["done"] == 1 and seen and any(seen) == (case == "bundle")
+        assert [dict(r) for r in ledger.artifacts(semantic_policy.KIND_BUNDLE)] == [dict(bundle)]
+        assert all("fallback_from_policy" not in json.loads(row["meta"])
+                   for row in ledger.artifacts(semantic_policy.KIND_ASSESS))
 
 
 @pytest.mark.parametrize("interruption", ["deadline", "busy"])
