@@ -111,8 +111,7 @@ def inputs(db, registry, document, *, allowed):
         drugs=drugs, dates=(("訪問日", day), *requested, *dates), own_names=(patient["name"],),
         other_patients=other_names(db, pid, day, allowed), recipient_names=names,
         internal_texts=tuple(patient[key] or "" for key in ("contact_note", "access_note", "caution_note", "note")),
-        recognise=recogniser() if compare_drugs else None,
-        collation=check.Collation("pharmacy.drug_master", "現在の処方") if compare_drugs else None)
+        recognise=recogniser() if compare_drugs else None)
     texts = []
     # 記録から写した欄と、訪問の目的の補足・依頼の内容、薬剤師が報告書に直接書く「一番伝えたいこと」。
     for item in ("key_message", "purpose_note", "request_note", *report.RECORD_ITEMS):

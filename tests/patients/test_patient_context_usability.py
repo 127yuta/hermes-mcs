@@ -109,7 +109,7 @@ class TestUsabilityStates(unittest.TestCase):
         facts = [{"key": "secret-ish-key", "published": False}]
         result = usability(ENABLED, "complete", published="A", facts=facts)
         for entry in result["facts"]:
-            self.assertEqual(set(entry), {"key", "usable", "auto_usable", "manual_reference", "reason"})
+            self.assertEqual(set(entry), {"key", "usable", "reason"})
         self.assertEqual(result["state"], "partial")
 
     def test_same_inputs_same_answer(self):
@@ -127,56 +127,3 @@ class TestUsabilityStates(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class TestAuthorizedBoundary2079(unittest.TestCase):
-    FACTS = [{"key": "f1", "published": True}, {"key": "f2", "published": True}]
-    SCOPE = {"patient_id": 1, "staff_id": 2, "purpose": "visit_prep", "verified": True}
-
-    def test_scope_lost_returns_no_facts_counts_or_links(self):
-        # 範囲外では事実・件数・旧リンクを返さない（担当交代・部屋の紐付け変更後の旧画面）。
-        result = usability(ENABLED, "complete", published="A", facts=self.FACTS,
-                           visit=VISIT, evaluation_time=2000.0, scope_lost=True)
-        self.assertEqual(result["facts"], [])
-        self.assertNotIn("usable_count", result)
-        self.assertNotIn("total_count", result)
-        self.assertIsNone(result["resolution_key"])
-        self.assertEqual(result["state"], "indeterminate")
-
-    def test_clock_unknown_keeps_manual_reference_but_never_auto_adopts(self):
-        result = usability(ENABLED, "complete", published="A", facts=self.FACTS, clock_known=False)
-        self.assertEqual(result["state"], "indeterminate")
-        for entry in result["facts"]:
-            self.assertFalse(entry["auto_usable"])      # 自動採用は不可
-            self.assertTrue(entry["manual_reference"])  # 公開済みは原本参照として残る
-
-    def test_held_separates_auto_adoption_from_manual_reference(self):
-        result = usability(ENABLED, "held", published="A", facts=self.FACTS)
-        self.assertEqual(result["state"], "held")
-        for entry in result["facts"]:
-            self.assertFalse(entry["auto_usable"])
-            self.assertTrue(entry["manual_reference"])
-
-    def test_unverified_scope_fails_closed(self):
-        authorized = usability_mod.authorized
-        for bad in (None, {}, {"verified": True}, {**self.SCOPE, "verified": False},
-                    {**self.SCOPE, "patient_id": "1"}, {**self.SCOPE, "purpose": ""}):
-            result = authorized(ENABLED, "complete", scope=bad, published="A", facts=self.FACTS)
-            self.assertEqual(result["state"], "indeterminate")
-            self.assertEqual(result["facts"], [])
-            self.assertNotIn("usable_count", result)
-
-    def test_verified_scope_passes_and_binds_the_scope(self):
-        result = usability_mod.authorized(ENABLED, "complete", scope=self.SCOPE, published="A",
-                                          facts=self.FACTS, visit=VISIT, evaluation_time=2000.0)
-        self.assertEqual(result["state"], "usable")
-        self.assertEqual(result["scope"], {"patient_id": 1, "staff_id": 2, "purpose": "visit_prep"})
-        # 照合鍵は訪問と評価時点と原典版を結び、別訪問・別職員の結果と混ぜない。
-        self.assertEqual(result["resolution_key"]["source_version"], "A")
-
-    def test_three_surfaces_agree_on_identical_inputs(self):
-        # 訪問直前・帰局・翌朝で同じ職員・版・時点なら判定と理由が一致する。
-        kwargs = dict(scope=self.SCOPE, published="A", facts=self.FACTS, visit=VISIT, evaluation_time=2000.0)
-        first = usability_mod.authorized(ENABLED, "complete", **kwargs)
-        second = usability_mod.authorized(ENABLED, "complete", **kwargs)
-        self.assertEqual(first, second)

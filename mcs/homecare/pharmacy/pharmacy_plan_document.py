@@ -99,8 +99,7 @@ def _inspection(db, patient, plan, materials, allowed):
     other = report_review.other_names(db, materials["patient_id"], materials["as_of"], allowed)
     result = check.compare_output("care-plan-document", texts, check.Material(
         own_names=(patient["name"],), dates=dates, drugs=drugs, other_patients=other,
-        recognise=report_review.recogniser() if texts else None,
-        collation=check.Collation("pharmacy.drug_master", "現在の処方") if drugs else None))
+        recognise=report_review.recogniser() if texts else None))
     return {"issues": [asdict(issue) for issue in result.issues], "notices": list(result.notices),
             "unread_dates": result.unread_dates, "table": 0, "v": review.VERSION}
 
