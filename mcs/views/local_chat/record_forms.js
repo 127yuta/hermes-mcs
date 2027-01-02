@@ -854,7 +854,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   // there; the summary keeps the full list. While a lost create waits for its resend the fields are locked, so stay above.
   const showProblems = issues => {
     if (!problems.show(issues)) return false;
-    if (jump && !pendingCreate) jump.click();
+    if (kind === "patient" && !pendingCreate) jump?.click();
     return true;
   };
   form.append(problems.summary);

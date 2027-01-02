@@ -1160,19 +1160,22 @@ async function checkHiddenProfileProblem() {
   });
   // ほかの記録のフォームは、今まで通りエラーの一覧へ移る。
   const original = sandbox.hcPost, hc = vm.runInContext("hc", sandbox), actor = hc.actor;
-  const form = vm.runInContext("recordForm", sandbox)("organization", [["name", "名称（必須）", "text"]], null, () => {});
-  document.body.append(form);
-  try {
-    hc.actor = 1;
-    sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["name"]});};
-    await form.onsubmit({preventDefault() {}});
-    await settle();
-    assert.ok(document.activeElement === form.querySelector(".form-problems"));
-  } finally {
-    sandbox.trackEditor(form, false);
-    form.remove();
-    sandbox.hcPost = original;
-    hc.actor = actor;
+  // 訪問のフォームも誤りへ移るボタンを持つが、自動では移らない。
+  for (const arrange of [null, () => {}]) {
+    const form = vm.runInContext("recordForm", sandbox)("organization", [["name", "名称（必須）", "text"]], null, () => {}, {arrange});
+    document.body.append(form);
+    try {
+      hc.actor = 1;
+      sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["name"]});};
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(document.activeElement === form.querySelector(".form-problems"));
+    } finally {
+      sandbox.trackEditor(form, false);
+      form.remove();
+      sandbox.hcPost = original;
+      hc.actor = actor;
+    }
   }
 }
 
