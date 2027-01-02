@@ -742,7 +742,7 @@ def _save_summary_quality_wait(u, quality, wait):
 # The failure state of a scan row, as ``patient_context_refresh_readiness._reopened`` clears it (``next_try``,
 # also part of it, is rewritten by the hold). An audit hold is no failure of the scan: a failure kept with
 # the hold would refuse the next audit of the row again.
-_AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at", "quality_reask_local")
+_AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at")
 
 
 def _save_audit_hold(u, *, clock=None):
@@ -802,6 +802,8 @@ def _save_audit_hold(u, *, clock=None):
          "quality_reask_at": u.source_quality_reask_at if waits else None}
     if waits and u.source_quality_reask_at is not None and u.source_quality_reask_local:
         content["quality_reask_local"] = True
+    else:
+        content.pop("quality_reask_local", None)
     # Read the clock after the save-time rechecks so they cannot consume the wait.
     retry_from = max(u.now, clock()) if clock is not None else u.now
     content["next_try"] = u.now if quality == "pending" else retry_from + wait
