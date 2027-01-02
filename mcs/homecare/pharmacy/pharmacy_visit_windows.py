@@ -89,6 +89,9 @@ def required(db, registry, *, today, period_end, patient_ids=None, interval_days
             continue  # 窓が期間の外
         items.append(found)
     items.sort(key=lambda item: item["key"])
+    names = {row[0]: row[1] for row in db.execute("SELECT patient_id, name FROM patients")}
+    for item in items + unknown:
+        item["patient_name"] = names.get(item["patient_id"], "")
     return {"items": items, "frequency_unknown": unknown,
             "interval_days": interval_days,
             "note": "目標は終了日の3日前、限度は2日前。間隔は事業所の設定（既定6日）。提案だけで確定しません。"}

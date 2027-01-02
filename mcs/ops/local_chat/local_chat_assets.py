@@ -125,6 +125,7 @@ _CORE_SCRIPTS = (
     'online_meetings.js',
     'meeting_inquiries.js',
     'sheet_issues.js',
+    'assignment_proposals.js',
     'shifts.js',
     'external_ids.js',
     'import_status.js',
