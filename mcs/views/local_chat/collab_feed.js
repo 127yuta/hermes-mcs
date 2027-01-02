@@ -416,7 +416,7 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     // A newer reply arrives above the one being read: hold that reply, not the pixel offset.
     // Only someone already inside the replies is held; above them, the new reply lands below the reader.
     const edge = top > 0 ? detail.getBoundingClientRect?.().top : null;
-    const shown = edge == null ? [] : [...cardHost.querySelectorAll(".collab-reply-item")];
+    const shown = [...(edge == null ? [] : cardHost.querySelectorAll(".collab-reply-item"))];
     const reading = shown[0]?.getBoundingClientRect?.().top < edge
       ? shown.find(node => node.getBoundingClientRect().bottom > edge) : null;
     const held = reading && {id: reading.dataset.replyId, top: reading.getBoundingClientRect().top};
