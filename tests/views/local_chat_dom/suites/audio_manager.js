@@ -474,12 +474,17 @@ async function checkClipPlaybackReleasesWhenTheRangeChanges() {
   const prior = {meta: hc.meta, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
   const savedKeys = ["AudioContext", "atob"];
   const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
-  let context = null, panel = null;
+  let context = null, panel = null, starts = 0;
   try {
     class AudioContext {
       constructor() {context = this; this.currentTime = 0; this.destination = {};}
       async resume() {}
       async close() {this.closed = true;}
+      createBuffer(_channels, length, rate) {
+        const data = new Float32Array(length);
+        return {duration: length / rate, getChannelData: () => data};
+      }
+      createBufferSource() {return {connect() {}, start: () => {starts += 1;}, stop() {}, onended: null};}
     }
     Object.assign(sandbox, {AudioContext, atob: t => Buffer.from(t, "base64").toString("binary")});
     Object.assign(hc, {actor: 1, readOnly: false, enabled: true, scope: "all",
@@ -504,6 +509,7 @@ async function checkClipPlaybackReleasesWhenTheRangeChanges() {
     await settle();
     const play = find(panel, node => node.tagName === "button" && /から聞く/.test(node.textContent));
     await play.onclick();
+    assert.equal(starts, 0, "audio received after the range changed is never played");
     assert.equal(context.closed, true);
     assert.match(play.textContent, /から聞く/);
   } finally {

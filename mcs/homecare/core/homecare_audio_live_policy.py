@@ -161,6 +161,8 @@ def decide(db, *, phase, demo, actor_context, visit_id=None, meeting_id=None, au
         if db.in_transaction:
             raise ValueError("bad_request")  # 呼出元の取引を握ったまま構成の実体を読まない
         transcription_ready = bool(audio._transcription_ready(db, result))
+        if now is None:
+            asked["now"] = time.time()  # 確認の間に切れたサインインや途切れた録音を、読み直しで有効にしない
 
 
 def _decide(db, *, starting, demo, actor_context, visit_id, audio_id, generation, speaker_generation,
