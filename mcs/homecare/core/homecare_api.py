@@ -679,7 +679,8 @@ def _read_visit_move_slots(db, params, ctx):
     minutes = homecare_schedule.separate_minutes(db, row, day)
     slots = homecare_schedule.free_slots(db, ctx.registry, day, max(5, minutes.value),
                                          kind=row["kind"], horizon_days=horizon, include_done=True,
-                                         moving_visit=row["visit_id"], patient_id=row["patient_id"])
+                                         moving_visit=row["visit_id"], patient_id=row["patient_id"],
+                                         position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
     going = [entry["staff_id"] for entry in row.get("companions", ())]
     return {"visit_id": row["visit_id"], "version": row["version"], "days": horizon, "slots": slots,
             "visit_minutes": minutes.public(),
@@ -742,7 +743,9 @@ def _read_visit_move_preview(db, params, ctx):
         separate = row["round_id"] is None or db.execute(
             "SELECT 1 FROM visits WHERE round_id=? AND status='planned' AND staff_id=? AND visit_date=? LIMIT 1",
             (row["round_id"], staff, day)).fetchone() is None
-    warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, hypothetical, preview_separate=separate)
+    warnings = homecare_schedule.planned_visit_warnings(
+        db, ctx.registry, hypothetical, preview_separate=separate,
+        position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
     return {**homecare_schedule.visit_day(db, hypothetical), "leaves_round": detached,
             "preview": {key: hypothetical[key] for key in
                         ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
@@ -2977,7 +2980,8 @@ def _write_visit_create(db, body, op, ctx):
     with transaction(db):
         # ``write`` checks the scope of the request and of the saved record in this same transaction.
         created = visits.create(db, ctx.registry, body.get("values"), actor=actor, check_post=_visit_post_check(db, ctx))
-        warnings = homecare_schedule.checked_visit_warnings(db, ctx.registry, body, created)
+        warnings = homecare_schedule.checked_visit_warnings(
+            db, ctx.registry, body, created, position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
         if "visit_tasks" in body:
             request = body["visit_tasks"]
             if not isinstance(request, dict) or not isinstance(request.get("module"), str):
@@ -3002,7 +3006,8 @@ def _write_visit_update(db, body, op, ctx):
             if updated["status"] != "done":
                 raise records.InvalidFields(["contact_skip"])
             homecare_contacts.skip_tx(db, updated["visit_id"], body["contact_skip"], actor=actor)
-        warnings = homecare_schedule.checked_visit_warnings(db, ctx.registry, body, updated)
+        warnings = homecare_schedule.checked_visit_warnings(
+            db, ctx.registry, body, updated, position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
     return {"record": updated, "warnings": warnings}
 
 

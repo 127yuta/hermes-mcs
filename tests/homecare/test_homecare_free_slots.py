@@ -278,7 +278,10 @@ def test_move_slots_narrow_the_window_by_saved_travel_points(world):
                               registry=REGISTRY, allowed={11})
     assert reply["slots"]["travel"]["note"] == homecare_slot_travel.NOTE
     same = next(row for row in reply["slots"]["staff"][actor] if row.get("original_start") == "09:30")
-    assert (same["start"], same["end"]) == (window["start"], window["end"])
+    # 閲覧範囲外の患者の位置は距離にも feasibility にも使わず、目安なしの暫定に留める。
+    assert (same["start"], same["end"]) == ("09:30", "11:00")
+    assert same["provisional"] == ["before", "after"]
+    assert same["distance_before_m"] is None and same["distance_after_m"] is None
 
 
 def test_move_slots_keep_unknown_positions_provisional_and_unlocated_patient_time_only(world):
@@ -380,16 +383,19 @@ def test_manual_time_warns_only_when_saved_travel_proves_the_gap_too_short(world
     before_patient = _located_patient(db, actor, "合成 前", 35.0, 135.001)
     after_patient = _located_patient(db, actor, "合成 後", 35.0, 134.999)
     homecare_links.link(db, target, 11, actor=actor)
+    homecare_links.link(db, before_patient, 12, actor=actor)
+    homecare_links.link(db, after_patient, 13, actor=actor)
     _office_settings(db, actor)
     base = {"staff_id": actor, "kind": "pharmacy.home_visit", "visit_date": day, "planned_minutes": 20}
     homecare_visits.create(db, REGISTRY, dict(base, patient_id=before_patient, start_time="09:00"), actor=actor)
     homecare_visits.create(db, REGISTRY, dict(base, patient_id=after_patient, start_time="09:50"), actor=actor)
     moving = homecare_visits.create(db, REGISTRY, dict(base, patient_id=target, start_time="15:00"), actor=actor)
 
-    def preview(start_time):
+    def preview(start_time, allowed={11, 12, 13}):
         return homecare_api.read(db, "visit-move-preview", {"id": str(moving["visit_id"]), "start_time": start_time},
-                                 registry=REGISTRY, allowed={11})
+                                 registry=REGISTRY, allowed=allowed)
 
+    assert not [row for row in preview("09:21", allowed={11})["warnings"] if row["code"] == "staff_travel_tight"]
     tight = preview("09:21")
     tight_travel = [row for row in tight["warnings"] if row["code"] == "staff_travel_tight"]
     assert len(tight_travel) == 1
@@ -400,10 +406,10 @@ def test_manual_time_warns_only_when_saved_travel_proves_the_gap_too_short(world
 
     unlocated = homecare_records.create(db, "patient", {"name": "合成 位置なし", "phone": "0"},
                                         actor=actor, registry=REGISTRY)["patient_id"]
-    homecare_links.link(db, unlocated, 12, actor=actor)
+    homecare_links.link(db, unlocated, 14, actor=actor)
     other = homecare_visits.create(db, REGISTRY, dict(base, patient_id=unlocated, start_time="15:00"), actor=actor)
     unsure = homecare_api.read(db, "visit-move-preview", {"id": str(other["visit_id"]), "start_time": "09:21"},
-                               registry=REGISTRY, allowed={12})
+                               registry=REGISTRY, allowed={14})
     assert not [row for row in unsure["warnings"] if row["code"] == "staff_travel_tight"]
 
 

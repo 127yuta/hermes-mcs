@@ -1431,7 +1431,8 @@ def _write_external_visit_accompany(db, body, op, ctx):
                                                       "kind": "pharmacy.physician_joint",
                                                       "staff_id": body.get("staff_id"),
                                                       "start_time": row["start_time"] or ""}, actor=actor)
-        warnings = homecare_schedule.planned_visit_warnings(db, ctx.registry, created)
+        warnings = homecare_schedule.planned_visit_warnings(
+            db, ctx.registry, created, position_patient_ids=homecare_links.in_scope_patient_ids(db, ctx.allowed))
     return {"record": created, "warnings": warnings}
 
 

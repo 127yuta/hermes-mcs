@@ -254,7 +254,7 @@ def _person_warnings(db, registry, visit, check_visits, *, prefix="staff", who="
     return warnings
 
 
-def travel_warning(db, registry, visit):
+def travel_warning(db, registry, visit, *, position_patient_ids=None):
     """A non-blocking warning when saved positions prove that travel cannot fit an exact manual time.
 
     Unknown positions and unknown working hours produce no warning: they never count as zero travel.
@@ -269,7 +269,7 @@ def travel_warning(db, registry, visit):
     end_min = start_min + separate_minutes(db, visit, day).value
     if end_min > 1440:
         return []
-    positions = _positions_on(db, day)
+    positions = _positions_on(db, day, patient_ids=position_patient_ids)
     patient_point = positions.get(visit.get("patient_id"))
     if patient_point is None:
         return []
@@ -291,12 +291,12 @@ def travel_warning(db, registry, visit):
              "basis": "straight_line_estimate"}]
 
 
-def planned_visit_warnings(db, registry, visit, *, preview_separate=False):
+def planned_visit_warnings(db, registry, visit, *, preview_separate=False, position_patient_ids=None):
     """Give every planner the same non-blocking notices about staff, workload and patient preferences."""
     return (event_warnings(db, registry, visit, check_visits=True)
             + homecare_availability.warnings_for_visit(db, visit, preview_separate=preview_separate)
             + homecare_preferences.warnings_for_visit(db, visit)
-            + travel_warning(db, registry, visit))
+            + travel_warning(db, registry, visit, position_patient_ids=position_patient_ids))
 
 
 def event_conflicts(db, registry, event_row, *, patients=None):
@@ -585,9 +585,11 @@ def _saved_point(value):
     return None
 
 
-def _positions_on(db, day):
+def _positions_on(db, day, *, patient_ids=None):
     positions = {}
     for patient_id, point, _ in homecare_locations.patient_points(db, day=day, parking=True):
+        if patient_ids is not None and patient_id not in patient_ids:
+            continue
         saved = _saved_point(point)
         if saved is not None:
             positions[patient_id] = saved
@@ -832,7 +834,8 @@ def _busy_calendar(db, registry, working, *, include_done, moving_visit):
 
 
 def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon_days=1, not_before=None,
-               include_done=False, include_empty=False, moving_visit=None, patient_id=None):
+               include_done=False, include_empty=False, moving_visit=None, patient_id=None,
+               position_patient_ids=None):
     """Staff members' open windows of at least ``minutes`` on ``day`` (up to horizon_days, at most 7).
 
     Working hours come from the member's availability. Visits occupy their planned duration
@@ -866,7 +869,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
         roster = [staff_id for staff_id, days in working.items() if days]
         details = _fixed_detail_calendar(db, registry, roster, dates[0].isoformat(), dates[-1].isoformat(),
                                          include_done=include_done, moving_visit=moving_visit) if roster else {}
-        positions = {current.isoformat(): _positions_on(db, current.isoformat()) for current in dates}
+        positions = {current.isoformat(): _positions_on(db, current.isoformat(), patient_ids=position_patient_ids)
+                     for current in dates}
         travel = {"positions": positions, "office": _office_point(db, registry),
                   "coefficient": _travel_coefficient(db, registry), "details": details}
         patient_conditions = _patient_conditions(db, patient_id, dates, include_done=include_done,
@@ -952,11 +956,11 @@ def warning_token(warnings):
     return hashlib.sha256(json.dumps(warnings, sort_keys=True).encode()).hexdigest()
 
 
-def checked_visit_warnings(db, registry, body, record):
+def checked_visit_warnings(db, registry, body, record, *, position_patient_ids=None):
     """Check the saved state in the write transaction. Older clients may omit either token."""
     if "expected_day_token" in body and body["expected_day_token"] != visit_day(db, record)["day_token"]:
         raise homecare_store.Conflict("version_conflict")
-    warnings = planned_visit_warnings(db, registry, record)
+    warnings = planned_visit_warnings(db, registry, record, position_patient_ids=position_patient_ids)
     if "expected_warning_token" in body and body["expected_warning_token"] != warning_token(warnings):
         raise homecare_store.Conflict("visit_warnings_changed")
     return warnings

@@ -49,7 +49,9 @@ def write_visit_record(db, body, op, ctx):
     with transaction(db):
         call_id, changed = contacts.record_visits_tx(db, ctx.registry, body, body.get("values"), actor=body.get("actor"),
                                                      patients=links.in_scope_patient_ids(db, ctx.allowed))
-        warnings = homecare_schedule.checked_visit_warnings(db, ctx.registry, body, changed[0]) if "visit" in body else []
+        warnings = homecare_schedule.checked_visit_warnings(
+            db, ctx.registry, body, changed[0],
+            position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed)) if "visit" in body else []
         found = contacts.visit_contacts(db, [visit["visit_id"] for visit in changed])
     return {"record": {"call_id": call_id, "visits": [
         {**{field: visit[field] for field in ("visit_id", "patient_id", "version", "status", "visit_date", "start_time",
