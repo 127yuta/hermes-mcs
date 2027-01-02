@@ -1,6 +1,4 @@
 """台帳のファイルの OCR 入口（#708）— 完全合成、スタブの実行環境だけ。"""
-import pytest
-
 import homecare_ocr as ocr
 
 

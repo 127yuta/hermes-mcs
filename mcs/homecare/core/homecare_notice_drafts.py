@@ -10,7 +10,6 @@
 - 取消は送る前だけ。試行済みは取消さない。
 """
 import hashlib
-import json
 import time
 
 import homecare_outbound_send as outbound

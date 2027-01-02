@@ -56,7 +56,7 @@ def test_single_attempt_and_witness_blocks_resend(db, tmp_path):
 
 
 def test_unknown_not_retried_and_reconcile_is_readonly(db, tmp_path):
-    receipt = _notice(db)
+    _notice(db)
     wdir = str(tmp_path / "w")
     out = sender_mod.run_once(db, lambda r: "lost", wdir, cfg=CFG_ON, now=200.0)
     assert out[0]["result"] == outbound.UNKNOWN

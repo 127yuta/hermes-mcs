@@ -4,7 +4,6 @@ import homecare_links as links
 import homecare_notice_drafts as notices
 import homecare_outbound_sender as sender_mod
 import homecare_records as records
-import homecare_sendable
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 ROOM = {"project_id": 55, "patient_name": "合成 花子", "project_type": "patient", "is_archived": 0,
@@ -34,7 +33,7 @@ def test_sendable_room_passes_precheck(db, tmp_path):
     actor, pid = _world(db)
     links.link(db, pid, 55, actor=actor)
     generation = links.history_heads(db, patient_id=pid)[pid]
-    receipt = _approved_notice(db, pid, generation)
+    _approved_notice(db, pid, generation)
     calls = []
     checkers = sender_mod.sendable_checker(db, [ROOM])
     out = sender_mod.run_once(db, lambda r: calls.append(1) or "ok", str(tmp_path / "w"),
