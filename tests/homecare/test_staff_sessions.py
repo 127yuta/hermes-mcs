@@ -339,4 +339,10 @@ def test_a_recording_tag_belongs_to_one_sign_in_and_stays_out_of_the_member(db):
     assert all(tag not in row["session_hash"] for row in stored)
     assert homecare_sessions.recording_tag(None) is None and homecare_sessions.recording_tag("") is None
     # Who is signed in answers as before; the tag is asked for only where a recording needs it.
-    assert set(homecare_sessions.resolve(conn, first, "admin@example.invalid")) == {"staff_id", "name", "admin"}
+    # session_id は一覧にも出る行番号で、ハッシュや tag ではない。取引の中の有効性の確かめ直しに使う。
+    answer = homecare_sessions.resolve(conn, first, "admin@example.invalid")
+    assert set(answer) == {"staff_id", "name", "admin", "session_id"}
+    assert homecare_sessions.live(conn, answer["session_id"], staff["staff_id"])
+    assert not homecare_sessions.live(conn, answer["session_id"], staff["staff_id"] + 1)
+    homecare_sessions.revoke_session(conn, first)
+    assert not homecare_sessions.live(conn, answer["session_id"], staff["staff_id"])

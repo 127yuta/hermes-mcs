@@ -224,23 +224,10 @@ def diarization_consent(db, patient_id):
 
 
 def _session_valid(db, actor_context, now):
-    if audio.caller_blocker(db, actor_context) is not None:
+    if audio.caller_blocker(db, actor_context, now=now) is not None:
         return False
     tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not _has_table(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
+    return tag is None or (isinstance(tag, str) and _HEX32.fullmatch(tag) is not None)
 
 
 def allowed(db, patient_id, *, visit_id=None, actor_context=None, allowed_projects=None, now=None):

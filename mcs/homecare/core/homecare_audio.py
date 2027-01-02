@@ -28,6 +28,7 @@ import time
 
 import homecare_audio_consent as consent
 import homecare_files
+import homecare_sessions
 import homecare_settings
 import homecare_visits as visits
 from homecare_records import InvalidFields, require_actor
@@ -655,7 +656,7 @@ def read_samples(db, row, start, count):
     return data
 
 
-def caller_blocker(db, actor_context):
+def caller_blocker(db, actor_context, *, now=None):
     """Why the caller may not record, or None. Recording runs only for a signed-in, active staff member: a launch
     without a sign-in never opens a microphone. The screen asks this before it asks for the microphone."""
     context = actor_context or {}
@@ -665,6 +666,9 @@ def caller_blocker(db, actor_context):
         require_actor(db, context.get("staff_id"))
     except ValueError as error:
         return str(error)
+    session_id = context.get("session_id")
+    if session_id is not None and not homecare_sessions.live(db, session_id, context.get("staff_id"), now):
+        return "auth_required"  # 失効・取消・無操作で切れたサインインは、取引の中でも通さない
     return None
 
 

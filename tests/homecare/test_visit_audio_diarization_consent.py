@@ -307,6 +307,9 @@ def test_device_session_revocation_and_missing_signin_block_diarization(world):
     # 端末取消（session revoked）後は即時不可。
     db.execute("UPDATE staff_sessions SET revoked_at=? WHERE rowid=?", (now + 1, session_id))
     assert diarization.allowed(db, inside, actor_context=_session_ctx(actor, tag=tag, session_id=session_id), now=now + 2) is False
+    # 録音の入口（開始・片・状態）も同じ確認を通る。
+    assert audio.caller_blocker(db, _session_ctx(actor, tag=tag, session_id=session_id), now=now + 2) == "auth_required"
+    assert audio.caller_blocker(db, _session_ctx(actor, tag=tag)) is None
 
 
 def test_changing_diarization_consent_during_live_recording_keeps_pcm_intact(world):

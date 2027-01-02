@@ -193,29 +193,16 @@ def session_valid(db, actor_context, now: float) -> bool:
     """会話の閲覧に必要な職員の認証状態を確認する。患者の閲覧範囲は呼出元で照合する。"""
     if not isinstance(actor_context, dict):
         return False
-    if audio.caller_blocker(db, actor_context) is not None:
+    if audio.caller_blocker(db, actor_context, now=now) is not None:
         return False
     tag = actor_context.get("session_tag")
-    if tag is not None and (not isinstance(tag, str) or not _HEX32.fullmatch(tag)):
-        return False
-    session_id = actor_context.get("session_id")
-    if session_id is not None:
-        if not positive(session_id) or not _has_table(db, "staff_sessions"):
-            return False
-        row = db.execute(
-            "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? "
-            "AND revoked_at IS NULL AND expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?)",
-            (session_id, actor_context.get("staff_id"), now, now),
-        ).fetchone()
-        if row is None:
-            return False
-    return True
+    return tag is None or (isinstance(tag, str) and _HEX32.fullmatch(tag) is not None)
 
 
 def _require_signed_in(db, actor_context, *, actor: int | None = None, now: float) -> None:
     if not isinstance(actor_context, dict):
         raise ValueError("auth_required")
-    reason = audio.caller_blocker(db, actor_context)
+    reason = audio.caller_blocker(db, actor_context, now=now)
     if reason is not None:
         raise ValueError(reason)
     if not session_valid(db, actor_context, now):

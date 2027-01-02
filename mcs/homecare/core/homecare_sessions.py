@@ -98,12 +98,23 @@ def create_session(db, staff_id: int, login: str, now=None, *, peer=None, passke
 
 def _load_session(db, digest: str, login: str, now: float):
     return db.execute(
-        "SELECT x.*, s.name, s.admin, s.tailscale_login AS staff_login FROM staff_sessions x "
+        "SELECT x.rowid AS session_id, x.*, s.name, s.admin, s.tailscale_login AS staff_login FROM staff_sessions x "
         "JOIN staff s USING(staff_id) WHERE session_hash=? AND s.active=1 AND x.tailscale_login=? "
         "AND x.revoked_at IS NULL AND x.expires_at>? AND (idle_deadline IS NULL OR idle_deadline>?) "
         "AND (passkey_hash IS NULL OR EXISTS(SELECT 1 FROM staff_passkeys p WHERE "
         "p.credential_hash=x.passkey_hash AND p.staff_id=x.staff_id AND p.revoked_at IS NULL))",
         (digest, login, now, now)).fetchone()
+
+
+def live(db, session_id, staff_id, now=None):
+    """この番号のサインインが、その職員のものとして今も有効か。取引の中で確かめ直すときに使う。"""
+    if not positive(session_id) or db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='staff_sessions'").fetchone() is None:
+        return False
+    now = _now(now)
+    return db.execute(
+        "SELECT 1 FROM staff_sessions WHERE rowid=? AND staff_id=? AND revoked_at IS NULL AND expires_at>? "
+        "AND (idle_deadline IS NULL OR idle_deadline>?)", (session_id, staff_id, now, now)).fetchone() is not None
 
 
 def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
@@ -147,7 +158,8 @@ def resolve(db, raw, login, now=None, *, peer=None, activity=False, delay_ms=0):
         if (policy.shared != shared or shared and not row["passkey_hash"]
                 or not shared and policy.staff_id != row["staff_id"]):
             return None
-    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"])}
+    result = {"staff_id": row["staff_id"], "name": row["name"], "admin": bool(row["admin"]),
+              "session_id": row["session_id"]}
     last_used = row["last_used_at"]
     if shared:
         deadline = row["idle_deadline"]
