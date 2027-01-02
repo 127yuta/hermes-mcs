@@ -408,13 +408,16 @@ def test_partial_external_qc_is_not_consumed_by_a_local_judge(tmp_path, monkeypa
         db.close()
 
 
-@pytest.mark.parametrize("change", ["threshold", "model", "interrupted", "damaged", "reserved"])
+@pytest.mark.parametrize("change", ["threshold", "model", "interrupted", "damaged", "reserved",
+                                     "to_loop", "to_summary", "broken_loop", "pending_audit"])
 def test_only_a_finished_automatic_judgment_allows_a_changed_policy(tmp_path, change):
     import semantic_runtime as runtime
 
     db = _seeded(tmp_path)
     try:
         cfg = _cfg("assist", budget=0)
+        if change in ("to_summary", "broken_loop"):
+            cfg["semantic"]["summary_mode"] = "off"
 
         def busy(*args, **kwargs):
             raise runtime.LLMNotSent("llm_turn_busy")
@@ -428,6 +431,12 @@ def test_only_a_finished_automatic_judgment_allows_a_changed_policy(tmp_path, ch
             if change == "damaged":
                 db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.fallback_from_policy',?) "
                               "WHERE kind='semantic_bundle'", ("0" * 64,))
+            elif change == "broken_loop":
+                db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.content_hash',?) "
+                              "WHERE kind='semantic_loop_completion' AND message_id=2", ("0" * 64,))
+            elif change == "pending_audit":
+                db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.audit_status','PENDING') "
+                              "WHERE kind='semantic_audit' AND message_id=2")
         if change == "reserved":
             token = runtime.JobToken.from_row(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
             runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
@@ -436,16 +445,21 @@ def test_only_a_finished_automatic_judgment_allows_a_changed_policy(tmp_path, ch
             cfg["local_llm"] = {"model": "synthetic-local-b"}
         else:
             cfg["semantic"]["match_threshold"] = 0.86
+        if change in ("to_loop", "pending_audit"):
+            cfg["semantic"]["summary_mode"] = "off"
+        elif change in ("to_summary", "broken_loop"):
+            cfg["semantic"]["summary_mode"] = "assist"
         external = _FakeJev()
         calls = []
-        if change in ("threshold", "reserved"):
+        should_finish = change in ("threshold", "model", "to_loop", "to_summary")
+        if change in ("threshold", "reserved", "to_loop", "to_summary", "broken_loop", "pending_audit"):
             cfg["semantic"]["daily_request_budget"] = 50
         out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
                                      jev_client=external if cfg["semantic"]["daily_request_budget"] else None,
-                                     llm_fn=_local_judge_llm if change in ("threshold", "model") else calls.append)
+                                     llm_fn=_local_judge_llm if should_finish else calls.append)
         assert not calls and out["failed"] == 0
-        assert out["done"] == int(change in ("threshold", "model"))
-        assert bool(external.requests_made) == (change == "threshold")
+        assert out["done"] == int(should_finish)
+        assert bool(external.requests_made) == (should_finish and change != "model")
         bundles = db.artifacts("semantic_bundle")
         assert len(bundles) == 1 + out["done"]
         if out["done"]:
@@ -455,7 +469,8 @@ def test_only_a_finished_automatic_judgment_allows_a_changed_policy(tmp_path, ch
         db.close()
 
 
-def test_automatic_local_primary_survives_a_reply_count_change(tmp_path):
+@pytest.mark.parametrize("recovered", [False, True])
+def test_automatic_local_primary_survives_a_reply_count_change(tmp_path, recovered):
     db = _seeded(tmp_path)
     try:
         cfg = _cfg("assist", budget=0)
@@ -465,14 +480,56 @@ def test_automatic_local_primary_survives_a_reply_count_change(tmp_path):
         with db.db:
             db.db.execute("UPDATE messages SET reply_count=CASE WHEN reply_count=1 THEN 0 ELSE 1 END WHERE message_id=1")
             db.db.execute("UPDATE fetch_jobs SET state='pending',next_try=0 WHERE kind='semantic'")
-        out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300, llm_fn=_local_judge_llm)
+        external = _FakeJev()
+        if recovered:
+            cfg["semantic"]["daily_request_budget"] = 50
+        out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300, llm_fn=_local_judge_llm,
+                                     jev_client=external if recovered else None)
         assert out["done"] == 1 and out["failed"] == 0
+        assert external.requests_made == 0 and not db.artifacts("semantic_usage")
         carried = [json.loads(row["meta"]) for row in db.artifacts("semantic_assess")
                    if "carried_fingerprint" in json.loads(row["meta"])]
         assert len(carried) == 2
         for meta in carried:
             assert meta["carried_fingerprint"] == original["fingerprint"] and meta["jev_requests"] == 0
             assert meta["fallback_from_policy"] == original["fallback_from_policy"]
+        if recovered:
+            from semantic_testkit import _message as post
+            db.save_messages([post(3, parent=1)], project_id=1, semantic=True)
+            fresh = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                           llm_fn=_llm, jev_client=external)
+            assert fresh["done"] == 1 and external.requests_made > 0
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("hold", ["invalidated", "missing_receipt", "reserved"])
+def test_recovery_never_resends_a_changed_bundle_with_uncertain_local_ownership(tmp_path, hold):
+    import semantic_runtime as runtime
+
+    db = _seeded(tmp_path)
+    try:
+        first = semantic_drain.run_due(db, _cfg("assist", budget=0), {"errors": []}, time.monotonic() + 300,
+                                       llm_fn=_local_judge_llm)
+        assert first["done"] == 1
+        with db.db:
+            db.db.execute("UPDATE messages SET reply_count=CASE WHEN reply_count=1 THEN 0 ELSE 1 END WHERE message_id=1")
+            db.db.execute("UPDATE fetch_jobs SET state='pending',next_try=0 WHERE kind='semantic'")
+            if hold == "invalidated":
+                db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.invalidated',1) "
+                              "WHERE kind='semantic_assess' AND message_id=2")
+            if hold == "missing_receipt":
+                db.db.execute("DELETE FROM artifacts WHERE kind='semantic_audit' AND message_id=2")
+        if hold == "reserved":
+            token = runtime.JobToken.from_row(db.db.execute("SELECT * FROM fetch_jobs WHERE kind='semantic'").fetchone())
+            runtime.usage_reserver(db, token, kind="semantic_usage", model=jev.default_model(),
+                                   project_id=1, message_id=1)({}, 5)
+        external, calls = _FakeJev(), []
+        out = semantic_drain.run_due(db, _cfg("assist"), {"errors": []}, time.monotonic() + 300,
+                                     llm_fn=calls.append, jev_client=external)
+        assert not calls and external.requests_made == 0
+        assert out["done"] == out["failed"] == 0 and out["deferred"] == 1
+        assert len(db.artifacts("semantic_bundle")) == 1
     finally:
         db.close()
 
