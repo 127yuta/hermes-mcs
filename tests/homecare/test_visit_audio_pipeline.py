@@ -1651,9 +1651,10 @@ def _use_none_fallback_without_aligner(env) -> str:
         aligner_method="none", weights_bytes=b"asr-weights-a",
     )
     (root / approval.RECEIPTS_DIR_REL / f"{env['rec_none'].report_digest}.json").unlink()
+    # 承認は台帳に登録済みの構成だけを受け付けるので、先に登録する。
+    _write_registry(root, [*env["entries"], entry])
     _approve_config(root, env["criteria_path"], env["level"], config_digest=digest, diarizer_mode="none",
                     activate=False)
-    _write_registry(root, [*env["entries"], entry])
     return digest
 
 
