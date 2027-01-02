@@ -1031,10 +1031,100 @@ async function checkResidualJumpFromSheet() {
     const target = counters[1].querySelector('[name="quantity"]');
     assert.ok(document.activeElement === target, "the jump focuses the matching medicine quantity field");
     assert.notEqual(document.activeElement, counters[0].querySelector('[name="quantity"]'), "the other medicine is not focused");
+    // 戻る先は薬の名前ではなく押した行。ページ送りで隠れていれば、その行のページを開く。
+    const back = box.querySelector(".residual-return"), shown = [];
+    sheet.querySelectorAll("tr").forEach(row => {if (row.contains(jumps[1])) row.revealRow = () => shown.push(row);});
+    back.click();
+    assert.equal(shown.length, 1);
+    assert.ok(document.activeElement === jumps[1]);
+    assert.equal(box.querySelector(".residual-return"), null);
+    // 計数の対象にない薬でも、一覧へ移った先から同じ行へ戻れる。
+    for (const counter of counters) counter.dataset.drugKey = "別の薬";
+    jumps[0].click();
+    for (let step = 0; step < 60 && !box.querySelector(".residual-return"); step++) {await runTimers(); await settle();}
+    assert.ok(document.activeElement === box.querySelector("summary"));
+    box.querySelector(".residual-return").click();
+    assert.ok(document.activeElement === jumps[0]);
     record.remove();
   } finally {
     Object.assign(sandbox, old);
     hc.actor = actor;
+  }
+}
+
+// 狭い画面では選んだ表示以外が隠れる。隠れた欄はフォーカスを受け取れないので、移動より先に表示を切り替える。
+async function checkResidualJumpPanes() {
+  const old = {api: sandbox.api, actor: vm.runInContext("hc", sandbox).actor}, hc = vm.runInContext("hc", sandbox);
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
+  const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [{drug_name: "合成薬A", quantity_unit: "錠", drug_code: "111"}]};
+  const split = document.createElement("div");
+  try {
+    hc.actor = 1;
+    sandbox.api = async route => route === "hc/pharmacy/prescriptions" ? {items: [rx]} :
+      {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version: 0}};
+    const sheet = sandbox.visitPrescriptionSheet(rx), box = sandbox.visitResiduals(visit, () => true, true);
+    split.className = "visit-run-split";
+    const main = sandbox.el("div", null, "visit-run-main",
+      sandbox.el("div", null, "visit-run-record", sandbox.el("section", null, "visit-run-rx", sheet), box));
+    split.append(main);
+    let blocked = false, asked = 0;
+    const proceed = move => {asked++; return blocked ? undefined : move();};
+    const group = sandbox.visitRunViews(split, () => {}, proceed, vm.runInContext("PHARMACY_VISIT_LAYOUT", sandbox));
+    document.body.append(split, group);
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    const quantity = box.querySelector(".residual-counter").querySelector('[name="quantity"]');
+    const jump = sheet.querySelector(".rx-residual-jump");
+    const panes = [], focus = quantity.focus;
+    quantity.focus = function() {panes.push(split.dataset.visitPane); focus.call(this);};
+    const press = async () => {
+      jump.click();
+      for (let step = 0; step < 5; step++) await runTimers();
+      await settle();
+    };
+    jump.focus();
+    blocked = true;
+    await press();
+    assert.deepEqual([split.dataset.visitPane, panes.length], ["rx", 0], "unsaved input blocks the link like the view's own button");
+    assert.ok(document.activeElement === jump);
+    blocked = false;
+    await press();
+    assert.deepEqual(panes, ["notes"], "the counter is visible before it takes the focus");
+    assert.equal(group.children[2].getAttribute("aria-pressed"), "true");
+    assert.ok(document.activeElement === quantity);
+    // 押した行へ1操作で戻る。数は入れず、書きもしない。
+    const back = () => box.querySelectorAll(".residual-return");
+    assert.equal(back().length, 1);
+    assert.match(back()[0].getAttribute("aria-label"), /合成薬A.*処方の行へ戻る/);
+    const returned = [], focusJump = jump.focus;
+    jump.focus = function() {returned.push(split.dataset.visitPane); focusJump.call(this);};
+    blocked = true;
+    back()[0].click();
+    assert.deepEqual([split.dataset.visitPane, returned.length, back().length], ["notes", 0, 1], "an unsaved count is not left behind");
+    blocked = false;
+    back()[0].click();
+    assert.deepEqual(returned, ["rx"], "the row is visible before it takes the focus");
+    assert.ok(document.activeElement === jump);
+    assert.equal(back().length, 0);
+    assert.equal(quantity.value, "", "going there and back leaves the medicine uncounted");
+    jump.focus = focusJump;
+    await press();
+    assert.equal(back().length, 1, "only the latest row is offered");
+    panes.length = 1;
+    // 広い画面は全部の表示が並ぶので、未保存の入力があっても今まで通り直接移動する。
+    split.selectPane("rx");
+    group.offsetParent = null;
+    blocked = true;
+    asked = 0;
+    await press();
+    assert.deepEqual([asked, panes.length], [0, 2]);
+    assert.ok(document.activeElement === quantity);
+  } finally {
+    discardRunEditors(split);
+    split.remove();
+    sandbox.api = old.api;
+    hc.actor = old.actor;
   }
 }
 
@@ -1054,6 +1144,7 @@ module.exports = [
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("the prescription row jumps straight to that medicine's residual counter", checkResidualJumpFromSheet)),
+  whenPharmacy(collected("the residual link shows the hidden counter before moving into it", checkResidualJumpPanes)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
   whenPharmacy(collected("a lost residual write cannot take over a different operator's count", checkRunResidualAuthor)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),

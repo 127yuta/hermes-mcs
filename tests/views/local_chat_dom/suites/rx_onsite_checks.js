@@ -215,6 +215,36 @@ async function onsiteReminder() {
       await panel.resumeChecks();
       await settle();
       assert.equal(reminder.hidden, false);
+      assert.equal(host.querySelector(".visit-onsite-choices").hidden, true, "one question needs no list");
+      // 複数あるときは先頭へ移らず、該当する用件だけを並べて選んでもらう。
+      const second = {...data.items[0], key: "d", revision: "d", title: "冷蔵庫の注射薬"};
+      const several = {...data, items: [...data.items, second]};
+      sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? several : {items: []};
+      await panel.resumeChecks();
+      await settle();
+      const list = host.querySelector(".visit-onsite-choices");
+      assert.match(reminder.textContent, /2件/);
+      assert.equal(list.hidden, true);
+      reminder.focus();
+      reminder.click();
+      assert.ok(document.activeElement === reminder, "several questions do not move to the first one");
+      assert.equal(reminder.getAttribute("aria-expanded"), "true");
+      assert.deepEqual(list.querySelectorAll("button").map(node => node.textContent), ["寝室の予備袋", "冷蔵庫の注射薬"],
+        "phone-able and undecided items stay out");
+      const choice = list.querySelectorAll("button")[1];
+      await panel.resumeChecks();
+      assert.ok(list.querySelectorAll("button")[1] === choice && !list.hidden, "an unchanged read keeps the open list");
+      choice.click();
+      assert.ok(panel.contains(document.activeElement));
+      assert.match(content(document.activeElement), /冷蔵庫の注射薬/);
+      // 1件に減れば一覧は消え、残った用件へ直接移る。
+      sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? {...data, items: [second]} : {items: []};
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(list.hidden, true);
+      assert.equal(reminder.getAttribute("aria-expanded"), null);
+      reminder.click();
+      assert.match(content(document.activeElement), /冷蔵庫の注射薬/);
       // 確認できるものが無くなれば行は消え、終了の操作はそのまま進む。
       sandbox.api = async route => route === "hc/pharmacy/onsite-checks" ? {...data, items: [], missing: []} : {items: []};
       await panel.resumeChecks();

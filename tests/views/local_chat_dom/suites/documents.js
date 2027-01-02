@@ -7290,6 +7290,66 @@ async function checkVisitReportSetResumesFollow() {
   });
 }
 
+// 応答が届かなかった宛先だけを結果不明とし、その行から提供の記録を読む。送り直しはしない。
+async function checkVisitReportSetShowsUnknownRow() {
+  await withReportMaker(async h => {
+    const confirmed = {status: "confirmed", version: 3, confirmed_version: 1, output_version: 1, message: ""};
+    h.status = [setRow({...confirmed, digest: "合成1", provision_events: 2}),
+      setRow({...confirmed, document_id: 15, digest: "合成2", recipient_kind: "caremanager", recipient: "合成 居宅", provision_events: 0})];
+    const box = await reportSet(), base = sandbox.api;
+    const row = id => box.querySelectorAll(".visit-report-set-row").find(node => node.dataset.documentId === String(id));
+    assert.match(content(row(16)), /提供の記録は打ち消し済み ・ 確定 第1版/);
+    assert.match(content(row(15)), /出力した ・ 確定 第1版/);
+    assert.equal(button(box, "提供の記録を確かめる"), null);
+    const sheet = box.querySelector(".document-provision-sheet");
+    sheet.open = true;
+    await sheet.ontoggle();
+    for (const method of sheet.querySelectorAll('[name="method"]')) {
+      method.value = "hand";
+      method.dispatchEvent({type: "change", bubbles: true});
+    }
+    h.write = (_op, body) => {
+      if (body.id === 16) return {record: {document_id: 16, confirmed_version: 1}};
+      throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});
+    };
+    await sheet.querySelector("form").onsubmit({preventDefault() {}});
+    assert.doesNotMatch(content(row(16)), /結果不明/, "the recipient that answered is not in doubt");
+    assert.match(content(row(15)), /提供の記録は結果不明 ・ 確定 第1版/);
+    const open = button(row(15), "提供の記録を確かめる"), reads = [];
+    assert.ok(open);
+    let provisions = [{document_id: 16, provision_id: 1, method: "hand", provided_on: "2026-06-11", confirmed_version: 1}];
+    sandbox.api = async (path, params) => {
+      if (path !== "hc/document-provisions") return base(path, params);
+      reads.push(params.id);
+      return {provisions, methods: {hand: "手渡し"}};
+    };
+    await open.onclick();
+    assert.doesNotMatch(content(row(15)), /2026-06-11/, "another document's answer is refused");
+    provisions = [{...provisions[0], document_id: 15, reversed: true}, {document_id: 15, provision_id: 2, method: "hand",
+      provided_on: "2026-06-12", confirmed_version: 1}];
+    await open.onclick();
+    assert.match(content(row(15)), /2026-06-11 ・ 手渡し ・ 確定 第1版 ・ 打ち消し済み/);
+    assert.match(content(row(15)), /2026-06-12 ・ 手渡し ・ 確定 第1版/);
+    assert.ok(document.activeElement === row(15).querySelector(".visit-report-history"));
+    assert.deepEqual(reads, [15, 15]);
+    assert.equal(h.posts.length, 2, "reading the history sends nothing again");
+    assert.equal(box.querySelector(".visit-report-set-tools").hidden, true, "recording stays closed until the set is read again");
+    sandbox.api = base;
+    Object.assign(h.status[1], {provided_on: "2026-06-12", provision_events: 3});
+    await button(box, "画面を更新する").onclick();
+    assert.match(content(row(15)), /提供した（2026-06-12）/);
+    assert.equal(button(box, "提供の記録を確かめる"), null);
+    // 確定の結果は提供の記録では分からない。語だけを変え、既存の更新で確かめてもらう。
+    h.status = [setRow()];
+    h.write = () => {throw Object.assign(new Error("合成の不明"), {code: "outcome_unknown"});};
+    await box.refresh();
+    await button(box, "確定前に確認（1通）").onclick();
+    assert.match(content(row(16)), /確定は結果不明/);
+    assert.equal(button(box, "提供の記録を確かめる"), null);
+    box.remove();
+  });
+}
+
 async function checkVisitReportSetWaitsForReadBack() {
   await withReportMaker(async h => {
     h.status = [setRow(), setRow({document_id: 15, status: "confirmed", version: 3, confirmed_version: 1,
@@ -8035,6 +8095,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetUpdatesOpenHistory)),
   whenPharmacy(each(checkVisitReportSetResumesFollow)),
   whenPharmacy(each(checkVisitReportSetWaitsForReadBack)),
+  whenPharmacy(each(checkVisitReportSetShowsUnknownRow)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),

@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者情報の編集画面の区分を、台帳と同じ目次に変更",
+  "summary": "患者情報の編集と新規登録では、横に並ぶタブの代わりに「患者情報の目次」から区分へ移ります。すべての区分が1つの画面に並ぶため、続けて読みながら入力できます。患者情報の「〜を編集」から開くと、選んだ区分から始まります。入力項目、保存の単位、保存の回数は変わりません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["目次で移動しても、入力中の内容は残ります。"],
+  "refs": ["mcs/views/local_chat/patient_profile.js", "mcs/views/local_chat/patient_register.js", "mcs/views/local_chat/patient_profile.css"]
+}

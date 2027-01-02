@@ -28,6 +28,9 @@ p > .handoff-date { margin-inline-start: var(--space-8); }
   align-items: center;
   overflow-wrap: anywhere;
 }
+.visit-onsite-choices { display: grid; flex-basis: 100%; justify-items: start; min-width: 0; }
+.visit-onsite-choices[hidden] { display: none; }
+.visit-onsite-reminder, .visit-onsite-choices > .text-button { min-height: var(--size-44); text-align: start; overflow-wrap: anywhere; }
 .onsite-checks .onsite-line > details > summary { padding-block: var(--space-6); }
 .onsite-checks .onsite-line > details[open] { padding-bottom: var(--space-8); }
 .onsite-checks .onsite-line > details[open] > summary { color: var(--accent-ink); }
