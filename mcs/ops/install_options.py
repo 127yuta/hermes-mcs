@@ -425,7 +425,7 @@ def _fresh_workers_state():
         markers = ('mcs_standalone', 'lineworks_adapter', 'extract_llm.py', 'mcs_adapter.py',
                    'mcs_recover.py', 'mcs_update.py', '/mcs/ingest/', '/mcs/semantic/',
                    '/mcs/notify/', '/mcs/extract/', '/mcs/patients/', '/mcs/stamps/', '/mcs/ops/',
-                   'mcs_check.sh', 'mcs_health.sh', 'mcs_deep.sh', 'mcs_llm_catchup.sh',
+                   'mcs_check.sh', 'mcs_health.sh', 'mcs_deep.sh', 'mcs_llm_catchup.sh', 'mcs_outbound.sh',
                    'mcs_update.sh', 'mcs_offsite.sh', 'mcs-cmd', 'mcs-int', 'mcs-health')
         for line in result.stdout.splitlines():
             fields = line.strip().split(None, 1)
