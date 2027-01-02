@@ -186,14 +186,20 @@ def _with_local(cfg, **local_llm):
 _OTHER_URL = "http://127.0.0.1:9090/v1/chat/completions"
 
 
-def test_legacy_policy_ignores_a_configured_local_model_change():
+@pytest.mark.parametrize("judge", [None, "jev"])
+def test_legacy_policy_ignores_a_configured_local_model_change(judge):
     # The real path: config.json local_llm changes, not the module seam.
     base = _cfg("enforce", loop_mode="off")
+    if judge:
+        base["semantic"]["judge"] = judge
     first, errors = semantic_policy.runtime_config(_with_local(base, model="synthetic-local-a"))
     assert not errors and first["fact_source"] == "legacy"
+    assert first.get("_fallback_model") == ("synthetic-local-a" if judge is None else None)
     for local_llm in ({"model": "synthetic-local-b"}, {"model": "synthetic-local-a", "url": _OTHER_URL}):
         other, errors = semantic_policy.runtime_config(_with_local(base, **local_llm))
-        assert not errors and other == first
+        # Only the automatic routing hint follows the configured fallback.
+        expected = {**first, "_fallback_model": local_llm["model"]} if judge is None else first
+        assert not errors and other == expected
         assert semantic_policy.policy_fingerprint(other) == semantic_policy.policy_fingerprint(first)
 
 

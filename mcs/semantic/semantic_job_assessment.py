@@ -239,7 +239,7 @@ def _primary_assessment(run, mid, rows):
             ledger.db, pid, mid, fp, policy, rows=rows)
         if ("_fallback_from_policy" in scfg and prev is not None
                 and not semantic_store.fallback_judge_matches(scfg, prev["model"], prev["meta"])):
-            raise ValueError("semantic_judge_binding_invalid")
+            raise ValueError("semantic_assessment_binding_invalid")
         # Read once: nothing between the two validations below writes the ledger.
         prefiltered = (prev is not None and prev["meta"].get("skipped") == "prefilter_no_signal"
                        and semantic_store._verified_prefilter(ledger, pid, mid))
