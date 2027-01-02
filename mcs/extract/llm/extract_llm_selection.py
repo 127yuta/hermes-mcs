@@ -752,7 +752,7 @@ def _select_pending(ledger, limit: int, admitted_ids: set | None,
                     oldest_first: bool, *, archived_first: bool = False,
                     fair_oldest: bool = False, prioritize_patients: bool = False,
                     cloud_only: bool = False, deadline: float | None = None,
-                    terminal_cloud_loss: bool = False, exclude_ids=None, approved_first: bool = False,
+                    terminal_cloud_loss: bool = False, exclude_ids=None, guard_walk=None, approved_first: bool = False,
                     approved_fill: bool = False,
                     approved_adm_ids=_INHERIT_ADM) -> tuple[list, int | None]:
     deadline = deadline if cloud_only else None
@@ -792,6 +792,7 @@ def _select_pending(ledger, limit: int, admitted_ids: set | None,
                 terminal_cloud_loss=terminal_cloud_loss,
                 approved_first=approved_first, approved_fill=approved_fill,
                 approved_adm_ids=approved_adm_ids,
+                **({"guard_walk": guard_walk} if guard_walk else {}),
                 **({"exclude_ids": exclude_ids} if exclude_ids else {}))
         if deadline is not None and time.monotonic() >= deadline:
             raise _CloudSelectionIncomplete('deadline')
@@ -894,7 +895,7 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
                          fair_oldest: bool = False, prioritize_patients: bool = False,
                          cloud_only: bool = False, receipt_check=None,
                          deadline: float | None = None, terminal_cloud_loss: bool = False, exclude_ids=None,
-                         approved_first: bool = False,
+                         guard_walk=None, approved_first: bool = False,
                          approved_fill: bool = False,
                          approved_adm_ids=_INHERIT_ADM) -> tuple[list, int | None]:
     """Select the claimable pending rows for one run_pending pass ->
@@ -944,6 +945,17 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         tail_params = [json.dumps(sorted(exclude_ids))]
     else:
         tail_sql, tail_params = "", []
+    if guard_walk and not cloud_only:
+        # Only skip this walk's own, unchanged refusals. The caller retries
+        # without the hint when exhausted. A new claim replaces the payload.
+        tail_sql += f""" AND NOT EXISTS (
+            SELECT 1 FROM fetch_jobs g WHERE g.kind='extract_claim'
+              AND g.project_id=m.project_id AND g.message_id=m.message_id
+              AND CASE WHEN json_valid(g.payload) THEN
+                CASE WHEN json_extract(g.payload,'$.guard_walk')=?
+                     THEN json_extract(g.payload,'$.guard_source')={inference_dependency_loss.SOURCE_BINDING_SQL}
+                END END)"""
+        tail_params.append(guard_walk)
     # A closed extract.upgrade_scope keeps earlier-generation posts out of
     # both lanes before LIMIT; an open scope adds nothing to the SQL.
     scope_sql = upgrade_scope.selection_sql(upgrade_scope.live(), "llm")

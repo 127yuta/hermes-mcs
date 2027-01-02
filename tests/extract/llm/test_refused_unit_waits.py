@@ -168,6 +168,93 @@ def test_local_lane_holds_a_settled_repeat_longer(routed, monkeypatch, refusal, 
     assert len(calls) == len(reservations) == len(results) == 1
 
 
+@pytest.mark.parametrize("tail", [True, False])
+def test_resident_walk_passes_multiple_unverifiable_paid_heads(routed, monkeypatch, tail):
+    """Two 30-second waits outlast the first short claim. Keep walking without changing either receipt."""
+    from datetime import datetime, timezone
+
+    from test_anthropic_runtime import _current_artifacts, _use_real_cloud_accounting
+
+    ledger, cfg, *_ = routed
+    _cloud_rows(ledger, *range(1, 4 if tail else 3))
+    _use_real_cloud_accounting(monkeypatch)
+    monkeypatch.setattr(cloud_backlog, "owner_alive", lambda: True)
+    monkeypatch.setattr(cloud_backlog, "request_slot", lambda *_: nullcontext(True))
+    posts, local = [], []
+
+    def request(self, method, body, timeout, **kwargs):
+        posts.append(1)
+        return 200, {}, json.dumps({"model": body["model"], "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": '{"symptoms":[]}'}],
+            "usage": {"input_tokens": 10, "output_tokens": 2}}).encode()
+
+    def extract(body, *, provider=None, deadline, **kwargs):
+        if provider is None:
+            local.append(1)
+            return {"symptoms": []}
+        answer = provider("synthetic prompt", deadline=deadline, max_tokens=100)
+        return {"symptoms": []} if answer.get("reused_response") else worker._DEFERRED
+
+    monkeypatch.setattr(worker.anthropic_client.AnthropicClient, "request", request)
+    monkeypatch.setattr(extract_llm_runner, "llm_extract", extract)
+    clock = time.time()
+    monkeypatch.setattr(time, "time", lambda: clock)
+    cloud = cfg["cloud_llm"]
+    cloud.update(max_concurrency=1, provider_order=["anthropic"],
+                 provider_budgets={"anthropic": {"daily_cost_limit_usd": 1, "monthly_cost_limit_usd": 1}})
+    end = datetime.fromtimestamp(clock + 10, timezone.utc).isoformat()
+    cloud.update(reextract_backlog_until=end, semantic_backlog_until=end)
+
+    def turn(limit=1):
+        return worker.run_pending(ledger, limit=limit, workers=1, budget_s=180, background=True,
+                                  prioritize_patients=True, approved_first=True, per_write_lock=True)
+
+    with monkeypatch.context() as seed:
+        seed.setenv(cloud_policy.BACKLOG_WORKER_ENV, "1")
+        assert turn(2)["deferred"] == 2
+    assert len(posts) == 2
+    # Reproduce legacy receipts that predate the proof of the sender's key.
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.credential_tag_v1') "
+                          "WHERE kind='cloud_usage_reserve'")
+
+    def evidence():
+        return [tuple(row) for row in ledger.db.execute(
+            "SELECT * FROM artifacts WHERE kind IN ('cloud_usage_reserve','cloud_usage_result',"
+            "'cloud_usage_disposition') ORDER BY artifact_id")]
+
+    before = evidence()
+    assert len(before) == 4
+    clock += 11
+    for _ in range(2):
+        assert turn()["defer_reasons"] == {"cloud_guard": 1}
+        clock += 31
+    if tail:
+        # Arrivals have their own turn. An empty one must not forget
+        # the regular walk, even when the first lease has now expired.
+        assert not worker.run_pending(ledger, limit=1, workers=1, budget_s=180, background=True,
+                                      admitted_ids=set(), approved_fill=True)["done"]
+
+        def selected():
+            return [row["message_id"] for row in worker._select_pending(
+                ledger, 1, None, None, False, guard_walk=ledger._extract_guard_walk)[0]]
+
+        assert selected() == [3]
+        # The order hint cannot mask a source change under the same hash.
+        ledger.db.execute("BEGIN")
+        try:
+            ledger.db.execute("UPDATE messages SET sender_name='合成変更' WHERE message_id=1")
+            assert selected() == [1]
+        finally:
+            ledger.db.rollback()
+        assert turn()["done"] == 1
+        assert [row["message_id"] for row in _current_artifacts(ledger)] == [3]
+        assert not getattr(ledger, "_extract_guard_walk", None)
+    # Progress or an exhausted walk returns the expired claim to normal selection.
+    assert turn()["defer_reasons"] == {"cloud_guard": 1}
+    assert evidence() == before and len(posts) == 2 and len(local) == int(tail)
+
+
 def test_cloud_guard_refusal_holds_the_cloud_head_briefly(cloud_candidates, monkeypatch):
     """Cloud lane: an unverifiable observation (cloud_guard) left no claim and no discard,
     so the next pass gave its only claim to the same head again."""
