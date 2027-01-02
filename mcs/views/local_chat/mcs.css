@@ -906,6 +906,7 @@ button.chip-urgent:hover { background: #82241d; }
   overflow-wrap: anywhere;
 }
 .chat-reply-quote-text > time { margin-inline-end: var(--space-8); }
+.chat-reply-quote-text.chat-reply-quote-state { display: block; overflow: visible; }
 .chat-reply-card .chat-reply-quote-text,
 :is(.chat-reply-card, .thread-reply, .chat-inline-thread) .post-original .post-body { background: var(--bg); }
 .post[data-density="compact"] .chat-reply-quote-text { -webkit-line-clamp: 1; }

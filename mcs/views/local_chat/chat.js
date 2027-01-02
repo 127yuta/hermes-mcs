@@ -538,13 +538,15 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     if (root) {
       // A deleted root is said as such — never as "not fetched", and its old text is not repeated.
       if (root.body_state === "deleted") {
-        quote.append(el("p", null, "chat-reply-quote-text", el("time", postTime(root.posted_at_ts), "timestamp"),
+        quote.append(el("p", null, "chat-reply-quote-text chat-reply-quote-state", el("time", postTime(root.posted_at_ts), "timestamp"),
           el("span", "削除された投稿への返信です。", "state-note")));
       } else {
-        const text = el("p", null, "chat-reply-quote-text");
+        // Only an excerpt is cut to the lines that fit; a note on the state of the root is read in full.
+        const unfetched = !root.snippet && root.body_state !== "full";
+        const text = el("p", null, unfetched ? "chat-reply-quote-text chat-reply-quote-state" : "chat-reply-quote-text");
         text.append(el("time", postTime(root.posted_at_ts), "timestamp"));
         if (root.snippet) text.append(el("span", root.snippet.replace(/\s+/g, " ").trim()));
-        else if (root.body_state !== "full") text.append(el("span", "返信先の本文は未取得です。", "state-note"));
+        else if (unfetched) text.append(el("span", "返信先の本文は未取得です。", "state-note"));
         quote.append(text);
       }
     } else {
