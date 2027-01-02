@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "狭い画面で患者名の見出しの並びを回復",
+  "summary": "患者画面の常設タブをなくした後、幅の狭い画面で患者名を1段目に全幅で置く指定が、患者一覧以外から開いた患者画面に効いていませんでした。患者名が再び1段目に収まり、操作のボタンは2段目に並びます。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["なくなったタブだけを対象にしていた表示指定とフォーカス処理を取り除きました。患者情報の編集を開いたときに最初の項目へ移る動作は変わりません。"],
+  "refs": ["mcs/views/local_chat/patient_profile.css", "mcs/views/local_chat/homecare.css", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/boot.js"]
+}

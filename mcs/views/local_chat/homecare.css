@@ -6538,7 +6538,6 @@ body:has(> .visit-audio-band:not([hidden])) :is(main, .workspace),
 body:has(> .visit-audio-band:not([hidden])) :is(.patient-create, .hc-form:has(> .patient-create-actions), .profile-fields, .hc-memo, .visit-run) :is(input, textarea, select, summary, button) {
   scroll-margin-block-end: var(--space-4);
 }
-body:has(> .visit-audio-band:not([hidden])) .profile-tabs.tabs { position: static; }
 body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea, select, summary) {
   scroll-margin-block: var(--space-4);
 }

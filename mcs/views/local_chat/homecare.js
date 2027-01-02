@@ -1008,7 +1008,8 @@ hcNav.focusPatientTab = function(tab) {
   const active = patientPlaceHeading();
   if (document.activeElement !== document.body && document.activeElement !== active) return;
   const retry = hc.page?.querySelector(":scope > .read-problem > button");
-  const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : active);
+  // The profile editor settles its own focus, on the part to edit (patientEditor).
+  const target = retry || (tab === "profile" ? null : active);
   if (!target) return;
   // On a short screen the heading can scroll away when the latest post opens.
   const last = tab === "timeline" && $("timeline").lastElementChild;
