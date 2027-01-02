@@ -34,34 +34,40 @@ def _fact_kind(scfg) -> str:
 
 def has_judge_usage(db, token, payload, *, after_bundle=None):
     """An automatic change of judge requires a verified absence of prior sends."""
+    return _judge_usage_id(db, token, payload, after_bundle=after_bundle) is not None
+
+
+def _judge_usage_id(db, token, payload, *, after_bundle=None):
+    """Latest relevant reservation, including an unreadable one that cannot be ruled out."""
     # A reservation can survive an interrupted send with no answers and zero
     # attempts. A different job (QC vs semantic) may own the same message.
-    for row in db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
+    for row in db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
+                          "ORDER BY artifact_id DESC",
                           (semantic_policy.KIND_USAGE, token.project_id, token.message_id)):
         meta, content = strict_json(row["meta"]), strict_json(row["content"])
         if not isinstance(meta, dict) or not isinstance(content, dict):
-            return True
+            return row["artifact_id"]
         owner = meta.get("job_id", content.get("job_id"))
         if type(owner) is not int or content.get("job_id", owner) != owner:
-            return True
+            return row["artifact_id"]
         if owner == token.job_id:
             # A metadata-only re-seed changes the job generation without
             # changing the request. It cannot release an intervening reservation.
             if after_bundle is not None and row["artifact_id"] > after_bundle:
-                return True
+                return row["artifact_id"]
             generation = meta.get("generation")
             if (not isinstance(generation, str) or not generation or generation == token.generation
                     or "stale_execution_generation" in payload.get("reprocess_reasons", ())):
-                return True
-    return False
+                return row["artifact_id"]
+    return None
 
 
-def _completion_kind(db, pid, mid, fp, prior, row, targets):
+def _completion_kind(db, pid, mid, fp, prior, row, targets, *, after=0):
     """The last receipt under the old policy decides, even if the reader modes changed."""
     for receipt in db.execute(
             "SELECT kind,model,meta,content FROM artifacts WHERE project_id=? AND message_id=? "
             "AND kind IN (?,?) AND artifact_id>? ORDER BY artifact_id DESC",
-            (pid, mid, KIND_AUDIT, semantic_store.KIND_LOOP_COMPLETION, row["artifact_id"])):
+            (pid, mid, KIND_AUDIT, semantic_store.KIND_LOOP_COMPLETION, max(after, row["artifact_id"]))):
         proof = strict_json(receipt["meta"])
         if not isinstance(proof, dict):
             return None
@@ -109,23 +115,30 @@ def _completed_local_policy(db, row, meta, bundle, candidate, *, carry=False):
             return False
     elif model == candidate["_judge_model"] and source == candidate["_fallback_from_policy"]:
         return False  # A different policy hash alone cannot prove a settings change.
-    if (not semantic_store.valid_fingerprint(prior)
-            or not semantic_store.valid_fingerprint(source) or not isinstance(model, str)
-            or not is_current(meta) or meta.get("schema") != SCHEMA_VERSION
-            or meta.get("invalidated") or meta.get("stale")):
+    if not semantic_store.valid_fingerprint(source) or not isinstance(model, str):
         return False
     owner = {**candidate, "_judge_model": model, "_fallback_from_policy": source}
+    if not semantic_store.fallback_judge_matches(owner, row["model"], meta):
+        return False
+    return _completed_policy(db, row, meta, bundle, owner, carry=carry)
+
+
+def _completed_policy(db, row, meta, bundle, owner, *, carry=False, after=0):
+    """Prove all targets finished under their own policy, after any outstanding reservation."""
+    prior = meta.get("policy_fingerprint")
+    if (not semantic_store.valid_fingerprint(prior) or not is_current(meta)
+            or meta.get("schema") != SCHEMA_VERSION or meta.get("invalidated") or meta.get("stale")):
+        return False
     saved = strict_json(row["content"])
     fp = meta["fingerprint"]
-    if (not semantic_store.fallback_judge_matches(owner, row["model"], meta)
-            or not isinstance(saved, dict) or saved.get("source_fingerprint") != fp
+    if (not isinstance(saved, dict) or saved.get("source_fingerprint") != fp
             or type(saved.get("project_id")) is not int or type(saved.get("root_id")) is not int
             or saved["project_id"] != bundle["project_id"] or saved["root_id"] != bundle["root_id"]
             or semantic_store.bundle_fingerprint(saved["members"]) != fp):
         return False
     targets = [m["message_id"] for m in saved["members"] if m.get("role") == "target"]
     kind = None
-    if carry and sorted(targets) != sorted(m["message_id"] for m in bundle["members"] if m["role"] == "target"):
+    if (carry or after) and sorted(targets) != sorted(m["message_id"] for m in bundle["members"] if m["role"] == "target"):
         return False
     rows = semantic_store._assessment_history_rows(db, bundle["project_id"], targets)
     for mid in targets:
@@ -134,14 +147,16 @@ def _completed_local_policy(db, row, meta, bundle, candidate, *, carry=False):
         history = rows.get(mid, ())
         primary, _ = semantic_store._primary_assessment_history(db, bundle["project_id"], mid, fp, prior, rows=history)
         if (primary is None or primary["meta"].get("technical_status") != "complete"
-                or not semantic_store.fallback_judge_matches(owner, primary["model"], primary["meta"])
+                or primary["model"] != row["model"]
                 or not is_current(primary["meta"]) or primary["meta"].get("invalidated")
                 or primary["meta"].get("stale") or type(primary["content"].get("target_message_id")) is not int
                 or primary["content"]["target_message_id"] != mid):
             return False
-        if carry and not _reusable_primary(db, bundle, mid, fp, prior, candidate, history, primary):
+        if local_judge(owner) and not semantic_store.fallback_judge_matches(owner, primary["model"], primary["meta"]):
             return False
-        receipt_kind = _completion_kind(db, bundle["project_id"], mid, fp, prior, row, targets)
+        if carry and not _reusable_primary(db, bundle, mid, fp, prior, owner, history, primary):
+            return False
+        receipt_kind = _completion_kind(db, bundle["project_id"], mid, fp, prior, row, targets, after=after)
         if receipt_kind is None or (kind is not None and kind != receipt_kind):
             return False
         kind = receipt_kind
@@ -176,18 +191,23 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable):
         meta = strict_json(row["meta"])
         if not isinstance(meta, dict) or not semantic_store.valid_fingerprint(meta.get("fingerprint")):
             return None
-        if meta["fingerprint"] != fp:
-            if carry is None:
-                # One target's state includes the whole thread. Confirm the
-                # exact question set and saved answer for every target below.
-                saved = strict_json(row["content"])
-                if semantic_store.jev_state(saved, targets[0]) != semantic_store.jev_state(bundle, targets[0]):
-                    continue
-                if (meta.get("policy_fingerprint") == local_policy
-                        or semantic_store.fallback_judge_matches(candidate, row["model"], meta)):
-                    carry = row, meta
-                elif (meta.get("policy_fingerprint") == external_policy
-                      and has_judge_usage(db, token, payload, after_bundle=row["artifact_id"])):
+        prior = meta.get("policy_fingerprint")
+        external = row["model"] == jev.model_in_use(scfg)
+        if meta["fingerprint"] != fp or (external and prior != external_policy):
+            if carry is not None:
+                continue
+            # Only the state sent to the judge matters here. Neither the
+            # reply count nor the verdict thresholds are part of that state.
+            saved = strict_json(row["content"])
+            if semantic_store.jev_state(saved, targets[0]) != semantic_store.jev_state(bundle, targets[0]):
+                continue
+            if prior == local_policy or semantic_store.fallback_judge_matches(candidate, row["model"], meta):
+                carry = row, meta
+            elif external or prior == external_policy:
+                reservation = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"])
+                if reservation is not None:
+                    if prior != external_policy:
+                        return scfg if _completed_policy(db, row, meta, bundle, scfg, after=reservation) else None
                     reserved_fp = meta["fingerprint"]
                     break  # An older bundle cannot release this reservation.
             continue

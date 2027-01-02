@@ -548,10 +548,14 @@ def _reseed_post(db, body, *, initial=False):
         db.save_messages([updated], project_id=1, notify={"source": "history"}, semantic=True)
 
 
-@pytest.mark.parametrize("case", ["interrupted", "recovered", "completed", "new_body", "qc_reservation"])
+@pytest.mark.parametrize("case", ["interrupted", "recovered", "completed", "new_body", "qc_reservation",
+                                  "threshold", "threshold_recovered", "threshold_completed", "threshold_new_body",
+                                  "threshold_later_reservation", "threshold_without_reseed"])
 def test_jev_reservation_survives_a_reply_count_reseed(tmp_path, case):
     import semantic_qc
     import semantic_runtime as runtime
+
+    complete = case in ("completed", "threshold_completed", "threshold_later_reservation")
 
     class Reserving(_FakeJev):
         supports_attempt_hooks = True
@@ -563,7 +567,7 @@ def test_jev_reservation_survives_a_reply_count_reseed(tmp_path, case):
             reserve_fn({"model": jev.default_model(), "state": state, "questions": questions}, 1.0)
             before_attempt()
             result = super().evaluate(state, questions, deadline)
-            if case != "completed":
+            if not complete:
                 raise runtime.RuntimeBudget("jev_result")
             after_result()
             return result
@@ -578,7 +582,7 @@ def test_jev_reservation_survives_a_reply_count_reseed(tmp_path, case):
         cfg = _cfg("assist", summary_mode="off")
         first = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
                                        llm_fn=lambda prompt: '{"facts":[]}', jev_client=Reserving())
-        assert first["done"] == int(case == "completed")
+        assert first["done"] == int(complete)
         original = job()
         owner = original
         if case == "qc_reservation":
@@ -591,8 +595,15 @@ def test_jev_reservation_survives_a_reply_count_reseed(tmp_path, case):
         [usage] = db.artifacts("semantic_usage")
         meta = json.loads(usage["meta"])
         assert meta["reserved"] is True and meta["job_id"] == owner.job_id and meta["generation"] == owner.generation
-        _reseed_post(db, body + ("追記です。" if case == "new_body" else ""))
-        assert job().job_id == original.job_id and job().generation != original.generation
+        if case == "threshold_later_reservation":
+            runtime.usage_reserver(db, original, kind="semantic_usage", model=jev.default_model(),
+                                   project_id=1, message_id=1)({}, 5)
+        if case == "threshold_without_reseed":
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+        else:
+            _reseed_post(db, body + ("追記です。" if case in ("new_body", "threshold_new_body") else ""))
+            assert job().job_id == original.job_id and job().generation != original.generation
         local, external = [], _FakeJev()
 
         def judge(prompt, **kwargs):
@@ -603,15 +614,22 @@ def test_jev_reservation_survives_a_reply_count_reseed(tmp_path, case):
         stopped = semantic_drain.run_due(db, _cfg("off"), {"errors": []}, time.monotonic() + 300,
                                          llm_fn=judge, jev_client=external)
         assert stopped["done"] == 0 and not local and not external.requests_made
-        available = case in ("recovered", "completed")
+        if case.startswith("threshold"):
+            cfg["semantic"]["match_threshold"] = 0.86
+        available = case in ("recovered", "completed", "threshold_recovered", "threshold_completed",
+                             "threshold_later_reservation", "threshold_without_reseed")
         if not available:
             cfg["semantic"]["daily_request_budget"] = 0
         out = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
                                      llm_fn=judge, jev_client=external if available else None)
-        assert external.requests_made == 0 and semantic_drain.jev_usage_today(db) == 1
-        assert bool(local) == (case in ("new_body", "qc_reservation"))
-        if case in ("interrupted", "recovered"):
-            assert out["deferred"] == 1 and not db.artifacts("semantic_assess")
+        # A verified terminal answer allows normal re-evaluation under a changed policy.
+        rejudged = int(case == "threshold_completed")
+        assert external.requests_made == rejudged
+        assert semantic_drain.jev_usage_today(db) == 1 + rejudged + int(case == "threshold_later_reservation")
+        assert bool(local) == (case in ("new_body", "qc_reservation", "threshold_new_body"))
+        if case in ("interrupted", "recovered", "threshold", "threshold_recovered",
+                    "threshold_later_reservation", "threshold_without_reseed"):
+            assert out["deferred"] == 1 and len(db.artifacts("semantic_assess")) == int(complete)
             assert job().state == "pending" and len(db.artifacts("semantic_bundle")) == 1
         else:
             assert out["done"] == 1
