@@ -99,3 +99,16 @@ def diff_versions(db, patient_id, change_key):
         " WHERE patient_id=? AND change_key=? ORDER BY version",
         (patient_id, change_key)).fetchall()
     return {"versions": [dict(row) for row in rows]}
+
+def issues_of(db, facility_id):
+    """施設の票の一覧（新しい順）。行の数と未確認の数を付ける。"""
+    out = []
+    for row in db.execute(
+            "SELECT * FROM sheet_issues WHERE facility_id=? ORDER BY sheet_issue_id DESC", (facility_id,)):
+        lines = db.execute("SELECT sheet_line_id, version, patient_id, change_key FROM sheet_lines"
+                           " WHERE sheet_issue_id=?", (row["sheet_issue_id"],)).fetchall()
+        confirmed = _confirmed_ids(db, [line["sheet_line_id"] for line in lines])
+        out.append({"sheet_issue_id": row["sheet_issue_id"], "on_date": row["on_date"], "at": row["at"],
+                    "lines": len(lines), "unconfirmed": sum(1 for line in lines if line["sheet_line_id"] not in confirmed)})
+    return {"items": out,
+            "note": "印刷やPDFの出力は配付・確認の事実になりません。配付と施設の確認は別に記録します。"}
