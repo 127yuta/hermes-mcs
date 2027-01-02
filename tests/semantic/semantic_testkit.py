@@ -122,6 +122,11 @@ class _ReservingJev:
     def requests_made(self):
         return self.client.requests_made
 
+    @property
+    def api_key(self):
+        """A keyless wrapped client stays keyless for the drain's send gate."""
+        return getattr(self.client, "api_key", True)
+
     def evaluate(self, state, questions, deadline, *, before_attempt, after_result, reserve_fn, transport):
         before_attempt()
         reserve_fn({"model": jev.default_model(), "state": state, "questions": questions}, 1.0)

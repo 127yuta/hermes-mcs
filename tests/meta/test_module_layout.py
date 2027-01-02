@@ -209,6 +209,7 @@ def test_patient_context_artifact_consumers_by_area(module_imports):
                      'patient_context_refresh_sources', 'patient_context_refresh_state',
                      'patient_context_refresh_work', 'patient_context_reset', 'patient_context_status'},
         'llm': {'cloud_usage_tally'},
+        'semantic': {'semantic_usage_receipts'},
         'extract': {'extract_llm_source_contract', 'extract_llm'},  # digest and compatibility export
     }
 

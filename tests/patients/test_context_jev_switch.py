@@ -147,7 +147,7 @@ class ContextJevSwitch(unittest.TestCase):
                 self.assertEqual((self.posts, self.local_calls), (0, 0))
                 self.assertFalse(self.ledger.artifacts("semantic_usage"))
 
-    def test_local_source_timeout_reasks_once_without_a_jev_key(self):
+    def test_local_source_timeout_retries_after_the_wait_without_a_jev_key(self):
         self.automatic()
         self.switch()
         self.run_context(3, admit_local=True)

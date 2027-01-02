@@ -166,7 +166,7 @@ ESモジュールも同じパネルで試しました。現行の配布処理は
 | 利用側 | 区分と用途 |
 |---|---|
 | `core`の`history_retention`、`inference_baseline`、`inference_dependency_loss`、`mcs_queries`、`patient_context_scan_snapshot` | 意図した利用。履歴の保管、依存の喪失、原典や走査範囲の照合で同じ保存形式と選択規則を使います。 |
-| `patients`の9モジュール、`cloud_usage_tally`、`extract_llm_source_contract` | 意図した利用。患者文脈の更新・品質確認・リセット・状態表示、修復の費用集計、抽出コードのハッシュ計算に使います。 |
+| `patients`の9モジュール、`cloud_usage_tally`、`extract_llm_source_contract`、`semantic_usage_receipts` | 意図した利用。患者文脈の更新・品質確認・リセット・状態表示、修復の費用集計、抽出コードのハッシュ計算、完了済みの旧い品質確認の照合に使います。 |
 | `extract_llm` | 互換のため、従来の名前で再公開します。 |
 
 このほかに`semantic_candidate`が`patient_context_artifacts`を動的に読み込みます。#899以降、候補の指紋にはモジュールの定数と`MEANING_CONTRACT_VERSION`を含め、ファイルのパスは対象外です。候補の指紋に関わる`violation`のモジュールは、設定や解析の契約を変更するバージョンに合わせて移動します。
