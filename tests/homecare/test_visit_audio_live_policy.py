@@ -70,6 +70,7 @@ def new_visit(db, actor, patient, start_time="09:00"):
 class World:
     def __init__(self, db):
         self.db, self.source = db, Source()
+        self.audio_id = None  # start() の後に入れる
         self.actor = records.create(db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
                                     actor=None, registry=REGISTRY)["staff_id"]
         self.other = records.create(db, "staff", {"name": "合成 二郎", "qualifications": ["pharmacy.pharmacist"]},
@@ -105,6 +106,11 @@ class World:
         return self.decide(phase=overrides.pop("phase", "respond"), audio_id=self.audio_id, **overrides)
 
 
+def revoke_diarization(w):
+    with transaction(w.db):
+        diarization.revoke_tx(w.db, w.patient, revoked_on=visits.site_today(), expected_version=1, actor=w.actor)
+
+
 @pytest.fixture
 def world(db):
     return World(db)
@@ -135,15 +141,17 @@ def test_without_approval_or_explained_scope_nothing_live_is_allowed(world):
 
 @pytest.mark.parametrize("change, expected", [
     (lambda w: set_switch(w.db, w.actor, policy.LIVE_PREVIEW_KEY, False), (None, None, "off", None, None)),
-    (lambda w: set_switch(w.db, w.actor, policy.PRECOMPUTE_KEY, False), (None, None, None, "off", None)),
+    (lambda w: set_switch(w.db, w.actor, policy.PRECOMPUTE_KEY, False), (None, "not_checked", None, "off", None)),
     (lambda w: set_switch(w.db, w.actor, diarization.DIARIZATION_ENABLED_KEY, False),
      (None, None, None, None, "no_diarization")),
-    (lambda w: w.source.scopes.discard("live_preview"), (None, None, "scope_unknown", "scope_unknown", None)),
+    (lambda w: w.source.scopes.discard("live_preview"),
+     (None, "not_checked", "scope_unknown", "scope_unknown", None)),
     (lambda w: w.source.scopes.discard("live_speaker"), (None, None, None, None, "scope_unknown")),
-    (lambda w: w.source.abilities.discard("precompute"), (None, None, None, "not_approved", None)),
+    (lambda w: w.source.abilities.discard("precompute"), (None, "not_checked", None, "not_approved", None)),
     (lambda w: w.source.abilities.discard("live_speaker"), (None, None, None, None, "not_approved")),
+    (lambda w: revoke_diarization(w), (None, None, None, None, "no_diarization")),
 ], ids=["preview_off", "precompute_off", "diarization_off", "preview_unexplained", "speaker_unexplained",
-        "precompute_unapproved", "speaker_unapproved"])
+        "precompute_unapproved", "speaker_unapproved", "diarization_revoked"])
 def test_one_live_permission_missing_keeps_the_recording(world, change, expected):
     world.audio_id = world.start()
     change(world)
@@ -161,9 +169,15 @@ def test_saved_transcription_unready_refuses_a_new_recording_but_not_a_running_o
     (lambda w: set_switch(w.db, w.actor, audio.ENABLED_KEY, False), "disabled"),
     (lambda w: write(w.db, w.actor, "audio-consent.revoke", {
         "patient": w.patient, "expected_version": 1, "revoked_on": visits.site_today()}), "no_consent"),
-    (lambda w: visits.update(w.db, REGISTRY, w.visit, {"staff_id": w.other}, expected_version=1, actor=w.actor),
+    (lambda w: visits.update(
+        w.db, REGISTRY, w.visit, {"staff_id": w.other}, actor=w.actor,
+        expected_version=w.db.execute("SELECT version FROM visits WHERE visit_id=?", (w.visit,)).fetchone()[0]),
      "not_assigned"),
-], ids=["recording_off", "consent_revoked", "reassigned"])
+    (lambda w: write(w.db, w.actor, "audio-consent.record", {
+        "patient": w.patient, "expected_version": 1,
+        "values": {"explained_on": visits.site_today(), "recipient": "family", "recording": "agreed"}}),
+     "audio_not_allowed"),
+], ids=["recording_off", "consent_revoked", "reassigned", "consent_replaced"])
 def test_losing_the_recording_permission_discards_every_live_result(world, change, code):
     world.audio_id = world.start()
     before = world.running().generation
@@ -197,7 +211,7 @@ def test_a_stopped_or_idle_recording_has_ended(world):
     assert world.running().recording == "recording_ended"
 
 
-def test_the_generation_changes_with_each_input_it_is_made_from(world, monkeypatch):
+def test_the_generation_changes_with_each_input_it_is_made_from(world):
     world.audio_id = world.start()
     first = world.running().generation
     assert world.running(generation=first).live_preview is None
@@ -209,8 +223,8 @@ def test_the_generation_changes_with_each_input_it_is_made_from(world, monkeypat
     assert codes(decision) == (None, None, "generation_changed", "generation_changed", "generation_changed")
     assert decision.generation != first
     assert world.running(config_digest="d" * 64).generation != decision.generation
-    monkeypatch.setattr(policy, "_BOOT", "0" * 32)  # 再起動
-    assert world.running().generation != decision.generation
+    # 再起動は起動ごとの値が変わる
+    assert world.running(instance="0" * 32).generation != decision.generation
 
 
 @pytest.mark.parametrize("case", ["switches_off", "demo"])
@@ -218,9 +232,10 @@ def test_features_off_ask_for_no_approval_or_scope(world, case):
     if case == "switches_off":
         for key, _scopes, _abilities in policy.REQUIREMENTS.values():
             set_switch(world.db, world.actor, key, False)
-    decision = world.decide(demo=case == "demo")
+    world.audio_id = world.start()
+    decision = world.running(demo=case == "demo")
     expected = "off" if case == "switches_off" else "demo"
-    assert codes(decision) == (None, None, expected, expected, expected)
+    assert codes(decision) == (None, "not_checked", expected, expected, expected)
     assert world.source.calls == 0
 
 
