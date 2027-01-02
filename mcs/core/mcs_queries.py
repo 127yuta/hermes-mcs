@@ -1312,7 +1312,6 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         summaries.append(summary)
     scfg = _semantic_summary_config(db, cfg, message["project_id"], message["parent_id"] or message["message_id"])
     if scfg is not None:
-        import semantic_policy
         import semantic_send_gate
         import semantic_store
         import semantic_transport
@@ -1322,7 +1321,7 @@ def _context_derived_summaries(db, message, rows, cfg, *, proof_state=None,
         with semantic_transport.config_model_scope(cfg):
             summary = semantic_send_gate.current_summary(db, pid, mid,
                 lambda: semantic_store.thread_bundle(db, pid, root, [mid]),
-                semantic_policy.policy_fingerprint(scfg))
+                scfg, fact_source=scfg["fact_source"])
         if summary is not None:
             text = json.dumps(summary["content"], ensure_ascii=False, sort_keys=True)
             summaries.append({"kind": "semantic_summary", "artifact_id": summary["artifact_id"], "text": text})

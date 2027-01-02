@@ -1183,7 +1183,7 @@ def test_semantic_stop_blocks_restoring_snapshotted_semantic_summary(runtime, mo
     cfg = {"semantic": {"mode": "enforce", "summary_mode": "enforce",
                         "project_ids": [1], "threshold_mode": "calibrated", "calibration_version": "cal-1"}}
     monkeypatch.setattr(semantic_send_gate, "current_summary",
-                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+                        lambda db, pid, mid, bundle, scfg, *, fact_source: {"artifact_id": summary_id, "content": summary_payload})
     monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
     source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=cfg, hydrate=True)
     assert any(entry["kind"] == "semantic_summary" and entry["artifact_id"] == summary_id
@@ -1239,7 +1239,7 @@ def test_blocked_older_semantic_snapshot_does_not_block_later_extract_snapshot(r
                                 "project_ids": [1], "threshold_mode": "calibrated",
                                 "calibration_version": "cal-1"}}
     monkeypatch.setattr(semantic_send_gate, "current_summary",
-                        lambda db, pid, mid, bundle, fp: {"artifact_id": summary_id, "content": summary_payload})
+                        lambda db, pid, mid, bundle, scfg, *, fact_source: {"artifact_id": summary_id, "content": summary_payload})
     monkeypatch.setattr(semantic_send_gate, "intake_root_held", lambda db, pid, root: False)
     first_source = mcs_queries.patient_context_source(ledger.db, 1, 1, cfg=enforce_cfg, hydrate=True)
     first_occ = patient_context_artifacts.source_occurrence(ledger.db, 1, first_source)
