@@ -432,6 +432,8 @@ function sheetOverview(data, current) {
 }
 // Whether this server answers with 患者のいま. Until it has, nothing stands in for the part: it may not be enabled.
 let nowOffered = false;
+// Where the reader left 患者のいま for another screen of this patient: a row's number in one generation, never its words.
+let nowPlace = null;
 // The part comes first beside the work. The cards around it keep their state, and what is being read keeps its place.
 function showSheetNow(box, nodes) {
   const shown = [...box.querySelectorAll(".patient-now")];
@@ -449,23 +451,40 @@ function sheetNowNotice(box, text) {
   showSheetNow(box, [notice]);
 }
 // 患者のいま from the answer the MCS records are drawn from. Every original rechecks the ledger link (readLinkedPost).
-function linkedNow(data, {patientId, link, live, signal, denied}) {
+function linkedNow(data, {patientId, link, live, signal, denied, links = null}) {
   const linked = room => live() && room?.kind === link.kind && sameChannel(room, link);
   const get = (kind, values, aborted) => patientApi(kind, scopeParams({patient: patientId, ...values}), aborted);
   const read = (...args) => readLinkedPost(link, patientId, linked, get, ...args);
-  return patientNow(data, {channel: link, live, read, signal, render: renderPanel, denied,
+  return patientNow(data, {channel: link, live, read, signal, render: renderPanel, denied, links,
     sheet: {room: link, patient: patientId, scope: hc.scope, current: live, read}});
 }
 function drawSheetNow(box, data, live, {patientId, link}) {
   if (!data) return sheetNowNotice(box, "MCSの記録は未確認です。下の「MCS のやりとり」で再取得できます。");
   nowOffered = Boolean(data.now?.length);
-  const sameReader = careScopeGuard();
+  const sameReader = careScopeGuard(), generation = data.snapshot?.generation_id;
+  const go = (index, section, label) => el("button", label, "text-button", {type: "button", onclick: () => {
+    if (!live()) return;
+    nowPlace = {patientId, generation, index, valid: sameReader, top: scroller().scrollTop};
+    return openPatientTab(patientId, "edit", section);
+  }});
+  const links = ({item, reasons}, index) => [
+    ...(reasons.includes("allergy_report") ? [go(index, "allergies", "登録済みのアレルギー・副作用歴を見る")] : []),
+    ...hc.enabledModules().flatMap(mod => mod.stateLinks?.[item] || []).map(([section, label]) => go(index, section, label))];
   const denied = error => {
     if (!patientScopeDenied(error) && error?.code !== "patient_link_changed") return false;
     invalidatePatient();
     return true;
   };
-  showSheetNow(box, linkedNow(data, {patientId, link, live: () => live() && sameReader(), denied}));
+  showSheetNow(box, linkedNow(data, {patientId, link, live: () => live() && sameReader(), denied, links}));
+  const place = nowPlace;
+  nowPlace = null;
+  if (place?.patientId !== patientId || place.generation !== generation || !place.valid() || !canFocusCareTarget()) return;
+  const row = box.querySelector(`[data-now="${place.index}"]`);
+  if (!row) return;
+  row.open = true;
+  scroller().scrollTop = place.top;
+  row.querySelector("summary").focus({preventScroll: true});
+  row.scrollIntoView({block: "nearest"});
 }
 
 // Records past their keeping period, or without the day it is counted from. Only a declared kind of record is asked for.

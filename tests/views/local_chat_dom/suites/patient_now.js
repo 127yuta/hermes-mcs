@@ -43,7 +43,7 @@ async function withSheet(check) {
   try {
     Object.assign(hc, {enabled: true, scope: "all", actor: 1, user: null, patient: 7, page: host, mode: "patients", modules: {}, meta: {modules: []}});
     run("stopPatientReads()");
-    run("nowOffered = false");
+    run("nowOffered = false; nowPlace = null");
     const evidence = (project, message) => ({project_id: project, message_id: message, body_text: BODIES[message], body_state: "full",
       source_revision: 1, sender_name: "合成職員", profession: "看護師", posted_at_ts: 1768006800, stored_replies: 0, reply_count: 0, attachments: []});
     sandbox.api = async (kind, params, options) => {
@@ -75,7 +75,7 @@ async function withSheet(check) {
     await check(view);
   } finally {
     run("closeDetail()");
-    run("nowOffered = false");
+    run("nowOffered = false; nowPlace = null");
     host.remove();
     if (lookup) Object.defineProperty(document, "querySelector", lookup);
     else delete document.querySelector;
@@ -224,6 +224,28 @@ const checkHistory = () => withSheet(async view => {
   assert.match(content(row), /記録が更新されました/);
   assert.doesNotMatch(content(row), /新しい世代/);
 });
+const checkReturn = () => withSheet(async view => {
+  Object.assign(view.hc, {modules: {sample: {name: "sample", stateLinks: {pain: [["sample-timeline", "合成の年表を見る"]]}}}, meta: {modules: [{name: "sample"}]}});
+  const part = now({attention: [concern("allergy_report", "アレルギーの記載", ["f3"], {item: null})]});
+  let box = await view.show(brief(part));
+  run("scroller()").scrollTop = 240;
+  button(await view.open(box, "腰痛"), "合成の年表を見る").onclick();
+  assert.deepEqual(view.moved.pop(), [7, "edit", "sample-timeline"]);
+  run("scroller()").scrollTop = 0;
+  document.activeElement = document.body;
+  box = await view.show(brief(part));
+  const row = box.querySelectorAll(".now-entry").find(node => content(node).includes("腰痛"));
+  assert.equal(row.open, true, "back at the row that was left");
+  focusOn(row.querySelector("summary"));
+  assert.equal(run("scroller()").scrollTop, 240);
+  button(await view.open(box, "アレルギー"), "登録済みのアレルギー・副作用歴を見る").onclick();
+  assert.deepEqual(view.moved.pop(), [7, "edit", "allergies"]);
+  const next = brief(part);
+  next.data.snapshot.generation_id = "b";
+  box = await view.show(next);
+  assert.ok(!box.querySelector(".now-entry[open]"), "another generation starts from the top");
+  run("scroller()").scrollTop = 0;
+});
 const checkRoomPanel = () => withSheet(async view => {
   const panel = document.getElementById("panel-view");
   Object.assign(view.chat, {project: 11, openPatient: {project_id: 11}, panel: "states", panelPage: 0, countNotes: null});
@@ -280,6 +302,7 @@ module.exports = [
   collected("patient now absent, failed and unlinked", checkWithout),
   collected("patient now late answers and lost access", checkLate),
   collected("patient now history in its row", checkHistory),
+  collected("patient now returns from another screen", checkReturn),
   collected("patient now in the MCS records", checkRoomPanel),
   collected("patient now before a visit", checkPrevisit),
 ];
