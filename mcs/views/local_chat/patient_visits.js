@@ -107,6 +107,10 @@ function patientVisitSection(patient, current, title, readPart = api, target = n
     calendar?.refresh();
     if (current()) await loadHcPatients();
   }, planDay || date, {defaults: visitCauseContextDefault(patient.patient_id, current)})});
+  if (standalone && typeof patientOnlineMeetingsCard === "function") {
+    // 面談は訪問とは別の台帳。訪問の日付選択・編集の流れには組み込まず、独立した1枚として添える。
+    section.append(patientOnlineMeetingsCard(patient, current));
+  }
   if (standalone) {
     const planOn = day => leaveEditors(adding.area, () => {
       adding.close();

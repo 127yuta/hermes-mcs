@@ -267,6 +267,9 @@ def _read_recipient_schedule(db, params, ctx):
 
 
 def _read_online_meetings(db, params, ctx):
+    if not params.get("day") and params.get("patient"):
+        # 患者のこれからの面談（今日以降）。日付の指定があればその日だけ。
+        return {"items": homecare_online_meetings.upcoming(db, int(params["patient"]), params.get("from") or visits.site_today())}
     return {"items": homecare_online_meetings.of_day(db, params["day"], patient_id=params.get("patient"))}
 
 

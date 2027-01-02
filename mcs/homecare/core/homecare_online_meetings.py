@@ -34,6 +34,14 @@ def of_day(db, day, patient_id=None):
     return [dict(row) for row in db.execute(sql, args)]
 
 
+def upcoming(db, patient_id, from_day):
+    """これからの面談（from_day 以降・取消されていないもの）。読取りだけ。"""
+    return [dict(row) for row in db.execute(
+        "SELECT meeting_id, patient_id, day, start_time, end_time, link, note, cancelled, version"
+        " FROM online_meetings WHERE patient_id=? AND day>=? AND cancelled=0 ORDER BY day, start_time, meeting_id",
+        (patient_id, from_day))]
+
+
 def overlaps(db, day):
     """同じ患者でオンラインと対面の訪問の時間が重なる組（提案の材料。自動では止めない）。"""
     out = []
