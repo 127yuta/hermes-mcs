@@ -494,3 +494,16 @@ def test_a_stop_from_another_sign_in_keeps_a_gap(ready, by_other_staff):
     answer = write(db, stopper, "audio.stop", {"visit": visit, "audio": segment["audio_id"], "last_seq": 0,
                                                "reason": "stopped"}, context=session(stopper, tag="b" * 32))
     assert (answer["segment"]["state"], answer["segment"]["has_gap"]) == ("interrupted", True)
+
+
+def test_closing_cuts_a_tail_no_piece_was_counted_for(ready):
+    db, actor, _other, _patient, visit = ready
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+    key = db.execute("SELECT storage_key FROM visit_audio WHERE audio_id=?", (segment["audio_id"],)).fetchone()[0]
+    with open(audio.root_for(db) / key, "ab") as handle:  # a write whose transaction never committed
+        handle.write(b"\x01" * 40)
+    stop(db, actor, visit, segment["audio_id"], 0)
+    row = db.execute("SELECT * FROM visit_audio WHERE audio_id=?", (segment["audio_id"],)).fetchone()
+    assert os.stat(audio.root_for(db) / key).st_size == 200
+    assert len(audio.read_samples(db, row, 0, 100)) == 200

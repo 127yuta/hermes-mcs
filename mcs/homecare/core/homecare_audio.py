@@ -568,15 +568,21 @@ def _close(db, where, args, *, whole, now, implicit=False):
     The ids of the segments closed."""
     from homecare_transcription import enqueue
 
-    ids = [row["audio_id"] for row in db.execute(
+    rows = db.execute(
         "UPDATE visit_audio SET state=?,has_gap=max(has_gap,?),version=version+1,updated_at=? "
-        f"WHERE state='recording' AND {where} RETURNING audio_id",
-        ("sealed" if whole else "interrupted", 0 if whole else 1, now, *args)).fetchall()]
+        f"WHERE state='recording' AND {where} RETURNING audio_id,storage_key,samples",
+        ("sealed" if whole else "interrupted", 0 if whole else 1, now, *args)).fetchall()
+    ids = [row["audio_id"] for row in rows]
     probe = _CLOSE_PROBE.get()
     if ids and implicit and probe is not None and probe.db is db and not probe.prepared:
         raise _PrepareClose
-    for audio_id in ids:
-        enqueue(db, audio_id)
+    for row in rows:
+        # 片の追記後に台帳の確定が失敗した余りを、再生と文字起こしの前に切る。
+        try:
+            trim_tail(db, row)
+        except OSError:
+            pass  # 停止は妨げない。定期の処理がもう一度切る
+        enqueue(db, row["audio_id"])
     return ids
 
 
@@ -637,6 +643,23 @@ def _open_private(db, key, flags, error):
         os.close(fd)
         raise ValueError(error)
     return fd, info
+
+
+def trim_tail(db, row):
+    """Cut a tail no piece was counted for (a write cut short before its transaction rolled back), so the file
+    holds exactly the samples the ledger confirmed. Only a file the intake itself would write to (its name, not a
+    link, one name, this user's, 0600) is touched; anything else is left as it is."""
+    try:
+        fd, info = _open_private(db, row["storage_key"], os.O_WRONLY, "file_missing")
+    except ValueError:
+        return
+    try:
+        size = row["samples"] * SAMPLE_BYTES
+        if info.st_size > size:
+            os.ftruncate(fd, size)
+            os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def read_samples(db, row, start, count):
