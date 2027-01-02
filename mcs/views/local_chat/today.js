@@ -1654,6 +1654,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const contacts = contactsEnabled() ? contactFollowups(signal, header.read) : null;
   if (contacts) queue.before(contacts);
   if (hc.enabled && typeof dutyNowCard === "function") queue.before(dutyNowCard(signal));
+  if (hc.enabled && typeof officeBoardCard === "function") queue.before(officeBoardCard(signal));
   if (typeof attachTodayCollabStrip === "function") attachTodayCollabStrip(host, signal, header.read);
   let board = null, sectionLinks = null;
   const visits = hc.enabled ? todayVisitLine(signal, header.read, (rows, date, read) => {
