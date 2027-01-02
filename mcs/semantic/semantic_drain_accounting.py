@@ -152,6 +152,11 @@ class _JobAccounting:
             metric["completed_at"] = time.time()
             counts = self.out["done_by_kind"]
             counts[job["kind"]] = counts.get(job["kind"], 0) + 1
+            # A local summary, a skipped assessment or a cache hit alone is
+            # not a completed job with a new, validated local judgment.
+            if (semantic_policy.local_judge(scfg) and getattr(client, "uses_jev_window", True) is False
+                    and requests > 0 and usage["reported_requests"] > 0):
+                self.out["local_judge_done"] = self.out.get("local_judge_done", 0) + 1
         self.out["job_metrics"].append(metric)
         if used and not semantic_policy.local_judge(scfg):
             cloud_circuit.record_jev_attempt(self.ledger, getattr(client, "last_error", None))
@@ -499,6 +504,7 @@ def _persist_drain_accounting(ledger, scfg, out: dict, result: dict,
             json.dumps({
                 "v": 1, "mode": scfg["mode"],
                 "done": out["done"], "deferred": out["deferred"],
+                "local_judge_done": out.get("local_judge_done", 0),
                 "failed": out["failed"],
                 "budget_exhausted": out["budget_exhausted"],
                 "left": out["left"], "elapsed_s": out["elapsed_s"],

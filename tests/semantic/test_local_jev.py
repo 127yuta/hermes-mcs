@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+import artifact_content
 import llm_availability
 import semantic_drain
 import semantic_jev as jev
@@ -220,6 +221,9 @@ def test_new_semantic_and_qc_jobs_use_local_judgments_without_changing_execution
             db, cfg, {"errors": []}, time.monotonic() + 300, cfg_path=str(path),
             lane="backlog" if reason == "backlog_reserved" else None, jev_client=fake, llm_fn=_local_judge_llm)
         assert out["done"] == 2 and "jev_skipped" not in out
+        assert out["local_judge_done"] == 2
+        [record] = db.artifacts(semantic_policy.KIND_DRAIN_RUN)
+        assert json.loads(artifact_content.text(record["content"]))["local_judge_done"] == 2
         assert fake is None or fake.requests_made == 0
         assert semantic_store.jev_usage_today(db) == usage
         assert not db.artifacts("extract_qc_skipped")
