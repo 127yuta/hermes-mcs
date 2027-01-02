@@ -322,13 +322,6 @@ def _local_progress(db, row, meta, bundle, owner, *, returning=False):
     return pages
 
 
-_PROGRESS_KINDS = {
-    "facts": (semantic_policy.KIND_ASSESS, semantic_policy.KIND_COVERAGE, semantic_policy.KIND_FACT_AUDIT),
-    "summary": (KIND_AUDIT,),
-    "relation": (semantic_policy.KIND_LOOP_EVENT, semantic_loops.KIND_LOOP_REJECTED),
-}
-
-
 def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
     """A delayed write for a sibling or earlier stage cannot settle this request."""
     reserved = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"], reservations_only=True)
@@ -338,18 +331,25 @@ def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
     if reservation is None or reservation[0] != row["model"]:
         return False
     _, meta = reservation
+    # This lookup describes storage order only. It is not a judge setting
+    # or part of the interpretation constants used for facility approval.
+    progress_kinds = {
+        "facts": (semantic_policy.KIND_ASSESS, semantic_policy.KIND_COVERAGE, semantic_policy.KIND_FACT_AUDIT),
+        "summary": (KIND_AUDIT,),
+        "relation": (semantic_policy.KIND_LOOP_EVENT, semantic_loops.KIND_LOOP_REJECTED),
+    }
     if "semantic_target" in meta:
         target = meta["semantic_target"]
         if (not isinstance(target, list) or len(target) != 2 or type(target[0]) is not int
-                or target[0] not in targets or not isinstance(target[1], str) or target[1] not in _PROGRESS_KINDS):
+                or target[0] not in targets or not isinstance(target[1], str) or target[1] not in progress_kinds):
             return False
-        targets, kinds = (target[0],), _PROGRESS_KINDS[target[1]]
+        targets, kinds = (target[0],), progress_kinds[target[1]]
     else:
         # Old reservations do not name the target. Only synchronous writes
         # can prove progress when several posts share the same job.
-        kinds = _PROGRESS_KINDS["facts"] + _PROGRESS_KINDS["relation"]
+        kinds = progress_kinds["facts"] + progress_kinds["relation"]
         if len(targets) == 1:
-            kinds += _PROGRESS_KINDS["summary"]
+            kinds += progress_kinds["summary"]
     for item in db.execute(
             "SELECT meta FROM artifacts WHERE artifact_id>? AND project_id=? AND model=? "
             f"AND kind IN ({','.join('?' * len(kinds))}) AND message_id IN ({','.join('?' * len(targets))}) "
