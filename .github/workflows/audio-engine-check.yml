@@ -3,6 +3,7 @@ name: audio-engine-check
 # 訪問録音の認識の実行物（speech.cpp + chibi-asr-v2）が、録音の隔離の下で動くかを段ごとに確かめる。
 # 段1: 隔離の下で自明な実行物が動くか。段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
 # 段1・段3の合否は本番の経路の文面で決め、より厳しい旧来の文面（stage_command）の結果は参考に出す。
+# 段3の後に、録音中の認識がどれだけ遅れるかを測る（合否に使わない）。
 # 合成の音声と公開モデルだけを使う。隔離の文面は変えない。秘密値は使わない。
 on:
   workflow_dispatch:
@@ -61,7 +62,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           out="$RUNNER_TEMP/audio-engine"
-          bash scripts/audio/build_chibi_engine.sh "$out/chibi_asr_engine" "$out/work" 2>&1 | tee "$out/build.log"
+          bash scripts/audio/build_chibi_engine.sh "$out" "$out/work" 2>&1 | tee "$out/build.log"
       - name: fetch the published F16 model
         id: model
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -104,6 +105,14 @@ jobs:
             args+=(--allow-empty)
           fi
           python3 scripts/audio/check_chibi_engine.py "${args[@]}" | tee "$out/stage3.json"
+      - name: "measurement: streaming recognition (not judged)"
+        id: stream
+        if: ${{ !cancelled() && steps.speech.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          python3 scripts/audio/check_chibi_engine.py --stage stream --engine "$out/chibi_stream_probe" \
+            --model "$out/chibi.gguf" --wav "$out/speech.wav" | tee "$out/stream.json"
       - name: sandbox denials and crash reports
         # 参考の実行（厳しい文面）はジョブを落とさないので、成否にかかわらず出す。
         if: ${{ !cancelled() }}
@@ -161,6 +170,20 @@ jobs:
                 echo '```'
               fi
             done
+            echo "#### 録音中の認識の遅れ（合否に使わない）"
+            if [ -s "$out/stream.json" ]; then
+              echo '```json'
+              jq 'del(.probe.configs[]?.speech.timeline, .probe.configs[]?.silence.timeline)' "$out/stream.json" || true
+              echo '```'
+              echo '<details><summary>推移を含む全体</summary>'
+              echo
+              echo '```json'
+              cat "$out/stream.json"
+              echo '```'
+              echo '</details>'
+            else
+              echo 未実行
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
       - name: upload the engine
         if: ${{ always() && steps.build.outcome == 'success' }}

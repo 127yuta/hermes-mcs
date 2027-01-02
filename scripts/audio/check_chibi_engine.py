@@ -251,12 +251,33 @@ def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) ->
     }
 
 
+def measure_stream(probe: Path, model: Path, pcm: bytes) -> dict:
+    """計測用の実行物を本番の経路と同じ起動で動かし、出力をそのまま返す。合否には使わない。"""
+    total = len(pcm) // isolation.SAMPLE_BYTES
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        write_registry(root, probe, model)
+        candidate = registered_candidate(root)
+        stdin = isolation.encode_stage_header(STAGE, total, audio_pipeline.stage_settings(STAGE, candidate)) + pcm
+        leftovers, done = observe(root, candidate, stdin)
+        try:
+            measured = json.loads(done.stdout) if done.returncode == 0 else None
+        except ValueError:
+            measured = None
+        if measured is None:
+            diagnose(done.args, stdin, done)
+        elif done.stderr:
+            _note("stderr:\n" + done.stderr[-4000:].decode("utf-8", "replace"))
+    ok = measured is not None and not any("error" in config for config in measured["configs"])
+    return {"stage": "stream", "ok": ok, "workdir_leftovers": leftovers, "probe": measured}
+
+
 def main(args: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stage", required=True, choices=("trivial", "chibi"))
+    parser.add_argument("--stage", required=True, choices=("trivial", "chibi", "stream"))
     parser.add_argument("--engine", required=True, type=Path)
-    parser.add_argument("--model", type=Path, help="chibi のときの GGUF")
-    parser.add_argument("--wav", type=Path, help="chibi のときの 16 kHz モノラルの合成音声")
+    parser.add_argument("--model", type=Path, help="chibi・stream のときの GGUF")
+    parser.add_argument("--wav", type=Path, help="chibi・stream のときの 16 kHz モノラルの合成音声")
     parser.add_argument("--expect-text")
     parser.add_argument("--min-match", type=float, default=0.7)
     parser.add_argument("--allow-empty", action="store_true", help="認識結果が0件でも失敗にしない")
@@ -267,11 +288,14 @@ def main(args: list[str] | None = None) -> int:
             dummy.write(b"synthetic")
             dummy.flush()
             report = check(options.engine, Path(dummy.name), tone(isolation.SAMPLE_RATE), options)
-    else:
-        if options.model is None or options.wav is None:
-            parser.error("--stage chibi needs --model and --wav")
+    elif options.model is None or options.wav is None:
+        parser.error(f"--stage {options.stage} needs --model and --wav")
+    elif options.stage == "chibi":
         report = check(options.engine, options.model, read_wav(options.wav), options)
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        report = measure_stream(options.engine, options.model, read_wav(options.wav))
+    # 計測の推移は点が多いので、詰めて書く。
+    print(json.dumps(report, ensure_ascii=False, indent=None if options.stage == "stream" else 2))
     return 0 if report["ok"] else 1
 
 

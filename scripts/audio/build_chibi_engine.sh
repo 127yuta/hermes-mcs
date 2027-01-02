@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# chibi_asr_engine.cpp を、固定した commit の speech.cpp と静的に結んで1ファイルの実行物にする。
+# このフォルダーの実行物を、固定した commit の speech.cpp と静的に結んで1ファイルずつにする。
+# 段の実行物 chibi_asr_engine と、合否に使わない計測用の chibi_stream_probe を同じ設定で作る。
 # CPU のみ（Metal・BLAS・OpenMP なし）。GitHub の macOS（arm64）ランナー用。
 set -euo pipefail
 
@@ -8,13 +9,13 @@ SPEECH_COMMIT=438ef299b01cb8637c0aa6447a09e2af0ebaf81f # v0.21.0
 GGML_COMMIT=2e0321200c448d94b3528ff69e432125967a8430   # その commit の ggml submodule
 
 if [ "$#" -ne 2 ]; then
-  echo "usage: $0 <output-binary> <work-dir>" >&2
+  echo "usage: $0 <output-dir> <work-dir>" >&2
   exit 2
 fi
 here="$(cd "$(dirname "$0")" && pwd)"
-mkdir -p "$2" "$(dirname "$1")"
+mkdir -p "$1" "$2"
+outdir="$(cd "$1" && pwd)"
 work="$(cd "$2" && pwd)"
-output="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 src="$work/speech.cpp"
 build="$work/build"
 wrapper="$work/wrapper"
@@ -52,14 +53,16 @@ cat >"$wrapper/CMakeLists.txt" <<'CMAKE'
 cmake_minimum_required(VERSION 3.20)
 project(mcs_chibi_asr_engine LANGUAGES C CXX)
 add_subdirectory("${SPEECH_CPP_DIR}" speech EXCLUDE_FROM_ALL)
-add_executable(chibi_asr_engine "${ENGINE_SOURCE}")
-set_target_properties(chibi_asr_engine PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-target_link_libraries(chibi_asr_engine PRIVATE speech-static)
+foreach(name chibi_asr_engine chibi_stream_probe)
+  add_executable(${name} "${SOURCE_DIR}/${name}.cpp")
+  set_target_properties(${name} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+  target_link_libraries(${name} PRIVATE speech-static)
+endforeach()
 CMAKE
 
 cmake -S "$wrapper" -B "$build" \
   -DSPEECH_CPP_DIR="$src" \
-  -DENGINE_SOURCE="$here/chibi_asr_engine.cpp" \
+  -DSOURCE_DIR="$here" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DBUILD_SHARED_LIBS=OFF \
@@ -68,17 +71,29 @@ cmake -S "$wrapper" -B "$build" \
   -DGGML_OPENMP=OFF \
   -DGGML_NATIVE=OFF \
   -DGGML_CCACHE=OFF
-cmake --build "$build" --config Release --target chibi_asr_engine -j "$(sysctl -n hw.logicalcpu)"
+check_linked() {
+  local linked outside
+  linked="$(otool -L "$1")" || return 1
+  printf '%s\n' "$linked"
+  # 隔離で読めるのは /usr/lib と /System/Library だけ。ほかの場所の動的ライブラリは使えない。
+  outside="$(printf '%s\n' "$linked" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)"
+  if [ -n "$outside" ]; then
+    echo "dynamic libraries outside the system paths:" >&2
+    printf '%s\n' "$outside" >&2
+    return 1
+  fi
+}
 
-cp "$build/chibi_asr_engine" "$output"
-chmod 755 "$output"
+build_one() {
+  cmake --build "$build" --config Release --target "$1" -j "$(sysctl -n hw.logicalcpu)" &&
+    cp "$build/$1" "$outdir/$1" &&
+    chmod 755 "$outdir/$1" &&
+    check_linked "$outdir/$1"
+}
 
-linked="$(otool -L "$output")"
-printf '%s\n' "$linked"
-# 隔離で読めるのは /usr/lib と /System/Library だけ。ほかの場所の動的ライブラリは使えない。
-outside="$(printf '%s\n' "$linked" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/Library/)' || true)"
-if [ -n "$outside" ]; then
-  echo "dynamic libraries outside the system paths:" >&2
-  printf '%s\n' "$outside" >&2
-  exit 1
+build_one chibi_asr_engine
+# 計測用は合否に使わない。作れなくても実行物の検証は続ける。
+if ! build_one chibi_stream_probe; then
+  echo "::warning::計測用の chibi_stream_probe を作れませんでした"
+  rm -f "$outdir/chibi_stream_probe"
 fi

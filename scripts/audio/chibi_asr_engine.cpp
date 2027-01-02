@@ -10,7 +10,6 @@
 // connection and reads no environment variable. Built by build_chibi_engine.sh.
 
 #include <algorithm>
-#include <cerrno>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -18,26 +17,22 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <memory>
-#include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
-#include <unistd.h>
-
-#include "speech.h"
+#include "chibi_speech_common.h"
 
 namespace {
 
-constexpr int kSampleRate = 16000;
+using chibi::check;
+using chibi::fail;
+using chibi::kSampleRate;
+using chibi::quoted;
+
 constexpr long long kMaxSamples = 60LL * 60 * kSampleRate;  // MAX_SAMPLES of the isolation module
 constexpr size_t kMaxHeaderBytes = 64 * 1024;
 constexpr int kMaxDepth = 8;
-constexpr int kDefaultThreads = 4;
 constexpr int kMaxThreads = 64;
-
-[[noreturn]] void fail(const std::string & what) { throw std::runtime_error(what); }
 
 // ---- a small strict JSON reader ----------------------------------------------------------------------------------
 
@@ -363,18 +358,6 @@ struct Row {
     std::string text;
 };
 
-void log_to_stderr(speech_log_level level, const char * text, void *) {
-    if (level >= SPEECH_LOG_WARN) std::fputs(text, stderr);
-}
-
-void check(speech_status status, const char * step) {
-    if (status == SPEECH_OK) return;
-    const char * name = speech_status_name(status);
-    const char * option = speech_last_error_option();
-    fail(std::string(step) + ": " + (name ? name : "unknown status") + ": " + speech_last_error() + " (input " +
-         (option ? option : "-") + ")");
-}
-
 // Whether the text holds anything Python's str.strip() would keep.
 bool visible(const std::string & text) {
     for (size_t i = 0; i < text.size();) {
@@ -431,23 +414,8 @@ std::vector<Row> rows_of(const speech_result * result, long long total) {
 }
 
 std::vector<Row> recognize(const char * model_path, const Input & input) {
-    speech_log_set(log_to_stderr, nullptr);
-
-    speech_load_params * raw_params = nullptr;
-    check(speech_load_params_new(&raw_params), "speech_load_params_new");
-    const std::unique_ptr<speech_load_params, decltype(&speech_load_params_free)> params(raw_params, speech_load_params_free);
-    check(speech_load_params_set_device(params.get(), "cpu"), "speech_load_params_set_device");
-    const int cores = std::max(1, (int) std::thread::hardware_concurrency());
-    const int threads = std::min(input.threads > 0 ? input.threads : kDefaultThreads, cores);
-    check(speech_load_params_set_threads(params.get(), threads), "speech_load_params_set_threads");
-
-    speech_model * raw_model = nullptr;
-    check(speech_model_load(model_path, params.get(), &raw_model), "speech_model_load");
-    const std::unique_ptr<speech_model, decltype(&speech_model_free)> model(raw_model, speech_model_free);
-
-    speech_request * raw_request = nullptr;
-    check(speech_request_new(model.get(), &raw_request), "speech_request_new");
-    const std::unique_ptr<speech_request, decltype(&speech_request_free)> request(raw_request, speech_request_free);
+    const chibi::Model model = chibi::load_cpu_model(model_path, input.threads);
+    const chibi::Request request = chibi::new_request(model.get());
     check(speech_request_set_audio(request.get(), input.samples.data(), input.samples.size(), kSampleRate),
           "speech_request_set_audio");
     check(speech_request_set_string(request.get(), SPEECH_OPT_LANGUAGE, "ja"), "set language");
@@ -470,23 +438,6 @@ std::vector<Row> recognize(const char * model_path, const Input & input) {
 
 // ---- output ------------------------------------------------------------------------------------------------------
 
-std::string quoted(const std::string & text) {
-    std::string out = "\"";
-    for (const char c : text) {
-        if (c == '"' || c == '\\') {
-            out += '\\';
-            out += c;
-        } else if ((unsigned char) c < 0x20) {
-            char escape[8];
-            std::snprintf(escape, sizeof escape, "\\u%04x", (unsigned) c);
-            out += escape;
-        } else {
-            out += c;
-        }
-    }
-    return out + "\"";
-}
-
 std::string json_of(const std::vector<Row> & rows) {
     std::string out = "[";
     for (size_t n = 0; n < rows.size(); n++) {
@@ -494,16 +445,6 @@ std::string json_of(const std::vector<Row> & rows) {
                ",\"end_sample\":" + std::to_string(rows[n].end) + ",\"text\":" + quoted(rows[n].text) + "}";
     }
     return out + "]\n";
-}
-
-void write_all(int fd, const std::string & data) {
-    size_t done = 0;
-    while (done < data.size()) {
-        const ssize_t wrote = write(fd, data.data() + done, data.size() - done);
-        if (wrote < 0 && errno == EINTR) continue;
-        if (wrote <= 0) fail("stdout: cannot write");
-        done += (size_t) wrote;
-    }
 }
 
 }  // namespace
@@ -514,12 +455,11 @@ int main(int argc, char ** argv) {
         std::fputs("usage: chibi_asr_engine <model.gguf> --protocol 3 --stage asr\n", stderr);
         return 2;
     }
-    // Only the result goes to stdout: whatever a library prints there goes to stderr instead.
-    const int result_fd = dup(STDOUT_FILENO);
-    if (result_fd < 0 || dup2(STDERR_FILENO, STDOUT_FILENO) < 0) return 1;
+    const int result_fd = chibi::reserve_stdout();
+    if (result_fd < 0) return 1;
     try {
         const Input input = read_input();
-        write_all(result_fd, json_of(recognize(argv[1], input)));
+        chibi::write_all(result_fd, json_of(recognize(argv[1], input)));
         return 0;
     } catch (const std::exception & error) {
         std::fprintf(stderr, "chibi_asr_engine: %s\n", error.what());
