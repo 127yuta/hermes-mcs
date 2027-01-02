@@ -1,7 +1,7 @@
 "use strict";
 // Facility kind, contacts, problems, meetings, the profile, files, sheets, conditions and allergies.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle, reply, StubEvent} = require("../runtime");
+const {document, sandbox, content, button, settle, reply, runTimers, StubEvent} = require("../runtime");
 const {direct, collected, whenPharmacy} = require("../registry");
 
 async function checkFacilityKindForm() {
@@ -1067,6 +1067,61 @@ async function checkReadOnlyAbsences() {
   }
 }
 
+// 患者情報の編集。大分類は登録内容と同じ目次で、どの区分も画面に残る。
+async function withProfileEditor(section, check) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), before = {...hc};
+  const saved = {hcPost: sandbox.hcPost, active: document.activeElement};
+  const schema = {pages: [
+    {key: "basic", title: "本人・連絡先", groups: [{title: "依頼元", rows: [[
+      {key: "requester_phone", label: "依頼元の電話", kind: "tel", limit: 40}]]}]},
+    {key: "medication", title: "服薬", groups: [{title: "残薬", rows: [[
+      {key: "remaining_until", label: "残薬の最終日", kind: "date"}, {key: "remaining_note", label: "残薬のメモ", kind: "textarea", limit: 400}]]}]},
+    {key: "living", title: "生活", groups: [{title: "住まい", rows: [[
+      {key: "living_note", label: "住まいのメモ", kind: "text", limit: 100}]]}]},
+  ]};
+  const patient = {patient_id: 9, name: "合成 花子", version: 2, status: "active", profile: {}, conditions: [],
+    allergies: {items: [], none: {}}};
+  Object.assign(hc, {actor: 1, patient: 9, readOnly: false, enabled: true, scope: "all"});
+  const editor = run("patientEditor")(patient, schema, () => true, section);
+  document.body.append(editor);
+  try {
+    await check({editor, hc, schema, form: editor.querySelector("form")});
+  } finally {
+    for (const control of sandbox.editingControls(editor)) sandbox.trackEditor(control, false);
+    editor.remove();
+    sandbox.hcPost = saved.hcPost;
+    document.activeElement = saved.active;
+    for (const key of Object.keys(hc)) if (!(key in before)) delete hc[key];
+    Object.assign(hc, before);
+  }
+}
+
+async function checkProfileIndex() {
+  await withProfileEditor("living", async ({editor}) => {
+    document.activeElement = document.body;
+    await runTimers();
+    assert.equal(content(document.activeElement).trim(), "生活", "the chosen part is where the editor starts");
+    assert.equal(editor.querySelectorAll(".tab").length, 0);
+    const parts = editor.querySelectorAll(".profile-section");
+    assert.deepEqual(parts.map(part => part.querySelector("h3").textContent), ["本人・連絡先", "服薬", "生活"]);
+    assert.ok(parts.every(part => !part.hidden && !part.parentNode.hidden), "every part stays on the page");
+    const index = editor.querySelector(".ledger-index");
+    assert.match(content(index.querySelector("summary")), /患者情報の目次/);
+    const note = editor.querySelector('[name="profile-living_note"]');
+    note.value = "合成の入力";
+    index.open = true;
+    button(index, "服薬").click();
+    assert.equal(index.open, false);
+    assert.ok(document.activeElement === parts[1].querySelector("h3"));
+    assert.equal(note.value, "合成の入力");
+  });
+  for (const [focused, moves] of [["body", true], ["input", false]]) await withProfileEditor("", async ({editor}) => {
+    document.activeElement = focused === "body" ? document.body : editor.querySelector('[name="name"]');
+    await runTimers();
+    assert.equal(document.activeElement === editor.querySelector(".ledger-index").querySelector("summary"), moves);
+  });
+}
+
 module.exports = [
   direct(checkFacilityKindForm),
   direct(checkKeypersonContacts),
@@ -1075,6 +1130,7 @@ module.exports = [
   direct(checkInitialConditions),
   direct(checkPatientProfile),
   direct(checkPatientFiles),
+  collected("the patient editor lists its parts in the register's table of contents", checkProfileIndex),
   direct(checkRecordActions),
   direct(checkSheetPrescriptions),
   direct(checkRegisterNavigation),

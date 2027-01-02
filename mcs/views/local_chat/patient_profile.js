@@ -203,14 +203,14 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     const items = mod.profileExtras?.(patient, current);
     return Array.isArray(items) ? items : items ? [items] : [];
   }).filter(item => item?.node) : [];
-  let panels;
+  let page, arrival;
   function arrange(form) {
     const base = [...form.querySelectorAll(":scope > .hc-group")];
     if (keypersons) base.push(keypersons.node);
     const clinical = [conditions.node];
     const allergies = allergyNotice(patient?.allergies);
     if (allergies) clinical.push(allergies);
-    const pages = profile.pages.map(({key, title, groups}) => {
+    const sections = profile.pages.map(({key, title, groups}) => {
       const core = key === "basic" ? base : key === "clinical" ? clinical : [];
       for (const extra of extras) {
         if (extra.page !== key) continue;
@@ -231,22 +231,14 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
         });
         core.push(open);
       }
-      return [key, title, [...core, ...groups]];
+      const part = el("section", null, "profile-section", {"aria-label": title}, el("h3", title), ...core, ...groups);
+      if (key === section) arrival = part;
+      return part;
     });
-    const initial = pages.some(([key]) => key === section) ? section : "basic";
-    panels = tabbedPanels(pages, initial, {label: "患者情報の項目"});
-    panels.node.classList.add("profile-fields");
-    const strip = panels.node.firstChild;
-    strip.classList.add("profile-tabs");
-    strip.addEventListener("focusin", event => revealTab(strip, event.target, 8));
-    strip.addEventListener("click", () => {
-      const active = strip.querySelector(".tab[aria-selected=true]");
-      if (active) revealTab(strip, active, 8);
-      if (panels.node.getBoundingClientRect().top < strip.getBoundingClientRect().top) {
-        panels.node.scrollIntoView({block: "start", inline: "nearest"});
-      }
-    });
-    form.append(panels.node);
+    // The same table of contents as the register. Every part stays on the page, so nothing is hidden by choosing another.
+    page = hcNav.registerIndex([["患者情報の項目", sections]], "", null, "患者情報");
+    page.classList.add("profile-fields");
+    form.append(page);
     form.draftAccept = values => {
       for (const {box, spec} of profile.entries.values()) {
         if (spec.kind !== "multi" || !spec.exclusive) continue;
@@ -303,7 +295,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     const values = await confirmPatientDifferences(record, differences, "患者情報");
     if (!values || !valid()) return null;
     return {replaceEditor() {
-      const next = patientEditor(latest, schema, current, panels.current(), {values, additions});
+      const next = patientEditor(latest, schema, current, "", {values, additions});
       patientHeading(latest, "profile", mcs?.project_id);
       form.closest(".patient-create").replaceWith(next);
       const modified = next.querySelector("form").dataset.unsaved;
@@ -320,7 +312,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
         conflict.scrollIntoView({block: "center", inline: "nearest"});
       } else {
         scroller().scrollTop = 0;
-        next.querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
+        next.querySelector(".ledger-index")?.querySelector("summary").focus({preventScroll: true});
       }
     }};
   }
@@ -357,8 +349,17 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     form.querySelector('[name="birth_date"]').dispatchEvent(new Event("input", {bubbles: true}));
   }
   if (patient) patientEditHints(form, patient, profile.entries, restored);
-  return el("section", null, "card patient-create", {"aria-label": patient ? "患者情報の編集" : "患者の登録"},
+  const editor = el("section", null, "card patient-create", {"aria-label": patient ? "患者情報の編集" : "患者の登録"},
     operatorPrompt(), ...extras.map(item => item.node), form);
+  // The screen mounts this editor and settles its own focus first. Then start at the chosen part,
+  // unless the reader is already using something else.
+  if (patient && !restored) setTimeout(() => {
+    const focused = document.activeElement;
+    if (!editor.isConnected || !current() || focused && focused !== document.body && !focused.closest?.(".patient-tabs")) return;
+    if (arrival) hcNav.focusRegisterSection(arrival);
+    else page.querySelector("summary").focus({preventScroll: true});
+  }, 0);
+  return editor;
 }
 
 function profileAnswer(item) {
