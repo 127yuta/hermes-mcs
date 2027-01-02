@@ -42,6 +42,29 @@ function scroller(panel = $("timeline-panel"), page = document.scrollingElement 
   const style = globalThis.getComputedStyle?.(panel);
   return !style || /auto|scroll/.test(style.overflowY) ? panel : page;
 }
+// On a short screen the page scrolls under the patient heading. In a tall
+// window the timeline has its own scroll area below the patient background.
+// A page heading docked in the first column covers no rows above the content.
+function pageHeadingHeight() {
+  const head = $("page-head");
+  return getComputedStyle(head).gridColumnStart === "1" ? 0 : head.getBoundingClientRect().height;
+}
+function patientHeadingHeight() {
+  if (document.body.classList.contains("short-directory") && getComputedStyle($("page-head")).position === "static") return 0;
+  const bar = $("view-bar"), sub = $("page-sub");
+  if (sub.classList.contains("pinned")) return parseFloat(getComputedStyle(sub).top) + sub.offsetHeight;
+  const site = document.body.classList.contains("pin-site") ? $("site-header").offsetHeight : 0;
+  return site + pageHeadingHeight() + (bar.classList.contains("pinned") ? bar.offsetHeight : 0);
+}
+// True while the reader is where showPanelStart (panels.js) leaves them: at the newest post of a timeline.
+// ``shortPage`` also accepts a page too short to bring the panel up to the heading, once it cannot scroll
+// further. Only the snapshot check asks for it: a position must never be moved on that ground.
+function atPanelStart(shortPage = false) {
+  const panel = $("timeline-panel"), scroll = scroller();
+  if (scroll === panel || !panel.getBoundingClientRect) return scroll.scrollTop < 2;
+  const gap = panel.getBoundingClientRect().top - patientHeadingHeight();
+  return Math.abs(gap) < 2 || (shortPage && gap > 0 && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2);
+}
 // ``base`` with the collection observation of ``source``; one ``source`` does not carry is cleared, not kept.
 function withCollection(base, source) {
   const {collection_state, run_state, run_at, missing_rooms, review_rooms} = source;

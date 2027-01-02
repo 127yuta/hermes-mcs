@@ -112,15 +112,6 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
-// True while the reader is where showPanelStart leaves them: at the newest post of a timeline.
-// ``shortPage`` also accepts a page too short to bring the panel up to the heading, once it cannot scroll
-// further. Only the snapshot check asks for it: a position must never be moved on that ground.
-function atPanelStart(shortPage = false) {
-  const panel = $("timeline-panel"), scroll = scroller();
-  if (scroll === panel || !panel.getBoundingClientRect) return scroll.scrollTop < 2;
-  const gap = panel.getBoundingClientRect().top - patientHeadingHeight();
-  return Math.abs(gap) < 2 || (shortPage && gap > 0 && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 2);
-}
 function loadMain(firstPage = null, {live = false, registeredAt = null} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;
