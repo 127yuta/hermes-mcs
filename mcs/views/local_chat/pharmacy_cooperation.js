@@ -297,7 +297,11 @@ function coopEventList(caseId, holder, readPage) {
     const list = el("ul", null, "hc-identity-list");
     // Newest post first. The server lists them as imported, which is not the order they were posted in:
     // a post with no known time goes last, and posts of the same time keep the newer import first.
-    const posted = event => Number.isFinite(event.posted_at_ts) ? event.posted_at_ts : -Infinity;
+    // An older import may keep its time only as text, as the patient's list of posts reads it too.
+    const posted = event => {
+      const seconds = Number.isFinite(event.posted_at_ts) ? event.posted_at_ts : Date.parse(event.posted_at || "") / 1000;
+      return Number.isFinite(seconds) ? seconds : -Infinity;
+    };
     const events = [...data.events].sort((a, b) => (posted(b) - posted(a)) || b.event_id - a.event_id);
     for (const event of events) {
       const item = el("li");

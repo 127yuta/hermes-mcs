@@ -418,10 +418,12 @@ async function checkCoopCaseEventOrder() {
     const event = (id, at) => ({event_id: id, template_no: 1, event_kind: "report", sender_name: `合成${id}`,
       posted_at: at && new Date(at * 1000).toISOString(), posted_at_ts: at});
     // Imported 10:00, then an older 09:00 post, then one with no time, then another 10:00 post.
-    const events = [event(1, 1796000000), event(2, 1795996400), event(3, null), event(4, 1796000000)];
+    // The last one keeps its time only as text: 09:30, between the two.
+    const textual = {...event(5, 1795998200), posted_at_ts: null};
+    const events = [event(1, 1796000000), event(2, 1795996400), event(3, null), event(4, 1796000000), textual];
     vm.runInContext("coopEventList", sandbox)(7, holder, async () => ({events}));
     await settle();
-    assert.deepEqual([...holder.querySelectorAll("li")].map(item => /合成(\d)/.exec(content(item))[1]), ["4", "1", "2", "3"]);
+    assert.deepEqual([...holder.querySelectorAll("li")].map(item => /合成(\d)/.exec(content(item))[1]), ["4", "1", "5", "2", "3"]);
   } finally {
     holder.remove();
   }
