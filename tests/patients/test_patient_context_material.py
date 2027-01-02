@@ -38,6 +38,36 @@ def test_extract_valid_source_publishes_while_semantic_reprocess_pending(runtime
     assert view['coverage']['partial'] is True or view['coverage'].get('unreflected') == 0
 
 
+def test_material_waits_for_started_automatic_local_audit(runtime):
+    """An actual pending audit still blocks that source when Jev becomes available."""
+    import semantic_policy
+    import semantic_store
+    from test_jev_local_read import _record, _summary
+
+    _seed_extract_only(runtime)
+    ledger, clock, _ = runtime
+    db = ledger.db
+    policy, errors = semantic_policy.runtime_config(CFG)
+    assert not errors
+    local = semantic_policy.local_fallback_policy(CFG, policy, 'circuit_open')
+    assert local is not None
+    row = db.execute("SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
+                     "JOIN patients p USING(project_id) WHERE message_id=1").fetchone()
+
+    def ready():
+        return readiness._message_ready(ledger, row, CFG, policy, deadline=clock.mono + 60,
+                                        attachment_mode='off', material=True)
+
+    assert ready()
+    bundle = semantic_store.thread_bundle(db, 1, 1, [1])
+    _record(ledger, bundle, 1, local)
+    _summary(ledger, bundle, 1, local, status='PENDING', producer='synthetic')
+    assert semantic_store.target_policy(db, bundle, policy, 1) == local
+    assert not ready()
+    _summary(ledger, bundle, 1, local, producer='synthetic')
+    assert ready()
+
+
 def test_extract_valid_source_publishes_while_thin_retry_scheduled(runtime):
     """A scheduled thin-quality retry does not invalidate the current artifact.
     Semantic proof stays current so only the pending_pred thin clause is under test."""

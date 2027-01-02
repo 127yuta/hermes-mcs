@@ -1712,25 +1712,10 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
             return False
         if not consumed:
             return True
-        state = semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg,
+        state = semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg, for_material=True,
             **({'deadline': deadline} if policy['summary_mode'] == 'off' and policy['loop_mode'] != 'off' else {}))
-        if state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped'):
-            return True
-        if state != 'pending':
-            return False
-        # 'pending' adopts only before the semantic pipeline engages the
-        # CURRENT generation: a current-fingerprint audit row — even a
-        # PENDING one — is incomplete evaluation evidence, while audits
-        # bound to older source/generations never block the material.
-        bundle = semantic_store.thread_bundle(db, pid, row['parent_id'] or mid, [mid])
-        if bundle is None:
-            return False
-        policy_fp = semantic_store.policy_fingerprint(policy)
-        # A summary awaiting a redo for the configured local model restarts
-        # its evaluation: the audit of the old summary does not block.
-        return (semantic_store.current_artifact(
-            db, semantic_policy.KIND_AUDIT, mid, bundle['source_fingerprint'], policy_fp) is None
-            or semantic_store.local_redo_pending(db, mid, bundle['source_fingerprint'], policy_fp))
+        # Only scheduled work (no audit for this input and judge) can still be pending here.
+        return state in ('current', 'current_skipped', 'legacy_passed', 'legacy_skipped', 'pending')
     if not consumed:
         return _raw_extraction_current(db, row, cfg, allow_partial=True)[0]
     return semantic_store.reprocess_target_state(ledger, row, policy, cfg=cfg,

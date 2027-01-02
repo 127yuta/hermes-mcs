@@ -47,20 +47,20 @@ def _record(ledger, bundle, mid, scfg):
     return bundle_id, assessment_id
 
 
-def _summary(ledger, bundle, mid, scfg):
+def _summary(ledger, bundle, mid, scfg, *, status="PASS", producer="synthetic-judge"):
     members = {m["message_id"]: m for m in bundle["members"]}
     fp, key = bundle["source_fingerprint"], policy.policy_fingerprint(scfg)
     summary = {"claims": [{"text": "合成の要約", "section": "status", "claim_kind": "reported_fact"}],
-               "limitations": [], "audit_status": "PASS"}
+               "limitations": [], "audit_status": status}
     facts = [{"fact_id": "example", "statement": "合成の確認依頼"}]
-    ledger.artifact_add(policy.KIND_FACTS, json.dumps({"facts": facts}), 1, mid, "synthetic-judge",
+    ledger.artifact_add(policy.KIND_FACTS, json.dumps({"facts": facts}), 1, mid, producer,
                         {VERSION_KEY: CURRENT_VERSION, "fingerprint": fp, "schema": policy.SCHEMA_VERSION})
     result = {"summary": summary, "findings": [], "repaired": False,
-              "producer": {"providers": [], "complete": False, "source_receipt": {"model": "synthetic-judge", "requests": []}},
+              "producer": {"providers": [], "complete": False, "source_receipt": {"model": producer, "requests": []}},
               "claim_input_binding": store.claim_input_binding(
                   1, mid, fp, key, members[mid]["revision"], summary, facts)}
     with ledger.db:
-        semantic_summary_stages._write_result(ledger, 1, mid, result, fp, members, "PASS", key,
+        semantic_summary_stages._write_result(ledger, 1, mid, result, fp, members, status, key,
                                               scfg["summary_mode"], model=jev.model_in_use(scfg))
     return summary
 

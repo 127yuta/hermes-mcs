@@ -1307,7 +1307,7 @@ _REPROCESS_GATE_ORDER = ("permission", "scope", "paused")
 
 
 def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observe_paused=False,
-                           keep_earlier_summary=False):
+                           keep_earlier_summary=False, for_material=False):
     """Observe one stored source without mistaking job completion for coverage.
 
     ``keep_earlier_summary`` (the reprocess pass, for a post it does not redo)
@@ -1315,6 +1315,8 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
     as 'legacy_kept': still in use and not queued again. Oversize and overlong
     stubs never pass their audit, so they stay 'held' and are still redone.
     Every other caller sees legacy_passed/legacy_skipped as before.
+    For material, distinguish scheduled work from a started audit using the
+    same thread and recorded judge as the coverage check.
     Locally produced results are judged by the enclosing local model scope:
     the semantic reprocess loop uses the host configuration (as its writers
     and job generations do), a patient-context reader the config it holds."""
@@ -1349,9 +1351,19 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
         return 'held'
     scfg = target_policy(ledger.db, bundle, scfg, mid)
     fp, policy = bundle['source_fingerprint'], policy_fingerprint(scfg)
+
+    def pending_material(audit):
+        # A new local summary generation starts without its predecessor's audit.
+        if audit is not None and not local_redo_pending(ledger.db, mid, fp, policy):
+            return 'held'
+        return 'pending'
+
     if scfg['summary_mode'] == 'off':
-        return _loop_only_state(ledger, row, scfg, cfg if cfg is not None else load_config(),
-                                bundle, fp, policy, deadline=deadline)
+        state = _loop_only_state(ledger, row, scfg, cfg if cfg is not None else load_config(),
+                                 bundle, fp, policy, deadline=deadline)
+        if for_material and state == 'pending':
+            return pending_material(current_artifact(ledger.db, KIND_AUDIT, mid, fp, policy))
+        return state
     member = next((item for item in bundle['members'] if item['message_id'] == mid), None)
 
     def legacy_usable_state():
@@ -1431,5 +1443,4 @@ def reprocess_target_state(ledger, row, scfg, *, cfg=None, deadline=None, observ
             return 'held'
         if job['state'] == 'done':
             return 'repair_required'
-        return 'pending'
-    return 'pending'
+    return pending_material(audit) if for_material else 'pending'
