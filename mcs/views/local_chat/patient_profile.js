@@ -339,7 +339,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     }
     await openPatientTab(saved.patient_id, "sheet");
   }, {groups: PATIENT_GROUPS, keypersons, additions: [conditions, profile], arrange, review: conditions.review,
-    request, compare: patient ? compare : null});
+    request, compare: patient ? compare : null, openProblem: true});
   if (restored) {
     for (const [key] of PATIENT_FORM) form.querySelector(`[name="${key}"]`).value = restored.values[key];
     for (const [key, item] of profile.entries) item.fill(restored.values["profile-" + key]);

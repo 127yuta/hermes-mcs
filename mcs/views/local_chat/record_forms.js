@@ -838,7 +838,7 @@ function recordWrite(kind, record, values, extra = {}, idField = null) {
 }
 
 function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idField = null, keypersons = null, additions = [], arrange = null,
-  prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null} = {}) {
+  prepare = null, review = null, onConflict = null, compare = null, createLabel = "登録", defaults = {}, request = null, openProblem = false} = {}) {
   const form = el("form", null, groups ? "hc-form hc-form-grouped" : "hc-form");
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
   const initial = record || defaults;
@@ -850,11 +850,11 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   });
   const jump = arrange ? el("button", null, "text-button form-problem-jump", {type: "button", hidden: true}) : null;
   const problems = formProblems(form, jump);
-  // The long patient form can refuse a field inside a closed part, far from the save button. Open the first one and move
-  // there; the summary keeps the full list. While a lost create waits for its resend the fields are locked, so stay above.
+  // With ``openProblem`` a long form, whose refused field can be inside a closed part far from the save button, opens the
+  // first one and moves there; the summary keeps the full list. While a lost create waits for its resend the fields are locked, so stay above.
   const showProblems = issues => {
     if (!problems.show(issues)) return false;
-    if (kind === "patient" && !pendingCreate) jump?.click();
+    if (openProblem && !pendingCreate) jump?.click();
     return true;
   };
   form.append(problems.summary);

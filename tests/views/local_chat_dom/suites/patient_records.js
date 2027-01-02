@@ -1161,15 +1161,17 @@ async function checkHiddenProfileProblem() {
   // ほかの記録のフォームは、今まで通りエラーの一覧へ移る。
   const original = sandbox.hcPost, hc = vm.runInContext("hc", sandbox), actor = hc.actor;
   // 訪問のフォームも誤りへ移るボタンを持つが、自動では移らない。
-  for (const arrange of [null, () => {}]) {
-    const form = vm.runInContext("recordForm", sandbox)("organization", [["name", "名称（必須）", "text"]], null, () => {}, {arrange});
+  // 移るかどうかは記録の種類ではなく、呼び出す画面が選ぶ。
+  for (const [kind, options, moves] of [["organization", {}, false], ["organization", {arrange: () => {}}, false],
+    ["patient", {arrange: () => {}}, false], ["organization", {arrange: () => {}, openProblem: true}, true]]) {
+    const form = vm.runInContext("recordForm", sandbox)(kind, [["name", "名称（必須）", "text"]], null, () => {}, options);
     document.body.append(form);
     try {
       hc.actor = 1;
       sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["name"]});};
       await form.onsubmit({preventDefault() {}});
       await settle();
-      assert.ok(document.activeElement === form.querySelector(".form-problems"));
+      assert.ok(document.activeElement === form.querySelector(moves ? '[name="name"]' : ".form-problems"));
     } finally {
       sandbox.trackEditor(form, false);
       form.remove();
