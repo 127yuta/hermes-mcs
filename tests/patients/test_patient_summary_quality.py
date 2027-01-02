@@ -36,7 +36,7 @@ import cloud_inference
 import semantic_jev
 import semantic_runtime as semantic_runtime
 from test_patient_context_refresh import live_context_config as live_context_config
-from test_patient_context_refresh import runtime as runtime, seed, finish, step, document, CFG
+from test_patient_context_refresh import runtime as runtime, seed, finish, step, document, CFG, stub_local_quality
 from semantic_jev import JevError
 from extract_testkit import _ledger, _message
 from common_testkit import follow_cloud_mode
@@ -602,7 +602,9 @@ def test_quality_claim_refuses_a_switch_to_the_local_default(runtime, monkeypatc
 
 
 @pytest.mark.usefixtures('live_context_config')
-def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtime):
+def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtime, monkeypatch):
+    # Keep the old failure unresolved while the new input is scanned.
+    monkeypatch.setitem(CFG['semantic'], 'judge', 'jev')
     led, clock, _ = runtime
     seed(led, body='生活環境: 合成の初回記録。')
     finish(runtime)
@@ -617,6 +619,7 @@ def test_changed_input_publishes_without_waiting_for_an_old_input_failure(runtim
         outcome = step(runtime)
         _, meta = patient_context_refresh_state._latest(led.db, patient_context_refresh_state.KIND, 1)
         if meta['source_sig'] != first_meta['source_sig']:
+            assert patient_context_quality_receipts._summary_prior_quality_failure(led.db, 1, input_key)
             assert meta['published'] is True
             assert 'quality_audit_key' not in meta
             assert 'quality_input_key' not in meta
@@ -790,17 +793,9 @@ def test_quality_owner_calls_jev_once_and_rechecks_saved_pass(quality_owner):
 
 
 def test_requested_cloud_with_missing_key_falls_back_to_local(runtime, monkeypatch):
-    import semantic_transport
-    from test_context_jev_switch import ContextJevSwitch
-
     led, clock, local_calls = runtime
     clock.mono = time.monotonic()
-
-    def judge(prompt, **kwargs):
-        questions = json.loads(prompt.rsplit('\nquestions:\n', 1)[1])
-        return json.dumps({'answers': ContextJevSwitch.answers(questions)})
-
-    monkeypatch.setattr(semantic_transport, 'llm_chat', judge)
+    stub_local_quality(monkeypatch)
     seed(led, body='生活環境: 完全合成の居住記録。')
     cfg = {**CFG, 'cloud_llm': {'mode': 'on', 'project_ids': [1], 'routes': ['patient_context']}}
     monkeypatch.setattr(worker.cloud_policy, 'api_key', lambda *_: None)

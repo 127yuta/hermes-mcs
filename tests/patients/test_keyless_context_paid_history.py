@@ -17,7 +17,7 @@ import patient_context_refresh_state as state
 import patient_context_refresh as refresh
 from anthropic_context_testkit import resolve_worker_settings
 from test_context_cloud_update_identity import real_cloud, runtime, cloud, finish
-from test_patient_context_refresh import seed, step
+from test_patient_context_refresh import seed, step, stub_local_quality
 from common_testkit import follow_cloud_mode
 
 # These tests follow one source through scan, audit and overview in that order.
@@ -332,6 +332,7 @@ def test_completed_paid_scan_can_finish_locally_when_key_disappears_before_quali
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
     if not jev_configured:
+        stub_local_quality(monkeypatch)
         monkeypatch.setattr(semantic_jev, 'api_key', lambda *_args: None)
         monkeypatch.setattr(semantic_jev, 'JevClient', lambda **kwargs: pytest.fail('unconfigured Jev called'))
     for _ in range(40):
@@ -343,6 +344,10 @@ def test_completed_paid_scan_can_finish_locally_when_key_disappears_before_quali
         pytest.fail(f'verified paid scan could not continue without cloud credentials: {result!r}')
     assert len(posts) == sent and local_calls
     assert all('reports' in call for call in local_calls), 'a paid source must not be re-inferred locally'
+    if not jev_configured:
+        usage = ledger.artifacts('semantic_usage')
+        assert usage and all(row['model'].startswith('local-jev/') for row in usage)
+        assert not ledger.synthetic_jev_requests and not ledger.artifacts(state.QUALITY_SKIP)
     assert refresh.context_view_input(ledger.db, 1, cfg=cfg)
 
 

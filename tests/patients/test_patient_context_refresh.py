@@ -79,6 +79,18 @@ def runtime(tmp_path, monkeypatch):
     led.close()
 
 
+def stub_local_quality(monkeypatch):
+    """Answer local quality questions through the actual judge's prompt and validator."""
+    import semantic_transport
+    from test_context_jev_switch import ContextJevSwitch
+
+    def judge(prompt, **kwargs):
+        questions = json.loads(prompt.rsplit('\nquestions:\n', 1)[1])
+        return json.dumps({'answers': ContextJevSwitch.answers(questions)})
+
+    monkeypatch.setattr(semantic_transport, 'llm_chat', judge)
+
+
 def _raw_proof(led, pid, mid, *, cloud=False, summary='合成の経過報告'):
     import extract_llm
     import inference_dependency_loss
@@ -2407,7 +2419,10 @@ def test_unscanned_source_is_scanned_before_a_dropped_scan_rescan(runtime, monke
 
 @pytest.mark.usefixtures('live_context_config')
 def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pass(runtime, monkeypatch):
+    import time
     led, clock, _ = runtime
+    clock.mono = time.monotonic()
+    stub_local_quality(monkeypatch)
     seed(led)
     finish(runtime)
     monkeypatch.setattr(patient_context_quality_receipts, '_summary_quality_required', lambda *a, **k: True)
@@ -2447,7 +2462,11 @@ def test_quality_held_scan_reopens_once_but_does_not_publish_without_quality_pas
     delta = wait - clock.wall + 1
     clock.wall += delta
     clock.mono += delta
+    result = step(runtime)
+    assert (result['status'], result['lane'], result.get('reason')) == ('deferred', 'A', 'summary_quality_pending'), result
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
     finish(runtime)
+    assert led.artifacts(patient_context_refresh_state.QUALITY_PASS)
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is not None
 
 

@@ -72,7 +72,8 @@ class AuditTiming(unittest.TestCase):
         unit, refusal = _open_unit(self.ledger, {}, claim, now=self.wall.return_value, workday_id="synthetic",
             deadline=float("inf"), admit=lambda: True, complete=True, local_admit=lambda: True, role="local")
         self.assertIsNone(refusal)
-        answer = {"_unclaimed": True, "fact_ids": ["synthetic"]} if verdict == "unknown" else None
+        answer = ({"_unclaimed": True, "purpose": "source", "fact_ids": ["a" * 64],
+                   "input_key": "b" * 64, "candidate_key": "c" * 64} if verdict == "unknown" else None)
         with (patch.object(receipts, "_has_prior_quality_failure", return_value=verdict is not None),
               patch.object(unit, "quality_step", return_value=(verdict, answer))):
             self.assertIsNone(work._work_unit(unit))
