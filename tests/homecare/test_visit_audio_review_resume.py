@@ -431,3 +431,18 @@ def test_review_summary_hides_marks_of_a_cancelled_visit(world):
     db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (visit,))
     summary = projections.review_summary_for_visits(db, [visit], staff_id=staff_a, allowed={31}, now=base_ts + 10)
     assert summary["by_visit"][visit]["mark_count"] == 0
+
+
+@pytest.mark.parametrize("extra", [{"staff": "999999"}, {"visit_ids": "1"}, {"include_all_staff": "1"}])
+def test_review_summary_route_refuses_arguments_it_would_ignore(world, extra):
+    db, staff_a, _staff_b, pat_in, _pat_out = world
+    visit = _new_visit(db, staff_a, pat_in, staff_id=staff_a, start_time="09:00")
+    query = {"visits": str(visit)}
+
+    def read(params):
+        return homecare_api.read(db, "transcript-review-summary", params, registry=REGISTRY, allowed={31},
+                                 actor_context=_session(staff_a))
+
+    assert read({**query, "staff": str(staff_a)})["staff_id"] == staff_a
+    with pytest.raises(ValueError):
+        read({**query, **extra})
