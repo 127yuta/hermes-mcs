@@ -986,8 +986,8 @@ hcNav.focusPatientTab = function(tab) {
   const target = retry || (tab === "profile" ? hc.page?.querySelector(".tab[aria-selected=true]") : active);
   if (!target) return;
   // On a short screen the tabs can scroll away when the latest post opens.
-  const last = tab === "timeline" && $("timeline").lastElementChild;
-  if (last && target.getBoundingClientRect?.().bottom <= 0) return focusPostStart(last);
+  const latest = tab === "timeline" && $("timeline").querySelector(".post");
+  if (latest && target.getBoundingClientRect?.().bottom <= 0) return focusPostStart(latest);
   target.focus({preventScroll: true});
   if (retry || !$("page-sub").classList.contains("pinned")) {
     target.scrollIntoView({block: "nearest", inline: "nearest"});

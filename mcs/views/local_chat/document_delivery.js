@@ -314,7 +314,8 @@ function documentProvisions(record, {read = api, kept = null, onChanged, onReadE
       if (current()) list.replaceChildren(readProblem("提供の記録を読み込めませんでした。", error, () => refresh()));
       return;
     }
-    const rows = data.provisions.map(row => documentProvisionRow(row, data, box, () => {
+    // The server lists provisions oldest first; the newest is read first here.
+    const rows = [...data.provisions].reverse().map(row => documentProvisionRow(row, data, box, () => {
       onChanged?.();
       return refresh({focus: true});
     }, record.patient_id, onReadError));

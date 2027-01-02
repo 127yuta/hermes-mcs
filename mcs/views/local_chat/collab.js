@@ -1264,7 +1264,8 @@ function buildMessageCard(msg, handlers) {
     extras.append(archiveBtn);
   }
 
-  for (const rep of replies) {
+  // The newest reply is read first, beside the field that adds the next one.
+  for (const rep of [...replies].reverse()) {
     const repTime = el("span", `${notifTime(rep.created_at)}${rep.edited_at ? "（編集済み）" : ""}`, "hc-quiet");
     if (rep.created_at) repTime.title = postTime(rep.created_at);
     const repBodyWrap = el("div", null, "collab-reply-body-wrap", renderRichMessageBody(rep.body, {compact: true}));
@@ -1314,7 +1315,7 @@ function buildMessageCard(msg, handlers) {
     el("div", null, "card-actions", replySubmit, replyResend));
   bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
     kind: "message", parent: msg, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
-  thread.append(replyList, replyForm);
+  thread.append(replyForm, replyList);
 
   card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, extras, status, thread].filter(Boolean));
   return card;
@@ -1905,7 +1906,7 @@ function buildTaskCard(task, handlers) {
   });
   commentBox.append(el("summary", comments.length ? `経過メモ・コメント ${comments.length}件` : "経過メモを書く"));
   const commentList = el("div", null, "collab-reply-list");
-  for (const c of comments) {
+  for (const c of [...comments].reverse()) {
     const cTime = el("span", notifTime(c.created_at), "hc-quiet");
     if (c.created_at) cTime.title = postTime(c.created_at);
     const entry = el("div", null, "collab-reply-item",
@@ -1931,7 +1932,7 @@ function buildTaskCard(task, handlers) {
   bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
     kind: "task", parent: task,
     onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
-  commentBox.append(commentList, commentForm);
+  commentBox.append(commentForm, commentList);
 
   card.append(...[head, detailNode, editSlot, checklist.node, doneNote, actions, statusLine, commentBox].filter(Boolean));
   return card;

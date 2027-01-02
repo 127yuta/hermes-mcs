@@ -1790,7 +1790,7 @@ async function checkTodayScreen() {
   await button(round, "確認を記録").onclick(); await tick();
   assert.match(content(round), /確認する返信 · #101[\s\S]*元の投稿 · #700/);
   await button(round, "以前の返信を表示").onclick();
-  assert.match(content(round), /合成の返信701[\s\S]*合成の返信707/);
+  assert.match(content(round), /合成の返信707[\s\S]*合成の返信701/, "earlier replies continue below the newer ones");
   assert.doesNotMatch(content(round), /合成の返信101/);
   round.querySelector(".post-original").open = true;
   await button(round, "確認を記録").onclick(); await tick();

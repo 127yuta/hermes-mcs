@@ -88,7 +88,7 @@ body[data-view="mcs"] main { background: var(--bg); padding-block-end: var(--spa
   scroll-margin-block-start: 8px;
 }
 /* ---------- Timeline ---------- */
-#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6) var(--space-12); margin-bottom: var(--space-6); }
+#timeline-tools { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-6) var(--space-12); margin-top: var(--space-6); }
 #timeline-status:has(.read-problem) { padding: var(--space-4) 0; text-align: left; }
 #older[aria-disabled="true"], .load-more[aria-disabled="true"] { cursor: progress; color: var(--muted-ink); background: var(--muted-bg); border-color: var(--muted-line); }
 #jump-latest { margin-inline-start: auto; }
@@ -643,7 +643,7 @@ button.chip-urgent:hover { background: #82241d; }
 #detail-content #message-info .detail-section { margin: 0; padding: var(--space-10) var(--space-12); background: none; border: 0; border-radius: 0; }
 #detail-content #message-info .detail-section + .detail-section { border-top: 1px solid var(--line); }
 #detail-content #message-info .detail-section h3 { margin-top: 0; }
-.thread-reply + .thread-reply, .thread-reply + button ~ .thread-list:not(:empty) { margin-top: var(--space-12); border-top: 1px solid var(--line); }
+.thread-reply + .thread-reply, .thread-reply + .thread-list:not(:empty) { margin-top: var(--space-12); border-top: 1px solid var(--line); }
 .thread-reply > h4 { margin: var(--space-8) 0 0; color: var(--muted); font-size: var(--fs-xs); }
 .thread-reply[data-selected="true"] > h4 { color: var(--accent-ink); }
 .message-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }

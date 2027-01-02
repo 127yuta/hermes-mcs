@@ -295,7 +295,8 @@ function coopEventList(caseId, holder, readPage) {
     if (!holder.isConnected) return;
     if (!data.events.length) {holder.replaceChildren(el("p", "この案件に対応付いたMCS投稿はありません。", "hc-quiet")); return;}
     const list = el("ul", null, "hc-identity-list");
-    for (const event of data.events) {
+    // Imported oldest first; the newest post is read first.
+    for (const event of [...data.events].reverse()) {
       const item = el("li");
       item.append(el("span", `テンプレート${event.template_no}・${COOP_EVENT_KIND[event.event_kind] || event.event_kind}`),
         el("span", ` ${event.posted_at ? coopTime(event.posted_at) : "日時不明"}・${event.organization || event.sender_name || "送信者不明"}`, "hc-quiet"));

@@ -112,6 +112,12 @@ function showPanelStart() {
   if (scroll === panel || !panel.getBoundingClientRect) {scroll.scrollTop = 0; return;}
   scroll.scrollTop += panel.getBoundingClientRect().top - patientHeadingHeight();
 }
+// True while the reader is where showPanelStart leaves them: at the newest post of a timeline.
+function atPanelStart() {
+  const panel = $("timeline-panel"), scroll = scroller();
+  if (scroll === panel || !panel.getBoundingClientRect) return scroll.scrollTop < 2;
+  return Math.abs(panel.getBoundingClientRect().top - patientHeadingHeight()) < 2;
+}
 function loadMain(firstPage = null, {live = false, registeredAt = null} = {}) {
   // A chosen tab wins; without one, a post search shows its results instead of the timeline.
   const timeline = !state.panel && !state.query;

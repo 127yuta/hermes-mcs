@@ -786,28 +786,19 @@ function focusReadingStart(target, block = target) {
   const offset = postStart(area, block);
   if (offset != null) area.scrollTop += offset;
 }
-function showLatestPost() {
-  const panel = scroller();
-  panel.scrollTop = panel.scrollHeight;
-  // Start a long post at the sender and date, even when its end falls below the fold.
-  const start = postStart(panel, $("timeline").lastElementChild);
-  if (start != null && start < 0) panel.scrollTop += start;
-}
-function atLatestPost(panel, start) {
-  return Math.abs(start) < 2 || (start > 0 && panel.scrollHeight - panel.clientHeight - panel.scrollTop < 2);
-}
+// The newest post leads the timeline, so the start of the panel shows it.
+function showLatestPost() {showPanelStart();}
 // By the time resize fires the browser has already wrapped the text to its new
 // width. Remember the visible item, not the number of pixels from the page top.
 function readingAnchor() {
   const timeline = $("timeline"), panel = $("timeline-panel"), scroll = scroller();
   if (scroll.scrollTop < 1 || !document.elementFromPoint) return null;
-  const last = !timeline.hidden && timeline.lastElementChild;
-  const content = last ? timeline : panel.querySelector(".hc-register");
+  const content = !timeline.hidden && timeline.firstElementChild ? timeline : panel.querySelector(".hc-register");
   if (!content) return null;
   const top = readingEdge(scroll), bounds = content.getBoundingClientRect();
-  const latest = last && atLatestPost(scroll, postStart(scroll, last));
+  const latest = content === timeline && atPanelStart();
   const itemAt = y => document.elementFromPoint(bounds.left + bounds.width / 2, y)?.closest(".post, .ledger-section");
-  const item = latest ? last : itemAt(top + 8) || itemAt(top + 44);
+  const item = latest ? timeline.querySelector(".post") : itemAt(top + 8) || itemAt(top + 44);
   if (!item || !content.contains(item)) return null;
   const rect = item.getBoundingClientRect(), offset = rect.top - top;
   // Preserve progress within long posts. A gap above an item stays in pixels.
@@ -844,16 +835,16 @@ function restoreReadingAnchor(anchor) {
 function keepReadingPosition(change) {
   if ($("patient-context").contains(document.activeElement)) return change();
   const timeline = $("timeline");
-  const last = !timeline.hidden && timeline.lastElementChild;
-  if (!last?.getBoundingClientRect) return change();
-  const panel = scroller(), start = postStart(panel, last);
-  const latest = atLatestPost(panel, start);
-  const reading = postStart(panel, timeline) <= 0;
+  const first = !timeline.hidden && timeline.firstElementChild;
+  if (!first?.getBoundingClientRect) return change();
+  // Someone at the start of the timeline stays with the newest post when the heading above it changes.
+  const panel = scroller(), start = postStart(panel, first);
+  const latest = atPanelStart(), reading = start < -1;
   change();
   if (latest) showLatestPost();
   else if (reading) {
     const next = scroller();
-    next.scrollTop += postStart(next, last) - start;
+    next.scrollTop += postStart(next, first) - start;
   }
 }
 function replacePatientInfo(target, ...nodes) {
@@ -1500,11 +1491,13 @@ function physicianChip(viewed, detailed) {
   return chip(`医師 見ました 確認できません${detailed && reason ? `（${reason}）` : ""}`, "muted");
 }
 function chronological(rows) {return rows.slice().sort((a,b) => (a.posted_at_ts ?? -Infinity) - (b.posted_at_ts ?? -Infinity) || a.message_id - b.message_id);}
+// Posts, replies and notes are read newest first on every screen.
+function newestFirst(rows) {return chronological(rows).reverse();}
 function focusPostStart(article) {
   if (!article) return;
   article.tabIndex = -1;
   article.focus({preventScroll: true});
-  if (article === $("timeline").lastElementChild) showLatestPost();
+  if (article === $("timeline").querySelector(".post")) showLatestPost();
   else article.scrollIntoView({block: "start", inline: "nearest"});
 }
 // Browsers may blur a disabled button, or leave the document body focused on a tap.
@@ -1575,7 +1568,7 @@ function listEnd(feedback, message) {
   return end;
 }
 // Measure twice. Remember where the request started, then anchor the reader
-// just before prepending a page or displaying an error.
+// just before adding a page below or displaying an error.
 function trackEarlierPage(panel, button, first) {
   const start = panel.scrollTop;
   return () => {
@@ -1585,7 +1578,7 @@ function trackEarlierPage(panel, button, first) {
     const anchor = !scrolled && active !== document.body && active !== button ? active : first;
     const before = anchor?.getBoundingClientRect?.().top;
     return () => {
-      // Scrolling up goes back to the parent post, above the insertion point.
+      // Scrolling up goes back to the posts already read, above the insertion point.
       if (top < start - 1) panel.scrollTop = top;
       else if (before != null) panel.scrollTop += anchor.getBoundingClientRect().top - before;
     };
@@ -1605,7 +1598,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
   const {signal, current: active} = sectionReads.main.begin(current);
   const sheet = room ? {room, patient, scope: hc.scope, current: active, read: readPost} : null;
   const tools = $("timeline-tools"), older = $("older");
-  let cursor = null;
+  let cursor = null, shownDay = null;
   timeline.classList.toggle("timeline-embed", Boolean(room));
   timeline.hidden = false;
   timeline.replaceChildren();
@@ -1619,13 +1612,15 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
     clearPageError();
     older.setAttribute("aria-disabled", "true");
     timeline.setAttribute("aria-busy", "true");
+    // A later page reports beside its button, below the posts already shown.
+    (more ? tools : timeline).before(status);
     status.hidden = more;
     status.classList.toggle("is-loading", !more);
     status.textContent = more ? "" : "投稿を読込中…";
     // WebKit can defer scrolling a focused control until after the request starts.
     // Settle the button first so this movement isn't mistaken for the reader leaving.
     if (more && document.activeElement === older) older.scrollIntoView({block: "nearest", inline: "nearest"});
-    const reader = more && trackEarlierPage(scroller(), older, timeline.querySelector(".post"));
+    const reader = more && trackEarlierPage(scroller(), older, timeline.lastElementChild);
     try {
       // The first page may still be arriving. An unusable early page means a regular read.
       const initial = firstPage ? await firstPage : null;
@@ -1638,20 +1633,20 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
         throw new Error("選んだ患者の投稿か確認できませんでした。");
       }
       const fragment = document.createDocumentFragment();
-      let lastDay = null, lastAdded;
-      for (const row of chronological(data.items)) {
+      // A later page continues the day the shown posts ended on, under the same heading.
+      let lastDay = more ? shownDay : null, firstAdded;
+      for (const row of newestFirst(data.items)) {
         const day = postDay(row.posted_at_ts);
         if (day !== lastDay) {fragment.append(el("h2", day, "date-divider")); lastDay = day;}
-        lastAdded = post(row, false, room, {sheet});
-        fragment.append(lastAdded);
+        const added = post(row, false, room, {sheet});
+        firstAdded ||= added;
+        fragment.append(added);
       }
       const restore = more && reader();
       cursor = data.next_cursor;
-      if (more) {
-        const first = timeline.firstElementChild;
-        if (first?.className === "date-divider" && first.textContent === lastDay) first.remove();
-        timeline.prepend(fragment);
-      } else timeline.replaceChildren(fragment);
+      shownDay = lastDay;
+      if (more) timeline.append(fragment);
+      else timeline.replaceChildren(fragment);
       const empty = !timeline.children.length;
       status.hidden = !empty;
       status.textContent = empty ? "保存済みの投稿はありません。" : "";
@@ -1662,7 +1657,7 @@ function loadTimeline({room = null, patient = null, current = () => true, readPa
         if (active() && view === hc.view) screenReadSucceeded(recovery);
       }
       else if (restore) restore();
-      else if (lastAdded) focusPostStart(lastAdded);
+      else if (firstAdded) focusPostStart(firstAdded);
       else (older.hidden ? $("jump-latest") : older).focus();
     } catch (error) {
       if (!active()) return;
@@ -1774,7 +1769,7 @@ function replySection({source, project, current, render, read = api, selected = 
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
   if (selected) thread.append(selected);
   older.type = "button"; older.hidden = true;
-  thread.append(older, feedback, list);
+  thread.append(list, feedback, older);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
   // While another part of the detail is still arriving, follow a visible target
@@ -1820,7 +1815,7 @@ function replySection({source, project, current, render, read = api, selected = 
     if (retry) focusReplyTarget(waiting, "nearest");
     watchReply(retry ? waiting : null);
     let arrival;
-    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
+    const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.lastElementChild) : null;
     try {
       // The review flow still verifies the thread separately before allowing a record.
       const empty = !cursor && !ready && !selectedId && !source.parent_id && source.stored_replies === 0;
@@ -1835,7 +1830,7 @@ function replySection({source, project, current, render, read = api, selected = 
       if (page.project_id != null && page.project_id !== project) throw new Error("返信の投稿先を確認できません。");
       const fragment = document.createDocumentFragment();
       let first;
-      for (const reply of chronological(page.items)) {
+      for (const reply of newestFirst(page.items)) {
         if (reply.project_id !== project || reply.parent_id !== source.message_id) throw new Error("item_not_found");
         if (reply.message_id === selectedId) continue;
         const entry = render(reply);
@@ -1844,7 +1839,7 @@ function replySection({source, project, current, render, read = api, selected = 
       }
       const restore = reader?.();
       if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : waiting);
-      list.prepend(fragment);
+      list.append(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
       older.onclick = () => readReplies(page.next_cursor);

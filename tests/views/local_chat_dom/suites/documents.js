@@ -3174,7 +3174,10 @@ async function checkDocumentProvisions() {
     const box = run("documentProvisions")(record);
     document.body.append(box);
     await settle();
-    const items = findAll(box, node => node.className === "document-provision");
+    const shown = findAll(box, node => node.className === "document-provision");
+    assert.match(content(shown[0]), /2026-02-30/, "the newest provision is listed first");
+    // Indexed below in the order they were recorded.
+    const items = [...shown].reverse();
     assert.equal(items.length, 4);
     assert.match(content(items[0]), /FAX ・ 確定 第1版[\s\S]*対象の訪問日　2026年6月10日[\s\S]*日付の確認が必要[\s\S]*打ち消し済み/);
     assert.match(content(items[1]), /宛先　確かめられません[\s\S]*打ち消しの記録/);

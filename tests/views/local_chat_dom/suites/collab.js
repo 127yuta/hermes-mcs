@@ -1452,7 +1452,8 @@ async function checkCollabCardEditing(run) {
       const second = submit(form);
       assert.equal(finish.op, task ? "task.update" : "message.update");
       assert.equal(finish.body.values[task ? "detail" : "body"], "合成の変更");
-      const record = {...(kind === "reply" ? row.replies[0] : row), ...finish.body.values, version: 2, bookmarked: true};
+      // The first reply shown is the newest one.
+      const record = {...(kind === "reply" ? row.replies.at(-1) : row), ...finish.body.values, version: 2, bookmarked: true};
       if (finish.options.verify) assert.ok(finish.options.verify({record}));
       finish.resolve({record});
       await second;
@@ -3793,11 +3794,12 @@ async function checkTenantCollabAndNotifications() {
       const stampLists = () => panelView.querySelectorAll(".collab-reaction-people");
       stampLists()[0].open = true;
       stampLists()[0].querySelector("summary").focus();
-      replies.unshift(stampedReply(704));
+      // A newer reply is listed first and moves the open one down.
+      replies.push(stampedReply(704));
       await run("collabState.reloadList()");
       assert.deepEqual(stampLists().map(people => people.open), [false, true]);
       assert.equal(document.activeElement, stampLists()[1].querySelector("summary"));
-      replies.unshift(stampedReply(705));
+      replies.push(stampedReply(705));
       await run("collabState.reloadList({background: true})");
       assert.equal(stampLists().length, 2, "keep names stable while reading a reply");
       const thread = panelView.querySelector(".collab-thread");

@@ -309,7 +309,9 @@ function readingSnapshot() {
   const panel = scroller();
   if (hc.mode !== "patients" || hc.patientView !== "mcs") return panel.scrollTop > 2;
   if (!state.project || state.query || state.panel || $("message-search").value || $("patients").scrollTop > 2) return true;
-  return panel.scrollHeight - panel.clientHeight - panel.scrollTop > 2;
+  // The newest post leads the timeline: someone who has scrolled past its start is reading.
+  const first = $("timeline").firstElementChild;
+  return first?.getBoundingClientRect ? postStart(panel, first) < -2 : panel.scrollTop > 2;
 }
 function pendingSnapshot(latest) {
   pendingSnapshotGeneration = latest;

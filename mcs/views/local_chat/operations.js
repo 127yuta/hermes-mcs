@@ -146,7 +146,7 @@ function offerRoomScopeReturn(back, {listName, className, sameOperator, returnTo
   const sameScreen = hcViewReads.follow(() => sameOperator() && hc.mode === "patients" && hc.patientView === "mcs");
   const sameReader = postReadGuard();
   const sameRoom = () => sameScreen() && sameReader() && inCurrentChannel(back.projectId);
-  // The timeline scrolls to the newest post. Keep the ordinary return beside the room actions.
+  // The timeline opens at the newest post. Keep the ordinary return beside the room actions.
   const host = changedScope ? $("view-content") : $("heading-actions");
   if (!host?.isConnected || !sameRoom()) return;
   opsClearScopeReturn();

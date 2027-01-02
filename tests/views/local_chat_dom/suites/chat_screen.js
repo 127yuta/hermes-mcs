@@ -1677,7 +1677,7 @@ async function checkChatCardDensity() {
     toggle.onclick();
     await flush();
     assert.deepEqual(calls, ["thread"], "opening reads the thread once");
-    assert.match(content(root()), /合成の返信 一[\s\S]*合成の返信 二/, "the replies show inside the card, oldest first");
+    assert.match(content(root()), /合成の返信 二[\s\S]*合成の返信 一/, "the replies show inside the card, newest first");
     assert.equal(toggle.getAttribute("aria-expanded"), "true");
 
     // Open the patient column, then change densities: nothing is sent or re-read.
