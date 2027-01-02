@@ -691,12 +691,6 @@ def validate_config(cfg: dict) -> tuple[list[str], list[str]]:
         err = check(cfg[key])
         if err:
             errors.append(f"{key}: {err}")
-    inf = cfg.get("inference")
-    if inf is not None:
-        if not isinstance(inf, dict):
-            errors.append("inference: JSONオブジェクト（キーと値の組）を指定してください")
-        elif "local_only" in inf and type(inf["local_only"]) is not bool:
-            errors.append("inference.local_only: true（患者情報をローカル推論に限定）かfalseを指定してください")
     features = cfg.get("optional_features")
     if isinstance(features, dict):
         # a later release's feature name survives a rollback as a warning only

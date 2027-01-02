@@ -10,12 +10,6 @@ def _cloud_route_state(cfg, route, project_id, *, send_open=None, root=None):
 
     if root is None:
         root = HOME
-    import inference_boundary
-    if inference_boundary.local_only(cfg):
-        # The facility restriction precedes every other reading: keys, routes and scopes
-        # cannot reopen what the facility closed, and the stop is named so the unit
-        # continues locally with the reason visible.
-        return "off", inference_boundary.LOCAL_ONLY
     if send_open is None:
         send_open = cloud_policy.route_open(route, cfg if isinstance(cfg, dict) else {})
     if not send_open:
