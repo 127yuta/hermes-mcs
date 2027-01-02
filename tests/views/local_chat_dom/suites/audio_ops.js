@@ -583,6 +583,43 @@ async function checkSwitchReadsCandidatesWithoutBenchmark() {
   panel.dispose();
 }
 
+async function checkSwitchKeepsCandidateFailuresApartFromNone() {
+  ensureAudioOpsLoaded();
+  let list = {ok: true, candidates: [makeCandidate("1")]};
+  let overrides = {};
+  let canOperate = true;
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: () => canOperate,
+    apiFn: async (_route, _body, opts) => (opts?.method === "POST" ? list : makeStatus(overrides)),
+  });
+  const shows = async () => {
+    await panel.load();
+    return content(panel.node);
+  };
+  assert.match(await shows(), /合成候補-1/);
+  // 失敗したら前回の候補を残さず、0 件とも言わない。
+  list = {ok: false, status: 503, data: {error: "storage_unavailable"}};
+  const failed = await shows();
+  assert.match(failed, /登録構成を取得できませんでした。/);
+  assert.doesNotMatch(failed, /合成候補-1|見つかりません/);
+  assert.equal(button(panel.node, "切替計画を確認"), null);
+  list = {ok: false, status: 403, data: {error: "admin_required"}};
+  assert.match(await shows(), /登録構成を取得できませんでした。この操作は管理者のみ実行できます。/);
+  list = {ok: true, candidates: []};
+  assert.match(await shows(), /選択できる登録構成が見つかりません/);
+  list = {ok: true, candidates: [makeCandidate("1")]};
+  assert.match(await shows(), /合成候補-1/);
+  overrides = {flags: {...makeStatus().flags, switch_enabled: false, benchmark_enabled: false}};
+  assert.doesNotMatch(await shows(), /合成候補-1|見つかりません/);
+  overrides = {};
+  canOperate = false;
+  assert.doesNotMatch(await shows(), /合成候補-1|見つかりません/);
+  canOperate = true;
+  overrides = {selected_config: {...makeStatus().selected_config, registry_broken: true}};
+  assert.match(await shows(), /音声構成台帳を読み取れません。/);
+  panel.dispose();
+}
+
 async function checkSwitchBlockedStatesAndReadOnly() {
   ensureAudioOpsLoaded();
   const candMismatch = makeCandidate("4", {status: "unavailable", reasons: ["hash_mismatch"]});
@@ -733,6 +770,7 @@ module.exports = [
   collected("VA20: 空・全件除外・1候補失敗・閲覧専用の制限", checkRunsEmptyAllExcludedOneFailedAndReadOnly),
   collected("VA22: ASR/話者分離独立選択・分離なし明示・互換時刻補正自動選択・予約取消・期限切れ・復帰不可と手入力継続", checkSwitchIndependentSelectAlignerAndLifecycle),
   collected("構成切替は比較が無効でも候補と承認状態を読む", checkSwitchReadsCandidatesWithoutBenchmark),
+  collected("構成切替は候補の取得失敗と 0 件を区別し古い候補を残さない", checkSwitchKeepsCandidateFailuresApartFromNone),
   collected("VA22: 初期OFF・実体不一致・権限なし（観察専用）", checkSwitchBlockedStatesAndReadOnly),
   collected("VA17/20/22統合: 取付け後の初回読取りと明示更新は各1回", checkIntegratedInitialRead),
   collected("VA17/20/22統合: 比較→切替遷移とポーリング・選択変更でのフォーカス維持", checkIntegratedPanelJumpAndFocusRetention),
