@@ -48,7 +48,7 @@ async function showCoverOffice() {
         el("span", `（担当変更できる ${counts.staff_only}・時刻の相談 ${counts.time_consult}・代わりなし ${counts.unassigned}）`, "hc-quiet")));
       const list = el("ul", null, "staff-assignments-list");
       for (const item of data.items) {
-        const line = el("li", null, "", el("span", `${item.start_time || "時刻未定"}　患者${item.patient_id}　${item.kind || ""}`),
+        const line = el("li", null, "", el("span", `${item.start_time || "時刻未定"}　${item.patient_name || `患者${item.patient_id}`}${item.kind && item.kind !== "core.visit" ? `　${item.kind}` : ""}`),
           el("strong", `　${coverClassLabel(item.class)}`));
         if (item.candidates.length) {
           const names = item.candidates.map(id => {
