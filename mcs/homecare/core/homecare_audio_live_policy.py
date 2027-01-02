@@ -19,18 +19,13 @@ import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
 import homecare_records as records
-import homecare_settings
 import homecare_store
 import homecare_transcription
 from mcs_util import payload_hash, positive
 
-LIVE_PREVIEW_KEY = "core.audio.live_preview_enabled"
-PRECOMPUTE_KEY = "core.audio.precompute_enabled"
-LIVE_SPEAKER_KEY = "core.audio.live_speaker_enabled"
-SETTINGS = {key: {"label": label, "type": "bool", "default": False}
-            for key, label in ((LIVE_PREVIEW_KEY, "録音中に仮字幕を表示する"),
-                               (PRECOMPUTE_KEY, "発話ごとに保存用認識を先に進める"),
-                               (LIVE_SPEAKER_KEY, "録音中の匿名の話者区分を表示する"))}
+LIVE_PREVIEW_KEY = consent.LIVE_PREVIEW_KEY
+PRECOMPUTE_KEY = consent.PRECOMPUTE_KEY
+LIVE_SPEAKER_KEY = consent.LIVE_SPEAKER_KEY
 # start は録音の行がない開始の前。ほかは録音中の片の入力・推論・応答を返す直前。
 PHASES = ("start", "input", "infer", "respond")
 FEATURES = ("transcription", "live_preview", "precompute", "live_speaker")
@@ -67,11 +62,6 @@ def no_capabilities():
 
 def _denied(code):
     return Decision(recording=code, **dict.fromkeys(FEATURES, code))
-
-
-def switched_on(db, key):
-    """Whether the office turned on one of the live features; none of them is offered on the settings screen yet."""
-    return homecare_settings.stored_value(db, SETTINGS, key) is True
 
 
 def _access_blocker(db, actor_context, now):
@@ -185,12 +175,12 @@ def _decide(db, *, starting, demo, actor_context, visit_id, audio_id, generation
     configured = isinstance(config_digest, str) and _CONFIG_DIGEST.fullmatch(config_digest) is not None
     covered = approved = speaker = None
     live = {}
-    for feature, (key, scopes, abilities) in REQUIREMENTS.items():
+    for feature, (_key, scopes, abilities) in REQUIREMENTS.items():
         holder = None
         if demo:
             live[feature] = "demo"
             continue
-        if not switched_on(db, key):
+        if not consent.live_offered(db, feature):
             live[feature] = "off"
             continue
         if feature == "live_speaker":

@@ -74,14 +74,15 @@ function audioChoices(legend, name, options, {required = true, checked = ""} = {
   });
   return {node: group, value: () => radios.find(radio => radio.checked)?.value || ""};
 }
-// Never preselected: only what was explained this time counts. A refusal carries none, so the box closes on one.
-function audioExplained(label, decision) {
+// Never preselected: only what was explained this time counts. A refusal carries none: the box closes, nothing is sent.
+function audioExplained(key, label, decision) {
   const box = el("input", null, "", {type: "checkbox"});
   decision.node.onchange = () => {
     box.disabled = decision.value() === "declined";
     if (box.disabled) box.checked = false;
   };
-  return {node: el("label", null, "hc-field hc-check", box, el("span", label)), value: () => box.checked};
+  return {node: el("label", null, "hc-field hc-check audio-explained", box, el("span", label)),
+    fields: () => decision.value() === "declined" ? {} : {[key]: box.checked}};
 }
 // A read that fails in any way (offline, refused, or before it is sent) is drawn as not read.
 async function audioRead(path, params, signal) {
@@ -174,7 +175,8 @@ function audioDiarizationConsent(patient, current) {
       const recipient = audioChoices("説明した相手", "diarization-recipient", data.choices.recipient);
       const decision = audioChoices("話者分離について", "diarization-decision", data.choices.decision);
       const live = explainedVersions &&
-        audioExplained("録音中に、話者の区分（仮の番号）が職員の画面へ仮に表示されることも説明した", decision);
+        audioExplained("live_speaker_explained",
+          "録音中に、話者の区分（仮の番号）が職員の画面へ仮に表示されることも説明した", decision);
       return submit({op: "audio-diarization-consent.record", body: values => ({...target, values}),
         review: {title: "話者分離の同意を記録しますか", fields: [patientRef(patient), ["いまの記録", state]],
           description: "録音の同意とは別に、承認済みの説明文を使って確認した内容を記録します。"
@@ -182,8 +184,7 @@ function audioDiarizationConsent(patient, current) {
           controls: [date.node, reviewField("説明文の版（必須）", version, "説明に使った版を入力してください（例 v2.1）。"),
             recipient.node, decision.node, ...(live ? [live.node] : [])], accept: "話者分離の同意を保存",
           collect: () => ({explained_on: date.input.value, explanation_version: version.value,
-            recipient: recipient.value(), decision: decision.value(),
-            ...(live && {live_speaker_explained: live.value()})})},
+            recipient: recipient.value(), decision: decision.value(), ...live?.fields()})},
         saved: "話者分離の同意を記録しました。"});
     };
     actions.controls.append(add);
@@ -222,7 +223,8 @@ function audioConsentCard(patient, current) {
     const recipient = audioChoices("説明した相手", "audio-recipient", data.choices.recipient);
     const decision = audioChoices("録音について", "audio-recording", data.choices.recording);
     const live = data.live_preview_explained_versions &&
-      audioExplained("録音中に、会話の文字が職員の画面へ仮に表示されることも説明した", decision);
+      audioExplained("live_preview_explained",
+        "録音中に、会話の文字が職員の画面へ仮に表示されることも説明した", decision);
     actions.submit({
       op: "audio-consent.record",
       body: values => ({patient: patient.patient_id, expected_version: version, values}),
@@ -231,7 +233,7 @@ function audioConsentCard(patient, current) {
           + (data.consent?.recording === "agreed" ? "「同意しない」を記録すると、この患者の録音の音声をすぐに消します。" : ""),
         controls: [date.node, recipient.node, decision.node, ...(live ? [live.node] : [])], accept: "同意の記録を保存",
         collect: () => ({explained_on: date.input.value, recipient: recipient.value(), recording: decision.value(),
-          ...(live && {live_preview_explained: live.value()})})},
+          ...live?.fields()})},
       saved: "録音の同意を記録しました。", warning: audioSavedConsent,
     });
   }

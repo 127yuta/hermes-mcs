@@ -2,7 +2,7 @@
 
 録音の同意（``recording``）は人が選び、既定の値は無い。会話は外の事業者へ送らないので、その同意の項目は持たない
 （所有者の決定。要るようになったら列を足す）。録音中の仮字幕を説明したか（``live_preview_explained``）は同意する行にだけ持ち、
-既定は説明していない（#2093）。取り消しは新しい行で表し、前の行は残す。同意を外す変更（同意→同意しない・取消し）で音声を消すのは
+既定は説明していない（#2093）。更新を戻すときは、その説明の範囲を戻す前より広げない。取り消しは新しい行で表し、前の行は残す。同意を外す変更（同意→同意しない・取消し）で音声を消すのは
 呼出元（``homecare_audio_routes``）が同じ取引で行う。ここは同意の行だけを扱う。
 """
 from __future__ import annotations
@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 
 import homecare_links as links
+import homecare_settings
 import homecare_visits as visits
 from homecare_records import InvalidFields, calendar_date, require_actor
 from homecare_store import Conflict, audit
@@ -17,6 +18,18 @@ from homecare_store import Conflict, audit
 RECIPIENTS = {"self": "本人", "family": "家族", "other": "その他の代理の方"}
 DECISIONS = {"agreed": "同意する", "declined": "同意しない"}
 _COLUMNS = "consent_id,patient_id,version,explained_on,recipient,recording,revoked_on,actor,created_at"
+
+
+# The live features' switches (#2093). They live here so the consent writes and the live judgement share one test.
+LIVE_PREVIEW_KEY = "core.audio.live_preview_enabled"
+PRECOMPUTE_KEY = "core.audio.precompute_enabled"
+LIVE_SPEAKER_KEY = "core.audio.live_speaker_enabled"
+LIVE_SETTINGS = {key: {"label": label, "type": "bool", "default": False}
+                 for key, label in ((LIVE_PREVIEW_KEY, "録音中に仮字幕を表示する"),
+                                    (PRECOMPUTE_KEY, "発話ごとに保存用認識を先に進める"),
+                                    (LIVE_SPEAKER_KEY, "録音中の匿名の話者区分を表示する"))}
+_LIVE_SWITCHES = {"live_preview": (LIVE_PREVIEW_KEY,), "precompute": (LIVE_PREVIEW_KEY, PRECOMPUTE_KEY),
+                  "live_speaker": (LIVE_PREVIEW_KEY, LIVE_SPEAKER_KEY)}
 
 
 def latest(db, patient_id):
@@ -41,6 +54,22 @@ def recording_consent(db, patient_id):
 def has_column(db, table, column):
     """Whether this ledger has the column: an older copy is still read, and written to on a rollback, without it."""
     return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
+
+
+def live_offered(db, feature):
+    """Whether the office turned a live feature on: its own switch and, for precompute and speakers, the provisional
+    text's too, which they work on (#2093). None of the switches is on the settings screen yet."""
+    return all(homecare_settings.stored_value(db, LIVE_SETTINGS, key) is True for key in _LIVE_SWITCHES[feature])
+
+
+def scope_refused(db, values, key, decided, feature, table):
+    """Whether the optional yes/no "was the live use explained" may not be stored. A yes needs an agreement, the
+    office to offer the feature now (so it never takes effect later unseen) and a ledger that can keep it."""
+    if key not in values or values[key] is False:
+        return False
+    if values[key] is not True or decided != "agreed":
+        return True
+    return not (live_offered(db, feature) and has_column(db, table, key))
 
 
 def live_preview_explained_versions(db, patient_id):
@@ -117,12 +146,8 @@ def record_tx(db, patient_id, values, *, expected_version, actor, allowed=None):
     for field, choices in (("recipient", RECIPIENTS), ("recording", DECISIONS)):
         if not isinstance(values.get(field), str) or values[field] not in choices:
             bad.append(field)
-    if "live_preview_explained" in values:
-        explained = values["live_preview_explained"]
-        if type(explained) is not bool or explained and (
-                values.get("recording") != "agreed"
-                or not has_column(db, "audio_consents", "live_preview_explained")):
-            bad.append("live_preview_explained")
+    if scope_refused(db, values, "live_preview_explained", values.get("recording"), "live_preview", "audio_consents"):
+        bad.append("live_preview_explained")
     if set(values) - {"explained_on", "recipient", "recording", "live_preview_explained"}:
         bad.append("values")
     if bad:
@@ -179,6 +204,7 @@ def carry_withdrawals(db, newer):
                    (patient_id, held_version + 1, explained_on, recipient, recording, revoked_on, actor,
                     created_at))
         patients.append((patient_id, actor))
+    _carry_narrowed_scope(db, newer)
     visits_carried = []
     for visit_id, patient_id, actor, created_at in newer.execute(
             "SELECT visit_id,patient_id,actor,created_at FROM visit_audio_refusals ORDER BY visit_id"):
@@ -192,6 +218,28 @@ def carry_withdrawals(db, newer):
                    (visit_id, patient_id, actor, created_at))
         visits_carried.append((visit_id, actor))
     return patients, visits_carried
+
+
+def _carry_narrowed_scope(db, newer):
+    """Where the patient agreed again since the copy without the provisional text explained, add the copy's own
+    agreement again without it, so the rollback never widens the scope (#2093). Run after the refusals, which win.
+    Those patients are not returned to the caller: they still agree and no sound is deleted for them here."""
+    if not (has_column(db, "audio_consents", "live_preview_explained")
+            and has_column(newer, "audio_consents", "live_preview_explained")):
+        return
+    for patient_id, version, actor, created_at in newer.execute(
+            "SELECT patient_id,version,actor,created_at FROM audio_consents "
+            "WHERE recording='agreed' AND live_preview_explained=0 ORDER BY patient_id,version").fetchall():
+        current = latest(db, patient_id)
+        if current is None or version <= current["version"] \
+                or current["version"] not in live_preview_explained_versions(db, patient_id):
+            continue
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+            raise RuntimeError("homecare_consent_actor_missing")
+        db.execute("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,actor,created_at) "
+                   "VALUES(?,?,?,?,'agreed',?,?)",
+                   (patient_id, current["version"] + 1, current["explained_on"], current["recipient"], actor,
+                    created_at))
 
 
 def carry_meeting_refusals(db, newer):

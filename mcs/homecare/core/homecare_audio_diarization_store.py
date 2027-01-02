@@ -355,12 +355,9 @@ def record_tx(db, patient_id, values, *, expected_version, actor, allowed=None):
     for field, choices in (("recipient", RECIPIENTS), ("decision", DECISIONS)):
         if not isinstance(values.get(field), str) or values[field] not in choices:
             bad.append(field)
-    if "live_speaker_explained" in values:
-        explained = values["live_speaker_explained"]
-        if type(explained) is not bool or explained and (
-                values.get("decision") != "agreed"
-                or not consent.has_column(db, "audio_diarization_consents", "live_speaker_explained")):
-            bad.append("live_speaker_explained")
+    if consent.scope_refused(db, values, "live_speaker_explained", values.get("decision"), "live_speaker",
+                             "audio_diarization_consents"):
+        bad.append("live_speaker_explained")
     if set(values) - {"explained_on", "explanation_version", "recipient", "decision", "live_speaker_explained"}:
         bad.append("values")
     if bad:
@@ -440,7 +437,32 @@ def carry_withdrawals(db, newer):
             ),
         )
         patients.append((patient_id, actor))
+    _carry_narrowed_scope(db, newer)
     return patients
+
+
+def _carry_narrowed_scope(db, newer):
+    """The speaker-separation side of ``homecare_audio_consent``'s narrowing (#2093): after the refusals, an
+    agreement made again since the copy without the speaker labels explained takes that scope away here too."""
+    if not (consent.has_column(db, "audio_diarization_consents", "live_speaker_explained")
+            and consent.has_column(newer, "audio_diarization_consents", "live_speaker_explained")):
+        return
+    for patient_id, version, actor, created_at in newer.execute(
+            "SELECT patient_id,version,actor,created_at FROM audio_diarization_consents "
+            "WHERE decision='agreed' AND live_speaker_explained=0 ORDER BY patient_id,version").fetchall():
+        current = latest(db, patient_id)
+        if current is None or version <= current["version"] \
+                or current["version"] not in live_speaker_explained_versions(db, patient_id):
+            continue
+        if db.execute("SELECT 1 FROM staff WHERE staff_id=?", (actor,)).fetchone() is None:
+            raise RuntimeError("homecare_consent_actor_missing")
+        db.execute(
+            "INSERT INTO audio_diarization_consents("
+            "patient_id,version,explained_on,explanation_version,recipient,decision,actor,created_at"
+            ") VALUES(?,?,?,?,?,'agreed',?,?)",
+            (patient_id, current["version"] + 1, current["explained_on"], current["explanation_version"],
+             current["recipient"], actor, created_at),
+        )
 
 
 # ---- VA13: 発言番号を維持した話者区間保存・可視判定・論理/物理削除・復元再評価 ----
