@@ -713,7 +713,7 @@ function createAudioRecorder(target, patient, isMeeting) {
     }
     if (box.isConnected) await draw();
     // 別の録音が続く間は停止ボタンを残す。それ以外は帯を閉じられる形で結果を伝える。
-    if (audioOwner) audioBand().say(text);
+    if (audioOwner && audioOwner.state !== "starting") audioBand().say(text);
     else audioBand().ended(text, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     audioTell(text, tone, box, message);
   }
