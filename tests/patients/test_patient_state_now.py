@@ -75,6 +75,9 @@ TOOK = "本日8時、合成薬Aを服用しました。"
     (TOOK, "本日9時、合成薬Aを飲み忘れました。"),
     (TOOK, "本日12時、合成薬Aは飲んでいません。"),                            # noon may be when it was noticed
     ("本日朝、合成薬Aを服用しました。", "本日12時、昼の訪問時に合成薬Aは飲んでいません。"),   # a visit's time is no dose
+    ("本日朝8時、合成薬Aを服用しました。", "本日昼12時、合成薬Aは飲んでいません。"),         # a part of the time, no dose
+    ("本日朝8時、合成薬Aを服用しました。", "本日昼12:00、合成薬Aは飲んでいません。"),
+    ("本日朝、8時に合成薬Aを服用しました。", "本日昼、12時に合成薬Aは飲んでいません。"),
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、合成薬Aは飲んでいません。"),        # only one names its dose
     ("本日8時、朝の合成薬Aを服用しました。", "本日8時30分、朝食後の合成薬Aは飲んでいません。"),
     ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。")])
@@ -91,6 +94,17 @@ def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_
 def test_two_named_doses_of_one_day_are_two_observations(used, unused):
     now = _now(_use(1, used), _use(2, unused, hours=11))
     assert _current(now) == [(("使用なし", "10-15T12:00"), "使用あり")] and now["attention"] == []
+
+
+def test_the_part_of_the_day_before_an_amount_still_names_the_dose():
+    now = _now(_amount(1, "本日8時、合成薬Aを朝1錠服用しました。", "1錠"), _amount(2, "本日12時、合成薬Aを昼2錠服用しました。", "2錠", hours=13))
+    (current, previous), = _rows_of(now, "実際の服用量")
+    assert (current["text"], previous["text"], now["attention"]) == ("2錠", "1錠", [])
+
+
+def test_a_late_hour_written_with_its_part_of_the_day_is_no_dose():
+    now = _now(_use(1, "本日朝8時、合成薬Aを服用しました。"), _use(2, "本日夜20時、合成薬Aは飲んでいません。", hours=20))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
 
 
 def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():

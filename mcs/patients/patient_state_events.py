@@ -23,7 +23,9 @@ _ERRAND = re.compile(r"\s*に?(?:訪問|往診|受診|来局|電話|連絡|報�
 _DOSE_TIMES = {"朝": ("朝",), "昼": ("昼",), "夕": ("夕",), "夜": ("夕", "眠前"), "晩": ("夕", "眠前"), "眠": ("眠前",),
                "就": ("眠前",), "寝": ("眠前",)}   # 「夜の薬」 may be the one of the evening meal or of bedtime
 _NAMED_DOSE = re.compile(r"[朝昼夕夜晩](?:食(?:直?[前後]|間)|(?:の|分の?)(?:頓服|薬|分|服用|内服|定時))|眠前|就寝前|寝る前")
-_BARE_DOSE = re.compile(r"[朝昼夕夜晩]方?(?=[はもに、]|\d)")
+# 「朝8時」 and 「朝、8時」 are times of day; 「朝1錠」 is a dose.
+_BARE_DOSE = re.compile(r"[朝昼夕夜晩]方?(?=[はもに]|、(?![ 　]*\d{1,2}(?:時|:))"
+                        r"|\d[\d./]*[ 　]?(?:錠|包|カプセル|枚|個|本|袋|滴|単位|m[gl]))", re.I)
 _NOT_A_DOSE = re.compile(r"訪問|往診|受診|来局|来所|電話|連絡|報告|相談|確認|聴取|時点|現在|まだ")
 # Taking a drug at a clock time says nothing of when a pain, a meal or a sleep after it was observed.
 _INTAKE = re.compile(r"内服|服用|服薬|頓服|投与|飲(?![水食料])|貼付|塗布|吸入|点眼|注射|[坐座]薬|(?<!杖)(?<!杖を)(?<!車椅子)(?<!車椅子を)(?<!歩行器)(?<!歩行器を)使用")
