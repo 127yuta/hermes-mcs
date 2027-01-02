@@ -1212,6 +1212,35 @@ async function checkRecordIndex() {
     run("viewTabs()");
   }
 }
+// Beside the record the index shows no name to press. Closing it there would leave no way to open it again.
+async function checkRecordIndexEscape() {
+  const run = code => vm.runInContext(code, sandbox), index = document.getElementById("record-index");
+  const before = {open: index.open, rail: index.classList.contains("rail"), body: document.body.className};
+  const press = () => {
+    const event = Object.assign(new sandbox.Event("keydown", {bubbles: true, cancelable: true}), {key: "Escape"});
+    index.querySelector(".ledger-link").dispatchEvent(event);
+    if (!event.propagationStopped) for (const handler of listeners.keydown) handler(event);
+    return event;
+  };
+  try {
+    run("viewTabs()");
+    for (const rail of [true, false]) {
+      index.classList.toggle("rail", rail);
+      index.open = true;
+      document.body.classList.add("list-open");
+      const event = press();
+      assert.equal(index.open, rail);
+      assert.equal(event.propagationStopped, !rail, "the page handles Escape unless the index used it");
+      assert.equal(document.body.classList.contains("list-open"), !rail);
+      if (!rail) assert.ok(document.activeElement === index.querySelector("summary"));
+    }
+  } finally {
+    run("shell").openList(false);
+    index.classList.toggle("rail", before.rail);
+    index.open = before.open;
+    document.body.className = before.body;
+  }
+}
 async function checkDisplayGaps() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   // F1: a complete post with no text has no body; only an incomplete one is 未取得.
@@ -1737,5 +1766,6 @@ module.exports = [
   direct(checkReviewFixes),
   direct(checkTabRow),
   direct(checkRecordIndex),
+  direct(checkRecordIndexEscape),
   direct(checkDisplayGaps),
 ];

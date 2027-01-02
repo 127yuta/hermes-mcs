@@ -8,12 +8,14 @@
     "患者情報を読み込めなかったときも、ほかの業務を開けます。確認済みの部屋がある患者では「MCS投稿」も残ります。",
     "患者情報では、患者の状態と薬局業務を横に並べます。画面が狭いときは縦に並びます。",
     "MCSの記録の種類は、画面が広いときは本文の左に縦に並び、1回で切り替わります。狭いときは表示中の記録名を押して選びます。",
+    "本文の左に並ぶ記録の一覧は、Esc キーを押しても閉じません。Esc キーは投稿の詳細や患者一覧を閉じる操作に使えます。",
     "入力中の依頼があるときは、これまでどおり確認してから記録を切り替えます。"
   ],
   "refs": [
     "mcs/views/local_chat/homecare.js",
     "mcs/views/local_chat/patient_sheet.js",
     "mcs/views/local_chat/boot.js",
+    "mcs/views/local_chat/ui_kit.js",
     "mcs/views/local_chat/panels.js",
     "mcs/views/local_chat/app.js"
   ]

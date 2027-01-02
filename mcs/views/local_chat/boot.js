@@ -131,7 +131,8 @@ function placeRecordIndex() {
   restore(index.querySelector(rail ? "[aria-current]" : "summary"));
 }
 if (globalThis.ResizeObserver) new ResizeObserver(placeRecordIndex).observe($("view-bar"));
-bindDisclosureEscape($("record-index"));
+// Beside the record the index has no name to press, so Escape leaves it open and goes on to the page.
+bindDisclosureEscape($("record-index"), $("record-index"), () => !$("record-index").classList.contains("rail"));
 // Keep a single scope picker across changes of screen and width.
 const wideBoard = globalThis.matchMedia?.("(min-width: 960px)");
 function placeBoardControls() {
