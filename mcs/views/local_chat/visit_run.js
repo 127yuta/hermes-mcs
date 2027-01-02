@@ -515,31 +515,46 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (index < stages.length-1) {
         // #1979 その場でしか確かめられない未解決の用件があれば、終了の手前に1行だけ知らせる。終了は止めない。
         if (slot === "onsite" && stages[index+1]?.slot === "followup" && onsitePanel?.onsitePending) {
-          const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true,
-            onclick: () => {
-              // 狭い画面では用件のある表示へ先に切り替えないと、隠れた欄には移動できない。
-              const key = section.selectPane && visitRunPane(onsitePanel, kindRun);
-              if (key && section.dataset.visitPane !== key) section.selectPane(key);
-              onsitePanel.focusPending?.();
-            }});
+          const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true});
+          // With several questions left, name them instead of choosing the first one for the reader.
+          const choices = el("div", null, "visit-onsite-choices", {role: "group", "aria-label": "現地で確かめる用件", hidden: true});
+          const title = item => item.title || item.text || "用件";
+          const open = key => {
+            const move = () => onsitePanel.focusPending?.(key);
+            return section.showPaneOf ? section.showPaneOf(onsitePanel, move) : move();
+          };
+          const expand = shown => {
+            choices.hidden = !shown;
+            reminder.setAttribute("aria-expanded", String(shown));
+          };
+          let listed = "";
           const updateReminder = () => {
             if (!reminder.isConnected) {
               if (onsitePanel.notifyPending === updateReminder) onsitePanel.notifyPending = null;
               return;
             }
-            const pending = onsitePanel.onsitePending();
-            if (!pending?.length) {
-              reminder.hidden = true;
-              reminder.textContent = "";
-              return;
+            const pending = onsitePanel.onsitePending() || [];
+            const several = pending.length > 1;
+            reminder.hidden = !pending.length;
+            reminder.textContent = several ? `現地でしか確かめられない用件　${pending.length}件` :
+              pending.length ? `現地で確かめる：${title(pending[0])}　1件` : "";
+            reminder.onclick = several ? () => expand(choices.hidden) : () => open(pending[0]?.key);
+            // An unchanged answer keeps the list, and the keyboard's place in it.
+            const next = several ? JSON.stringify(pending.map(item => [item.key, title(item)])) : "";
+            if (next === listed) return;
+            listed = next;
+            const focused = choices.contains(document.activeElement);
+            choices.replaceChildren(...several ? pending.map(item => el("button", title(item), "text-button",
+              {type: "button", onclick: () => open(item.key)})) : []);
+            if (several) expand(!choices.hidden);
+            else {
+              choices.hidden = true;
+              reminder.removeAttribute("aria-expanded");
             }
-            reminder.hidden = false;
-            reminder.textContent = pending.length === 1 ?
-              `現地で確かめる：${pending[0].title || pending[0].text || "用件"}　1件` :
-              `現地でしか確かめられない用件　${pending.length}件`;
+            if (focused && !reminder.hidden) reminder.focus({preventScroll: true});
           };
           onsitePanel.notifyPending = updateReminder;
-          foot.append(reminder);
+          foot.append(reminder, choices);
           updateReminder();
         }
         foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
