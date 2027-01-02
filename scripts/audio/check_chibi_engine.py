@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """認識の実行物を、録音の隔離の下で本番と同じ経路を通して確かめる。
 
-合否は本番の経路（構成台帳 → run_candidate_stage）で決める。より厳しい旧来の文面（stage_command）の
-結果は参考として別に出す。GitHub の macOS ランナー用で、合成の音声と公開されたモデルだけを使う。
-段1・段3の隔離の文面は変えない。失敗したときは、原因を分けるための再実行で stderr と終了コードを出す。
-計測だけは、sandbox_variants.py が見つけた追加の規則を本番の文面の後ろに足して動かせる。
+本番の経路（構成台帳 → run_candidate_stage）と、より厳しい旧来の文面（stage_command）の両方が通ることを
+合格にする。自明な実行物では、隔離の外を読めず書けず、ネットワークに出られないことも確かめる。
+GitHub の macOS ランナー用で、合成の音声と公開されたモデルだけを使う。
+失敗したときは、原因を分けるための再実行で stderr と終了コードを出す。
 """
 import argparse
 from contextlib import nullcontext
@@ -26,6 +26,7 @@ import homecare_audio_isolation as isolation  # noqa: E402
 import homecare_audio_pipeline as audio_pipeline  # noqa: E402
 import homecare_audio_probe as audio_probe  # noqa: E402
 import homecare_audio_registry as audio_registry  # noqa: E402
+import sandbox_boundary  # noqa: E402
 
 STAGE = "asr"
 TIMEOUT_SECONDS = 600
@@ -71,13 +72,13 @@ def place_artifacts(root: Path, engine: Path, model: Path) -> dict[str, str]:
             for role, source, mode in (("engine", engine, 0o500), ("model", model, 0o400))}
 
 
-def write_registry(root: Path, engine: Path, model: Path, engine_name: str = "asr_engine") -> None:
+def write_registry(root: Path, engine: Path, model: Path) -> None:
     """本番の経路が読む構成台帳と世代フォルダーを、合成の 1 件だけで作る。"""
     folder = root / audio_registry.V2_GENERATIONS_REL / GENERATION
     folder.mkdir(parents=True)
     folder.chmod(0o700)
     artifacts = []
-    for role, name, source, mode in (("asr_engine", engine_name, engine, 0o500),
+    for role, name, source, mode in (("asr_engine", "asr_engine", engine, 0o500),
                                      ("asr_weights", "model.gguf", model, 0o400)):
         size, digest = _install(source, folder / name, mode)
         artifacts.append({"role": role, "relpath": name, "size": size, "sha256": digest,
@@ -126,27 +127,18 @@ def _note(text: str) -> None:
     print(text, file=sys.stderr, flush=True)
 
 
-def observe(root: Path, candidate: audio_registry.AudioCandidate, stdin: bytes, rules: str | None = "",
-            timeout: float = TIMEOUT_SECONDS) -> tuple[list[str], subprocess.CompletedProcess, int]:
-    """本番と同じ文面・環境・作業領域で直接起動し、作業領域に残ったもの・終了の様子・PID を返す。
+def observe(root: Path, candidate: audio_registry.AudioCandidate,
+            stdin: bytes) -> tuple[list[str], subprocess.CompletedProcess]:
+    """本番と同じ文面・環境・作業領域で直接起動し、作業領域に残ったものと終了の様子を返す。
 
     run_stage は子の stderr を捨て、作業領域を終了時に消すので、確認にはこの起動を使う。
-    rules は本番の文面の後ろに足す規則で、None なら隔離なしで起動する。
     """
     workdir = Path(tempfile.mkdtemp(prefix="observe_", dir=root))
     argv = audio_pipeline._generation_stage_command(root, STAGE, candidate)(workdir)
-    # argv は [sandbox-exec, -p, 文面, 実行物, モデル, 引数...]。
-    argv = argv[3:] if rules is None else [*argv[:2], argv[2] + rules, *argv[3:]]
-    # sandbox-exec は実行物に入れ替わるので、この PID が拒否の記録に出る PID になる。
-    with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          cwd="/", env=audio_probe.sandbox_env(workdir)) as process:
-        try:
-            stdout, stderr = process.communicate(stdin, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            raise
+    done = subprocess.run(argv, input=stdin, capture_output=True, cwd="/", env=audio_probe.sandbox_env(workdir),
+                          timeout=TIMEOUT_SECONDS, check=False)
     leftovers = sorted(str(path.relative_to(workdir)) for path in workdir.rglob("*"))
-    return leftovers, subprocess.CompletedProcess(argv, process.returncode, stdout, stderr), process.pid
+    return leftovers, done
 
 
 def _show(label: str, done: subprocess.CompletedProcess) -> None:
@@ -205,8 +197,17 @@ def judge(rows: list[dict] | None, options: argparse.Namespace) -> dict:
     return {"ok": result["problem"] is None, **result, "rows": rows}
 
 
+def boundary(argv: list[str], env: dict[str, str], base: Path, workdir: Path | None = None) -> dict:
+    """隔離の外へ出られないことを確かめ、できなかった理由も結果に残す。"""
+    try:
+        return sandbox_boundary.check(argv, env, base, workdir)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        _note(f"隔離の境界の検査に失敗: {exc!r}")
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) -> dict:
-    """本番の経路と厳しい文面の両方で 1 回ずつ動かす。合否は本番の経路で決める。"""
+    """本番の経路と厳しい文面の両方で 1 回ずつ動かし、両方が通れば合格にする。"""
     total = len(pcm) // isolation.SAMPLE_BYTES
     seconds = total / isolation.SAMPLE_RATE
     with tempfile.TemporaryDirectory() as temporary:
@@ -231,7 +232,7 @@ def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) ->
         rows, measured = attempt("本番の経路", run_production, seconds)
         production = {**judge(rows, options), **measured}
         try:
-            production["workdir_leftovers"], done, _ = observe(production_root, candidate, stdin)
+            production["workdir_leftovers"], done = observe(production_root, candidate, stdin)
             production["observe_returncode"] = done.returncode
             if rows is None:
                 diagnose(done.args, stdin, done)
@@ -254,59 +255,40 @@ def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) ->
         strict = {**judge(rows, options), **measured}
         if rows is None and strict_argv:
             diagnose(strict_argv, stdin)
+
+        if options.stage == "trivial":
+            workdir = Path(tempfile.mkdtemp(prefix="boundary_", dir=production_root))
+            command = audio_pipeline._generation_stage_command(production_root, STAGE, candidate)
+            production["isolation"] = boundary(command(workdir), audio_probe.sandbox_env(workdir), base, workdir)
+            # 厳しい文面には作業領域が無い。起動コマンドが組めなければ、上の実行も失敗している。
+            strict["isolation"] = boundary(strict_argv, {}, base) if strict_argv else {"ok": False}
+    ok = all(result["ok"] and result.get("isolation", {"ok": True})["ok"] for result in (production, strict))
     return {
-        "stage": options.stage, "ok": production["ok"], "audio_seconds": round(seconds, 3),
+        "stage": options.stage, "ok": ok, "audio_seconds": round(seconds, 3),
         "peak_child_rss_bytes": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
         "production": production, "strict": strict,
     }
 
 
-def sandbox_condition(found: Path | None) -> tuple[str | None, dict]:
-    """計測を動かす隔離を決める。found は sandbox_variants.py が書いた、通った組。
-
-    指定が無ければ本番の文面。通った組が無いか読めなければ隔離なしにする。
-    """
-    if found is None:
-        return "", {"condition": "production", "added": []}
-    try:
-        chosen = json.loads(found.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        chosen = {"names": None}
-    if chosen["names"] is None:
-        return None, {"condition": "none", "added": []}
-    return chosen["rules"], {"condition": "production+added" if chosen["names"] else "production",
-                             "added": chosen["names"]}
-
-
-def measure_stream(probe: Path, model: Path, pcm: bytes, found: Path | None) -> dict:
+def measure_stream(probe: Path, model: Path, pcm: bytes) -> dict:
     """計測用の実行物を本番の経路と同じ起動で動かし、出力をそのまま返す。合否には使わない。"""
     total = len(pcm) // isolation.SAMPLE_BYTES
-    rules, condition = sandbox_condition(found)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         write_registry(root, probe, model)
         candidate = registered_candidate(root)
         stdin = isolation.encode_stage_header(STAGE, total, audio_pipeline.stage_settings(STAGE, candidate)) + pcm
-
-        def run(extra: str | None) -> tuple[list[str], dict | None]:
-            leftovers, done, _ = observe(root, candidate, stdin, extra)
-            try:
-                measured = json.loads(done.stdout) if done.returncode == 0 else None
-            except ValueError:
-                measured = None
-            if measured is None:
-                _show("計測", done)
-            elif done.stderr:
-                _note("stderr:\n" + done.stderr[-4000:].decode("utf-8", "replace"))
-            return leftovers, measured
-
-        leftovers, measured = run(rules)
-        if measured is None and rules is not None:
-            # 通った組は段の実行物で確かめたもの。計測用だけが落ちるなら、隔離なしで数値を取る。
-            condition = {"condition": "none", "added": [], "failed_under": condition["added"]}
-            leftovers, measured = run(None)
+        leftovers, done = observe(root, candidate, stdin)
+        try:
+            measured = json.loads(done.stdout) if done.returncode == 0 else None
+        except ValueError:
+            measured = None
+        if measured is None:
+            diagnose(done.args, stdin, done)
+        elif done.stderr:
+            _note("stderr:\n" + done.stderr[-4000:].decode("utf-8", "replace"))
     ok = measured is not None and not any("error" in config for config in measured["configs"])
-    return {"stage": "stream", "ok": ok, "sandbox": condition, "workdir_leftovers": leftovers, "probe": measured}
+    return {"stage": "stream", "ok": ok, "workdir_leftovers": leftovers, "probe": measured}
 
 
 def main(args: list[str] | None = None) -> int:
@@ -318,7 +300,6 @@ def main(args: list[str] | None = None) -> int:
     parser.add_argument("--expect-text")
     parser.add_argument("--min-match", type=float, default=0.7)
     parser.add_argument("--allow-empty", action="store_true", help="認識結果が0件でも失敗にしない")
-    parser.add_argument("--sandbox-rules", type=Path, help="stream のとき、sandbox_variants.py が書いた通った組")
     options = parser.parse_args(args)
 
     if options.stage == "trivial":
@@ -331,7 +312,7 @@ def main(args: list[str] | None = None) -> int:
     elif options.stage == "chibi":
         report = check(options.engine, options.model, read_wav(options.wav), options)
     else:
-        report = measure_stream(options.engine, options.model, read_wav(options.wav), options.sandbox_rules)
+        report = measure_stream(options.engine, options.model, read_wav(options.wav))
     # 計測の推移は点が多いので、詰めて書く。
     print(json.dumps(report, ensure_ascii=False, indent=None if options.stage == "stream" else 2))
     return 0 if report["ok"] else 1

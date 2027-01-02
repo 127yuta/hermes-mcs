@@ -1,4 +1,5 @@
 """実行物の検査スクリプトのうち、実行物を使わない部分を確かめる。"""
+import contextlib
 import importlib.util
 from pathlib import Path
 
@@ -10,8 +11,15 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts/audio"
 
 
+@pytest.fixture(autouse=True)
+def _script_imports(monkeypatch):
+    # スクリプトは同じフォルダーの部品を読み込む。
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+
+
 def _script(name="check_chibi_engine"):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(
+        name, SCRIPTS / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -59,17 +67,23 @@ def test_synthetic_registry_is_an_available_candidate_for_the_production_path(tm
     assert [a.role for a in candidate.artifacts if not a.executable] == ["asr_weights"]
 
 
-def test_sandbox_variants_keep_only_the_rules_that_are_needed(monkeypatch):
-    monkeypatch.syspath_prepend(str(SCRIPTS))
-    variants = _script("sandbox_variants")
+@pytest.mark.parametrize(("inside", "passes"), [
+    ([0, 1, 0], True),   # 許したものは読め、拒否すべきものは EPERM
+    ([0, 0, 0], False),  # 外のファイルが読めた
+    ([0, 2, 0], False),  # 拒否ではなく、対象が無いだけの失敗
+    ([1, 1, 0], False),  # 許したはずの "/" が読めない
+])
+def test_boundary_counts_only_a_refusal_as_denied(tmp_path, monkeypatch, inside, passes):
+    boundary = _script("sandbox_boundary")
+    targets = [("list", "/", "root", True), ("read", "/etc/passwd", "passwd", False),
+               ("list", "/", "again", True)]
 
-    def passes(names):
-        return {"b", "d"} <= set(names)
+    @contextlib.contextmanager
+    def fixed(base, workdir):
+        yield targets
 
-    assert variants.find_minimum([("a",), ("a", "b", "c", "d")], passes) == ("b", "d")
-    assert variants.find_minimum([("a", "b")], passes) is None
-    assert variants.narrowed(("root", "cryptex_read"), lambda names: "preboot_os" in names) == ("root", "preboot_os")
-    assert variants.narrowed(("cryptex_map",), lambda names: False) == ("cryptex_map",)
-    assert variants.classify(-6, "", False) == "signal_6"
-    assert variants.classify(65, "sandbox-exec: unbound variable", False) == "profile_error"
-    assert variants.classify(71, "sandbox-exec: execvp() of 'x' failed: Operation not permitted", False) == "failed"
+    answers = iter(([0, 0, 0], inside))
+    monkeypatch.setattr(boundary, "_targets", fixed)
+    monkeypatch.setattr(boundary, "_attempt", lambda argv, targets, env: next(answers))
+
+    assert boundary.check(["sandbox-exec", "-p", "profile", "engine"], {}, tmp_path)["ok"] is passes

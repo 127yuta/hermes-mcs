@@ -1,12 +1,21 @@
 name: audio-engine-check
 
 # 訪問録音の認識の実行物（speech.cpp + chibi-asr-v2）が、録音の隔離の下で動くかを段ごとに確かめる。
-# 段1: 隔離の下で自明な実行物が動くか。段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
-# 段1・段3の合否は本番の経路の文面で決め、より厳しい旧来の文面（stage_command）の結果は参考に出す。
-# 段3の後に、起動と認識に足りない許可の最小の組を実測し、録音中の認識の遅れを測る（どちらも合否に使わない）。
-# 合成の音声と公開モデルだけを使う。mcs/ の隔離の文面は変えない。秘密値は使わない。
+# 段1: 隔離の下で自明な実行物が動き、許していないものを読めず、書けず、ネットワークに出られないか。
+# 段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
+# 段1・段3は本番の経路の文面と、より厳しい旧来の文面（stage_command）の両方が通れば合格にする。
+# 段3の後に、録音中の認識がどれだけ遅れるかを測る（合否に使わない）。
+# 合成の音声と公開モデルだけを使う。秘密値は使わない。
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/audio/**
+      - .github/workflows/audio-engine-check.yml
+      - mcs/homecare/core/homecare_audio_isolation.py
+      - mcs/homecare/core/homecare_audio_probe.py
+      - mcs/homecare/core/homecare_transcription_engine.py
+  # PR を作るまでの検証用。PR を作るときに外す。
   push:
     branches: ['group/154-rt-engine']
     paths:
@@ -105,17 +114,6 @@ jobs:
             args+=(--allow-empty)
           fi
           python3 scripts/audio/check_chibi_engine.py "${args[@]}" | tee "$out/stage3.json"
-      - name: "diagnosis: smallest sandbox additions that let the engines start (not judged)"
-        id: variants
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        run: |
-          out="$RUNNER_TEMP/audio-engine"
-          echo '--- dyld-support.sb of this runner'
-          cat /System/Library/Sandbox/Profiles/dyld-support.sb || true
-          echo '--- variants'
-          python3 scripts/audio/sandbox_variants.py --trivial "$out/trivial_stage_engine" \
-            --chibi "$out/chibi_asr_engine" --model "$out/chibi.gguf" --wav "$out/speech.wav" --out "$out"
       - name: "measurement: streaming recognition (not judged)"
         id: stream
         if: ${{ !cancelled() && steps.speech.outcome == 'success' }}
@@ -123,23 +121,20 @@ jobs:
         run: |
           out="$RUNNER_TEMP/audio-engine"
           python3 scripts/audio/check_chibi_engine.py --stage stream --engine "$out/chibi_stream_probe" \
-            --model "$out/chibi.gguf" --wav "$out/speech.wav" --sandbox-rules "$out/sandbox_rules.json" \
-            | tee "$out/stream.json"
+            --model "$out/chibi.gguf" --wav "$out/speech.wav" | tee "$out/stream.json"
       - name: sandbox denials and crash reports
-        # 参考の実行（厳しい文面）はジョブを落とさないので、成否にかかわらず出す。
+        # 失敗の原因を追うための記録。成否にかかわらず出す。
         if: ${{ !cancelled() }}
         run: |
           sleep 10   # クラッシュレポートの書き出しを待つ
-          # 段1・段3の実行物（asr_engine）の拒否だけを、重複をまとめて全部出す。変種の拒否は変種のステップが出す。
+          # 段の実行物（asr_engine）の拒否だけを、重複をまとめて全部出す。
           echo '--- sandbox denials of asr_engine'
           log show --last 30m --style compact --predicate 'eventMessage CONTAINS "Sandbox: asr_engine"' \
             | sed -n 's/^.*Sandbox: asr_engine([0-9]*) /asr_engine /p' | sort | uniq -c || true
           echo '--- crash reports'
           ls -l "$HOME/Library/Logs/DiagnosticReports" || true
-          for name in asr_engine vt_trivial vt_chibi; do
-            # 名前に日時が入るので、並べた最後がいちばん新しい。
-            report="$(find "$HOME/Library/Logs/DiagnosticReports" -name "$name*" 2>/dev/null | sort | tail -n 1 || true)"
-            if [ -n "$report" ]; then echo "--- $report"; head -n 80 "$report"; fi
+          for report in "$HOME"/Library/Logs/DiagnosticReports/asr_engine*; do
+            if [ -e "$report" ]; then head -n 80 "$report"; fi
           done
       - name: summary
         if: ${{ always() }}
@@ -156,17 +151,27 @@ jobs:
               echo 未実行
             fi
           }
+          boundary() {
+            if [ -s "$1" ]; then
+              jq -r 'def errno: if . == 0 then "成功" else "errno \(.)" end;
+                (["production", "本番の文面"], ["strict", "厳しい文面"]) as [$key, $label] | .[$key].isolation
+                | "  - \($label): \(if .ok then "成功" else "失敗 \(.error // "")" end)",
+                  (.operations[]? | "    - \(.operation): 隔離あり \(.errno | errno) / 隔離なし \(.errno_without_sandbox | errno)"
+                    + (if .ok then "" else " ← 期待と違う" end))' "$1" || echo '  - 読めません'
+            else
+              echo '  - 未実行'
+            fi
+          }
           leftovers() {
             if [ -s "$1" ]; then jq -c '.production.workdir_leftovers' "$1" || echo 読めません; else echo 未実行; fi
           }
           {
             echo '### audio-engine-check'
-            # 結論を先頭に置く。
-            cat "$out/sandbox_variants.md" 2>/dev/null || echo '- 隔離の追加許可の実測: 未実行'
-            echo
             echo "- ステップ: 段1 $STAGE1 / 段2 $STAGE2 / 段3 $STAGE3"
             echo "- 本番の文面（合否）: 段1 $(verdict "$out/stage1.json" production) / 段3 $(verdict "$out/stage3.json" production)"
-            echo "- 厳しい文面（参考）: 段1 $(verdict "$out/stage1.json" strict) / 段3 $(verdict "$out/stage3.json" strict)"
+            echo "- 厳しい文面（合否）: 段1 $(verdict "$out/stage1.json" strict) / 段3 $(verdict "$out/stage3.json" strict)"
+            echo "- 隔離の外を読めない・書けない・ネットワークに出られない（合否）:"
+            boundary "$out/stage1.json"
             echo "- 作業領域に残ったもの（本番の文面）: 段1 $(leftovers "$out/stage1.json") / 段3 $(leftovers "$out/stage3.json")"
             echo "- macOS: $(sw_vers -productVersion) / $(sysctl -n hw.model) / $(sysctl -n machdep.cpu.brand_string)"
             if [ -f "$out/chibi_asr_engine" ]; then
@@ -188,14 +193,6 @@ jobs:
                 echo '```'
               fi
             done
-            if [ -s "$out/sandbox_variants.json" ]; then
-              echo '<details><summary>変種の JSON</summary>'
-              echo
-              echo '```json'
-              cat "$out/sandbox_variants.json"
-              echo '```'
-              echo '</details>'
-            fi
             echo "#### 録音中の認識の遅れ（合否に使わない）"
             if [ -s "$out/stream.json" ]; then
               echo '```json'
@@ -211,16 +208,6 @@ jobs:
               echo 未実行
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: upload the diagnosis
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: audio-engine-diagnosis-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/audio-engine/*.json
-            ${{ runner.temp }}/audio-engine/sandbox_variants.md
-          retention-days: 3
-          if-no-files-found: warn
       - name: upload the engine
         if: ${{ always() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
