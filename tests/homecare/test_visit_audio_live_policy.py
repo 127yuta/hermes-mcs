@@ -139,7 +139,7 @@ def test_without_approval_or_explained_scope_nothing_live_is_allowed(world):
                              visit_id=world.visit)
     assert codes(decision) == (None, None, "scope_unknown", "scope_unknown", "scope_unknown")
     decision = policy.decide(world.db, phase="start", demo=False, actor_context=session(world.actor),
-                             visit_id=world.visit, explained=world.source.explained)
+                             visit_id=world.visit, explained=world.source.explained, config_digest="c" * 64)
     assert codes(decision) == (None, None, "not_approved", "not_approved", "not_approved")
 
 
@@ -377,13 +377,35 @@ def test_the_callers_readiness_is_used_without_reading_the_configuration_again(w
     assert codes(world.decide(transcription_ready=False)) == ("transcription_not_ready",) * 5
 
 
+def test_inside_a_transaction_the_caller_must_bring_the_readiness(world, monkeypatch):
+    def unread(db, **kwargs):
+        raise AssertionError("configuration read while a transaction is open")
+
+    world.audio_id = world.start()
+    second = new_visit(world.db, world.actor, world.patient, "11:00")
+    fresh = {"visit_id": second, "actor_context": session(world.actor, "b" * 32)}
+    monkeypatch.setattr(homecare_transcription, "ready", unread)
+    with transaction(world.db):
+        assert codes(world.decide(transcription_ready=True, **fresh)) == OK
+        assert codes(world.running(transcription_ready=True)) == OK
+        for call in (lambda: world.decide(**fresh), world.running):
+            with pytest.raises(ValueError, match="bad_request"):
+                call()
+
+
+def test_without_a_sign_in_nothing_about_the_target_is_told(world):
+    for arguments in ({"visit_id": 999}, {"phase": "respond", "audio_id": 999}):
+        assert world.decide(actor_context=None, **arguments).recording == "auth_required"
+
+
 def test_transcription_turned_off_refuses_a_start(world, monkeypatch):
     monkeypatch.setattr(homecare_transcription, "ready", REAL_READY)
     set_switch(world.db, world.actor, homecare_transcription.ENABLED, False)
     assert codes(world.decide()) == ("transcription_not_ready",) * 5
 
 
-def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path):
+@pytest.mark.parametrize("separation", [False, True], ids=["separation_off", "separation_on"])
+def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path, separation):
     core = homecare_testkit.through(homecare_modules.CORE, "delivered_documents", tmp_path / "core_0085")
     db = homecare_store.connect(tmp_path / "legacy.db", (core, *REGISTRY.modules[1:]))
     try:
@@ -395,6 +417,8 @@ def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path):
         visit = new_visit(db, actor, patient)
         for key in (audio.ENABLED_KEY, policy.LIVE_SPEAKER_KEY):
             set_switch(db, actor, key)
+        # 有効にした組は、分離の同意表が無い分岐を通る
+        set_switch(db, actor, diarization.DIARIZATION_ENABLED_KEY, separation)
         consent_id = write(db, actor, "audio-consent.record", {
             "patient": patient, "expected_version": 0,
             "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},

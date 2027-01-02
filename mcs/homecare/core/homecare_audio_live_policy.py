@@ -73,13 +73,19 @@ def _switch(db, key):
     return homecare_settings.stored_value(db, SETTINGS, key) is True
 
 
-def _recording_blocker(db, visit, row, actor_context, starting, transcription_ready, now):
-    """録音自体を続けられない理由。既存の開始と片の受付と同じ条件と順序で確かめる。"""
+def _access_blocker(db, actor_context, now):
+    """対象を読む前に確かめる理由。受け口と同じく、サインインの無い呼出しには訪問や録音の有無を返さない。"""
     if audio.restored(db):
         return "restored"
     context = actor_context or {}
     if not (context.get("session_tag") and diarization._session_valid(db, context, now)):
         return audio.caller_blocker(db, actor_context) or "auth_required"
+    return None
+
+
+def _recording_blocker(db, visit, row, actor_context, starting, transcription_ready, now):
+    """訪問と録音の行を確かめた、録音自体を続けられない理由。復旧の保留とサインインは ``_access_blocker`` が先に確かめる。"""
+    context = actor_context
     # 保存用認識はここでは実体を読まない。呼出元が不可を確かめた場合だけ反映する。
     reason = audio.blocker(db, visit, starting=starting, transcription_ready=transcription_ready is not False)
     reason = reason or audio.assignment_blocker(visit, context.get("staff_id"))
@@ -118,15 +124,15 @@ def decide(db, *, phase, demo, actor_context, visit_id=None, meeting_id=None, au
     """この訪問でいま使える機能。``phase`` が start 以外なら ``audio_id`` の録音を照合する。
 
     ``actor_context`` はサインインの情報。``session_id`` があればサインインの取消し・期限・無操作も確かめるので、
-    リクエストの外で呼ぶ ``infer`` では ``session_id`` を含めて渡す。``demo`` は体験版のサーバーかどうか。
+    リクエストの外で呼ぶ ``infer`` では、呼出し側が ``session_id`` を渡す（サインイン無しの起動では ``None``）。``demo`` は体験版のサーバーかどうか。
     ``capabilities()`` は承認済み構成の能力の集合、``config_digest`` はその構成の識別値（64桁の16進。無ければ録音中の
     機能は不可）、``explained(db, patient_id)`` は現行の説明に含まれる録音中の利用を返す。切替えが無効なら呼ばない。
     ``generation``・``speaker_generation`` に前回の値を渡すと、変わっていた場合は録音中の機能を
     ``generation_changed`` にする。``instance`` は起動ごとに1回作る実行の識別子で、省くとこのプロセスの値。
 
     台帳は1つの読取りで確かめる。保存用認識の準備は構成の実体を読むので取引の外で、開始と、先行処理がほかの条件を
-    満たすときだけ確かめる。確かめていない ``transcription`` は ``not_checked``。取引の中から呼ぶ場合は、確認済みの値を
-    ``transcription_ready`` で渡す。``meeting_id`` を渡すとすべて ``meeting`` を返すので、会議の録音の可否には使わない。"""
+    満たすときだけ確かめる。確かめていない ``transcription`` は ``not_checked``。取引の中から呼んで確認が要る場合は、
+    確認済みの値を ``transcription_ready`` で渡す。渡さなければ ``ValueError("bad_request")``。``meeting_id`` を渡すとすべて ``meeting`` を返すので、会議の録音の可否には使わない。"""
     if phase not in PHASES:
         raise ValueError("bad_request")
     if meeting_id is not None:
@@ -152,12 +158,17 @@ def decide(db, *, phase, demo, actor_context, visit_id=None, meeting_id=None, au
         if isinstance(result, Decision):
             return result
         # 保存用認識の確認が要る患者。読取りを閉じてから確かめ、全体を読み直す。
+        if db.in_transaction:
+            raise ValueError("bad_request")  # 呼出元の取引を握ったまま構成の実体を読まない
         transcription_ready = bool(audio._transcription_ready(db, result))
 
 
 def _decide(db, *, starting, demo, actor_context, visit_id, audio_id, generation, speaker_generation,
             transcription_ready, capabilities, explained, config_digest, instance, now):
     """``Decision``。保存用認識の確認が先に要るときは、その患者の番号。"""
+    reason = _access_blocker(db, actor_context, now)
+    if reason is not None:
+        return _denied(reason)
     visit = audio._visit(db, visit_id)
     row = None if starting else audio._row(db, visit_id, audio_id)
     patient_id = visit["patient_id"]
