@@ -11,13 +11,17 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_api
 import homecare_audio as audio
+import homecare_audio_approval as approval
 import homecare_audio_locks as locks
 import homecare_audio_pipeline as pipeline
 import homecare_audio_retention as retention
+import homecare_inference_contract as contract
 import homecare_transcription as transcription
 import local_chat_homecare as hc
 from test_visit_audio_pipeline import (
+    _ENQUEUE,
     NOW_BASE,
     REGISTRY,
     TAG,
@@ -314,24 +318,51 @@ def test_leftover_work_folders_are_removed_only_under_the_ledger_lock(env, tmp_p
     assert not folder.exists()
 
 
-def test_a_stop_request_leaves_a_wake_only_after_its_commit(env):
-    db, actor = env["db"], env["actor"]
+@pytest.mark.parametrize("stop_tag,closed,has_gap", [
+    (TAG, "sealed", 0),
+    ("c" * 32, "interrupted", 1),  # 始めたサインインと違う停止は欠けありで閉じる
+])
+def test_a_committed_stop_starts_the_text_without_the_patrol(env, monkeypatch, stop_tag, closed, has_gap):
+    db, actor, root = env["db"], env["actor"], env["root"]
     visit_id = _new_visit(db, actor, env["patient"])
     audio_id = _record_audio(db, actor, visit_id, stop_reason=None)
-    seen: list[str] = []
+    clock = SimpleNamespace(time=lambda: NOW_BASE + 10, monotonic=time.monotonic)
+    for module in (approval, audio, pipeline, homecare_api):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(contract, "CRITERIA", env["criteria_path"])
+    monkeypatch.setattr(transcription, "enqueue", lambda *a, **kw: _ENQUEUE(*a, root=root, **kw))
+    prepare = pipeline.prepare_intake
+    monkeypatch.setattr(pipeline, "prepare_intake", lambda conn: prepare(conn, root=root))
+    worker, db_path = _worker(env, monkeypatch)
+    _real_pipeline(env, monkeypatch)
+    server, patrols = _service(monkeypatch, db_path, worker)
+    server.tailnet_host, server.route_settings = "synthetic.example", None
+    hc._BG_SYNC_NEXT[str(db_path.resolve())] = math.inf
+    seen, wake = [], worker.wake
 
-    def wake():
-        # 別の接続から停止後の状態が読める＝確定した後に合図している。
-        seen.append(db.execute("SELECT state FROM visit_audio WHERE audio_id=?", (audio_id,)).fetchone()[0])
+    def observed_wake():
+        # 別の接続から停止と受付が読める＝確定した後に合図している。
+        seen.append(tuple(db.execute(
+            "SELECT a.state,a.has_gap,t.state FROM visit_audio a JOIN visit_transcripts t USING(audio_id) "
+            "WHERE a.audio_id=?", (audio_id,)).fetchone()))
+        wake()
 
-    server = SimpleNamespace(
-        homecare=Path(db.execute("PRAGMA database_list").fetchone()["file"]), homecare_registry=REGISTRY,
-        snapshot=None, allowed=None, tailnet_host="synthetic.example", route_settings=None,
-        transcription=SimpleNamespace(wake=wake),
-    )
-    hc.answer(
-        server, "POST", "audio.stop",
-        body={"actor": actor, "visit": visit_id, "audio": audio_id, "last_seq": 1, "reason": "interrupted"},
-        session_member=actor, session_tag=TAG,
-    )
-    assert seen == ["interrupted"]
+    monkeypatch.setattr(worker, "wake", observed_wake)
+    try:
+        hc.answer(
+            server, "POST", "audio.stop",
+            body={"actor": actor, "visit": visit_id, "audio": audio_id, "last_seq": 1, "reason": "stopped"},
+            session_member=actor, session_tag=stop_tag,
+        )
+        assert seen == [(closed, has_gap, "queued")]
+        assert worker.thread is None  # 要求は認識を始めず、待たない
+        assert hc.background_sync(server) is False
+        worker.thread.join(timeout=30)
+        assert not worker.thread.is_alive()
+        assert _states(db) == {audio_id: "ready"}
+        assert db.execute(
+            "SELECT has_gap FROM visit_transcript_jobs WHERE audio_id=?", (audio_id,),
+        ).fetchone()[0] == has_gap
+        assert patrols == []
+    finally:
+        worker.close()
