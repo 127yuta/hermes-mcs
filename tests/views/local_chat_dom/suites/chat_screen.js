@@ -1579,6 +1579,7 @@ async function checkChatCardDensity() {
     assert.match(content(orphan.querySelector(".chat-reply-quote")), /返信先の投稿は未取得です。/);
     const removed = card(row(118, "返信", {parent_id: 11, reply_card: {sender_name: "合成 看護", body_state: "deleted", snippet: null, posted_at_ts: 1793491200}}));
     assert.match(content(removed.querySelector(".chat-reply-quote")), /削除された投稿への返信です。/);
+    assert.ok(removed.querySelector(".chat-reply-quote-state"), "a state note is never cut to one line");
     assert.ok(removed.querySelector(".chat-reply-quote").querySelector(".timestamp"), "a deleted root keeps its time");
     const answered = card(row(119, "投稿", {stored_replies: 1, reply_count: 1,
       last_reply: {posted_at_ts: 1793491200, sender_name: "合成 薬剤", body_state: "full", snippet: "合成の返信", complete: true}}));
@@ -1591,6 +1592,7 @@ async function checkChatCardDensity() {
       "only a reply card steps in");
     assert.equal(named.querySelector(".post-content").firstElementChild.className, "chat-reply-quote", "the answer's context comes first");
     assert.match(content(named.querySelector(".chat-reply-quote-text")), /親の 抜粋/);
+    assert.equal(named.querySelector(".chat-reply-quote-state"), null, "an excerpt keeps its line limit");
     assert.equal(content(named.querySelector(".post-role")), "薬剤師 · 合成薬局", "profession and organization sit beside the name");
     assert.equal(named.querySelector(".post-organization"), null);
     assert.doesNotMatch(content(named.querySelector(".chat-tiers > summary") || document.createElement("div")), /所属/);
