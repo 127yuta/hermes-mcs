@@ -4,13 +4,22 @@
 // stop reasons from the document itself. Each confirm and each provision is its own transaction, sent one after the
 // other: a refusal keeps what was done, and a lost answer stops the run until the set is read again.
 const VISIT_REPORT_SET_STAGES = {draft: "下書き", correcting: "訂正中"};
+// Events of this edition remain while no provision stands: every one of them was reversed.
+const visitReportSetReversed = row => row.status === "confirmed" && !row.provided_on && !row.recorded_provided_on &&
+  row.provision_events > 0;
 function visitReportSetStage(row) {
   if (row.status !== "confirmed") return VISIT_REPORT_SET_STAGES[row.status] || "状態を確認できない";
   if (row.provided_on) return `提供した（${row.provided_on}）`;
   if (row.recorded_provided_on) return `提供日の確認が必要（${row.recorded_provided_on}）`;
-  // Events of this edition remain while no provision stands: every one of them was reversed.
-  if (row.provision_events > 0) return "提供の記録は打ち消し済み";
+  if (visitReportSetReversed(row)) return "提供の記録は打ち消し済み";
   return row.confirmed_version > 0 && row.output_version === row.confirmed_version ? "出力した" : "確定済み";
+}
+// What the ledger still lacks for a confirmed edition. A reversed provision was recorded, so only the output can be missing.
+const VISIT_REPORT_SET_OUTPUT = {output: "", previous_output: "訂正後の版の出力の記録が見つかりません",
+  unrecorded: "出力の記録が見つかりません"};
+function visitReportSetNotices(row) {
+  const text = visitReportSetReversed(row) ? VISIT_REPORT_SET_OUTPUT[row.state] ?? row.message : row.message;
+  return text ? [text] : [];
 }
 function visitReportSetName(row) {
   const name = row.recipient || (row.organization_id ? `事業所ID ${row.organization_id}` : "宛先の名称未入力");
@@ -233,7 +242,7 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
       const record = drafts.get(row.document_id);
       const version = row.confirmed_version > 0 ?
         `${row.status === "correcting" ? "前の確定" : "確定"} 第${row.confirmed_version}版` : "未確定";
-      const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
+      const reasons = row.status === "confirmed" ? visitReportSetNotices(row) : visitReportSetReasons(row, record);
       const stage = el("span");
       const showStage = text => {stage.textContent = `${text} ・ ${version} ・ 文書 ${row.document_id}`;};
       showStage(visitReportSetStage(row));

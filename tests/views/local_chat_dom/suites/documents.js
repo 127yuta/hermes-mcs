@@ -7350,6 +7350,24 @@ async function checkVisitReportSetShowsUnknownRow() {
   });
 }
 
+// サーバーの案内は打ち消しを区別しない。打ち消し済みの行では、提供の文だけを外して出力の不足は残す。
+async function checkVisitReportSetReversedNotices() {
+  await withReportMaker(async h => {
+    const cases = [
+      ["output", 2, "提供の記録が見つかりません", []],
+      ["previous_output", 1, "訂正後の版の出力の記録と提供の記録が見つかりません", ["訂正後の版の出力の記録が見つかりません"]],
+      ["unrecorded", null, "出力の記録と提供の記録が見つかりません", ["出力の記録が見つかりません"]],
+    ];
+    for (const [state, output_version, message, kept] of cases) for (const provision_events of [2, 0]) {
+      h.status = [setRow({status: "confirmed", version: 5, confirmed_version: 2, digest: "合成1", state, message, output_version, provision_events})];
+      const box = await reportSet(), row = box.querySelector(".visit-report-set-row");
+      assert.equal(/提供の記録は打ち消し済み/.test(content(row)), provision_events > 0);
+      assert.deepEqual(row.querySelectorAll(".hc-caution").map(node => node.textContent), provision_events ? kept : [message]);
+      box.remove();
+    }
+  });
+}
+
 async function checkVisitReportSetWaitsForReadBack() {
   await withReportMaker(async h => {
     h.status = [setRow(), setRow({document_id: 15, status: "confirmed", version: 3, confirmed_version: 1,
@@ -8096,6 +8114,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetResumesFollow)),
   whenPharmacy(each(checkVisitReportSetWaitsForReadBack)),
   whenPharmacy(each(checkVisitReportSetShowsUnknownRow)),
+  whenPharmacy(each(checkVisitReportSetReversedNotices)),
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),

@@ -12170,6 +12170,7 @@
   {
    "name": "pharmacy_report_set.js",
    "provides": [
+    "VISIT_REPORT_SET_OUTPUT",
     "VISIT_REPORT_SET_STAGES",
     "refreshVisitReportHistory",
     "visitReportProvisions",
@@ -12178,7 +12179,9 @@
     "visitReportSet",
     "visitReportSetIssues",
     "visitReportSetName",
+    "visitReportSetNotices",
     "visitReportSetReasons",
+    "visitReportSetReversed",
     "visitReportSetStage"
    ],
    "needs": {
