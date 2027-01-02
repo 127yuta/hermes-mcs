@@ -191,6 +191,20 @@ def test_an_ordered_day_still_passes_the_later_checks():
     assert all(row["current"] is None for row in _now(*pair, third)["rows"])
 
 
+def test_an_ordered_day_stays_ordered_when_a_later_day_arrives():
+    now = _now(_pain(1, f"本日7時30分、{NRS}6。", "6"), _pain(2, f"本日10時30分、{NRS}3。", "3", hours=9), _pain(3, f"本日9時30分、{NRS}5。", "5", day=1))
+    assert _current(now) == [(("5", "10-16T09:30"), "3")] and now["attention"] == []
+    assert now["rows"][0]["comparison"] == "comparable"
+
+
+def test_two_hundred_ordered_days_cite_only_the_last_two_values():
+    now = _now(*(_pain(day * 4 + n + 1, f"本日{7 + n}時、{NRS}{(day + n) % 9 + 1}。", str((day + n) % 9 + 1), day=day)
+                 for day in range(200) for n in range(4)))
+    row, = now["rows"]
+    assert (row["current"]["refs"], row["previous"]["refs"]) == (["fact-800"], ["fact-799"])
+    assert now["attention"] == [] and set(now["sources"]) == {"fact-799", "fact-800"}
+
+
 def _withdrawal(fact):
     """A signed withdrawal of this one record, as the projection reads it."""
     return [{"entity": projection.dependency_entity(fact), "axis": axis, "day": "2026-10-15",

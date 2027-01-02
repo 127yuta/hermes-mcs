@@ -238,7 +238,8 @@ def settle(assessed) -> tuple:
     days = _occasions(judged, occurrences)
     while days:
         later, read = judge(fid for day in days for fid in day["earlier"])
-        states = {r["fact"]["id"]: r["state"] in _STANDING or r.get("doubted") for r in later["reports"]}
+        # A later day makes the last one history, which settles it as well.
+        states = {r["fact"]["id"]: r["state"] in (*_STANDING, "history") or r.get("doubted") for r in later["reports"]}
         kept = [day for day in days if all(states[fid] for fid in day["last"])]
         if len(kept) == len(days):
             judged, occurrences = later, read
