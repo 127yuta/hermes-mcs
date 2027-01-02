@@ -1598,6 +1598,7 @@ async function checkLedgerTimeline() {
   await checkSheetReread(patient);
   await checkChartTabSwitch(patient);
   await checkPatientRoutes(patient);
+  await checkPatientRoutesThroughSheet(patient);
 }
 
 function sheetReads(reply) {
@@ -2496,6 +2497,58 @@ async function checkPatientRoutes(patient) {
     assert.equal(home.patientTurn.workTarget, undefined);
   } finally {
     run("stopPatientReads()");
+    sandbox.api = api;
+    Object.assign(home, before);
+  }
+}
+// The selected visit and prescription also pass through a patient sheet that was read and drawn.
+async function checkPatientRoutesThroughSheet(patient) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), bar = document.getElementById("heading-actions");
+  const before = {...home}, api = sandbox.api, query = document.querySelector, reads = [];
+  const room = {project_id: 101}, chart = {...patient, version: 2, conditions: [], keypersons: []};
+  const module = {key: "synthetic.work", label: "職種の記録", render: () => sandbox.el("section", "職種の本文")};
+  const work = {patient: 1, visit: 30, prescription: 23, section: "records", current: () => true};
+  const selected = () => {
+    const {visit, prescription, section} = home.patientTurn.workTarget || {};
+    return [visit, prescription, section];
+  };
+  try {
+    document.querySelector = () => null;
+    sandbox.api = async (kind, params) => {
+      reads.push([kind, {...params}]);
+      if (kind === "hc/sheet-timeline") return {patient: chart, mcs: room, timeline: {...room, items: []}};
+      if (kind === "hc/patient") return {patient: chart, mcs: room, team: []};
+      if (kind === "hc/sheet") return {patient: chart, mcs: room, sheet_revision: "61:2026-12-20",
+        ...(params.part === "overview" ? {profile_sections: []} :
+          {team: [], next_visits: [], recent_visits: [], professionals: [], files: [], modules: {}})};
+      throw Error("合成の取得失敗");
+    };
+    Object.assign(home, {mode: "patients", patientView: "unified", enabled: true, readOnly: false,
+      meta: {...home.meta, modules: [{name: "synthetic"}]}, modules: {synthetic: {patientTab: module}}});
+    const fromHeading = label => button(bar, label), fromCard = label => button(home.page.querySelector(".sheet-overview"), label);
+    for (const [label, entry, route] of [["MCS投稿", fromHeading, "hc/sheet-timeline"], ["訪問・業務", fromHeading, "hc/patient"],
+      ["登録内容", fromHeading, "hc/patient"], ["職種の記録", fromHeading, "hc/patient"], ["訪問・業務", fromCard, "hc/patient"]]) {
+      await sandbox.showHcPatient(1, "timeline", "", null, null, work);
+      await button(bar, "患者情報へ戻る").onclick();
+      assert.ok(home.page.querySelector(".sheet-related"), "the whole sheet was read");
+      assert.deepEqual(selected(), [30, 23, ""], "the sheet keeps the selected work");
+      reads.length = 0;
+      await entry(label).onclick();
+      assert.deepEqual([reads[0][0], reads[0][1].patient], [route, 1]);
+      assert.equal(bar.querySelector("h2").textContent, label);
+      assert.deepEqual(selected(), [30, 23, ""], `${label} opens with the selected work`);
+    }
+    // Another operator's sheet starts without it.
+    await sandbox.showHcPatient(1, "timeline", "", null, null, work);
+    home.actor = 99;
+    await sandbox.showHcPatient(1, "sheet");
+    assert.ok(home.page.querySelector(".sheet-related"));
+    assert.equal(home.patientTurn.workTarget, undefined);
+    await fromCard("訪問・業務").onclick();
+    assert.equal(home.patientTurn.workTarget, undefined);
+  } finally {
+    run("stopPatientReads()");
+    document.querySelector = query;
     sandbox.api = api;
     Object.assign(home, before);
   }
