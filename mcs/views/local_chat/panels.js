@@ -1,11 +1,17 @@
 "use strict";
 // Patient views: the index of records, panels, the side status rail, search and the registered-data views.
+// A sheet drawn before the list arrives, or after the read failed, draws its entries again from the result.
 async function loadSections() {
+  state.sectionsFailed = false;
   try {
     const data = await api("sections");
     state.sections = [["", "タイムライン"], ...data.items.map(item => [item.key, item.label]), ["registered", "MCS登録データ"]];
     viewTabs();
-  } catch (error) {fail(error);}
+  } catch (error) {
+    state.sectionsFailed = true;
+    fail(error);
+  }
+  hc.page?.querySelector(".sheet-records")?.refresh();
 }
 const searchTab = "@search", requestsTab = "@requests";
 function stopPostSearch() {

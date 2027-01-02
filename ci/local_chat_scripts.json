@@ -864,7 +864,8 @@
      "rowTable"
     ],
     "homecare_registry.js": [
-     "closingSession"
+     "closingSession",
+     "hc"
     ],
     "app_runtime.js": [
      "acquisitionLabel",
@@ -5886,10 +5887,12 @@
      "actionHelp",
      "card",
      "chip",
+     "clearPageError",
      "connection",
      "el",
      "fail",
      "fmt",
+     "holdFocus",
      "icon",
      "kv",
      "panelReads",
@@ -5951,6 +5954,7 @@
      "scopeParams",
      "scroller",
      "startPatientReads",
+     "state",
      "usePendingSnapshot"
     ],
     "app.js": [
@@ -5964,6 +5968,7 @@
      "patientNow"
     ],
     "panels.js": [
+     "loadSections",
      "panelNotes",
      "recordLinks",
      "recordSections",

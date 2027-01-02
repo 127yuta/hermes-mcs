@@ -1212,6 +1212,84 @@ async function checkRecordIndex() {
     run("viewTabs()");
   }
 }
+// The sheet can be drawn before the list of records arrives, or after that read failed.
+async function checkSheetRecordEntries() {
+  const run = code => vm.runInContext(code, sandbox), state = run("state"), home = run("hc"), nav = run("hcNav");
+  const before = {sections: state.sections, sectionsFailed: state.sectionsFailed, project: state.project};
+  const old = {page: home.page, readOnly: home.readOnly, enabled: home.enabled, resident: home.resident};
+  const api = sandbox.api, openRoom = nav.openPatientRoom, banner = document.getElementById("error");
+  const shown = [banner.hidden, banner.textContent], opened = [], waiting = [];
+  const list = {items: [{key: "states", label: "患者の状態"}]};
+  let patient = 4;
+  const sheet = id => {
+    const card = run("mcsCard")({project_id: 100 + id, kind: "patient_room"}, () => patient === id, id,
+      {project: 100 + id, result: Promise.resolve(null)});
+    home.page = sandbox.el("div", null, "hc-page", card);
+    document.body.append(home.page);
+    return card;
+  };
+  const keys = card => card.querySelectorAll(".ledger-link").map(node => node.dataset.view);
+  const settleRead = async (index, error) => {
+    if (error) waiting[index].reject(error); else waiting[index].resolve(list);
+    for (let i = 0; i < 5; i++) await tick();
+  };
+  try {
+    sandbox.api = kind => kind === "sections" ? new Promise((resolve, reject) => waiting.push({resolve, reject}))
+      : Promise.reject(Error("合成の取得失敗"));
+    nav.openPatientRoom = async (id, link, key) => {opened.push([id, link.project_id, key]);};
+    Object.assign(home, {readOnly: true, enabled: false, resident: false});
+    Object.assign(state, {sections: [["", "タイムライン"]], sectionsFailed: false, project: null});
+    // The patient's sheet comes first.
+    run("loadSections()");
+    const first = sheet(4);
+    assert.deepEqual(keys(first), []);
+    await settleRead(0);
+    assert.deepEqual(keys(first), ["states", "registered"], "the entries follow the list");
+    await first.querySelectorAll(".ledger-link")[0].onclick();
+    assert.deepEqual(opened.splice(0), [[4, 104, "states"]]);
+    // A failed read says so and can be tried again in place.
+    home.page.remove();
+    state.sections = [["", "タイムライン"]];
+    run("loadSections()");
+    const failed = sheet(4);
+    await settleRead(1, Error("合成の取得失敗"));
+    assert.match(content(failed), /記録の一覧を読み込めませんでした/);
+    const again = failed.querySelector(".sheet-records").querySelector(".read-problem").querySelector("button");
+    again.onclick();
+    await settleRead(2);
+    assert.deepEqual(keys(failed), ["states", "registered"]);
+    assert.equal(failed.querySelector(".sheet-records").querySelector(".read-problem"), null);
+    assert.equal(banner.hidden, true, "the page no longer reports the failed read");
+    // The list arrives after another patient was opened: each card keeps its own room.
+    home.page.remove();
+    state.sections = [["", "タイムライン"]];
+    run("loadSections()");
+    const left = sheet(4);
+    home.page.remove();
+    patient = 5;
+    const next = sheet(5);
+    await settleRead(3);
+    assert.deepEqual(keys(left), [], "the previous patient's card is not drawn again");
+    await next.querySelectorAll(".ledger-link")[0].onclick();
+    assert.deepEqual(opened, [[5, 105, "states"]]);
+    // A card still on the page whose turn has ended stays as it is.
+    state.sections = [["", "タイムライン"]];
+    run("loadSections()");
+    patient = 4;
+    await settleRead(4);
+    assert.deepEqual(next.querySelectorAll(".ledger-link").length, 2);
+    next.querySelectorAll(".ledger-link")[0].onclick();
+    assert.equal(opened.length, 1);
+  } finally {
+    home.page?.remove();
+    sandbox.api = api;
+    nav.openPatientRoom = openRoom;
+    Object.assign(home, old);
+    Object.assign(state, before);
+    [banner.hidden, banner.textContent] = shown;
+    run("viewTabs()");
+  }
+}
 // Beside the record the index shows no name to press. Closing it there would leave no way to open it again.
 async function checkRecordIndexEscape() {
   const run = code => vm.runInContext(code, sandbox), index = document.getElementById("record-index");
@@ -1766,6 +1844,7 @@ module.exports = [
   direct(checkReviewFixes),
   direct(checkTabRow),
   direct(checkRecordIndex),
+  direct(checkSheetRecordEntries),
   direct(checkRecordIndexEscape),
   direct(checkDisplayGaps),
 ];

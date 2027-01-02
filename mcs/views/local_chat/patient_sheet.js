@@ -619,7 +619,21 @@ function mcsCard(link, current, patientId, pending, now) {
     open: row => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: patientId, room: link}).catch(fail)});
   const posts = latestPosts(link, current, patientId);
   const group = link.kind === "facility_group";
-  const records = recordLinks(recordSections().slice(1), key => current() && openPatientRoom(patientId, link, key).catch(fail));
+  const records = el("div", null, "sheet-records");
+  const drawRecords = () => records.replaceChildren(
+    recordLinks(recordSections().slice(1), key => current() && openPatientRoom(patientId, link, key).catch(fail)),
+    ...(state.sectionsFailed ? [readProblem("記録の一覧を読み込めませんでした。", null, async () => {
+      clearPageError();
+      await loadSections();
+    }, current)] : []));
+  // The list is the same for every patient; the room and the guard stay those of this card.
+  records.refresh = () => {
+    if (!current() || !records.isConnected) return;
+    const restore = holdFocus(records), key = document.activeElement?.dataset?.view;
+    drawRecords();
+    restore(key && [...records.querySelectorAll(".ledger-link")].find(node => node.dataset.view === key));
+  };
+  drawRecords();
   return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief, records], {wide: true, actions: [open]});
 }
 // This is a recorded view of the room. Request the three newest parent posts only on expansion.
