@@ -1621,6 +1621,8 @@ const _audioOpsModule = (() => {
     let generation = 0;
     let statusData = null;
     let candidates = [];
+    let candidatesRead = false; // 候補を読み取れたときだけ 0 件と言える
+    let candidatesError = "";
     let selectedAsrKey = "";
     let selectedDiarizer = "none";
     let pendingDigest = initialConfigDigest || null;
@@ -1878,7 +1880,9 @@ const _audioOpsModule = (() => {
           "ASR と話者分離を独立して選びます。候補を選んでもモデルは起動せず、切替も始まりません。",
           "hc-quiet"));
 
-        if (!groups.length) {
+        if (candidatesError) {
+          selectorBox.append(readProblem(candidatesError, null, () => load()));
+        } else if (!groups.length) {
           selectorBox.append(el("p", "選択できる登録構成が見つかりません。導入先の Mac で候補の登録と承認を確認してください。", "hc-quiet"));
         } else {
           const asrSelect = el("select", null, "", {
@@ -1974,7 +1978,7 @@ const _audioOpsModule = (() => {
             }
           }
         }
-        nodes.push(selectorBox);
+        if (candidatesRead || candidatesError) nodes.push(selectorBox);
       }
 
       // 復帰パネル（previous がある、または要復旧時）
@@ -2196,20 +2200,43 @@ const _audioOpsModule = (() => {
         const status = await client.get("ops/audio.status", {signal: merged.signal});
         if (!read.current() || !officeMatches(expectedOffice, status)) return;
         if (!status || typeof status !== "object") throw new Error("応答を読み取れませんでした。");
-        statusData = status;
+        // 読取りがすべて終わるまで表示中の状態は変えない。前回の候補と承認状態は持ち越さない。
+        let nextCandidates = [];
+        let nextCandidatesRead = false;
+        let nextCandidatesError = "";
+        const takeCandidates = (reply, list) => {
+          if (reply.ok && Array.isArray(list)) {
+            nextCandidates = list;
+            nextCandidatesRead = true;
+          } else {
+            nextCandidatesError = `登録構成を取得できませんでした。${codeText(reply.data?.error, "時間をおいて再読み込みしてください。")}`;
+          }
+        };
 
-        // 候補カタログはステータス応答に含まれる場合それを使い、無ければ操作可能かつ比較有効時のみ inspect で取得。
-        if (Array.isArray(status.candidates)) {
-          candidates = status.candidates;
+        // 候補は管理者を照合する切替 API から取得する。切替が無効なら、従来どおり比較有効時のみ inspect で取得。
+        if (status.selected_config?.registry_broken === true) {
+          nextCandidatesError = codeText("registry_corrupt");
+        } else if (Array.isArray(status.candidates)) {
+          takeCandidates({ok: true}, status.candidates);
         } else if (Array.isArray(status.registry?.candidates)) {
-          candidates = status.registry.candidates;
+          takeCandidates({ok: true}, status.registry.candidates);
+        } else if (resolveBool(canOperate, true) && status.flags?.switch_enabled === true) {
+          // 予約中・確定中は選択欄を出さないので取り直さない。
+          if (status.switch?.status !== "reserved" && status.switch?.status !== "committing") {
+            const list = await client.post("api/ops/audio.switch", {action: "candidates"}, {signal: merged.signal});
+            if (!read.current() || !officeMatches(expectedOffice, list.data)) return;
+            takeCandidates(list, list.data?.candidates);
+          }
         } else if (resolveBool(canOperate, true) && status.flags?.benchmark_enabled === true) {
           const insp = await client.post("api/ops/audio.runs", {action: "inspect"}, {signal: merged.signal});
           if (!read.current() || !officeMatches(expectedOffice, insp.data)) return;
-          if (insp.ok && Array.isArray(insp.data?.registry?.candidates)) {
-            candidates = insp.data.registry.candidates;
-          }
+          takeCandidates(insp, insp.data?.registry?.candidates);
         }
+        statusData = status;
+        candidates = nextCandidates;
+        candidatesRead = nextCandidatesRead;
+        candidatesError = nextCandidatesError;
+        if (candidatesError) plannedSwitch = null;
 
         syncInitialSelection();
         renderView();
