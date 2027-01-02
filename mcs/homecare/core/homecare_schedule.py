@@ -669,7 +669,7 @@ def _external_rows_for_patient(db, patient_id, day):
     return rows.values()
 
 
-def _patient_conditions(db, patient_id, dates, *, include_done, moving_visit):
+def _patient_conditions(db, registry, patient_id, dates, *, include_done, moving_visit, kind=None):
     """Certain patient-side blocks and uncertain external appointments for the slot search.
 
     Preferences narrow the candidates, never refuse a manual choice. An untimed external appointment
@@ -679,49 +679,54 @@ def _patient_conditions(db, patient_id, dates, *, include_done, moving_visit):
     if patient is None:
         raise ValueError("not_found")
     days = {}
-    if patient["status"] != "active":
+    # Errands such as collection may remain after care ends. A manual destination errand
+    # (bereavement collection) also does not depend on the patient's own presence or preference.
+    errand = bool(kind and homecare_visits.is_errand(kind))
+    manual_destination = kind in registry.manual_destinations
+    if patient["status"] != "active" and not errand:
         for current in dates:
             _close_condition(days, current.isoformat(), "patient_inactive")
-    for row in db.execute(
-            "SELECT started_on,ended_on FROM patient_absences WHERE patient_id=? AND started_on<=? "
-            "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, last, first)):
-        end = row["ended_on"] or last
+    if not manual_destination:
+        for row in db.execute(
+                "SELECT started_on,ended_on FROM patient_absences WHERE patient_id=? AND started_on<=? "
+                "AND (ended_on IS NULL OR ended_on>=?)", (patient_id, last, first)):
+            end = row["ended_on"] or last
+            for current in dates:
+                day = current.isoformat()
+                if max(first, row["started_on"]) <= day <= min(last, end):
+                    _close_condition(days, day, "patient_absent")
+        preference = homecare_preferences.of_patient(db, patient_id)
+        preferred_days = weekday_set(preference["preferred_weekdays"])
+        pref_start = _minutes_of(preference["preferred_start"]) if preference["preferred_start"] else None
+        pref_end = _minutes_of(preference["preferred_end"]) if preference["preferred_end"] else None
         for current in dates:
             day = current.isoformat()
-            if max(first, row["started_on"]) <= day <= min(last, end):
-                _close_condition(days, day, "patient_absent")
-    preference = homecare_preferences.of_patient(db, patient_id)
-    preferred_days = weekday_set(preference["preferred_weekdays"])
-    pref_start = _minutes_of(preference["preferred_start"]) if preference["preferred_start"] else None
-    pref_end = _minutes_of(preference["preferred_end"]) if preference["preferred_end"] else None
-    for current in dates:
-        day = current.isoformat()
-        condition = _condition_day(days, day)
-        if preferred_days and current.weekday() not in preferred_days:
-            _close_condition(days, day, "outside_preferred_day")
-        else:
-            if pref_start:
-                condition["blocked"].append((0, pref_start))
-                condition["reasons"].add("outside_preferred_time")
-            if pref_end:
-                condition["blocked"].append((pref_end, 1440))
-                condition["reasons"].add("outside_preferred_time")
-    for current in dates:
-        day = current.isoformat()
-        for row in _external_rows_for_patient(db, patient_id, day):
-            if row["rule"]:
-                occurred = homecare_series.expand_window(row["rule"], row["weekday"], row["start_date"],
-                                                         row["end_date"], day, day)
-            else:
-                occurred = [row["start_date"]] if row["start_date"] == day else []
-            if day not in occurred:
-                continue
             condition = _condition_day(days, day)
-            if row["start_time"] and row["end_time"]:
-                condition["blocked"].append((_minutes_of(row["start_time"]), _minutes_of(row["end_time"])))
-                condition["reasons"].add("external_visit")
+            if preferred_days and current.weekday() not in preferred_days:
+                _close_condition(days, day, "outside_preferred_day")
             else:
-                condition["unknown"].add("external_visit_untimed")
+                if pref_start:
+                    condition["blocked"].append((0, pref_start))
+                    condition["reasons"].add("outside_preferred_time")
+                if pref_end:
+                    condition["blocked"].append((pref_end, 1440))
+                    condition["reasons"].add("outside_preferred_time")
+        for current in dates:
+            day = current.isoformat()
+            for row in _external_rows_for_patient(db, patient_id, day):
+                if row["rule"]:
+                    occurred = homecare_series.expand_window(row["rule"], row["weekday"], row["start_date"],
+                                                             row["end_date"], day, day)
+                else:
+                    occurred = [row["start_date"]] if row["start_date"] == day else []
+                if day not in occurred:
+                    continue
+                condition = _condition_day(days, day)
+                if row["start_time"] and row["end_time"]:
+                    condition["blocked"].append((_minutes_of(row["start_time"]), _minutes_of(row["end_time"])))
+                    condition["reasons"].add("external_visit")
+                else:
+                    condition["unknown"].add("external_visit_untimed")
     rules = VisitRules(db)
     rows = _patient_visit_rows(db, patient_id, _previous_or_first(first), last, include_done=include_done)
     for day, group in itertools.groupby(rows, key=lambda row: row["visit_date"]):
@@ -919,8 +924,8 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
                      for current in dates}
         travel = {"positions": positions, "office": _office_point(db, registry),
                   "coefficient": _travel_coefficient(db, registry), "details": details}
-        patient_conditions = _patient_conditions(db, patient_id, dates, include_done=include_done,
-                                                 moving_visit=moving_visit)
+        patient_conditions = _patient_conditions(db, registry, patient_id, dates, include_done=include_done,
+                                                 moving_visit=moving_visit, kind=kind)
     out = {}
     excluded = {}
     for staff_id, workdays in working.items():

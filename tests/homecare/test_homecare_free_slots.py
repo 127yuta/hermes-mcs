@@ -409,6 +409,25 @@ def test_a_companions_visit_does_not_close_the_patient_twice(world):
     assert [(row["start"], row["end"]) for row in result["staff"][actor]] == [("09:00", "10:00"), ("10:30", "18:00")]
 
 
+def test_bereavement_collection_is_not_closed_by_the_ended_patients_care_conditions(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    pid = homecare_records.create(db, "patient", {"name": "合成 終了", "phone": "0"},
+                                  actor=actor, registry=REGISTRY)["patient_id"]
+    with homecare_store.transaction(db):
+        homecare_preferences.set_tx(db, pid, {"preferred_weekdays": "", "preferred_start": "10:00",
+                                              "preferred_end": "16:00", "avoid_note": ""},
+                                    expected_version=0, actor=actor)
+    db.execute("UPDATE patients SET status='ended' WHERE patient_id=?", (pid,))
+
+    collection = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid,
+                                              kind="pharmacy.task.bereavement")
+    assert actor in collection["staff"]
+    assert collection["staff"][actor][0]["start"] == "09:00"
+    care = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=pid, kind="pharmacy.home_visit")
+    assert actor not in care["staff"]
+
+
 def test_manual_time_warns_only_when_saved_travel_proves_the_gap_too_short(world):
     db, actor, _ = world
     day = "2026-12-21"
