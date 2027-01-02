@@ -5245,3 +5245,11 @@ body:has(> .visit-audio-band:not([hidden])) .profile-fields :is(input, textarea,
 
 /* 会議の欠席者への照会（#797）: 行の中の入力は幅いっぱいに落とす */
 .inquiry-inline-form { flex-basis: 100%; width: 100%; margin-block-start: var(--space-4); }
+
+/* 施設の申し送り票（#572） */
+.sheet-compose-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-8); }
+.sheet-compose-row { border: 1px solid var(--line); border-radius: var(--radius); padding: var(--space-8); background: var(--bg); }
+.sheet-compose-fields { display: flex; flex-wrap: wrap; gap: var(--space-8); align-items: center; margin-block-start: var(--space-4); }
+.sheet-print-table { border-collapse: collapse; width: 100%; }
+.sheet-print-table :is(th, td) { border: 1px solid var(--line); padding: var(--space-4) var(--space-6); text-align: left; vertical-align: top; }
+.sheet-print-note { font-size: var(--fs-sm); }

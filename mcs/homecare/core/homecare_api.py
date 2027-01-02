@@ -392,6 +392,10 @@ def _read_sheet_issue(db, params, ctx):
     return homecare_sheet_issues.of_issue(db, int(params["issue"]))
 
 
+def _read_sheet_issues(db, params, ctx):
+    return homecare_sheet_issues.issues_of(db, int(params["facility"]))
+
+
 def _read_sheet_unconfirmed(db, params, ctx):
     return homecare_sheet_issues.unconfirmed(db, int(params["facility"]))
 
@@ -1738,6 +1742,7 @@ READS = {
     "round-outcomes": homecare_registry.read(_read_round_outcomes, subject="patient"),
     "round-outcome-trail": homecare_registry.read(_read_round_outcome_trail, subject="patient"),
     "sheet-issue": homecare_registry.read(_read_sheet_issue, subject="patient"),
+    "sheet-issues": homecare_registry.read(_read_sheet_issues, subject="office"),
     "sheet-unconfirmed": homecare_registry.read(_read_sheet_unconfirmed, subject="office"),
     "sheet-line-versions": homecare_registry.read(_read_sheet_line_versions, subject="patient"),
     "partners": homecare_registry.read(_read_partners, subject="office"),

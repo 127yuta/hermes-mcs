@@ -253,6 +253,10 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
         return people;
       }]);
+      if (typeof facilitySheetIssues === "function") {
+        panels.set("sheets", ["申し送り票", () => facilitySheetIssues(facility,
+          id => {const row = facility.residencies.find(one => one.patient_id === id); return row ? names(row) : null;})]);
+      }
       panels.set("sheet", ["申し送り項目", () => {
         const returning = back; back = null;
         return facilitySheet(facility, (id, sheet) => openFacilityResident(facility, id, "", sheet), returning?.sheet,
