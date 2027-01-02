@@ -38,6 +38,26 @@ def _same_turn(latest, observed, scan_keys):
             == {k: v for k, v in observed[0].items() if k not in cursors})
 
 
+def _same_scan(latest, expected, key):
+    """Permit a peer's lane claim, preserving its turn and any idle hint it cleared."""
+    if latest == expected:
+        return True
+    current, before = latest[0], expected[0]
+    prior = before.get("units", 0)
+    if (latest[1] != expected[1] or not context_schedule._integer(prior)
+            or not context_schedule._integer(current.get("units"), minimum=prior + 1)
+            or not context_schedule._integer(current.get("cursor"))):
+        return False
+    # A claim never adds or updates a hint. Even a cleared hint must not
+    # be reintroduced by a stale writer targeting that very hint.
+    merged = {**before, "cursor": current["cursor"], "units": current["units"]}
+    for role in ("local", "cloud"):
+        hint = _idle_scan_key(_scan_key(role))
+        if key != hint and hint not in current:
+            merged.pop(hint, None)
+    return merged == current
+
+
 def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observed_out=None,
                           key="patient_scan"):
     import extract_llm
@@ -60,16 +80,16 @@ def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observ
                 refusal = 'deadline'
             elif not extract_llm._writer_current(full=True):
                 refusal = 'writer_generation'
-            elif patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.PROGRESS, 0) != expected:
-                refusal = 'bookmark_cas'
             else:
-                refusal = None
+                latest = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.PROGRESS, 0)
+                refusal = None if _same_scan(latest, expected, key) else 'bookmark_cas'
             if refusal is not None:
                 _mark(refusal)
                 ledger.db.rollback()
                 return None
-            content, meta = expected
-            # The other role family's bookmark is kept as it is.
+            # Written over the live row: a peer's claim keeps the lane turn it took and the hint it
+            # cleared, and the other role family's bookmark is kept as it is.
+            content, meta = latest
             content = {**content, key: bookmark}
             patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, content, meta)
             if not extract_llm._writer_current(full=True):
@@ -330,7 +350,7 @@ class _Selection:
         return False
 
     def persist(self, value, *, key=None):
-        """Write ``value`` as this role's scan bookmark if ``rotation`` is still the live row; any refusal interrupts the scan."""
+        """Keep peer claims when saving this role's bookmark. A competing scan interrupts this one."""
         self.rotation = _advance_patient_scan(self.ledger, self.rotation, value, self.deadline, self.admit,
                                               observed_out=self.observed_out, key=key or self.scan_key)
         if self.rotation is None:
