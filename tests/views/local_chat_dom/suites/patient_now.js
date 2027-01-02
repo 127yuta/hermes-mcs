@@ -406,6 +406,11 @@ const checkSubjects = () => withSheet(async view => {
   for (const [subject, word] of [["patient", null], ["family", "家族"], ["other", "ほかの人"], ["unknown", "未確認"],
     ["roommate", "未確認"], ["constructor", "未確認"], ["", "未確認"], [null, "未確認"], [undefined, "未確認"]])
     assert.deepEqual(await about(subject), [word, word], `subject ${subject}`);
+  // Only an edited or deleted post leaves nothing to say of the person. The subject of a withdrawn one is the server's finding.
+  for (const [reasons, word] of [[["invalidated"], null], [["source_withdrawn"], "未確認"], [["invalidated", "source_withdrawn"], "未確認"]]) {
+    const box = await view.show(brief(now({attention: reasons.map(reason => concern(reason, "薬A", [], {subject: "unknown"}))})));
+    assert.equal(content(rowWith(box, "薬A")).match(/対象 (\S+)/)?.[1] ?? null, word, reasons.join());
+  }
 });
 const checkComparison = () => withSheet(async view => {
   const current = seen("3/10", today, "10:30", ["f1"]), previous = seen("6/10", today, "07:30", ["f2"]);
@@ -526,6 +531,23 @@ const checkWithdrawn = () => withSheet(async view => {
     assert.deepEqual(view.calls.map(([, {message}]) => message), [5]);
   }
 });
+// What was taken back is not opened from a value or a plan that still cites it, whichever reason names it.
+const checkWithdrawnElsewhere = () => withSheet(async view => {
+  const visit = (label, refs) => ({kind: "visit", item: null, label, at: today, precision: "day", passed: false, refs});
+  for (const reason of ["source_withdrawn", "invalidated"]) {
+    const box = await view.show(brief(now({attention: [concern(reason, "薬A", ["f1", "f4"])], rows: [
+      state("pain", "痛み", seen("3/10", today, "10:30", ["f1", "f2"]), seen("6/10", today, "07:30", ["f4"])),
+      state("nutrition", "水分量", seen("300 mL", today, "11:00", ["f3"], {corrected: true, correction_refs: ["f4", "f3"]}), null),
+      state("sleep", "睡眠", seen("5時間", today, null, ["f4"]), null), {label: "読めない行", current: {refs: ["f4", "f5"]}}],
+      plans: [visit("訪問", ["f1", "f6"]), visit("受診", ["f4"])]})));
+    for (const [label, posts] of [["痛み", [2]], ["水分量", [3]], ["読めない行", [5]], ["訪問", [6]]]) {
+      view.calls.length = 0;
+      await view.open(box, label);
+      assert.deepEqual(view.calls.map(([, {message}]) => message), posts, `${reason}: ${label}`);
+    }
+    for (const label of ["睡眠", "受診"]) assert.equal(rowWith(box, label).className, "now-fixed", `${reason}: ${label}`);
+  }
+});
 // Reports that disagree can still leave a value of the same record standing. It says so, as does a last value.
 const checkDisputed = () => withSheet(async view => {
   let box = await view.show(brief(ANSWERS.disputed));
@@ -559,6 +581,7 @@ const checkPairedNames = () => withRoom({project_ids: [11, 12]}, [{project_id: 1
 module.exports = [
   collected("patient now reads the server's own answers", checkServerAnswers),
   collected("patient now opens nothing that was withdrawn", checkWithdrawn),
+  collected("patient now opens nothing withdrawn from a value or a plan", checkWithdrawnElsewhere),
   collected("patient now names a disputed value", checkDisputed),
   collected("patient now takes only true as a flag", checkStrictFlags),
   collected("patient now names the rooms of a joined history", checkPairedNames),

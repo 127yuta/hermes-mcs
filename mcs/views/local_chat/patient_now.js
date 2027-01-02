@@ -40,18 +40,18 @@ function nowWhen(at, precision) {
 const nowWord = (words, key, other) => Object.hasOwn(words, key) ? words[key] : other;
 // Only the patient's own record goes without a mark.
 const nowSubject = subject => subject === "patient" ? null : el("span", `対象 ${nowWord(NOW_SUBJECTS, subject, "未確認")}`, "hc-quiet");
-// The record such a reason rests on is gone or taken back. It is never opened, whatever the answer cites.
+// The record such a reason rests on is gone or taken back. No row opens it, whatever else cites it.
 const nowGone = reason => reason === "invalidated" || reason === "source_withdrawn";
 // One matter can need attention for several reasons at once. They share a row, and each one stays named with its own records.
 function nowConcerns(attention) {
-  const found = new Map(), gone = new Set(attention.filter(entry => nowGone(entry?.reason)).flatMap(entry => nowRefs(entry.refs)));
+  const found = new Map();
   for (const entry of attention) {
     const sound = nowNamed(entry) && Array.isArray(entry.refs);
     const key = sound ? JSON.stringify([entry.item, entry.label, entry.subject]) : found.size;
     if (!found.has(key)) found.set(key, {...entry, sound, reasons: [], cited: new Map()});
     const row = found.get(key);
     row.reasons.push(entry?.reason);
-    for (const ref of nowRefs(entry?.refs)) if (!gone.has(ref)) row.cited.set(ref, [...(row.cited.get(ref) || []), entry.reason]);
+    for (const ref of nowRefs(entry?.refs)) row.cited.set(ref, [...(row.cited.get(ref) || []), entry.reason]);
   }
   return [...found.values()];
 }
@@ -78,8 +78,8 @@ function nowState(row, disputed) {
 }
 function nowConcern(row) {
   const named = reason => nowWord(NOW_REASONS, reason, ["要確認", "warn"]), chips = row.reasons.map(reason => chip(...named(reason)));
-  // Whose record it was left with its words. The server's "unknown" then tells nothing of the person.
-  const subject = row.subject === "unknown" && row.reasons.every(nowGone) ? null : nowSubject(row.subject);
+  // An edited or deleted post took with it whose record it was. The server's "unknown" then tells nothing of the person.
+  const subject = row.subject === "unknown" && row.reasons.every(reason => reason === "invalidated") ? null : nowSubject(row.subject);
   if (!row.sound) return {...nowUnread(row, [...row.cited.keys()], {subject, chips}), reasons: row.reasons};
   const parts = new Map();
   for (const [ref, reasons] of row.cited) {
@@ -175,7 +175,8 @@ function patientNow(data, ctx) {
   }
   let count = 0;
   // A row opens in place, so closing it, by its heading or Escape, is the way back. Nothing under it outlives it.
-  function entry({lines, parts, item, reasons = [], missing = []}, room, side) {
+  function entry({lines, parts: cited, item, reasons = [], missing = []}, room, side, gone) {
+    const parts = cited.map(part => ({...part, refs: part.refs.filter(ref => !gone.has(ref))}));
     const line = el("span", null, "state-lines", ...lines.filter(Boolean), side ? el("span", side, "hc-quiet") : null);
     const undecided = [...new Set(missing.map(key => nowWord(NOW_MISSING, key, "その他の項目")))];
     const unsettled = undecided.length ? el("p", `原文から決められない項目　${undecided.join("・")}`, "hc-quiet") : null;
@@ -237,7 +238,8 @@ function patientNow(data, ctx) {
     }
     const listed = (rows, draw) => Array.isArray(rows) ? rows.map(draw) : null;
     const attention = Array.isArray(room.attention), concerns = attention ? nowConcerns(room.attention) : [];
-    const disputed = new Set(attention ? room.attention.filter(entry => entry?.reason === "conflicting").flatMap(entry => nowRefs(entry.refs)) : []);
+    const citedFor = wanted => new Set((attention ? room.attention : []).filter(entry => wanted(entry?.reason)).flatMap(entry => nowRefs(entry.refs)));
+    const gone = citedFor(nowGone), disputed = citedFor(reason => reason === "conflicting");
     const caution = row => row.reasons.includes("allergy_report");
     // A group without its list has no rows to count. It is named all the same, as it may hold what needs attention.
     const groups = [...(attention ? [["要確認", concerns.filter(row => !caution(row)).map(nowConcern)],
@@ -258,7 +260,7 @@ function patientNow(data, ctx) {
         heading.scrollIntoView({block: "start"});
       }}))));
     groups.forEach(([, rows], index) => box.append(headings[index],
-      ...(rows ? rows.map(row => entry(row, room, side)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
+      ...(rows ? rows.map(row => entry(row, room, side, gone)) : [el("p", `この区分は未確認です。${NOW_UNREAD}`, "state-note")])));
   });
   return cards;
 }
