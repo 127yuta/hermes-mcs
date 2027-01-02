@@ -13,7 +13,8 @@ function patientOnlineMeetingsCard(patient, current) {
   box.classList.add("online-meetings-card");
 
   async function load() {
-    if (!current() || !box.isConnected) return;
+    if (!current()) return;
+    // 接続の確認は await の後だけにする。カードが画面に入る前の最初の読込みを逃さないため。
     const data = await api("hc/online-meetings", scopeParams({patient: patient.patient_id}), {}).catch(() => null);
     if (!current() || !box.isConnected) return;
     if (!data || !Array.isArray(data.items)) {
