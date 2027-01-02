@@ -1125,7 +1125,8 @@ def run_due(ledger, cfg: dict, result: dict, deadline: float,
                 reserve_fn = runtime.usage_reserver(
                     ledger, token, kind=KIND_USAGE, model=jev.model_in_use(scfg),
                     project_id=job["project_id"], message_id=job["message_id"],
-                    daily_request_budget=lane_cap, config_path=cfg_path, authorized=judge.qc_authorized)
+                    daily_request_budget=lane_cap, config_path=cfg_path, authorized=judge.qc_authorized,
+                    request_target=semantic_transport.jev_request_target if job["kind"] == JOB_KIND else None)
             reservation = None
             if job['kind'] == JOB_KIND:
                 try:

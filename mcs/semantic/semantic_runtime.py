@@ -668,7 +668,7 @@ def _check_reservation_day(ledger, artifact_id, day):
 
 def usage_reserver(ledger, token: JobToken, *, kind: str,
                    model: str, project_id: int, message_id: int,
-                   daily_request_budget: int | None = None, config_path=None, authorized=None):
+                   daily_request_budget: int | None = None, config_path=None, authorized=None, request_target=None):
     """Build a durable one-request reservation written before POST; config_path
     names the config whose semantic.until gates it (default: this MCS root)."""
     if daily_request_budget is not None and (
@@ -680,6 +680,7 @@ def usage_reserver(ledger, token: JobToken, *, kind: str,
 
     def reserve(body: dict, timeout: float):
         request_fp = payload_hash(body)
+        target = {"semantic_target": request_target(body)} if request_target is not None else {}
         from semantic_store import _jst_day_start
         day = None
         def check():
@@ -701,7 +702,7 @@ def usage_reserver(ledger, token: JobToken, *, kind: str,
                 json.dumps({"job_id": token.job_id, "reserved": True},
                            ensure_ascii=False),
                 project_id=project_id, message_id=message_id, model=model,
-                meta={"jev_requests": 1, "reserved": True,
+                meta={**target, "jev_requests": 1, "reserved": True,
                       "job_id": token.job_id, "generation": token.generation,
                       "request_fp": request_fp,
                       "timeout_seconds": float(timeout),

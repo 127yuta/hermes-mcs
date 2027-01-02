@@ -14,7 +14,7 @@ from ledger import Ledger
 import semantic
 import semantic_jev as jev
 import semantic_runtime as runtime
-from semantic_testkit import _cfg, _llm, _message, _seeded, _FakeJev, _seeded_two
+from semantic_testkit import _cfg, _llm, _message, _seeded, _FakeJev, _ReservingJev, _seeded_two
 import cloud_circuit
 
 
@@ -398,6 +398,90 @@ def test_budget_short_on_second_target_commits_first(tmp_path, monkeypatch):
     # only target 2 is audited on the resumed pass
     assert state["aud"] == audits_run1 + 1
     assert db.artifacts("semantic_summary", message_id=2)
+
+
+@pytest.mark.parametrize("binding", ["current", "legacy", "malformed"])
+def test_another_targets_late_audit_cannot_settle_an_interrupted_request(tmp_path, binding):
+    class InterruptSecond(_FakeJev):
+        claims = 0
+
+        def evaluate(self, state, questions, deadline):
+            reply = super().evaluate(state, questions, deadline)
+            if state["target"]["id"] == "claims":
+                self.claims += 1
+                if self.claims == 2:
+                    raise runtime.RuntimeBudget("jev_result")
+            return reply
+
+    db = _seeded_two(tmp_path)
+    try:
+        cfg = _cfg(loop_mode="off")
+        first = InterruptSecond()
+        result = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                        jev_client=_ReservingJev(first), llm_fn=_llm)
+        assert first.claims == 2 and not result["done"]
+        last = db.artifacts("semantic_usage")[-1]
+        meta = json.loads(last["meta"])
+        assert meta["semantic_target"] == [2, "summary"]
+        if binding != "current":
+            if binding == "legacy":
+                del meta["semantic_target"]
+            else:
+                meta["semantic_target"] = [True, "summary"]
+            with db.db:
+                db.db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
+                              (json.dumps(meta), last["artifact_id"]))
+        usage = [dict(row) for row in db.artifacts("semantic_usage")]
+        assert db.artifacts("semantic_audit", message_id=1)[-1]["artifact_id"] > usage[-1]["artifact_id"]
+        assert not db.artifacts("semantic_audit", message_id=2)
+        for budget in (50, 0, 50):
+            cfg["semantic"]["daily_request_budget"] = budget
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            client = _ReservingJev()
+            result = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                            jev_client=client, llm_fn=_llm)
+            assert not result["done"] and not client.requests_made
+            assert [dict(row) for row in db.artifacts("semantic_usage")] == usage
+            assert not db.artifacts("semantic_audit", message_id=2)
+    finally:
+        db.close()
+
+
+def test_relation_budget_resumes_after_the_saved_pair(tmp_path, monkeypatch):
+    import semantic_loops
+    from semantic_testkit import _ledger, _patient
+    from test_loop_only_readiness import _config, _raw_proof, _request_llm
+
+    db = _ledger(tmp_path)
+    try:
+        _patient(db)
+        db.save_messages([_message(1), _message(2, parent=1)], project_id=1)
+        for mid in (1, 2):
+            _raw_proof(db, 1, mid)
+        db.semantic_seed(1, [1, 2], {"source": "synthetic-history", "notification_free": True})
+        cfg = _config()
+        monkeypatch.setattr(semantic_loops, "_PAIR_CAP", 1)
+
+        def run():
+            with db.db:
+                db.db.execute("UPDATE fetch_jobs SET next_try=0 WHERE kind='semantic'")
+            client = _ReservingJev()
+            result = semantic_drain.run_due(db, cfg, {"errors": []}, time.monotonic() + 300,
+                                            jev_client=client, llm_fn=_request_llm)
+            return result["done"], client.requests_made
+
+        assert run()[0] == 0
+        first, = db.artifacts("loop_event")
+        assert json.loads(db.artifacts("semantic_usage")[-1]["meta"])["semantic_target"] == [
+            first["message_id"], "relation"]
+        assert run() == (1, 1)
+        events = db.artifacts("loop_event")
+        assert len(events) == 2 and dict(events[0]) == dict(first)
+        assert {r["message_id"] for r in events} == {1, 2}
+        assert run() == (0, 0)
+    finally:
+        db.close()
 
 
 def test_small_reservation_primitive_needs_no_semantic_job(tmp_path):

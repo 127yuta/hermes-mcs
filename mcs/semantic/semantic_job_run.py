@@ -7,6 +7,7 @@ from inference_version import (CURRENT_VERSION, VERSION_KEY, is_current)
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
+import semantic_loops
 import semantic_conversion as cohort
 import semantic_store
 import semantic_policy
@@ -42,7 +43,7 @@ def has_judge_usage(db, token, payload, *, after_bundle=None):
     return not _settled_previous_registry(db, token, payload, usage)
 
 
-def _judge_usage_id(db, token, payload, *, after_bundle=None):
+def _judge_usage_id(db, token, payload, *, after_bundle=None, reservations_only=False):
     """Latest relevant reservation, including an unreadable one that cannot be ruled out."""
     # A reservation can survive an interrupted send with no answers and zero
     # attempts. A different job (QC vs semantic) may own the same message.
@@ -56,6 +57,11 @@ def _judge_usage_id(db, token, payload, *, after_bundle=None):
         if type(owner) is not int or content.get("job_id", owner) != owner:
             return row["artifact_id"]
         if owner == token.job_id:
+            # Clients without attempt hooks write an aggregate *after* the job.
+            # It is neither a pre-send reservation nor proof of settlement.
+            if (reservations_only and content == {"job_id": owner} and meta.keys() == {"jev_requests"}
+                    and type(meta["jev_requests"]) is int and meta["jev_requests"] > 0):
+                continue
             # A metadata-only re-seed changes the job generation without
             # changing the request. It cannot release an intervening reservation.
             if after_bundle is not None and row["artifact_id"] > after_bundle:
@@ -206,16 +212,11 @@ def _completed_policy(db, row, meta, bundle, owner, *, carry=False, after=0, reg
     return bool(targets)
 
 
-def _settled_previous_registry(db, token, payload, usage):
-    """A paid request for a retired question set stays charged, but is not a new request.
-
-    Only the bundle immediately preceding that reservation may settle it. A
-    later reservation, a malformed usage counter or a missing receipt blocks
-    fallback, including when resuming a new local bundle after a restart.
-    """
+def _reserved_request(db, token, usage):
+    """Read the original request owner, including across a metadata-only re-seed."""
     reservation = db.execute("SELECT model,meta,content FROM artifacts WHERE artifact_id=?", (usage,)).fetchone()
     if reservation is None:
-        return False
+        return None
     proof, body = strict_json(reservation["meta"]), strict_json(reservation["content"])
     if (not isinstance(proof, dict) or not isinstance(body, dict)
             or proof.get("reserved") is not True or body.get("reserved") is not True
@@ -223,13 +224,22 @@ def _settled_previous_registry(db, token, payload, usage):
             or proof.get("job_id") != token.job_id or body.get("job_id") != token.job_id
             or not isinstance(proof.get("generation"), str) or not proof["generation"]
             or not semantic_store.valid_fingerprint(proof.get("request_fp"))):
+        return None
+    return reservation["model"], proof
+
+
+def _settled_previous_registry(db, token, payload, usage):
+    """Only the bundle immediately preceding the latest reservation may settle it."""
+    reservation = _reserved_request(db, token, usage)
+    if reservation is None:
         return False
+    model, _ = reservation
     pid, root = token.project_id, token.message_id
     row = db.execute("SELECT artifact_id,model,meta,content FROM artifacts WHERE kind=? "
                      "AND project_id=? AND message_id=? AND artifact_id<? ORDER BY artifact_id DESC LIMIT 1",
                      (KIND_BUNDLE, pid, root, usage)).fetchone()
-    owner = {"judge": "jev", "model": reservation["model"]}
-    if not row or row["model"] != reservation["model"] or row["model"] != jev.model_in_use(owner):
+    owner = {"judge": "jev", "model": model}
+    if not row or row["model"] != model or row["model"] != jev.model_in_use(owner):
         return False
     meta, saved = strict_json(row["meta"]), strict_json(row["content"])
     registry = saved.get("registry_version") if isinstance(saved, dict) else None
@@ -312,15 +322,38 @@ def _local_progress(db, row, meta, bundle, owner, *, returning=False):
     return pages
 
 
+_PROGRESS_KINDS = {
+    "facts": (semantic_policy.KIND_ASSESS, semantic_policy.KIND_COVERAGE, semantic_policy.KIND_FACT_AUDIT),
+    "summary": (KIND_AUDIT,),
+    "relation": (semantic_policy.KIND_LOOP_EVENT, semantic_loops.KIND_LOOP_REJECTED),
+}
+
+
 def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
-    """A matching bundle proves input identity, not receipt of the last response."""
-    reserved = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"])
+    """A delayed write for a sibling or earlier stage cannot settle this request."""
+    reserved = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"], reservations_only=True)
     if reserved is None or reserved <= row["artifact_id"]:
         return True
-    kinds = (semantic_policy.KIND_ASSESS, semantic_policy.KIND_COVERAGE, semantic_policy.KIND_FACT_AUDIT, KIND_AUDIT)
+    reservation = _reserved_request(db, token, reserved)
+    if reservation is None or reservation[0] != row["model"]:
+        return False
+    _, meta = reservation
+    if "semantic_target" in meta:
+        target = meta["semantic_target"]
+        if (not isinstance(target, list) or len(target) != 2 or type(target[0]) is not int
+                or target[0] not in targets or not isinstance(target[1], str) or target[1] not in _PROGRESS_KINDS):
+            return False
+        targets, kinds = (target[0],), _PROGRESS_KINDS[target[1]]
+    else:
+        # Old reservations do not name the target. Only synchronous writes
+        # can prove progress when several posts share the same job.
+        kinds = _PROGRESS_KINDS["facts"] + _PROGRESS_KINDS["relation"]
+        if len(targets) == 1:
+            kinds += _PROGRESS_KINDS["summary"]
     for item in db.execute(
             "SELECT meta FROM artifacts WHERE artifact_id>? AND project_id=? AND model=? "
-            f"AND kind IN (?,?,?,?) AND message_id IN ({','.join('?' * len(targets))}) ORDER BY artifact_id DESC",
+            f"AND kind IN ({','.join('?' * len(kinds))}) AND message_id IN ({','.join('?' * len(targets))}) "
+            "ORDER BY artifact_id DESC",
             (reserved, token.project_id, row["model"], *kinds, *targets)):
         proof = strict_json(item["meta"])
         if (isinstance(proof, dict) and proof.get("fingerprint") == fp and proof.get("policy_fingerprint") == policy
@@ -399,6 +432,8 @@ def automatic_judge(db, token, payload, scfg, candidate, *, unavailable, implici
                     if prior != external_policy:
                         return scfg if _completed_policy(
                             db, row, meta, bundle, scfg, after=reservation, registry=registry) else None
+                    if not _external_progress_recorded(db, token, payload, row, meta["fingerprint"], prior, targets):
+                        return None
                     reserved_fp = meta["fingerprint"]
                     break  # An older bundle cannot release this reservation.
             continue

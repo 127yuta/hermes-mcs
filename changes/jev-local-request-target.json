@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "複数の投稿を判定するときの中断後の再開",
+  "summary": "ほかの投稿の判定が先に終わっても、Jevからの回答を確認できていない投稿は再送せず保留します。投稿同士の関係を途中まで確認できた場合は、残りの組み合わせから再開します。",
+  "upgrade": "追加操作は不要です。これまでの送信予約と利用記録は保持します。複数の投稿を扱う古い予約で、どの投稿への回答か確認できない場合は保留します。",
+  "details": [
+    "新しい送信予約には投稿の識別子と処理の段階を記録し、保存した判定結果と照合します。予約に投稿の本文は追加しません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/semantic/semantic_job_run.py", "mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_transport.py"]
+}

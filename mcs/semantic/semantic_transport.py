@@ -59,6 +59,18 @@ def set_inference_target(message_id, phase="facts"):
     _select_member_provider()
 
 
+def jev_request_target(body):
+    """Bind a posting reservation to its own stage, independently of the thread root."""
+    # Relation checks run after the summaries, so the last summary's target
+    # is not the trigger. The relation request already names that message.
+    if body.get("questions", {}).keys() == {"relation"}:
+        trigger = body["state"]["target"]["id"]
+        if not isinstance(trigger, str) or not trigger.startswith("m") or not trigger[1:].isdecimal():
+            return None
+        return int(trigger[1:]), "relation"
+    return _inference_target.get()
+
+
 def _select_member_provider():
     dispatch = _member_dispatch.get()
     if dispatch is not None:
