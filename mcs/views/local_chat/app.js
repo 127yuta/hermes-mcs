@@ -24,6 +24,7 @@ const shell = {
     $("view-content").removeAttribute("aria-label");
   },
   heading(title, meta = "", chips = [], actions = [], identity = "") {
+    hc.patientTurn = null; // A chart claims its heading again after drawing it.
     $("patient-name").textContent = title; $("patient-meta").textContent = meta;
     $("patient-id").textContent = identity;
     $("patient-edit").hidden = true;

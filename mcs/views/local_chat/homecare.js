@@ -863,6 +863,25 @@ hcNav.openNewHcPatient = function() {
 hcNav.defaultPatientTab = function() {
   return modulePatientTabs().find(([key]) => key === hc.mode)?.[0] || "sheet";
 };
+// The turn on screen also names its reader. Another patient, operator, range or snapshot
+// cannot inherit the heading or the work selected in it.
+function chartReader(patientId) {
+  const {mode, scopeResolved, user, actor} = hc;
+  return {patientId, mode, scopeResolved, user, actor, generation: state.generation};
+}
+function sameChart(patientId) {
+  const shown = hc.patientTurn?.reader, now = chartReader(patientId);
+  return Boolean(shown) && !closingSession && Object.keys(now).every(key => shown[key] === now[key]);
+}
+function showChartTurn(patientId, turn) {
+  turn.reader = chartReader(patientId);
+  hc.patientTurn = turn;
+}
+// What the reader selected (a visit, a prescription) follows them between the screens of one patient.
+function chartWork() {
+  const turn = hc.patientTurn, work = turn?.() && turn.workTarget;
+  return work ? {...work, section: ""} : null;
+}
 hcNav.invalidatePatient = function() {
   closePrintSheet();
   hcViewReads.cancel();
@@ -916,9 +935,9 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
   const listed = ledgerPatients().find(row => row.patient_id === patientId);
   const strip = $("heading-actions").firstElementChild;
   const keep = strip?.selectPatientTab?.(patientId, tab);
-  if (keep) strip.patientTurn = current;
   const name = keep ? $("patient-name").textContent : listed?.name || "患者";
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
+  if (keep) showChartTurn(patientId, current);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   current.reloadForActor = () => showHcPatient(patientId, tab, section, onShown);
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
@@ -928,9 +947,8 @@ hcNav.showHcPatient = function(patientId, tab = defaultPatientTab(), section = "
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
     if (!hc.patientIdentity) {
-      const retained = patientTabs(patientId, tab);
-      retained.patientTurn = current;
-      shell.heading(listed?.name || "患者", "患者情報", [], [retained], `患者ID ${patientId}`);
+      shell.heading(listed?.name || "患者", "患者情報", [], [patientTabs(patientId, tab)], `患者ID ${patientId}`);
+      showChartTurn(patientId, current);
     }
     // Retrying just this tab would reject the same snapshot again. A server refusal or a late reply can still be retried.
     if (tab === "timeline" && requested && requested === state.generation &&
@@ -1006,14 +1024,10 @@ hcNav.patientTabs = function(patientId, tab, projectId = null) {
   if (existing?.selectPatientTab?.(patientId, tab, items)) return existing;
   const strip = tabs(items, tab, key => {
     if (key === tab) return;
-    const turn = strip.patientTurn;
-    const work = turn?.() && turn.workTarget;
-    return openPatientTab(patientId, key, "", work ? {...work, section: ""} : null);
+    return openPatientTab(patientId, key, "", chartWork());
   }, {label: "患者情報の切り替え"});
-  const {mode, scopeResolved, user, actor} = hc, generation = state.generation;
   strip.selectPatientTab = (id, next, choices) => {
-    if (id !== patientId || mode !== hc.mode || scopeResolved !== hc.scopeResolved || user !== hc.user ||
-        actor !== hc.actor || generation !== state.generation || closingSession || !items.some(([key]) => key === next)) return false;
+    if (!sameChart(id) || !items.some(([key]) => key === next)) return false;
     // A newly verified room or a change in available modules can change the
     // tab set. Never preserve a link that the current response no longer offers.
     if (choices && (items.length !== choices.length ||
@@ -1067,7 +1081,9 @@ hcNav.patientHeading = function(patient, tab, projectId = null) {
     toggle.replaceChildren(icon("more"), el("span", "患者の操作", "sr-only"));
     chips.push(menu);
   }
+  const turn = hc.patientTurn;
   shell.heading(patient.name, meta, chips, [patientTabs(patient.patient_id, tab, projectId)], `患者ID ${patient.patient_id}`);
+  if (turn) showChartTurn(patient.patient_id, turn);
   if (tab === "sheet" && hc.enabled && !hc.readOnly) {
     const edit = $("patient-edit");
     edit.hidden = false;
@@ -1170,9 +1186,8 @@ async function drawPatientData(data, {patientId, tab, current, section = "", sch
   const room = ids.length && ids.every(scopeAllowsProject) ? data.mcs : null;
   if (tab === "profile" && !hcNav.profileMatches(data.patient, schema)) throw new Error("患者情報を照合できませんでした。");
   if (tab === "timeline" && !room) return drawPatient(patientId, "sheet", current);
+  hc.patientTurn = current;
   patientHeading(data.patient, tab, room?.project_id);
-  const strip = $("heading-actions").firstElementChild;
-  if (strip?.selectPatientTab) strip.patientTurn = current;
   if (tab === "timeline") return showPatientTimeline(patientId, room, current, data.timeline);
   if (tab === "sheet") return hcNav.drawSheet(data, current, pending, fullSheet);
   const moduleTab = modulePatientTabs().find(([key]) => key === tab)?.[2];
