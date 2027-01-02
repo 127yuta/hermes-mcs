@@ -307,6 +307,9 @@ def test_device_session_revocation_and_missing_signin_block_diarization(world):
     # 端末取消（session revoked）後は即時不可。
     db.execute("UPDATE staff_sessions SET revoked_at=? WHERE rowid=?", (now + 1, session_id))
     assert diarization.allowed(db, inside, actor_context=_session_ctx(actor, tag=tag, session_id=session_id), now=now + 2) is False
+    # 録音の入口（開始・片・状態）も同じ確認を通る。
+    assert audio.caller_blocker(db, _session_ctx(actor, tag=tag, session_id=session_id), now=now + 2) == "auth_required"
+    assert audio.caller_blocker(db, _session_ctx(actor, tag=tag)) is None
 
 
 def test_changing_diarization_consent_during_live_recording_keeps_pcm_intact(world):
@@ -342,7 +345,7 @@ def test_changing_diarization_consent_during_live_recording_keeps_pcm_intact(wor
             db, visit_id, seg["audio_id"], 1, base64.b64encode(b"\x02" * 32000).decode(),
             actor=actor, actor_context=ctx, now=now + 2,
         )
-        stopped = audio.stop_tx(db, visit_id, seg["audio_id"], 1, actor=actor, reason="stopped", now=now + 2)
+        stopped = audio.stop_tx(db, visit_id, seg["audio_id"], 1, actor=actor, actor_context=ctx, reason="stopped", now=now + 2)
     assert second["next_seq"] == 2
     assert (stopped["state"], stopped["has_gap"], stopped["samples"]) == ("sealed", False, 32000)
 
@@ -375,7 +378,7 @@ def test_reagree_never_auto_reprocesses_past_audio_and_off_setting_allows_revoke
             db, visit_id, seg["audio_id"], 0, base64.b64encode(b"\x03" * 32000).decode(),
             actor=actor, actor_context=ctx, now=now + 1,
         )
-        audio.stop_tx(db, visit_id, seg["audio_id"], 0, actor=actor, reason="stopped", now=now + 1)
+        audio.stop_tx(db, visit_id, seg["audio_id"], 0, actor=actor, actor_context=ctx, reason="stopped", now=now + 1)
     audio_id = seg["audio_id"]
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "

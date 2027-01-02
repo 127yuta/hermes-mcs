@@ -192,7 +192,7 @@ def test_add_mark_during_recording_idempotent_append_only_and_no_asr_trigger(wor
                 now=1005.0,
             )
     with transaction(db):
-        stopped = audio.stop_tx(db, visit_id, audio_id, 1, actor=actor, reason="stopped", now=1006.0)
+        stopped = audio.stop_tx(db, visit_id, audio_id, 1, actor=actor, actor_context=_session(actor), reason="stopped", now=1006.0)
     assert stopped["state"] == "sealed"
     # 停止直後の印追記も受け付ける。
     with transaction(db):
@@ -274,12 +274,12 @@ def test_stop_summary_keeps_missing_range_marks_on_own_segment_only(world):
             sample_offset=44000, client_seq=2, operation_id="mark-gap-0001", label="途切れ位置",
             actor=actor, actor_context=_session(actor), now=1003.0,
         )
-        audio.stop_tx(db, visit_id, audio_a, 2, actor=actor, reason="interrupted", now=1004.0)
+        audio.stop_tx(db, visit_id, audio_a, 2, actor=actor, actor_context=_session(actor), reason="interrupted", now=1004.0)
 
     # 続きを別区間 audio_b として録音しても、audio_a の欠け印は audio_b へ移らない。
     audio_b = _start_recording(db, actor, visit_id, seconds=1, now=1010.0)
     with transaction(db):
-        audio.stop_tx(db, visit_id, audio_b, 0, actor=actor, reason="stopped", now=1012.0)
+        audio.stop_tx(db, visit_id, audio_b, 0, actor=actor, actor_context=_session(actor), reason="stopped", now=1012.0)
 
     summary_a = projections.recording_stop_summary(
         db, visit_id, patient, audio_a, client_sent_samples=48000, now=1015.0,
@@ -325,7 +325,7 @@ def test_resolve_marks_matched_boundary_unresolvable_and_strict_version(world):
             sample_offset=72000, operation_id="mark-res-0003", label="欠け",
             actor=actor, actor_context=_session(actor), now=1004.0,
         )
-        audio.stop_tx(db, visit_id, audio_id, 4, actor=actor, reason="interrupted", now=1005.0)
+        audio.stop_tx(db, visit_id, audio_id, 4, actor=actor, actor_context=_session(actor), reason="interrupted", now=1005.0)
 
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "
@@ -378,7 +378,7 @@ def test_resolve_marks_matched_boundary_unresolvable_and_strict_version(world):
             db, visit_id=visit_id, patient_id=patient, audio_id=silent_audio,
             sample_offset=4000, operation_id="mark-sil-0001", actor=actor, actor_context=_session(actor), now=1021.0,
         )
-        audio.stop_tx(db, visit_id, silent_audio, 0, actor=actor, reason="stopped", now=1022.0)
+        audio.stop_tx(db, visit_id, silent_audio, 0, actor=actor, actor_context=_session(actor), reason="stopped", now=1022.0)
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "
         "VALUES(?,1,?,'silent',0,1,1)",

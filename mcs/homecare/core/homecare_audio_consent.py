@@ -37,6 +37,13 @@ def recording_consent(db, patient_id):
     return row if row is not None and row["recording"] == "agreed" else None
 
 
+def explained_live_scope(db, patient_id):
+    """The live uses (``live_preview``, ``live_speaker``) the patient's current explanation is known to cover (#2093).
+    A consent row records no such scope, so it is unknown and nothing is covered: an agreement to record, or a refusal
+    of another use, is never read as one."""
+    return frozenset()
+
+
 def _expected(db, patient_id, expected_version):
     """The version the screen showed must still be the latest; 0 stands for "nothing recorded yet"."""
     current = latest(db, patient_id)

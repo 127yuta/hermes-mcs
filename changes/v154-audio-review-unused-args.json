@@ -1,0 +1,13 @@
+{
+  "category": "changed",
+  "title": "文字記録の読取りで使わない引数を断る",
+  "summary": "文字記録の読取りAPIは、これまで受け取って無視していた引数を不正な入力として断ります。確認のまとめの staff は、サインインした職員と同じ値だけを受け付けます。画面の操作は変わりません。",
+  "upgrade": "追加操作は不要です。APIを独自に呼ぶ場合は transcript-segments の limit、transcript-segment-confirmed の correction_version・include_history、transcript-review-summary の visit_ids・include_all_staff を送らないでください。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "transcript-segments・transcript-segment-confirmed・transcript-review-summary の3操作が対象"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_transcript_routes.py"
+  ]
+}

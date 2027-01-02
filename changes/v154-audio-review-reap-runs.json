@@ -1,0 +1,1 @@
+{"category": "fixed", "title": "終了したモデル比較の子プロセスをすぐに回収する", "summary": "モデル比較の子プロセスは終了した時点で回収します。これまでは次に比較の画面を操作するまで、終了済みのプロセスが残りました。比較の内容と結果は変わりません。", "upgrade": "設定と保存データは変わりません。", "meaning_contract": "unchanged", "refs": ["mcs/ops/local_chat/local_chat_audio_runs.py"], "details": ["比較の開始時に別スレッドで子プロセスの終了を待ち、次の要求を待たずに回収する。"]}

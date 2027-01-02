@@ -468,6 +468,52 @@ async function checkAudioManagerPanelAndLocalSummaryFlow() {
   }
 }
 
+async function checkClipPlaybackReleasesWhenTheRangeChanges() {
+  ensureAudioManagerLoaded();
+  const hc = run("hc");
+  const prior = {meta: hc.meta, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
+  const savedKeys = ["AudioContext", "atob"];
+  const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
+  let context = null, panel = null;
+  try {
+    class AudioContext {
+      constructor() {context = this; this.currentTime = 0; this.destination = {};}
+      async resume() {}
+      async close() {this.closed = true;}
+    }
+    Object.assign(sandbox, {AudioContext, atob: t => Buffer.from(t, "base64").toString("binary")});
+    Object.assign(hc, {actor: 1, readOnly: false, enabled: true, scope: "all",
+      meta: {...hc.meta, visit_kinds: {regular: "定期訪問"}}});
+    const recording = {audio_id: 101, context_kind: "visit", visit_id: 41, patient_id: 7, patient_name: "合成 花子",
+      date: "2026-12-28", samples: 16000, state: "sealed", transcript_state: "ready", playable: true, version: 1};
+    panel = sandbox.buildAudioManagerPanel({
+      apiFn: async route => {
+        if (route === "hc/audio-recordings") return {items: [recording], counts: {total: 1}};
+        if (route === "hc/audio-recording") return {recording, progress: {stage: "ready"}, marks: [], review: {},
+          summary: {status: "none", fields: []},
+          transcript: {items: [{n: 0, start_sample: 0, end_sample: 16000, text: "合成の発言です。"}], next: null}};
+        // 音声の応答を待つ間に表示範囲が変わる。
+        hc.scope = "mine";
+        return {pcm: "AAA=", sample_rate: 16000, next_offset: 1};
+      },
+      postFn: async () => ({}),
+    });
+    document.body.append(panel);
+    await panel.load();
+    await panel.selectRecording(101);
+    await settle();
+    const play = find(panel, node => node.tagName === "button" && /から聞く/.test(node.textContent));
+    await play.onclick();
+    assert.equal(context.closed, true);
+    assert.match(play.textContent, /から聞く/);
+  } finally {
+    panel?.dispose();
+    panel?.remove();
+    Object.assign(hc, prior);
+    Object.assign(sandbox, saved);
+  }
+}
+
 async function checkTranscriptPlaybackRateAndSavedCorrections() {
   const savedKeys = ["AudioContext", "AbortController", "atob", "setInterval", "clearInterval", "api", "hcPost"];
   const saved = Object.fromEntries(savedKeys.map(k => [k, sandbox[k]]));
@@ -1088,5 +1134,6 @@ module.exports = [
   collected("meetingEntry mounts meetingVoice with recording and transcript and hides cleanly on legacy responses", checkMeetingVoiceIntegrationAndLegacyHide),
   collected("meetingRunButton opens integrated conference recording and input workspace with same visit-run skeleton", checkMeetingRunWorkspaceIntegration),
   collected("buildAudioManagerPanel renders visit/conference list, filters, progress, transcript, local summary and evidence jump", checkAudioManagerPanelAndLocalSummaryFlow),
+  collected("録音管理の再生は範囲が変わったら音声を解放する", checkClipPlaybackReleasesWhenTheRangeChanges),
   collected("visitTranscript schedules clips by playbackRate and loads saved confirmed corrections", checkTranscriptPlaybackRateAndSavedCorrections),
 ];

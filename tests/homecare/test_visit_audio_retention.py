@@ -66,7 +66,7 @@ def recorded(db, actor, visit, now=1000.0):
         segment = begin(db, actor, visit, now)
         audio.piece_tx(db, visit, segment["audio_id"], 0, base64.b64encode(b"\x07" * 32000).decode(), actor=actor,
                        actor_context={**CONTEXT, "staff_id": actor}, now=now + 1)
-        audio.stop_tx(db, visit, segment["audio_id"], 0, actor=actor, reason="stopped", now=now + 1)
+        audio.stop_tx(db, visit, segment["audio_id"], 0, actor=actor, actor_context={**CONTEXT, "staff_id": actor}, reason="stopped", now=now + 1)
     return segment["audio_id"]
 
 

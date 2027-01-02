@@ -447,7 +447,7 @@ def test_identical_merge_rule_accepts_both_pyannote_and_fluidaudio_outputs_and_s
                 db, visit_id, seg_row["audio_id"], sec, base64.b64encode(b"\x02" * 32000).decode(),
                 actor=actor, actor_context=ctx, now=now + sec + 1,
             )
-        audio.stop_tx(db, visit_id, seg_row["audio_id"], 3, actor=actor, reason="stopped", now=now + 4)
+        audio.stop_tx(db, visit_id, seg_row["audio_id"], 3, actor=actor, actor_context=ctx, reason="stopped", now=now + 4)
     audio_id = seg_row["audio_id"]
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "
@@ -512,3 +512,29 @@ def test_weak_coverage_boundary_tie_and_role_label_rejection():
     bad_role = _diar_dict([("本人", 0.0, 4.0)])
     with pytest.raises(ValueError, match="invalid_fields"):
         merge.merge_words_with_diarization(segments, words, bad_role, 4 * SR)
+
+
+def test_text_without_corrected_time_is_never_attributed_to_one_speaker():
+    rate = 16000
+    segments = [{"n": 0, "start_sample": 0, "end_sample": rate, "text": "飲んだ、いや"}]
+    diar = [{"speaker_label": "S1", "start_sample": 0, "end_sample": 12800},
+            {"speaker_label": "S2", "start_sample": 12800, "end_sample": rate}]
+    rule = {"rule": "overlap_weighted", "version": "1.0", "params": {}}
+
+    def spans(words, *, aligner_used=True):
+        result = merge.merge_by_rule(segments, words, diar, rate, rule, aligner_used=aligner_used)
+        assert merge.verify_text_invariance(segments, result)
+        return [(s.char_start, s.char_end, s.speaker_label, s.kind) for s in result.spans]
+
+    # 補正する構成で結果が空なら、末尾の訂正を含めて誰にも帰属させない。
+    for words in (None, []):
+        assert spans(words) == [(0, 6, "unknown", "unknown")]
+    # 時刻補正の無い構成は、区間単位の扱いを変えない。
+    assert spans(None, aligner_used=False) == [(0, 6, "S1", "single")]
+    # 先頭だけ補正できた場合、残りは不明にする。
+    partial = [{"word_index": 0, "segment_n": 0, "char_start": 0, "char_end": 4,
+                "start_sample": 0, "end_sample": 8000, "status": "aligned"}]
+    assert spans(partial) == [(0, 4, "S1", "single"), (4, 6, "unknown", "unknown")]
+    # 明示した時刻なしも、最寄りの話者へ寄せない。
+    unaligned = [{**partial[0], "char_end": 6, "start_sample": None, "end_sample": None, "status": "unaligned"}]
+    assert spans(unaligned) == [(0, 6, "unknown", "unknown")]

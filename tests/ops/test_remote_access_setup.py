@@ -511,11 +511,15 @@ def test_personal_registration_binds_first_and_next_devices_to_the_local_account
         assert one != two and first["staff_id"] == second["staff_id"]
         with pytest.raises(ValueError, match="enrollment_invalid"):
             homecare_sessions.redeem(db, token, "staff@example.invalid", registry=registry)
-        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
-        assert homecare_sessions.resolve(db, two, "staff@example.invalid") == second
+        def member(raw):  # resolve だけが持つサインインの番号を除いて比べる
+            answer = homecare_sessions.resolve(db, raw, "staff@example.invalid")
+            return {key: value for key, value in answer.items() if key != "session_id"}
+
+        assert member(one) == first
+        assert member(two) == second
         assert homecare_sessions.revoke_session(db, two, staff_id=second["staff_id"])
         assert homecare_sessions.resolve(db, two, "staff@example.invalid") is None
-        assert homecare_sessions.resolve(db, one, "staff@example.invalid") == first
+        assert member(one) == first
         with pytest.raises(ValueError, match="enrollment_login_mismatch"):
             remote._viewer_enrollment(db, "other@example.invalid")
     finally:

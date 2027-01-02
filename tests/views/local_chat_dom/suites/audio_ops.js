@@ -565,6 +565,84 @@ async function checkSwitchIndependentSelectAlignerAndLifecycle() {
   panel.dispose();
 }
 
+async function checkSwitchReadsCandidatesWithoutBenchmark() {
+  ensureAudioOpsLoaded();
+  const posts = [];
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: true,
+    apiFn: async (route, body, opts) => {
+      if (opts?.method !== "POST") return makeStatus({flags: {...makeStatus().flags, benchmark_enabled: false}});
+      posts.push([route, body.action]);
+      return {ok: true, candidates: [makeCandidate("1", {approval_state: "unapproved", approved: undefined})]};
+    },
+  });
+  await panel.load();
+  assert.deepEqual(posts, [["api/ops/audio.switch", "candidates"]], "比較の検査は呼ばない");
+  assert.match(content(panel.node), /合成候補-1/);
+  assert.match(content(panel.node), /未承認/);
+  panel.dispose();
+}
+
+async function checkSwitchKeepsCandidateFailuresApartFromNone() {
+  ensureAudioOpsLoaded();
+  let list = {ok: true, candidates: [makeCandidate("1")]};
+  let overrides = {};
+  let canOperate = true;
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: () => canOperate,
+    apiFn: async (_route, _body, opts) => (opts?.method === "POST" ? list : makeStatus(overrides)),
+  });
+  const shows = async () => {
+    await panel.load();
+    return content(panel.node);
+  };
+  assert.match(await shows(), /合成候補-1/);
+  // 失敗したら前回の候補を残さず、0 件とも言わない。
+  list = {ok: false, status: 503, data: {error: "storage_unavailable"}};
+  const failed = await shows();
+  assert.match(failed, /登録構成を取得できませんでした。/);
+  assert.doesNotMatch(failed, /合成候補-1|見つかりません/);
+  assert.equal(button(panel.node, "切替計画を確認"), null);
+  list = {ok: false, status: 403, data: {error: "admin_required"}};
+  assert.match(await shows(), /登録構成を取得できませんでした。この操作は管理者のみ実行できます。/);
+  list = {ok: true, candidates: []};
+  assert.match(await shows(), /選択できる登録構成が見つかりません/);
+  list = {ok: true, candidates: [makeCandidate("1")]};
+  assert.match(await shows(), /合成候補-1/);
+  overrides = {flags: {...makeStatus().flags, switch_enabled: false, benchmark_enabled: false}};
+  assert.doesNotMatch(await shows(), /合成候補-1|見つかりません/);
+  overrides = {};
+  canOperate = false;
+  assert.doesNotMatch(await shows(), /合成候補-1|見つかりません/);
+  canOperate = true;
+  overrides = {selected_config: {...makeStatus().selected_config, registry_broken: true}};
+  assert.match(await shows(), /音声構成台帳を読み取れません。/);
+  panel.dispose();
+}
+
+async function checkSwitchKeepsShownCandidatesWhileReloading() {
+  ensureAudioOpsLoaded();
+  const list = {ok: true, candidates: [makeCandidate("1")]};
+  let release = null, hold = false;
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: true,
+    apiFn: async (_route, _body, opts) => {
+      if (opts?.method !== "POST") return makeStatus();
+      return hold ? new Promise(resolve => {release = () => resolve(list);}) : list;
+    },
+  });
+  await panel.load();
+  hold = true;
+  const reading = panel.load();
+  await settle();
+  panel.selectDigest("1".repeat(64)); // 読取り中の再描画
+  assert.match(content(panel.node), /切替先の構成を選ぶ[\s\S]*合成候補-1/);
+  release();
+  await reading;
+  assert.match(content(panel.node), /合成候補-1/);
+  panel.dispose();
+}
+
 async function checkSwitchBlockedStatesAndReadOnly() {
   ensureAudioOpsLoaded();
   const candMismatch = makeCandidate("4", {status: "unavailable", reasons: ["hash_mismatch"]});
@@ -714,6 +792,9 @@ module.exports = [
   collected("VA20: 再検査・計画確認・開始・実行中・離脱復帰・結果表（重大誤帰属先頭・同条件差・30分換算区別・自動適用なし）", checkRunsFullFlowResumeAndResultTable),
   collected("VA20: 空・全件除外・1候補失敗・閲覧専用の制限", checkRunsEmptyAllExcludedOneFailedAndReadOnly),
   collected("VA22: ASR/話者分離独立選択・分離なし明示・互換時刻補正自動選択・予約取消・期限切れ・復帰不可と手入力継続", checkSwitchIndependentSelectAlignerAndLifecycle),
+  collected("構成切替は比較が無効でも候補と承認状態を読む", checkSwitchReadsCandidatesWithoutBenchmark),
+  collected("構成切替は候補の取得失敗と 0 件を区別し古い候補を残さない", checkSwitchKeepsCandidateFailuresApartFromNone),
+  collected("構成切替は再読込みの待ち時間も表示中の候補を残す", checkSwitchKeepsShownCandidatesWhileReloading),
   collected("VA22: 初期OFF・実体不一致・権限なし（観察専用）", checkSwitchBlockedStatesAndReadOnly),
   collected("VA17/20/22統合: 取付け後の初回読取りと明示更新は各1回", checkIntegratedInitialRead),
   collected("VA17/20/22統合: 比較→切替遷移とポーリング・選択変更でのフォーカス維持", checkIntegratedPanelJumpAndFocusRetention),

@@ -1,0 +1,1 @@
+{"category": "fixed", "title": "会議録音より前の台帳へ戻しても録音の引継ぎが失敗しない", "summary": "会議録音より前の台帳へ更新を戻すと、話者分離の再確認が列の不足で失敗し、同意の取消しの引継ぎと録音の利用停止まで失われていました。列が無い台帳でも読めるようにしました。", "upgrade": "追加操作は不要です。", "meaning_contract": "unchanged", "details": ["visit_audio.meeting_idの有無を確かめてから参照する"], "refs": ["mcs/homecare/core/homecare_audio_diarization_store.py"]}

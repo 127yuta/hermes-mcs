@@ -1311,3 +1311,36 @@ def test_a_failure_of_the_first_state_save_releases_the_locks(tmp_path, monkeypa
         with pytest.raises(OSError, match="synthetic save failure"):
             _run_one_candidate(tmp_path, "run-first-save", _measure)
     assert _run_one_candidate(tmp_path, "run-first-save", _measure)["state"]["succeeded"] is True
+
+
+def test_engine_candidates_run_the_full_pipeline_without_baseline_reuse():
+    plan = bench.build_series_plan(
+        candidates=bench.engine_series_candidates("engine_x", diarizer_profiles=("none", "fluidaudio_short_turn")),
+        device_profile="synthetic_ci",
+    )
+    assert [c["candidate_id"] for c in plan["candidates"]] == [
+        "e2e:engine_x:none", "e2e:engine_x:fluidaudio_short_turn",
+    ]
+    assert all(c["asr_profile"] == "engine_x" for c in plan["candidates"])
+    assert not any(c["depends_on_baseline_asr"] or c["reuses_baseline_asr"] for c in plan["candidates"])
+    for engine in ("baseline_asr", "", "a b"):
+        with pytest.raises(ValueError, match="bad_plan"):
+            bench.engine_series_candidates(engine)
+
+
+def test_engine_candidates_reject_empty_profiles_and_oversized_names():
+    for engine, profiles in (("engine_x", ()), ("e" * 60, ("none",))):
+        with pytest.raises(ValueError, match="bad_plan"):
+            bench.engine_series_candidates(engine, diarizer_profiles=profiles)
+
+
+def test_summary_records_asr_source_and_independent_checks(tmp_path):
+    def _measure(ctx):
+        return {"ok": True, "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], "none")}
+
+    _run_one_candidate(tmp_path, "run-asr-source", _measure)
+    cand = bench.read_summary(tmp_path, "run-asr-source")["candidates"][0]
+    assert cand["asr_source"] == "baseline_reused"
+    assert set(cand["representative_score"]["critical_terms"]["independent_checks"]) == {
+        "unspoken_quantity", "negation_mismatch", "correction_order_mismatch", "speaker_final_value_mismatch",
+    }
