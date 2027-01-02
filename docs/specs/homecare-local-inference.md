@@ -347,12 +347,15 @@ NSIPS 由来と由来が確認できない行を除外します。QR 読取り�
 |---|---|---|---|
 | `transcription`（保存用認識） | `core.audio.transcription_enabled` | 承認済みの構成 | `transcription_not_ready` |
 | `live_preview`（仮字幕） | `core.audio.live_preview_enabled` | 説明範囲 `live_preview`、承認済み能力 `live_preview` | `off`・`scope_unknown`・`not_approved` |
-| `precompute`（先行処理） | `core.audio.precompute_enabled` | 仮字幕と同じ説明範囲、能力 `live_preview`・`precompute`、保存用認識が可 | 上と `transcription_not_ready` |
-| `live_speaker`（仮話者） | `core.audio.live_speaker_enabled` | 話者分離の設定と同意、説明範囲 `live_speaker`、能力 `live_speaker` | `off`・`scope_unknown`・`not_approved`・`no_diarization` |
+| `precompute`（先行処理） | `core.audio.precompute_enabled` | 仮字幕の設定が有効、仮字幕と同じ説明範囲、能力 `live_preview`・`precompute`、保存用認識が可 | 上と `transcription_not_ready` |
+| `live_speaker`（仮話者） | `core.audio.live_speaker_enabled` | 仮字幕の設定が有効、話者分離の設定と同意、説明範囲 `live_speaker`、能力 `live_speaker` | `off`・`scope_unknown`・`not_approved`・`no_diarization` |
 
 - 説明範囲は患者の同意の行に記録します（所有者の決定 2027-01-02）。仮字幕の説明範囲は、最新の録音の同意が「同意する」で、その行に仮字幕を説明した記録がある場合だけ含めます。仮話者は、それに加えて最新の話者分離の同意が有効で、その行に話者表示を説明した記録がある場合だけ含めます。
 - 説明したと記録していない行と、この項目を足す前の行は不明として扱い、`scope_unknown` にします。録音の同意や別用途の拒否からは読み替えません。録音中の機能を使うには同意を取り直します。取り直した後は、前の行の説明範囲を読みません。
-- 同意を記録する画面のチェック欄と、いまの記録・前の記録の説明の表示は、仮字幕は `core.audio.live_preview_enabled`、話者表示は `core.audio.live_speaker_enabled` が有効な事業所だけに出します。欄は既定で未選択で、省略した記録は「説明していない」です。先行処理は仮字幕と同じ説明範囲を使いますが、欄を出すかは仮字幕の設定だけで決めます。
+- 先行処理と仮話者は仮字幕の上で動きます。仮字幕の設定が無効なら、自身の設定が有効でも `off` です。
+- 同意を記録する画面のチェック欄と説明の表示は、仮字幕は `core.audio.live_preview_enabled` が有効な事業所だけに出します。話者表示は、`core.audio.live_preview_enabled` と `core.audio.live_speaker_enabled` の両方が有効な事業所だけに出します。録音の同意はいまの記録と前の記録に、話者分離の同意はいまの記録にだけ説明を表示します。
+- 欄は既定で未選択で、省略した記録は「説明していない」です。「同意しない」を選ぶと欄は選べなくなり、この項目は送りません。「説明した」の記録は、画面に欄を出す条件がそろっているときだけ受け付けます。条件がそろわないときと、この項目を持たない古い台帳では、入力の誤りとして断ります。
+- 台帳を以前の状態に戻すとき、戻す前の台帳に説明していないまま取り直した同意があれば、戻した台帳の同意を説明していない行として足します。説明範囲は戻す前より広がりません。同意は続くので音声は消しませんが、前の同意で録った音声は、取り直したときと同じく再生できなくなります。
 - 新しい3つの設定はまだ設定画面に出していません。そのため、今はチェック欄も出ません。
 - 体験版は録音中の3機能だけが `demo` で不可です。会議は保存用認識と録音も含む全項目が `meeting` になるので、会議の録音の可否にはこの判定を使いません。会議の録音の条件は変えていません。
 - 録音中の機能を可にするには、承認済み構成の識別値（64桁の16進）も必要です。無ければ `not_approved` です。
