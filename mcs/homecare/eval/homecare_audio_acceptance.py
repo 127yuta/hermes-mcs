@@ -162,6 +162,8 @@ LLM_CONDITION_KEYS = {
     "llm_occupied_slots": lambda v: type(v) is int and v >= 0,
 }
 CONDITION_KEYS = {**AUDIO_CONDITION_KEYS, **LLM_CONDITION_KEYS}
+# 通常業務単独でも、同じ LLM と受付制御であることを確かめる。
+NORMAL_OPS_CONDITION_KEYS = ("llm_model", "llm_quantization", "llm_context_tokens", "admission")
 TERMINAL_COUNT_KEYS = ("deadline_exceeded", "critical_misattributions", "source_audio_gaps")
 # schema 2 で追加する保留理由。実測ありの記録では1件でも採用を保留する。
 RUNTIME_HOLD_REASONS = frozenset({
@@ -473,6 +475,12 @@ def _validate_critical_examples(
     return summary, has_unmeasured, has_hold_trigger
 
 
+def _schema_version(record: dict[str, Any]) -> int | None:
+    """整数の版だけを認める（``True`` や ``2.0`` を版とみなさない）。"""
+    value = record.get("schema_version")
+    return value if type(value) is int else None
+
+
 def _predefined_criteria(
     record: dict[str, Any], reasons: set[str],
 ) -> tuple[float | None, dict[str, Any] | None]:
@@ -572,12 +580,13 @@ def _runtime_checks(
         "terminal_count": 0,
         "failed_terminals": 0,
     }
-    if load_cond == "normal_ops_only":
-        return problems, facts
-
     raw = item.get("conditions")
     conditions = raw if isinstance(raw, dict) else {}
-    keys = CONDITION_KEYS if load_cond == "coexistence" else AUDIO_CONDITION_KEYS
+    keys = {
+        "normal_ops_only": NORMAL_OPS_CONDITION_KEYS,
+        "audio_only": AUDIO_CONDITION_KEYS,
+        "coexistence": CONDITION_KEYS,
+    }[load_cond]
     valid = {name: conditions[name] for name, check in CONDITION_KEYS.items()
              if name in conditions and check(conditions[name])}
     facts["conditions"] = valid
@@ -585,6 +594,8 @@ def _runtime_checks(
         reasons.add("conditions_missing")
     if target is not None and any(name in valid and valid[name] != target[name] for name in keys):
         reasons.add("condition_mismatch")
+    if load_cond == "normal_ops_only":
+        return problems, facts
     if load_cond == "coexistence":
         # モデルが常駐しただけの測定は同居の負荷にしない。
         overlap = item.get("llm_generation_overlap_seconds")
@@ -612,7 +623,7 @@ def _validate_measurements(
     header_os = env.get("os_version")
     header_mem = env.get("memory_gb")
 
-    legacy = record.get("schema_version") == LEGACY_SCHEMA_VERSION
+    legacy = _schema_version(record) == LEGACY_SCHEMA_VERSION
     wait_limit, target = (None, None) if legacy else _predefined_criteria(record, reasons)
 
     seen_pcms: set[str] = set()
@@ -667,10 +678,21 @@ def _validate_measurements(
             reasons.add("test_kind_missing")
         if test_kind == "overload":
             # 過負荷試験は通常性能の比較に数えない。安全に縮退しても原音欠けと重大誤帰属は保留にする。
-            results = item.get("terminal_results")
+            # 台数は測定条件から取り、端末の欠測を見逃さない。
+            conditions = item.get("conditions")
+            terminals = conditions.get("terminals") if isinstance(conditions, dict) else None
             found, count, failed = _terminal_problems(
-                item, len(results) if isinstance(results, list) else None, reasons)
+                item, terminals if _is_count(terminals) else None, reasons)
             reasons |= found & {"critical_misattribution", "source_audio_gap"}
+            if item.get("measured") is not True:
+                has_unmeasured = True
+                reasons.add("unmeasured")
+            if "memory_pressure_level" in item or "swap_delta_mb" in item:
+                reasons.add("unit_mixed")
+            if (_parse_timestamp(item.get("recovered_at")) is None
+                    or item.get("recovery_verified") is not True):
+                reasons.add("recovery_unknown")
+                has_hold_trigger = True
             if item_status != "completed":
                 reasons.add("midrun_failure")
                 has_hold_trigger = True
@@ -806,10 +828,14 @@ def _validate_measurements(
             # 通常業務単独の超過は基準負荷そのものが使えないので、候補に関係なく保留にする。
             if load_cond == "normal_ops_only" or selected_candidate == profile_norm:
                 reasons |= problems
-            if selected_candidate == profile_norm and target is not None \
-                    and actual_device != target["actual_device"]:
+            off_target = (load_cond != "normal_ops_only" and target is not None
+                          and actual_device != target["actual_device"])
+            if off_target and selected_candidate == profile_norm:
                 reasons.add("actual_device_mismatch")
                 has_hold_trigger = True
+            elif off_target and selected_candidate is None:
+                # 未選定なら、目標のデバイスで測っていない候補は合格に数えない。
+                exceeded_profiles.add(profile_norm)
             if load_cond != "normal_ops_only":
                 pair_devices.setdefault((profile_norm, "audio"), set()).add(str(actual_device))
                 if len(pair_devices[(profile_norm, "audio")]) > 1:
@@ -920,7 +946,7 @@ def evaluate_acceptance_record(
     if not isinstance(record, dict):
         return record_unexecutable_check("record_malformed", now=now_ts)
 
-    record_schema = record.get("schema_version")
+    record_schema = _schema_version(record)
     if record_schema == LEGACY_SCHEMA_VERSION:
         reasons.add("legacy_schema_comparison_only")
     elif record_schema != SCHEMA_VERSION:
@@ -1052,14 +1078,13 @@ def evaluate_acceptance_record(
         "voice_source_valid": voice_source == REQUIRED_VOICE_SOURCE,
         "measured": record_measured and not has_unmeasured,
         "reasons": sorted(reasons),
-        "record_schema_version": record_schema if type(record_schema) is int else None,
+        "record_schema_version": record_schema,
         "thresholds": {
             "min_headroom_bytes": locks.MIN_AUDIO_HEADROOM_BYTES,
             "max_pressure_level": locks.MAX_PRESSURE_LEVEL,
             "max_swap_growth_bytes": locks.MAX_SWAP_GROWTH_BYTES,
-            "max_oldest_queue_wait_seconds": (
-                record["criteria"].get("max_oldest_queue_wait_seconds")
-                if isinstance(record.get("criteria"), dict) else None),
+            # 判定に使える値だけを出す（理由の追加は測定の検査が行う）。
+            "max_oldest_queue_wait_seconds": _predefined_criteria(record, set())[0],
         },
         "denominators": {
             "measurements": len(matrix),

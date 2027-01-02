@@ -1533,6 +1533,8 @@ def test_default_host_lock_context_allows_idle_defers_busy_and_fails_closed(env)
     data_dir = audio.root_for(db).parent
     (root / "data").mkdir(parents=True, exist_ok=True)
     os.chmod(root / "data", 0o700)
+    # 実際の turn() は枠のロックより先に割当ロックを作る。
+    os.close(safe_io.open_lock_file(str(root / "data" / "llm_schedule.lock")))
 
     # 1. admission 無効かつ全スロット空き時はホスト排他が成功し audio_deferred_unverifiable にならない。
     with pipeline.default_host_lock_context("audio_job", data_dir=data_dir, runtime_home=root, db=db) as lease:

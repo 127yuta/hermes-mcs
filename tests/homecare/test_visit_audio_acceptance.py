@@ -377,6 +377,8 @@ def test_provisional_targets_critical_examples_recovery_and_midrun_failure_trigg
 @pytest.mark.parametrize("field, value", [("max_seconds", 451.0), ("peak_memory_gb", 6.1)])
 def test_without_a_selection_one_candidate_must_meet_targets_under_coexistence_too(field, value):
     record = _make_complete_synthetic_record(selected_candidate=None)
+    # 目標デバイスは、合格させる baseline の実デバイスに合わせる。
+    record["target_conditions"]["actual_device"] = "cpu"
     together = [row for row in record["measurements"] if row["load_condition"] == "coexistence"]
     # 1候補でも音声単独・同居の両方で目標内なら、保留にしない。
     for row in together[1:]:
@@ -555,3 +557,64 @@ def test_safe_degradation_under_overload_is_not_normal_performance():
         record["measurements"].append(extra)
 
     assert _decide(extra_overload)["decision"] == "review_ready"
+
+
+def test_without_a_selection_a_candidate_must_run_on_the_target_device():
+    record = _make_complete_synthetic_record(selected_candidate=None)
+    record["target_conditions"]["actual_device"] = "coreml_gpu"
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["decision"] == "hold"
+    assert "provisional_targets_unmet" in result["reasons"]
+
+
+@pytest.mark.parametrize("patch, reason", [
+    ({"terminal_results": [_terminal()]}, "terminal_results_missing"),
+    ({"measured": False}, "unmeasured"),
+    ({"swap_delta_mb": 12.0}, "unit_mixed"),
+    ({"recovery_verified": False}, "recovery_unknown"),
+])
+def test_an_overload_row_is_still_checked(patch, reason):
+    def extra_overload(record, row):
+        extra = copy.deepcopy(row)
+        extra.update({"test_kind": "overload", **patch})
+        record["measurements"].append(extra)
+
+    result = _decide(extra_overload)
+    assert result["decision"] != "review_ready"
+    assert reason in result["reasons"]
+
+
+@pytest.mark.parametrize("value", ["60", -1.0, float("nan")])
+def test_an_invalid_wait_limit_is_not_reported_as_a_threshold(value):
+    result = _decide(lambda record, _row: record["criteria"].update(
+        {"max_oldest_queue_wait_seconds": value}))
+    assert result["thresholds"]["max_oldest_queue_wait_seconds"] is None
+
+
+def test_a_true_schema_1_record_only_compares():
+    record = _make_complete_synthetic_record(schema_version=acc.LEGACY_SCHEMA_VERSION)
+    del record["criteria"], record["target_conditions"]
+    for row in record["measurements"]:
+        for name in ("max_pressure_level", "min_headroom_bytes", "max_swap_delta_bytes",
+                     "resource_observation_failures", "test_kind", "conditions",
+                     "llm_generation_overlap_seconds", "terminal_results"):
+            del row[name]
+        row.update({"memory_pressure_level": "normal", "swap_delta_mb": 12.0})
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert (result["decision"], result["reasons"]) == ("hold", ["legacy_schema_comparison_only"])
+    assert len(result["candidate_matrix"]) == len(record["measurements"])
+    assert all(row["condition_key"] and row["swap_delta_mb"] == 12.0
+               for row in result["candidate_matrix"])
+
+
+def test_a_boolean_is_not_a_schema_version():
+    result = _decide(lambda record, _row: record.update({"schema_version": True}))
+    assert "unsupported_schema_version" in result["reasons"]
+    assert "legacy_schema_comparison_only" not in result["reasons"]
+
+
+def test_normal_operations_must_use_the_same_llm():
+    result = _decide(lambda record, _row: record["measurements"][0]["conditions"].update(
+        {"llm_model": "other-llm"}))
+    assert result["decision"] == "hold"
+    assert "condition_mismatch" in result["reasons"]

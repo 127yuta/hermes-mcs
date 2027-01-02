@@ -170,17 +170,28 @@ def observe(directory) -> dict:
     Returns ``legacy_exclusive`` (an old worker owns the whole turn; the
     other values are then not read), ``occupied`` (held or cooling slots)
     and ``rt_waiting``. Reads follow ``turn``'s order under the allocation
-    gate, so ``turn`` never mistakes a probe for a holder. Anything
-    undecidable raises ``OSError``. An RT waiting behind a running RT shares
-    its intent lock and is not visible here.
+    gate, so ``turn`` never mistakes a probe for a holder; without a gate
+    file no slot or realtime lock is touched. Anything undecidable raises
+    ``OSError``. ``rt_waiting`` is also true while an RT runs, because
+    another one waiting behind it cannot be told apart.
     """
     root = Path(directory)
     # Current turns share this lock; only an old worker holds it exclusively.
     if _held(root / "llm_turn.lock", fcntl.LOCK_SH):
         return {"legacy_exclusive": True, "occupied": frozenset(), "rt_waiting": False}
+    gate = root / "llm_schedule.lock"
+    if not os.path.lexists(gate):
+        # turn() creates the gate first, so other lock files without it mean
+        # the directory cannot be read without racing an allocation.
+        names = ("llm_realtime_active.lock", "llm_realtime.lock",
+                 *(f"llm_slot_{slot}.lock" for slot in SLOTS))
+        if any(os.path.lexists(root / name) for name in names):
+            raise OSError("llm_slot_observation_inconsistent")
+        return {"legacy_exclusive": False, "occupied": frozenset(_cooling(root)),
+                "rt_waiting": False}
     deadline = time.monotonic() + OBSERVE_WAIT_S
     while True:
-        with _observing(root / "llm_schedule.lock", fcntl.LOCK_EX) as allocating:
+        with _observing(gate, fcntl.LOCK_EX) as allocating:
             if not allocating:
                 occupied = {slot for slot in SLOTS
                             if _held(root / f"llm_slot_{slot}.lock", fcntl.LOCK_SH)}
@@ -189,12 +200,13 @@ def observe(directory) -> dict:
                 # An active RT always owns a slot and its intent.
                 if active and not (occupied and intent):
                     raise OSError("llm_slot_observation_inconsistent")
-                return {"legacy_exclusive": False,
-                        "occupied": frozenset(occupied | _cooling(root)),
-                        "rt_waiting": intent and not active}
+                break
         if time.monotonic() >= deadline:
             raise OSError("llm_slot_observation_contended")
         time.sleep(0.01)
+    # Health files are read after the gate is released.
+    return {"legacy_exclusive": False, "occupied": frozenset(occupied | _cooling(root)),
+            "rt_waiting": intent}
 
 
 @contextmanager

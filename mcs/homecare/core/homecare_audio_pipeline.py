@@ -2164,6 +2164,7 @@ def _probe_llm_slot_locks(data_dir: Path, runtime_home: Path) -> dict[str, Any] 
     現行処理の共有保持、旧版の専有、物理枠、リアルタイム待ちを区別して理由と占有数だけを返す。
     ディレクトリやロックファイルの不備と観測の不整合は None を返してフェイルクローズする。
     ``reason`` は idle / slots_occupied / slots_full / rt_waiting / legacy_exclusive。
+    rt_waiting は新着の待ちあり、または新着の実行中で待ちの有無が分からない状態。
     """
     import llm_slot_schedule
 
@@ -2221,7 +2222,8 @@ def default_host_lock_context(
     """本番 Worker・構成切替の既定ホスト排他コンテキストを返す。
 
     - admission 有効時: llm_admission.db を読み取り専用で検証し、未読取・閉鎖・待機ありは保留する。
-    - admission 無効時: llm_slot_*.lock / llm_turn.lock を非破壊観測し、空き枠保護とフェイルクローズを両立する。
+    - admission 無効時: llm_slot_schedule.observe でロックを作成・変更せずに観測し、旧版の専有・空き枠・
+      新着の待ち（実行中を含む）を確認できないときは保留する。
     """
     home_path = Path(runtime_home)
     data_path = Path(data_dir)

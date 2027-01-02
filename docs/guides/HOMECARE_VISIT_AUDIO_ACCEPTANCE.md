@@ -77,7 +77,7 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 ## 判定表と暫定目標
 
-各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリ圧（`memory_pressure_level`）、swap 差（`swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
+各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリと swap の状態（下の「採用判定に使う記録書式」の項目。旧版との比較用の記録では `memory_pressure_level` と `swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
 
 | 判定項目 | 暫定目標・条件 | 実測値 | 判定 |
 | --- | --- | --- | --- |
@@ -103,7 +103,8 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 各測定には次を記録します。
 
 - `test_kind`: `normal` か `overload`。過負荷試験は通常性能の合格に数えません。過負荷でも、重大な誤帰属と原音の欠けは保留します。
-- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目が `target_conditions` と完全に一致する必要があります。
+- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目、通常業務単独は `llm_model`・`llm_quantization`・`llm_context_tokens`・`admission` が `target_conditions` と完全に一致する必要があります。
+- `actual_device` は、選んだ候補では `target_conditions` と一致する必要があります。候補を選んでいない場合、一致しない候補は合格に数えません。
 - `llm_generation_overlap_seconds`: 音声処理と通常 LLM の生成が実際に重なった秒数。同居で0なら保留します（モデルの常駐だけの測定は数えません）。
 - `min_headroom_bytes`、`max_pressure_level`（1・2・4）、`max_swap_delta_bytes`（開始時との差の最大）、`resource_observation_failures`。空き2GiB未満、圧迫度が1を超える、swap 増が256MiBを超える、観測失敗のいずれかで保留します。schema 1 の `memory_pressure_level`・`swap_delta_mb` を混ぜると保留します。
 - `terminal_results`: 端末ごとの `completed`、`degraded`、`deadline_exceeded`、`critical_misattributions`、`source_audio_gaps`。台数分が必要で、1台の失敗でも保留します。
