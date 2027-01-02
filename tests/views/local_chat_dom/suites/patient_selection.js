@@ -11,7 +11,7 @@ async function checkMcsData() {
   const row = {message_id: 11, body_state: "full", body_complete: true, body_text: "合成", sender_name: "合成 看護", sender_self: true, sender_own_station: true,
     urgency: {level: "high", label: "至急", qc_note: "？", reasons: ["合成の根拠"], review_label: "要確認"}, summary_state_label: "要約 作成失敗", summary_state: "failed",
     last_reply: {posted_at_ts: 1793491200, sender_name: "合成 薬剤", profession: "薬剤師", organization: "合成薬局",
-      snippet: "合成の\n返信", complete: false},
+      snippet: "合成の\n返信", body_state: "full", complete: false},
     flags: {mention_self: {value: true}, pinned: {value: null, state: "not_fetched"}, bookmarked: {value: false}},
     change_observed_at: 1793491200, deleted_observed_at: null,
     stamps: {state: "observed", self: "👍", counts: [{emoji: "👍", count: 1}], actors: {state: "stale", items: [{emoji: "👍", name: "合成 医師", self: false}], observed_at: 1793491200}}};
@@ -111,9 +111,15 @@ async function checkMcsData() {
   assert.equal(run("post")(row, true).querySelector(".urgency-reasons"), null, "detail already has the full reason");
   const other = content(run("post")({message_id: 12, body_state: "full", body_complete: true, body_text: "合成", sender_name: "合成 事務", sender_own_station: true, deleted_observed_at: 1793491200}));
   assert.match(other, /自事業所/); assert.match(other, /削除を観測（取得側の観測 /);
-  const latest = run("lastReplyLine")({posted_at_ts: 1793491200, sender_name: "合成", complete: true});
+  const latest = run("lastReplyLine")({posted_at_ts: 1793491200, sender_name: "合成", body_state: "full", complete: true});
   assert.equal(latest.className, "post-latest-reply");
   assert.equal(latest.querySelector(".post-latest-reply-text"), null, "no opening text, no empty slot");
+  assert.equal(latest.querySelector(".state-note"), null, "a reply without text is not called unfetched");
+  const replyNotes = state => content(run("lastReplyLine")({posted_at_ts: 1793491200, sender_name: "合成", complete: true, ...state}));
+  assert.match(replyNotes({body_state: "snippet"}), /本文は未取得/);
+  assert.match(replyNotes({body_state: "snippet", snippet: "合成の冒頭"}), /合成の冒頭\n（本文は一部未取得）/);
+  assert.equal(run("post")(row).querySelector(".post-footer").nextElementSibling.className, "post-latest-reply",
+    "the post's own text and actions come first");
   assert.equal(run("lastReplyLine")(null), null);
   // 2. Stamps: each actor-list state is said in the detail.
   const actors = state => texts(run("stampDetail")({state: "observed", counts: [{emoji: "👍", count: 1}], actors: {state}}));

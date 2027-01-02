@@ -906,7 +906,8 @@ button.chip-urgent:hover { background: #82241d; }
   overflow-wrap: anywhere;
 }
 .chat-reply-quote-text > time { margin-inline-end: var(--space-8); }
-.chat-reply-card .chat-reply-quote-text { background: var(--bg); }
+.chat-reply-card .chat-reply-quote-text,
+:is(.chat-reply-card, .thread-reply, .chat-inline-thread) .post-original .post-body { background: var(--bg); }
 .post[data-density="compact"] .chat-reply-quote-text { -webkit-line-clamp: 1; }
 /* Under a root post: who answered last and how the answer begins, on one quiet line. */
 .post-latest-reply {

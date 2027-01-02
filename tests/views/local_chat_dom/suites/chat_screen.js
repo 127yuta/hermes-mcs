@@ -1572,7 +1572,18 @@ async function checkChatCardDensity() {
         node !== inlineReply && node !== feedCard,
         "the thread identifies an inline reply and a feed card leads with whom it answers; other posts keep the label");
     }
-    assert.equal(content(feedCard.querySelector(".chat-reply-to")).trim(), "返信", "an unnamed root is still marked as a reply");
+    assert.equal(content(feedCard.querySelector(".chat-reply-to")).trim(), "返信（返信先の投稿者は未取得）",
+      "an unnamed root is still marked as a reply");
+    const orphan = card(row(117, "返信", {parent_id: 11, reply_card: null}));
+    assert.equal(content(orphan.querySelector(".chat-reply-to")).trim(), "返信");
+    assert.match(content(orphan.querySelector(".chat-reply-quote")), /返信先の投稿は未取得です。/);
+    const removed = card(row(118, "返信", {parent_id: 11, reply_card: {sender_name: "合成 看護", body_state: "deleted", snippet: null, posted_at_ts: 1793491200}}));
+    assert.match(content(removed.querySelector(".chat-reply-quote")), /削除された投稿への返信です。/);
+    assert.ok(removed.querySelector(".chat-reply-quote").querySelector(".timestamp"), "a deleted root keeps its time");
+    const answered = card(row(119, "投稿", {stored_replies: 1, reply_count: 1,
+      last_reply: {posted_at_ts: 1793491200, sender_name: "合成 薬剤", body_state: "full", snippet: "合成の返信", complete: true}}));
+    assert.equal(answered.querySelector(".post-content").lastElementChild.className, "post-latest-reply",
+      "the latest reply closes the card, below the original and the actions");
     const named = card(row(115, "返信", {parent_id: 11, organization: "合成薬局", profession: "薬剤師",
       reply_card: {sender_name: "合成 看護", snippet: "親の\n抜粋"}}));
     assert.equal(content(named.querySelector(".chat-reply-to")).trim(), "合成 看護さんへの返信");

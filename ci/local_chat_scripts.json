@@ -550,7 +550,7 @@
     "karteCard",
     "karteStates",
     "keepReadingPosition",
-    "lastReplyChip",
+    "lastReplyLine",
     "listContinuation",
     "listEnd",
     "listViewport",

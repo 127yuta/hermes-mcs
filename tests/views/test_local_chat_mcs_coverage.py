@@ -357,7 +357,8 @@ def test_post_flags_stamps_actors_and_reply_marker(snapshot):
     assert "合成 医師" in root["stamp_line"]        # names on someone else's post too, as on the chat thread
     assert root["sender_self"] is False and root["sender_own_station"] is True
     assert root["last_reply"] == {"sender_name": "合成 薬剤師", "profession": "薬剤師", "organization": "合成薬局",
-                                  "posted_at": None, "posted_at_ts": 1100, "snippet": "合成の返信", "self": True,
+                                  "posted_at": None, "posted_at_ts": 1100, "snippet": "合成の返信", "body_state": "full",
+                                  "self": True,
                                   "complete": True}
     reply = _message(snapshot, 11)
     assert reply["sender_self"] is True and reply["last_reply"] is None

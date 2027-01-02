@@ -368,6 +368,9 @@ function chatFoldTiers(content, compact = false) {
     else keep.append(details);
   }
   if (keep.children.length) content.append(keep);
+  // The latest reply closes the card, next to where its thread opens.
+  const latest = [...content.children].find(node => node.className === "post-latest-reply");
+  if (latest) content.append(latest);
 }
 // Three densities, deck-wide with a per-column override.
 const CHAT_DENSITIES = [["standard", "標準"], ["compact", "コンパクト"], ["original", "原文重視"]];
@@ -529,12 +532,15 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
     const root = row.reply_card;
     const quote = el("div", null, "chat-reply-quote");
     const head = el("p", null, "chat-reply-to");
-    head.append(icon("reply"), el("span", root?.sender_name ? `${root.sender_name}さんへの返信` : "返信"));
+    head.append(icon("reply"), el("span", !root ? "返信" : root.sender_name ? `${root.sender_name}さんへの返信`
+      : "返信（返信先の投稿者は未取得）"));
     quote.append(head);
     if (root) {
       // A deleted root is said as such — never as "not fetched", and its old text is not repeated.
-      if (root.body_state === "deleted") quote.append(el("p", "削除された投稿への返信です。", "state-note"));
-      else {
+      if (root.body_state === "deleted") {
+        quote.append(el("p", null, "chat-reply-quote-text", el("time", postTime(root.posted_at_ts), "timestamp"),
+          el("span", "削除された投稿への返信です。", "state-note")));
+      } else {
         const text = el("p", null, "chat-reply-quote-text");
         text.append(el("time", postTime(root.posted_at_ts), "timestamp"));
         if (root.snippet) text.append(el("span", root.snippet.replace(/\s+/g, " ").trim()));

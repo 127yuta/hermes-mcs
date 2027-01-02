@@ -1161,8 +1161,6 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
       footer.append(chip(searchResult ? "返信の検索結果" : "返信", "info"));
     }
   }
-  const latest = !detailed && lastReplyLine(row.last_reply, row.reply_count, row.stored_replies);
-  if (latest) content.append(latest);
   const summary = waiting ? null : summaryStateChip(row);
   if (summary) footer.append(summary);
   footer.append(...flagChips(row.flags), ...observedChanges(row));
@@ -1180,6 +1178,9 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   const viewed = physicianChip(row.physician_viewed, detailed);
   if (viewed) footer.append(viewed);
   if (footer.children.length) content.append(footer);
+  // After the post's own text and actions, so an opened original never reads as the reply's continuation.
+  const latest = !detailed && lastReplyLine(row.last_reply, row.reply_count, row.stored_replies);
+  if (latest) content.append(latest);
   const request = requestCreateButton(row);
   const collab = typeof postCollabButtons === "function" ? postCollabButtons(row, room) : null;
   if (stamp || request || collab) content.append(el("div", null, "post-commands", stamp, request, collab));
@@ -1250,6 +1251,8 @@ function lastReplyLine(reply, total, stored) {
     el("span", who, "post-latest-reply-who"));
   const opening = (reply.snippet || "").replace(/\s+/g, " ").trim();
   if (opening) line.append(el("span", opening, "post-latest-reply-text"));
+  // A reply without text is said apart from one whose text was not fetched.
+  if (reply.body_state !== "full") line.append(el("span", opening ? "（本文は一部未取得）" : "本文は未取得", "state-note"));
   if (reason) line.append(el("span", `（${reason}）`, "state-note"));
   return line;
 }
