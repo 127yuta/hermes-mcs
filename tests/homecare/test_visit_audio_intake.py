@@ -7,6 +7,7 @@ import os
 import shutil
 import stat
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,8 +17,10 @@ import homecare_catalog
 import homecare_files
 import homecare_links as links
 import homecare_records as records
+import homecare_sessions
 import homecare_transcription
 import homecare_visits as visits
+import local_chat_homecare
 from homecare_store import Conflict, transaction
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -109,8 +112,7 @@ def piece(db, actor, visit, audio_id, seq, data, *, context="session"):
 
 
 def stop(db, actor, visit, audio_id, last_seq, reason="stopped"):
-    return write(db, actor, "audio.stop", {"visit": visit, "audio": audio_id, "last_seq": last_seq, "reason": reason},
-                 context=None)["segment"]
+    return write(db, actor, "audio.stop", {"visit": visit, "audio": audio_id, "last_seq": last_seq, "reason": reason})["segment"]
 
 
 def sounds(db):
@@ -483,3 +485,100 @@ def test_a_restricted_launch_cannot_reach_a_visit_outside_it(ready):
     with pytest.raises(ValueError, match="project_not_allowed"):
         status(db, visit, {12})
     assert db.execute("SELECT count(*) FROM visit_audio").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("by_other_staff", [False, True])
+def test_a_stop_from_another_sign_in_keeps_a_gap(ready, by_other_staff):
+    db, actor, other, _patient, visit = ready
+    stopper = other if by_other_staff else actor
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+    answer = write(db, stopper, "audio.stop", {"visit": visit, "audio": segment["audio_id"], "last_seq": 0,
+                                               "reason": "stopped"}, context=session(stopper, tag="b" * 32))
+    assert (answer["segment"]["state"], answer["segment"]["has_gap"]) == ("interrupted", True)
+
+
+def test_closing_cuts_a_tail_no_piece_was_counted_for(ready):
+    db, actor, _other, _patient, visit = ready
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+    key = db.execute("SELECT storage_key FROM visit_audio WHERE audio_id=?", (segment["audio_id"],)).fetchone()[0]
+    with open(audio.root_for(db) / key, "ab") as handle:  # a write whose transaction never committed
+        handle.write(b"\x01" * 40)
+    stop(db, actor, visit, segment["audio_id"], 0)
+    row = db.execute("SELECT * FROM visit_audio WHERE audio_id=?", (segment["audio_id"],)).fetchone()
+    assert os.stat(audio.root_for(db) / key).st_size == 200
+    assert len(audio.read_samples(db, row, 0, 100)) == 200
+
+
+@pytest.mark.parametrize("context", [None, {"auth_method": "none"}])
+def test_a_stop_whose_sign_in_cannot_be_checked_keeps_a_gap(ready, context):
+    db, actor, _other, _patient, visit = ready
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+    with transaction(db):
+        stopped = audio.stop_tx(db, visit, segment["audio_id"], 0, actor=actor, actor_context=context,
+                                reason="stopped")
+    assert (stopped["state"], stopped["has_gap"]) == ("interrupted", True)
+
+
+def test_a_stop_closes_even_when_the_tail_cannot_be_cut(ready, monkeypatch):
+    db, actor, _other, _patient, visit = ready
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+
+    def broken(db, row):
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(audio, "trim_tail", broken)
+    assert stop(db, actor, visit, segment["audio_id"], 0)["state"] == "sealed"
+
+
+def _stored_session(db, actor, *, idle_deadline):
+    return db.execute(
+        "INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at,idle_deadline) "
+        "VALUES(?,?,'synthetic@example.invalid',1,?,?)",
+        ("e" * 64, actor, time.time() + 3600, idle_deadline)).lastrowid
+
+
+def test_an_idle_sign_in_is_refused_at_the_time_of_the_transaction(ready):
+    db, actor, _other, _patient, visit = ready
+    context = {**session(actor), "session_id": _stored_session(db, actor, idle_deadline=1000.0)}
+    version, consent_id = shown_versions(db, visit)
+    with pytest.raises(ValueError, match="auth_required"), transaction(db):
+        audio.start_tx(db, visit, actor=actor, actor_context=context, expected_version=version,
+                       consent_id=consent_id, now=1000.0)
+    with transaction(db):  # 壁時計では切れた後でも、取引の時刻では有効
+        assert audio.start_tx(db, visit, actor=actor, actor_context=context, expected_version=version,
+                              consent_id=consent_id, now=999.0)["state"] == "recording"
+
+
+def test_the_server_passes_the_sign_in_number_on_to_the_check(ready):
+    db, actor, _other, _patient, visit = ready
+    server = SimpleNamespace(homecare=db.execute("PRAGMA database_list").fetchone()["file"],
+                             homecare_registry=REGISTRY, allowed=None, tailnet_host="synthetic", snapshot=None)
+
+    def blocked(session_id):
+        return local_chat_homecare.answer(server, "GET", "audio-status", f"visit={visit}", session_member=actor,
+                                          session_id=session_id)["caller_blocked"]
+
+    assert blocked(999999) == "auth_required"
+    assert blocked(_stored_session(db, actor, idle_deadline=time.time() + 600)) is None
+
+
+def test_the_request_handler_hands_over_the_sign_in_number(monkeypatch):
+    seen = {}
+
+    def answer(*args, **kwargs):
+        seen.update(kwargs)
+        raise ValueError("bad_request")
+
+    monkeypatch.setattr(local_chat_homecare, "answer", answer)
+    monkeypatch.setattr(local_chat_homecare, "_failed", lambda *args: None)
+    monkeypatch.setattr(local_chat_homecare, "session_cookie", lambda header: "synthetic")
+    monkeypatch.setattr(homecare_sessions, "recording_tag", lambda raw: TAG)
+    handler = SimpleNamespace(server=SimpleNamespace(allowed=None, tailnet_host="synthetic"),
+                              user={"staff_id": 1, "session_id": 7}, _cookie_header=lambda: "",
+                              _json=lambda *args: None)
+    local_chat_homecare.handle(handler, "GET", "audio-status", "visit=1")
+    assert (seen["session_member"], seen["session_id"]) == (1, 7)

@@ -352,7 +352,7 @@ def _resolve_summary_meta(
     }
 
 
-def _batch_lookups(db, rows, *, caller_staff_id: int | None):
+def _batch_lookups(db, rows, *, caller_staff_id: int | None, now: float):
     audio_ids = [row["audio_id"] for row in rows]
     visit_ids = sorted({row["visit_id"] for row in rows if row["visit_id"] is not None})
     meeting_ids = sorted({row["meeting_id"] for row in rows if row["meeting_id"] is not None})
@@ -368,36 +368,22 @@ def _batch_lookups(db, rows, *, caller_staff_id: int | None):
         ):
             jobs[jrow["audio_id"]] = dict(jrow)
 
-    diarizations = {}
-    if audio_ids and _has_table(db, "visit_transcript_diarizations"):
-        marks, params = in_values(audio_ids)
-        for drow in db.execute(
-            "SELECT audio_id,transcript_version,diarization_version,state,deleted_at,deleted_reason "
-            f"FROM visit_transcript_diarizations WHERE audio_id IN ({marks}) "
-            "ORDER BY audio_id,transcript_version DESC,diarization_version DESC",
-            params,
-        ):
-            diarizations.setdefault(drow["audio_id"], dict(drow))
+    # 現行の文字版の状態を、文字記録の画面と同じ判定でまとめて決める。
+    diarization_states = diarization.listed_states(db, [
+        (row["audio_id"], row["transcript_version"],
+         _effective_transcript_state(_effective_audio_state(row, now)[0], row["transcript_state"]))
+        for row in rows], now=now)
 
-    reviews = {}
-    if audio_ids and _has_table(db, "visit_transcript_reviews"):
+    reviews = {}  # 確認状態は職員ごと。呼び手が分からなければ、誰の状態も返さない。
+    if audio_ids and positive(caller_staff_id) and _has_table(db, "visit_transcript_reviews"):
         marks, params = in_values(audio_ids)
-        if positive(caller_staff_id):
-            for rrow in db.execute(
-                "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
-                f"FROM visit_transcript_reviews WHERE staff_id=? AND audio_id IN ({marks}) "
-                "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
-                (caller_staff_id, *params),
-            ):
-                reviews.setdefault(rrow["audio_id"], dict(rrow))
-        else:
-            for rrow in db.execute(
-                "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
-                f"FROM visit_transcript_reviews WHERE audio_id IN ({marks}) "
-                "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
-                params,
-            ):
-                reviews.setdefault(rrow["audio_id"], dict(rrow))
+        for rrow in db.execute(
+            "SELECT audio_id,transcript_version,state,last_segment_n,last_mark_id,version,updated_at "
+            f"FROM visit_transcript_reviews WHERE staff_id=? AND audio_id IN ({marks}) "
+            "ORDER BY audio_id,transcript_version DESC,updated_at DESC",
+            (caller_staff_id, *params),
+        ):
+            reviews.setdefault(rrow["audio_id"], dict(rrow))
 
     mark_counts = {}
     if audio_ids and _has_table(db, "visit_audio_marks"):
@@ -446,7 +432,7 @@ def _batch_lookups(db, rows, *, caller_staff_id: int | None):
 
     return {
         "jobs": jobs,
-        "diarizations": diarizations,
+        "diarization_states": diarization_states,
         "reviews": reviews,
         "mark_counts": mark_counts,
         "meeting_staff": meeting_staff,
@@ -536,15 +522,7 @@ def _build_item(
     defer_count = job["defer_count"] if job is not None else 0
     failure_count = job["failure_count"] if job is not None else 0
 
-    diar = lookups["diarizations"].get(audio_id)
-    if t_state == "offsite_excluded":
-        diar_state = "offsite_excluded"
-    elif diar is not None:
-        diar_state = "hidden" if (is_restored and diar["state"] == "ready") else diar["state"]
-    elif job is not None and job.get("diarization_state"):
-        diar_state = job["diarization_state"]
-    else:
-        diar_state = "none"
+    diar_state = lookups["diarization_states"][audio_id]
 
     review = lookups["reviews"].get(audio_id)
     review_state = review["state"] if review is not None else "unreviewed"
@@ -723,12 +701,12 @@ def list_recordings(
         scope_args,
     ).fetchall()
 
-    signed_in = audio.caller_blocker(db, actor_context) is None
+    signed_in = audio.caller_blocker(db, actor_context, now=now_ts) is None
     caller_staff_id = (actor_context or {}).get("staff_id") if signed_in else None
     if caller_staff_id is None and signed_in and positive(actor):
         caller_staff_id = actor
 
-    lookups = _batch_lookups(db, rows, caller_staff_id=caller_staff_id)
+    lookups = _batch_lookups(db, rows, caller_staff_id=caller_staff_id, now=now_ts)
     orders = _same_day_orders(rows)
     target_ids = {
         row["meeting_id"] if row["meeting_id"] is not None else row["visit_id"]
@@ -1231,7 +1209,7 @@ def get_recording_detail(
 
     now_ts = time.time() if now is None else float(now)
     is_restored = audio.restored(db)
-    caller_reason = audio.caller_blocker(db, actor_context)
+    caller_reason = audio.caller_blocker(db, actor_context, now=now_ts)
     signed_in = caller_reason is None
     caller_staff_id = (actor_context or {}).get("staff_id") if signed_in else None
     if caller_staff_id is None and signed_in and positive(actor):
@@ -1242,7 +1220,7 @@ def get_recording_detail(
         (row["patient_id"],),
     ).fetchall()
     orders = _same_day_orders(same_day_rows)
-    lookups = _batch_lookups(db, [row], caller_staff_id=caller_staff_id)
+    lookups = _batch_lookups(db, [row], caller_staff_id=caller_staff_id, now=now_ts)
     target_id = row["meeting_id"] if row["meeting_id"] is not None else row["visit_id"]
     audit_index = _load_inference_audit_index(db, {target_id} if target_id is not None else set())
     live_runs = _collect_live_runs(inference_runs, caller_staff_id=caller_staff_id, signed_in=signed_in)

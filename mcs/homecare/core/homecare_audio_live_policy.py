@@ -79,7 +79,7 @@ def _access_blocker(db, actor_context, now):
         return "restored"
     context = actor_context or {}
     if not (context.get("session_tag") and diarization._session_valid(db, context, now)):
-        return audio.caller_blocker(db, actor_context) or "auth_required"
+        return audio.caller_blocker(db, actor_context, now=now) or "auth_required"
     return None
 
 

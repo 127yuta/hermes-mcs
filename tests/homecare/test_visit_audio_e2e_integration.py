@@ -288,7 +288,7 @@ def _record_synthetic_audio(
                 visit_id,
                 seg["audio_id"],
                 seconds - 1,
-                actor=actor,
+                actor=actor, actor_context=ctx,
                 reason="stopped",
                 now=now + seconds,
             )
@@ -800,7 +800,7 @@ def test_compare_cancel_update_wait_recording_retention_orphan_background_and_re
     live_enq = pipeline.enqueue_v2(db, aid_live, root=site_root, criteria_path=criteria_path, now=NOW_BASE + 21, macos_version="15.0", arch="arm64")
     assert live_enq is False
     with transaction(db):
-        audio.stop_tx(db, visit_live, aid_live, 0, actor=actor, reason="stopped", now=NOW_BASE + 22)
+        audio.stop_tx(db, visit_live, aid_live, 0, actor=actor, actor_context=_session(actor), reason="stopped", now=NOW_BASE + 22)
 
     # 3. 再起動後の孤立ジョブ回収＆画面を閉じた後のバックグラウンド進捗確認
     with transaction(db):
