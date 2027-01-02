@@ -6,7 +6,7 @@ from datetime import datetime
 import re
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import _DENIED, DRUG_AMOUNTS, different_doses, sites
+from patient_state_events import _DENIED, DRUG_AMOUNTS, alike, different_doses, sites
 from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -94,7 +94,7 @@ def _dispute(rows):
     days = {}
     for row in rows:
         if row["at"] and (said := says(row)):
-            key = (row["axis"], row["conditions"].get("basis"), row["subject"], tuple(row["names"]), row["at"][:10])
+            key = (row["axis"], row["conditions"].get("basis"), row["subject"], tuple(row["known_as"]), row["at"][:10])
             days.setdefault(key, []).append((row, said))
     found = []
     for (axis, *_), members in days.items():
@@ -165,7 +165,8 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
     """(row or None, reason and records when the newest ones cannot be settled) for one series."""
     def standing_before(row):   # its own words may be what a later, unresolved correction takes back
         at = row["report"]["fact"].get("posted_at_ts") or 0
-        return not any((c["fact"].get("posted_at_ts") or 0) >= at and same_matter(row["report"], c) for c in corrections)
+        return not any((c["fact"].get("posted_at_ts") or 0) >= at 
+                       and (same_matter(row["report"], c) or same_matter(alike(row["report"], (row,)), named)) for c, named in corrections)
 
     dated = [row for row in rows if row["at"]]
     standing = [row for row in dated if row["state"] in _STANDING]
@@ -329,7 +330,8 @@ def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_la
     assessed, occurrences, versions = settle(assessed)
     evidence = _Evidence(occurrences, assessed["sources"], versions)
     bound = {r["source_fact_id"] for r in assessed["relations"] if r["type"] in ("corrects", "retracts")}
-    corrections = [r for r in (*assessed["reports"], *assessed["lost"]) if r["fact"]["id"] not in bound and _corrects(r["fact"])]
+    corrections = [(r, alike(r, [row for row in occurrences if row["fact_id"] == r["fact"]["id"]]))
+                   for r in (*assessed["reports"], *assessed["lost"]) if r["fact"]["id"] not in bound and _corrects(r["fact"])]
     read = []
     for row in occurrences:
         asks = row["report"]["apart"] and row["state"] != "history"   # it says nothing of the value

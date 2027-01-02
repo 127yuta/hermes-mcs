@@ -6,11 +6,12 @@ What the words do not settle is named in ``missing`` and is never filled in."""
 from datetime import datetime
 import re
 
+from clinical_medication_text import fold_surface
 from clinical_values import written_day
 from mcs_values import payload_hash
 import patient_context_projection
 from patient_medication_reports import _occasion
-from patient_state_items import _SCORE, FOLD, ITEMS, _masked, names
+from patient_state_items import _NAME_KEYS, _SCORE, FOLD, ITEMS, _masked, names
 
 _BREAK = re.compile(r"[、。；;\n！!？?]|(?<!\d),|,(?!\d)")
 _CLOCK = re.compile(r"(?P<part>午前|午後|早朝|朝|昼|夕方?|夜|深夜|晩)?(?<!\d)(?P<hour>\d{1,2})"
@@ -58,6 +59,7 @@ _ACHE = r"(?:(?<!鎮)痛(?!風|薬|み?止)|NRS|VAS|FPS|ペインスケール)"
 _TO_ACHE = re.compile(rf"(?:{_PLACE}|第?\d+(?=[趾指])|[のにがはも側と・や、: 　()]|周囲|周辺|付近|あたり|全体|関節|筋肉|神経|術後|骨折|圧迫骨折"
                       r"|[疼鈍激圧]|(?:安静|体動|労作|動作|歩行)時|夜間|軽度|中等度|重度|軽い|強い|鋭い|鈍い|少し|やや|かなり|時々|ズキズキ)*+"
                       + _ACHE, re.I)
+_PLAIN_ACHE = re.compile(rf"(?:{_PLACE}|[の部側])*+(?:疼痛|痛み?)")   # a name that says no more than where it hurts
 _ACHE_AT = re.compile(rf"(?<!鎮)痛み?(?:の?(?:部位|場所))?[はが:( 　]*(?P<place>(?:{_PLACE}|[のと・や側])++)"
                       r"(?=で?(?:[ 　]*(?:NRS|VAS|FPS)|[、。)]|$)|です|に?あり)", re.I)
 
@@ -194,6 +196,24 @@ def different_doses(one, other):
 
 def _part_of_day(minutes):
     return "朝" if minutes < 11 * 60 else "昼" if minutes < 16 * 60 else "夕"
+
+
+def _known_as(item, named, conditions, missing):
+    """The names to compare, where only the way of writing is different: never another strength, form or kind.
+
+    A pain that is named by its place alone is the pain of that place, 「腰痛」 as 「腰部痛」 or 「疼痛」 of the back."""
+    if (item == "pain" and conditions.get("site") and not {"site", "side"} & set(missing)
+            and all(_PLAIN_ACHE.fullmatch(name.translate(FOLD)) for name in named)):
+        return [(conditions.get("side") or "") + conditions["site"]]
+    return sorted({fold_surface(name) for name in named})
+
+
+def alike(report, rows=()):
+    """The report under the names that ``rows``, its observations, are compared by."""
+    fact = report["fact"]
+    known = {name for row in rows for name in row["known_as"]} or {fold_surface(name) for name in names(fact)}
+    return {**report, "fact": {**fact, "details": [
+        *(d for d in fact.get("details") or () if d.get("key") not in _NAME_KEYS), *({"key": "symptom", "value": name} for name in sorted(known))]}}
 
 
 def _clauses(text):
@@ -459,7 +479,8 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     if early and state not in ("plan", "conflicting"):
         state = "unconfirmed"   # nothing can have been observed after it was posted
     named = names(fact)
-    series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
+    known = _known_as(item, named, conditions, missing)
+    series = series_key(fact.get("project_id"), report["subject"], item, axis, known, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
     part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
     dosed = axis == "use" or axis in _OF_ONE_DOSE and conditions.get("basis") != "1日量"
@@ -468,7 +489,7 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
             "doses": (doses(part, named, taken=taken) if dosed
                       else (frozenset(), frozenset()) if axis in DRUG_AMOUNTS else None),
             "unclear": [kind for kind, (_, open_) in marks.items() if open_],
-            "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
+            "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named), "known_as": known,
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,
             "event_id": payload_hash([series, moment["at"] or evidence]), "evidence_id": evidence,

@@ -289,6 +289,51 @@ def test_one_place_written_in_other_words_stays_one_series():
     assert (row["previous"]["text"], row["comparison"], row["label"]) == ("6", "comparable", "疼痛（腰・安静時・NRS）")
 
 
+LOW_BACK, BACK_ACHE = (("symptom", "腰部痛"),), (*ACHE, ("body_site", "腰"))
+
+
+@pytest.mark.parametrize("text,details", [
+    ("本日、安静時の腰部痛はNRS 3。", LOW_BACK), ("本日、安静時の痛みはNRS 3。", BACK_ACHE), ("本日、安静時の腰の痛みはNRS 3。", ())])
+def test_the_pain_of_one_place_is_one_series_whatever_it_is_called(text, details):
+    older = _pain(1, BED + "6。", "6")
+    row, = _now(older, _ache(2, text, day=1, details=details))["rows"]
+    assert (row["current"]["text"], row["previous"]["text"], row["comparison"]) == ("3", "6", "comparable")
+    now = _now(older, _at(_ache(2, text, details=details), HOUR))   # which is the later one is not written
+    assert now["rows"] == [] and {ref for _, refs in _reasons(now) for ref in refs} == {"fact-1", "fact-2"}
+
+
+@pytest.mark.parametrize("text", ["先週、腰部痛あり。", "腰部痛の記載は誤りでした。"])
+def test_an_open_record_under_another_name_takes_back_the_current_pain(text):
+    now = _now(_pain(1, BED + "6。", "6"), _fact(2, "symptoms", text, day=1, details=LOW_BACK))
+    assert all(row["current"] is None for row in now["rows"]) and any(refs == ["fact-2"] for _, refs in _reasons(now))
+
+
+@pytest.mark.parametrize("one,other", [
+    (("腰痛", "腰痛"), ("腰背部痛", "腰背部痛")), (("右膝痛", "右膝の痛み"), ("左膝痛", "左膝の痛み")), (("右膝痛", "右膝の痛み"), ("膝関節痛", "右膝の痛み")),
+    (("疼痛", "右下肢の痛み"), ("しびれ", "右下肢のしびれと痛み"))])
+def test_pains_that_are_not_surely_the_same_stay_two_rows(one, other):
+    now = _now(*(_ache(day + 1, f"本日、安静時の{words}はNRS {score}。", day=day, details=(("symptom", name),))
+                 for day, (score, (name, words)) in enumerate(((6, one), (3, other)))))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
+
+
+@pytest.mark.parametrize("name", ["合成薬Ａ", "合成薬 A", "合成薬a"])
+def test_a_drug_written_in_another_width_or_case_is_the_same_drug(name):
+    details = (("drug_name", name),)
+    now = _now(_use(1, TOOK), _use(2, f"本日8時30分、{name}は飲んでいません。", details=details))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    row, = _now(_use(1, TOOK), _use(2, f"本日8時、{name}は飲んでいません。", day=1, details=details))["rows"]
+    assert (row["current"]["text"], row["previous"]["text"]) == ("使用なし", "使用あり")
+    row, = _now(_use(1, TOOK), _use(2, f"{name}は飲んでいません。", day=1, details=details))["rows"]   # its day is not written
+    assert row["current"] is None
+
+
+def test_another_strength_or_drug_is_never_joined():
+    for name in ("合成薬A錠5mg", "合成薬B"):
+        now = _now(_use(1, TOOK), _use(2, f"本日8時30分、{name}は飲んでいません。", details=(("drug_name", name),)))
+        assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
+
+
 def test_a_symptom_named_after_another_place_is_not_compared():
     row, = _now(*(_pain(day + 1, f"本日、安静時の左膝の痛みはNRS {score}。", score, day=day) for day, score in ((0, "6"), (1, "2"))))["rows"]
     assert row["previous"] is None and "site" in row["missing"]   # the name says 腰痛

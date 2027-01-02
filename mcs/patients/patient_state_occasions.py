@@ -8,7 +8,8 @@ import re
 
 import patient_context_projection
 import patient_state_items
-from patient_state_events import normalize_occurrences
+from patient_state_events import alike, normalize_occurrences
+from patient_state_items import names
 
 _STANDING = ("latest", "ongoing", "ended")
 # The attributes read from the quote itself as one amount. A word such as 「あり」 is not one.
@@ -216,6 +217,35 @@ def _occasions(assessed, occurrences):
     return found
 
 
+def _join(judged, occurrences):
+    """(judged, occurrences), with the reports settled again where one drug or pain was written under several names.
+
+    ``assess`` compares the names as written, so a newer or an open record under another spelling left the
+    older one standing. The same checks decide here, only under the name both are known by."""
+    rows, groups = {}, {}
+    for row in occurrences:
+        rows.setdefault(row["fact_id"], []).append(row)
+    reports = [{**report} for report in judged["reports"]]
+    for report in reports:
+        mine = rows.get(report["fact"]["id"], ())
+        known = {tuple(row["known_as"]) for row in mine}
+        if len(known) == 1 and not report["apart"] and next(iter(known)):
+            groups.setdefault(next(iter(known)), []).append((report, alike(report, mine)))
+    bound = {r["source_fact_id"] for r in judged["relations"] if r["type"] in ("corrects", "retracts")}
+    respelled = {known: pairs for known, pairs in groups.items() if len({frozenset(names(report["fact"])) for report, _ in pairs}) > 1}
+    if not respelled:
+        return judged, occurrences
+    for known, pairs in respelled.items():
+        for _, other in pairs:
+            other["matter"] = known
+        others = [other for _, other in pairs]
+        patient_state_items._settle(others, bound)
+        patient_state_items._doubt(others, (), symptoms=judged["read"]["symptoms"])
+        for report, other in pairs:
+            report.update({key: other[key] for key in ("state", "doubted") if key in other})
+    return {**judged, "reports": reports}, normalize_occurrences(reports, bodies=judged["bodies"])
+
+
 def settle(assessed) -> tuple:
     """(assessed, occurrences, {id of a corrected record: its versions' ids from old to new})."""
     versions = _Versions(assessed)
@@ -228,7 +258,7 @@ def settle(assessed) -> tuple:
         apart = {**asks, **dict.fromkeys(earlier, "history")}
         judged = assessed if not (changed or apart) else {
             **assessed, **patient_state_items.reassess(assessed, changed=changed, omitted=omitted, apart=apart)}
-        occurrences = normalize_occurrences(judged["reports"], bodies=bodies)
+        judged, occurrences = _join(judged, normalize_occurrences(judged["reports"], bodies=bodies))
         for row in occurrences:
             if row["fact_id"] in versions.found:
                 row["value"] = versions.found[row["fact_id"]]["value"]
