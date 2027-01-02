@@ -76,7 +76,7 @@ async function showWindowsOffice() {
 
   async function load() {
     host.replaceChildren(el("p", "窓を読み込んでいます…", "hc-quiet is-loading", {role: "status"}));
-    const data = await api("hc/visit-windows", {today: todayInput.value, period_end: endInput.value}, {signal: current.signal}).catch(() => null);
+    const data = await api("hc/pharmacy/visit-windows", {today: todayInput.value, period_end: endInput.value}, {signal: current.signal}).catch(() => null);
     if (!hc.page?.contains(body)) return;
     if (!data) {
       host.replaceChildren(readProblem("窓を読み込めませんでした。", null, load));
