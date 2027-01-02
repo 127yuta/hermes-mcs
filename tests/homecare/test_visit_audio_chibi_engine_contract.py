@@ -1,0 +1,41 @@
+"""実行物の検査スクリプトのうち、実行物を使わない部分を確かめる。"""
+import importlib.util
+from pathlib import Path
+
+import homecare_audio_isolation as isolation
+import pytest
+
+
+def _script():
+    spec = importlib.util.spec_from_file_location(
+        "check_chibi_engine", Path(__file__).resolve().parents[2] / "scripts/audio/check_chibi_engine.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_match_ratio_counts_characters_and_ignores_punctuation_and_width():
+    check = _script()
+    assert check.match_ratio("血圧の薬を１錠。", "血圧の 薬を1錠") == 1.0
+    assert check.match_ratio("あいうえお", "あいうえか") == pytest.approx(0.8)
+    assert check.match_ratio("あいうえお", "") == 0.0
+    assert check.match_ratio("あい", "かきくけこ") == 0.0
+    with pytest.raises(ValueError):
+        check.match_ratio("。、 ", "あ")
+
+
+def test_placed_artifacts_pass_the_isolation_verification(tmp_path):
+    check = _script()
+    root = tmp_path.resolve()
+    engine = root / "built-engine"
+    model = root / "built-model"
+    engine.write_bytes(b"synthetic engine")
+    model.write_bytes(b"synthetic model")
+
+    manifest = check.place_artifacts(root, engine, model)
+    placed_engine, placed_model = isolation.verify_stage_artifact(
+        root / "data/homecare_transcription", "asr", manifest)
+
+    assert placed_engine.read_bytes() == b"synthetic engine"
+    assert placed_model.read_bytes() == b"synthetic model"
+    assert placed_engine.stat().st_mode & 0o100
