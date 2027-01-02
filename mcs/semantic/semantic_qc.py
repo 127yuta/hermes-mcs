@@ -24,6 +24,7 @@ from typing import NamedTuple
 import mcs_util
 from mcs_util import load_config, strict_json
 from extraction_predicates import current_qc_pred, qc_source_id
+from patient_read_scope import patient_scope_value_sql
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
@@ -558,10 +559,10 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             # hash or artifact ID unchanged. A missing patient is not readable.
             match = ""
             args = (mid,)
-            if dispatch:
+            if dispatch or "_fallback_from_policy" in scfg:
                 match = (" AND m.project_id=? AND m.body_text IS ? AND a.content IS ?"
                          " AND EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
-                         " AND p.fetch_state IS NOT 'forbidden')")
+                         f" AND ({patient_scope_value_sql()})=1)")
                 args += (pid, state["target"]["text"], art[0])
             row = ledger.db.execute(
                 "SELECT m.content_hash,a.artifact_id FROM messages m JOIN artifacts a "
@@ -573,6 +574,7 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         runtime.guard(
             ledger, token, deadline=deadline,
             expected_config_generation=config_generation,
+            require_patient=dispatch or "_fallback_from_policy" in scfg,
             expected_mode=scfg["mode"], cfg_path=None if dispatch else cfg_path,
             load_cfg=load_config, parse_cfg=runtime_config,
             source_fingerprint=f"{art[1]}:{art[2]}", current_source=current_source,

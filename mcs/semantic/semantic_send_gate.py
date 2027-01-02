@@ -8,6 +8,7 @@ import json
 import sqlite3
 import time
 from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
+from patient_read_scope import patient_scope_valid
 
 
 
@@ -794,10 +795,8 @@ def _fixed_local_notice(db, project_id, mid, audit_meta):
 
 def _fallback_notice_allowed(db, project_id, mid, bundle, scfg, audit):
     """An automatic local notice needs the latest PASS and a matching primary judgment."""
-    import semantic_reprocess_limits
-    patient = db.execute("SELECT fetch_reason FROM patients WHERE project_id=?", (project_id,)).fetchone()
     meta = audit["meta"]
-    if (patient is None or patient["fetch_reason"] in semantic_reprocess_limits.DENIED_REASONS
+    if (not patient_scope_valid(db, project_id)
             or scfg.get("until") is not None and time.time() >= semantic_policy.until_epoch(scfg["until"])
             or audit["content"].get("status") != "PASS" or meta.get("registry") != semantic_jev.REGISTRY_VERSION
             or bundle.get("project_id") != project_id or meta["fingerprint"] != bundle.get("source_fingerprint")):

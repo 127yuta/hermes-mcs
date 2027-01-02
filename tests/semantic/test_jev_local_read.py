@@ -276,9 +276,11 @@ def test_enforce_notice_and_inline_follow_verified_fallback(tmp_path):
                        {"until": "2020-01-01T00:00:00+09:00"}, {"calibration_version": "changed"}):
             rejected({**cfg, "semantic": {**cfg["semantic"], **change}})
         rejected({**cfg, "local_llm": {"model": "other"}})
-        db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=1")
-        rejected(cfg)
-        db.rollback()
+        for condition in ("fetch_reason='access_revoked'", "fetch_state='forbidden',fetch_reason=NULL",
+                          "is_archived=1"):
+            db.execute(f"UPDATE patients SET {condition} WHERE project_id=1")
+            rejected(cfg)
+            db.rollback()
         for kind in (policy.KIND_ASSESS, policy.KIND_BUNDLE, policy.KIND_AUDIT):
             db.execute("UPDATE artifacts SET model='other' WHERE kind=?", (kind,))
             rejected(cfg)

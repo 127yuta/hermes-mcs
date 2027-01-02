@@ -277,6 +277,7 @@ class JobRun:
                 ledger, self.token, deadline=self.deadline,
                 expected_config_generation=self.config_generation,
                 expected_execution_generation=job_execution_generation(scfg),
+                require_patient="_fallback_from_policy" in scfg,
                 expected_mode=scfg["mode"], cfg_path=self.cfg_path,
                 load_cfg=load_config, parse_cfg=runtime_config,
                 source_fingerprint=fp, current_source=self.current_source_fp,

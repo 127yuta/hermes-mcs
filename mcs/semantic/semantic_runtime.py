@@ -17,6 +17,7 @@ import uuid
 from contextlib import suppress
 
 from mcs_util import loads_dict, payload_hash, valid_hash
+from patient_read_scope import patient_scope_value_sql
 # Callers outside this area (semantic_drain, patient context, cloud_policy,
 # cloud_usage_record, semantic) still read the circuit and window checks here.
 from cloud_circuit import (
@@ -847,7 +848,8 @@ def guard(ledger, token: JobToken, *, deadline: float,
           expected_mode: str, cfg_path: str | None = None,
           load_cfg=None, parse_cfg=None,
           source_fingerprint: str | None = None,
-          current_source=None, stage: str = "", expected_execution_generation=None):
+          current_source=None, stage: str = "", expected_execution_generation=None,
+          require_patient: bool = False):
     """Re-read all mutable execution identity immediately before a side effect."""
     if time.monotonic() >= deadline:
         raise RuntimeBudget(stage)
@@ -862,12 +864,13 @@ def guard(ledger, token: JobToken, *, deadline: float,
     if execution_marker_state(payload_pl, expected_execution_generation) in (
             'stale', 'unverifiable'):
         raise RuntimeStale(stage + ':execution')
-    scope = ledger.db.execute('SELECT fetch_reason FROM patients WHERE project_id=?',
+    # Existing standalone jobs may predate their patient row. Switching
+    # judges requires positive proof, including when that row disappeared.
+    scope = ledger.db.execute(f'SELECT {patient_scope_value_sql()} FROM patients WHERE project_id=?',
                               (token.project_id,)).fetchone()
     if semantic_patient_gate.patient_gate(
             _GUARD_GATE_ORDER,
-            permission_denied=scope is not None and scope[0] in (
-                'forbidden', 'permission_denied', 'access_revoked')) == "permission":
+            permission_denied=require_patient if scope is None else scope[0] != 1) == "permission":
         raise RuntimeOff(stage + ':permission')
     if cfg_path is not None and load_cfg is not None and parse_cfg is not None:
         current_cfg = load_cfg(cfg_path)
