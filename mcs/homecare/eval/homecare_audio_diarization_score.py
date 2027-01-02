@@ -39,11 +39,28 @@
      「不明」で誤帰属を減らしても未割当と必須発言欠落で判定を保留（``status = "hold"``）とする。
    - 正解台本→要約（``summary_from_reference``）と認識文→要約（``summary_from_transcript``）は
      別ラベル・別集計で分離保持する。
+6. 重要発言の独立採点（``critical_terms.independent_checks``）:
+   重要語の ``matched`` は存在の確認だけなので、正解と予測へ同じ抽出を掛けた差を別に数える。
+   時間が重なる区間をひとまとまりにして比べる（端が接するだけの区間は別）。
+   - ``unspoken_quantity``: 正解に無い数字・規格・単位の個数。
+   - ``negation_mismatch``: 否定の数か対象（直前の数量、無ければ直前3文字）が違うまとまりの数。
+   - ``correction_order_mismatch``: 数量の中身は同じで順序が違うまとまりの数。
+   - ``speaker_final_value_mismatch``: 対応後の話者ごと・単位ごとの最後の値が違う数。
+   1件でもあれば判定を保留する。
+7. 仮表示・区間末・後処理（``score_partial_stream``）とライブの話者（``score_live_speaker``）は
+   停止後の採点と別に集計する。
+   - 最初の文字までの時間: 発話開始から、空でない表示が最初に出るまで。
+   - 安定までの時間: 発話開始から、以後の表示が最後の文字列と変わらなくなるまで。
+   - 訂正回数: 直前の表示の末尾への追記ではない書換えの回数。
+   - ライブの話者は、表示ラベルを最初に出た時点の正解話者へ固定し（先着1対1）、録音全体の
+     最適対応では付け直さない。
 """
 from __future__ import annotations
 
+from collections import Counter
 import math
 import re
+import unicodedata
 
 import homecare_conversation_score as conv_score
 
@@ -747,6 +764,198 @@ def _compute_critical_terms(
     }
 
 
+_QUANTITY = re.compile(
+    r"(?<![0-9.])(\d+(?:\.\d+)?)"
+    r"((?:mg|mL|ml|μg|mcg|kg|g|L|錠|包|回|個|枚|本|滴|単位|カプセル|%|時間|分|秒|日|週|か月|ヶ月|月|年|時|度)?"
+    r"(?:/(?:kg|時間|時|h|日|回|分))?)"
+)
+_UNIT_ALIASES = {"ml": "mL", "mcg": "μg"}
+_NEGATION = re.compile(
+    r"ではありません|じゃありません|ではない|じゃない|ではなく|じゃなく|でなく|ません|なかった|ない|なく|なし|中止|不要|禁止"
+)
+
+
+def _quantities(text: str) -> list[tuple[str, str]]:
+    """文中の数量を出現順に ``(数値, 単位)`` で返す。句読点をまたいで数字をつなげない。"""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"(?<=\d)\s+(?=[^\d\s])", "", text)
+    found: list[tuple[str, str]] = []
+    for clause in re.split(r"[\s、。!?,]+", text):
+        for number, unit in _QUANTITY.findall(normalize_text(clause)):
+            head, slash, rate = unit.partition("/")
+            found.append((number, _UNIT_ALIASES.get(head, head) + slash + rate))
+    return found
+
+
+def _negations(text: str) -> Counter:
+    """否定の対象（直前の数量、無ければ直前3文字）を数える。"""
+    norm = normalize_text(unicodedata.normalize("NFKC", text or ""))
+    targets: Counter = Counter()
+    for match in _NEGATION.finditer(norm):
+        before = norm[:match.start()]
+        quantity = next((q for q in _QUANTITY.finditer(before) if q.end() == len(before)), None)
+        targets[quantity.group() if quantity else before[-3:]] += 1
+    return targets
+
+
+def _ordered(segments: list[dict]) -> list[dict]:
+    return sorted(segments, key=lambda s: (float(s["start_sec"]), float(s["end_sec"]), str(s.get("utterance_id", ""))))
+
+
+def _joined(segments: list[dict]) -> str:
+    return "。".join(s.get("text", "") for s in _ordered(segments))
+
+
+def _time_clusters(ref_segments: list[dict], hyp_segments: list[dict]) -> list[tuple[list[dict], list[dict]]]:
+    """時間が重なり合う正解と予測の区間をまとめる。端が接するだけの区間は分ける。"""
+    items = sorted(
+        [(float(s["start_sec"]), float(s["end_sec"]), 0, i, s) for i, s in enumerate(ref_segments)]
+        + [(float(s["start_sec"]), float(s["end_sec"]), 1, i, s) for i, s in enumerate(hyp_segments)],
+        key=lambda item: item[:4],
+    )
+    clusters: list[tuple[list[dict], list[dict]]] = []
+    cluster_end = -math.inf
+    for start, end, side, _, seg in items:
+        if start >= cluster_end:
+            clusters.append(([], []))
+        clusters[-1][side].append(seg)
+        cluster_end = max(cluster_end, end)
+    return clusters
+
+
+def _compute_independent_checks(
+    ref_segments: list[dict],
+    hyp_segments: list[dict],
+    mapping: dict[str, str],
+    excluded: list[tuple[float, float]],
+) -> dict:
+    """重要語の有無と別に、未発話の数量・否定・訂正順・話者別の最終値を正解との差で数える。"""
+    hyps = [
+        s for s in hyp_segments
+        if s.get("scorable") is not False
+        # 採点対象外の区間だけにある予測は数えない。
+        and (float(s["end_sec"]) <= float(s["start_sec"])
+             or _subtract_intervals(float(s["start_sec"]), float(s["end_sec"]), excluded))
+    ]
+    unspoken = negation = order = 0
+    for refs, cluster_hyps in _time_clusters(ref_segments, hyps):
+        ref_text, hyp_text = _joined(refs), _joined(cluster_hyps)
+        ref_q, hyp_q = _quantities(ref_text), _quantities(hyp_text)
+        unspoken += sum((Counter(hyp_q) - Counter(ref_q)).values())
+        order += int(ref_q != hyp_q and Counter(ref_q) == Counter(hyp_q))
+        negation += int(_negations(ref_text) != _negations(hyp_text))
+
+    final_mismatch = 0
+    speakers = {
+        _segment_speaker(s, ref=True) for s in ref_segments
+        if s.get("scorable") is not False and not is_unassigned_speaker(_segment_speaker(s, ref=True))
+    }
+    for speaker in speakers:
+        refs = [s for s in ref_segments if s.get("scorable") is not False and _segment_speaker(s, ref=True) == speaker]
+        own = [s for s in hyps if mapping.get(_segment_speaker(s, ref=False)) == speaker]
+        # 単位ごとに後の値で上書きし、最後の値だけを比べる。
+        ref_final = {unit: number for number, unit in _quantities(_joined(refs))}
+        hyp_final = {unit: number for number, unit in _quantities(_joined(own))}
+        final_mismatch += sum(ref_final.get(unit) != hyp_final.get(unit) for unit in set(ref_final) | set(hyp_final))
+
+    return {
+        "unspoken_quantity": unspoken,
+        "negation_mismatch": negation,
+        "correction_order_mismatch": order,
+        "speaker_final_value_mismatch": final_mismatch,
+    }
+
+
+def score_utterance_recognition(ref_text: str, hyp_text: str, *, drug_terms) -> dict:
+    """1発話の CER・薬名の欠落と偽挿入・数値単位と否定の反転を数える。
+
+    ``drug_terms`` は評価前に固定した薬名の一覧。欠落の分母は正解にある薬名、偽挿入の分母は
+    正解に無い薬名で、分母は別にする。正解が空（全無音）の CER は ``None``。
+    """
+    ref_norm, hyp_norm = normalize_text(ref_text), normalize_text(hyp_text)
+    edits, _, _, insertions = edit_distance(ref_norm, hyp_norm)
+    terms = {normalize_text(term) for term in drug_terms} - {""}
+    spoken = {term for term in terms if term in ref_norm}
+    ref_q, hyp_q = Counter(_quantities(ref_text)), Counter(_quantities(hyp_text))
+    ref_neg, hyp_neg = _negations(ref_text), _negations(hyp_text)
+    return {
+        "ref_chars": len(ref_norm),
+        "edits": edits,
+        "inserted_chars": insertions,
+        "cer": (edits / len(ref_norm)) if ref_norm else None,
+        "no_recognition": bool(ref_norm) and not hyp_norm,
+        "drug_total": len(spoken),
+        "drug_omitted": sum(term not in hyp_norm for term in spoken),
+        "drug_insertion_opportunities": len(terms - spoken),
+        "drug_inserted": sum(term in hyp_norm for term in terms - spoken),
+        "number_unit_total": sum(ref_q.values()),
+        "number_unit_missing": sum((ref_q - hyp_q).values()),
+        "number_unit_inserted": sum((hyp_q - ref_q).values()),
+        "negation_total": sum(ref_neg.values()),
+        "negation_flips": sum((ref_neg - hyp_neg).values()) + sum((hyp_neg - ref_neg).values()),
+    }
+
+
+def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
+    """1発話の表示列 ``[{"shown_at_sec", "text"}]`` から最初の文字・安定までの時間と訂正回数を返す。"""
+    shown = sorted(events, key=lambda e: float(e["shown_at_sec"]))
+    texts = [normalize_text(e.get("text", "")) for e in shown]
+    first = next((i for i, text in enumerate(texts) if text), None)
+    if first is None:
+        return {"first_char_latency_sec": None, "stable_latency_sec": None, "correction_count": 0}
+    stable = len(texts) - 1
+    while stable > 0 and texts[stable - 1] == texts[-1]:
+        stable -= 1
+    return {
+        "first_char_latency_sec": float(shown[first]["shown_at_sec"]) - speech_start_sec,
+        # 最後に消えた表示は安定とみなさない。
+        "stable_latency_sec": (float(shown[stable]["shown_at_sec"]) - speech_start_sec) if texts[-1] else None,
+        "correction_count": sum(not after.startswith(before) for before, after in zip(texts, texts[1:])),
+    }
+
+
+def score_live_speaker(ref_segments: list[dict], events: list[dict]) -> dict:
+    """録音中の話者表示 ``[{"utterance_id", "shown_at_sec", "speaker"}]`` を表示時点の割当で採点する。"""
+    speakers = {
+        s["utterance_id"]: _segment_speaker(s, ref=True) for s in ref_segments
+        if s.get("scorable") is not False and not is_unassigned_speaker(_segment_speaker(s, ref=True))
+    }
+    bound: dict[str, str] = {}
+    history: dict[str, list[tuple[float, bool, bool]]] = {}
+    for event in sorted(events, key=lambda e: (float(e["shown_at_sec"]), str(e["utterance_id"]))):
+        uid, label = event["utterance_id"], event.get("speaker")
+        if uid not in speakers:
+            continue
+        unassigned = is_unassigned_speaker(label)
+        if not unassigned and label not in bound and speakers[uid] not in bound.values():
+            bound[label] = speakers[uid]
+        correct = not unassigned and bound.get(label) == speakers[uid]
+        history.setdefault(uid, []).append((float(event["shown_at_sec"]), correct, unassigned))
+
+    delays: list[float] = []
+    initial_wrong = initial_unassigned = final_wrong = switches = 0
+    for rows in history.values():
+        initial_unassigned += int(rows[0][2])
+        initial_wrong += int(not rows[0][1] and not rows[0][2])
+        final_wrong += int(not rows[-1][1])
+        switches += sum(before[1] != after[1] for before, after in zip(rows, rows[1:]))
+        if not rows[0][1] and rows[-1][1]:
+            stable = len(rows) - 1
+            while rows[stable - 1][1]:
+                stable -= 1
+            delays.append(rows[stable][0] - rows[0][0])
+    return {
+        "utterance_count": len(speakers),
+        "not_shown_count": len(speakers) - len(history),
+        "initial_misattributed_count": initial_wrong,
+        "initial_unassigned_count": initial_unassigned,
+        "final_wrong_count": final_wrong,
+        "correctness_switch_count": switches,
+        "correction_delays_sec": sorted(delays),
+    }
+
+
 def _compute_timestamp_offsets_and_strata(
     ref_segments: list[dict],
     hyp_segments: list[dict],
@@ -862,6 +1071,8 @@ def score_diarization_recording(
         ref_segments, hyp_segments, mapping,
     )
     critical_terms = _compute_critical_terms(ref_segments, hyp_segments, mapping)
+    checks = _compute_independent_checks(ref_segments, hyp_segments, mapping, excluded)
+    critical_terms["independent_checks"] = checks
     timestamp_offset, strata = _compute_timestamp_offsets_and_strata(ref_segments, hyp_segments, mapping)
 
     ref_speakers = sorted({
@@ -892,6 +1103,7 @@ def score_diarization_recording(
         hold_reasons.append("critical_term_misattributed")
     if critical_terms["third_party_misattributed"] > 0:
         hold_reasons.append("third_party_misattributed")
+    hold_reasons.extend(f"critical_{name}" for name, count in checks.items() if count > 0)
     if der_block["der"] is None or cp_cer["cer"] is None:
         hold_reasons.append("zero_denominator_metric")
 

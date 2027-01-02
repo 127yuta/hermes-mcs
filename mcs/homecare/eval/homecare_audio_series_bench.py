@@ -1308,6 +1308,7 @@ def _sanitize_score(raw_score: dict[str, Any] | None) -> dict[str, Any] | None:
             "omission_rate": crit.get("omission_rate"),
             "unassigned_rate": crit.get("unassigned_rate"),
             "by_kind": copy.deepcopy(crit.get("by_kind") or {}),
+            "independent_checks": dict(crit.get("independent_checks") or {}),
         },
         "timestamp_offset": {
             "matched_utterance_count": ts_off.get("matched_utterance_count"),

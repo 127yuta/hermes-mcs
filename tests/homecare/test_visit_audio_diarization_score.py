@@ -352,3 +352,113 @@ def test_ties_are_settled_by_the_same_rule_with_many_speakers(extra):
         hyp.append(_seg(f"he{i}", f"S{i}", start, start + 1.0))
         expected[f"S{i}"] = f"R{i}"
     assert score.score_diarization_recording(ref, hyp)["speaker_mapping"] == expected
+
+
+def _dose_ref(text: str = "5mg") -> list[dict]:
+    return [_seg("r1", "A", 0.0, 1.0, text, keywords=[{"term": "5mg", "kind": "dosage"}])]
+
+
+def _checks(ref: list[dict], hyp: list[dict]) -> tuple[dict, dict]:
+    res = score.score_diarization_recording(ref, hyp)
+    return res["critical_terms"]["independent_checks"], res["judgment"]
+
+
+@pytest.mark.parametrize(("heard", "reason"), [
+    ("5mgと50mg", "critical_unspoken_quantity"),
+    ("5mgではない", "critical_negation_mismatch"),
+    ("5mgから50mgに変更", "critical_unspoken_quantity"),
+    ("5mL", "critical_unspoken_quantity"),
+])
+def test_keyword_presence_alone_does_not_pass_extra_or_negated_speech(heard, reason):
+    _, judgment = _checks(_dose_ref(), [_seg("h1", "A", 0.0, 1.0, heard)])
+    assert judgment["status"] == "hold"
+    assert reason in judgment["hold_reasons"]
+
+
+def test_exact_copy_has_no_independent_findings():
+    ref = _dose_ref("5mgを1,000mLで。5mgではありません。")
+    checks, judgment = _checks(ref, [dict(ref[0])])
+    assert set(checks.values()) == {0}
+    assert judgment["status"] == "diagnostic_complete"
+
+
+def test_reversed_correction_is_held_even_with_the_same_numbers():
+    checks, _ = _checks(
+        _dose_ref("10mgではなく5mg"),
+        [_seg("h1", "A", 0.0, 1.0, "5mgではなく10mg")],
+    )
+    assert checks == {
+        "unspoken_quantity": 0,
+        "negation_mismatch": 1,
+        "correction_order_mismatch": 1,
+        "speaker_final_value_mismatch": 1,
+    }
+
+
+def test_correction_starting_at_the_one_second_boundary_changes_the_final_value():
+    checks, judgment = _checks(
+        _dose_ref(),
+        [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "A", 1.0, 2.0, "いえ50mg")],
+    )
+    assert checks["unspoken_quantity"] == 1
+    assert checks["speaker_final_value_mismatch"] == 1
+    assert judgment["status"] == "hold"
+
+
+def test_speaker_label_swap_does_not_change_scores():
+    ref = [_seg("r1", "A", 0.0, 4.0, "朝は5mg"), _seg("r2", "B", 4.0, 6.0, "夜は10mg")]
+    hyp = [_seg("h1", "S1", 0.0, 4.0, "朝は5mg"), _seg("h2", "S2", 4.0, 6.0, "夜は10mg")]
+    swapped = [{**hyp[0], "speaker": "S2"}, {**hyp[1], "speaker": "S1"}]
+    first, second = (score.score_diarization_recording(ref, h) for h in (hyp, swapped))
+    first.pop("speaker_mapping")
+    second.pop("speaker_mapping")
+    for block in ("cp_cer", "der_mapped_speaker_cer"):
+        first[block].pop("mapping")
+        second[block].pop("mapping")
+    assert first == second
+
+
+def test_utterance_recognition_separates_drug_denominators_and_silence():
+    terms = ["合成薬A", "合成薬B"]
+    res = score.score_utterance_recognition("合成薬Aは5mgです", "合成薬Bは5mgではない", drug_terms=terms)
+    assert (res["drug_omitted"], res["drug_total"]) == (1, 1)
+    assert (res["drug_inserted"], res["drug_insertion_opportunities"]) == (1, 1)
+    assert (res["number_unit_missing"], res["number_unit_total"]) == (0, 1)
+    assert (res["negation_flips"], res["negation_total"]) == (1, 0)
+
+    silent = score.score_utterance_recognition("", "合成薬A", drug_terms=terms)
+    assert silent["cer"] is None
+    assert silent["no_recognition"] is False
+    assert (silent["drug_total"], silent["drug_inserted"]) == (0, 1)
+    assert score.score_utterance_recognition("はい", "", drug_terms=terms)["no_recognition"] is True
+
+
+def test_partial_stream_latency_and_rewrites():
+    events = [
+        {"shown_at_sec": 1.2, "text": ""},
+        {"shown_at_sec": 1.5, "text": "ご"},
+        {"shown_at_sec": 2.0, "text": "5mg"},
+        {"shown_at_sec": 2.5, "text": "5mg"},
+    ]
+    assert score.score_partial_stream(1.0, events) == {
+        "first_char_latency_sec": 0.5,
+        "stable_latency_sec": 1.0,
+        "correction_count": 1,
+    }
+    assert score.score_partial_stream(1.0, [])["first_char_latency_sec"] is None
+
+
+def test_live_speaker_uses_the_binding_at_display_time():
+    ref = [_seg(f"r{i}", spk, i, i + 1) for i, spk in enumerate(["A", "B", "A", "B"])]
+    events = [
+        {"utterance_id": "r0", "shown_at_sec": 0.5, "speaker": "x"},
+        {"utterance_id": "r1", "shown_at_sec": 1.5, "speaker": "y"},
+        # 途中で入れ替わり、後から直る。
+        {"utterance_id": "r2", "shown_at_sec": 2.5, "speaker": "y"},
+        {"utterance_id": "r2", "shown_at_sec": 4.5, "speaker": "x"},
+        {"utterance_id": "r3", "shown_at_sec": 3.5, "speaker": "x"},
+    ]
+    res = score.score_live_speaker(ref, events)
+    assert res["initial_misattributed_count"] == 2
+    assert res["final_wrong_count"] == 1
+    assert res["correction_delays_sec"] == [2.0]
