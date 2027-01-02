@@ -118,6 +118,7 @@ _CORE_SCRIPTS = (
     'resident_session.js',
     'duty.js',
     'notice_outbox.js',
+    'office_board.js',
     'shifts.js',
     'external_ids.js',
     'import_status.js',
