@@ -392,7 +392,15 @@ def _check_paused_overview(path, config, prepared, monkeypatch):
             assert checked['summary'] == {'current': True, 'published': True}
             assert checked['sources']['audited'] == 1
             assert context.context_view_input(db.db, 1, cfg=cfg) is not None
-        for block in ({'mode': 'off', 'judge': 'jev'}, {'mode': 'assist', 'project_ids': [1]},
+        assist = {'mode': 'assist', 'project_ids': [1]}
+        if prepared['semantic'].get('judge') == 'local':
+            # Automatic assist now accepts the same verified local assessment
+            # for legacy facts. Pinning Jev still excludes that assessment.
+            resumed = {**config, 'semantic': {**original, **assist}}
+            assert coverage(resumed)['summary'] == {'current': True, 'published': True}
+            assert context.context_view_input(db.db, 1, cfg=resumed) is not None
+            assist['judge'] = 'jev'
+        for block in ({'mode': 'off', 'judge': 'jev'}, assist,
                       {'mode': 'off', 'match_threshold': 0.93}, {'mode': 'off', 'judge': 'invalid'},
                       {'mode': 'off', 'fact_source': 'canonical'}):
             changed = {**config, 'semantic': {**original, **block}}

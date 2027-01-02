@@ -790,7 +790,17 @@ def test_quality_owner_calls_jev_once_and_rechecks_saved_pass(quality_owner):
 
 
 def test_requested_cloud_with_missing_key_falls_back_to_local(runtime, monkeypatch):
-    led, _, local_calls = runtime
+    import semantic_transport
+    from test_context_jev_switch import ContextJevSwitch
+
+    led, clock, local_calls = runtime
+    clock.mono = time.monotonic()
+
+    def judge(prompt, **kwargs):
+        questions = json.loads(prompt.rsplit('\nquestions:\n', 1)[1])
+        return json.dumps({'answers': ContextJevSwitch.answers(questions)})
+
+    monkeypatch.setattr(semantic_transport, 'llm_chat', judge)
     seed(led, body='生活環境: 完全合成の居住記録。')
     cfg = {**CFG, 'cloud_llm': {'mode': 'on', 'project_ids': [1], 'routes': ['patient_context']}}
     monkeypatch.setattr(worker.cloud_policy, 'api_key', lambda *_: None)
@@ -821,6 +831,9 @@ def test_requested_cloud_with_missing_key_falls_back_to_local(runtime, monkeypat
             break
     assert result['status'] == 'complete'
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=cfg)
+    usage = led.artifacts('semantic_usage')
+    assert len(usage) == 3 and all(row['model'].startswith('local-jev/') for row in usage)
+    assert not led.artifacts(patient_context_refresh_state.QUALITY_SKIP)
 
 
 @pytest.fixture
