@@ -5318,7 +5318,7 @@ async function checkVisitCauseRecordPicker() {
       sandbox.api = async (route, params) => {
         if (route === "hc/visit-move-preview") return {preview: {visit_id: null, patient_id: 4, version: null,
           visit_date: params.visit_date, start_time: params.start_time === "none" ? null : params.start_time,
-          staff_id: params.staff_id === "none" ? null : Number(params.staff_id)}, warnings: [], day_token: "synthetic-day"};
+          staff_id: params.staff_id === "none" ? null : Number(params.staff_id), kind: params.kind}, warnings: [], day_token: "synthetic-day"};
         return read(route, params);
       };
       sandbox.csrfPost = async () => ({ok: false, data: {error: "invalid_fields", fields: ["cause_ref"]}});

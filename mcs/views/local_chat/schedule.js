@@ -1469,11 +1469,14 @@ async function visitPreview(visit, patientId, values) {
   if (Object.hasOwn(values, "companions")) target.companions = companionIds(values).join() || "none";
   if (Object.hasOwn(values, "planned_minutes")) target.planned_minutes = values.planned_minutes ?? "none";
   if (visit && visit.status !== "planned" && (values.status === "planned" || values.status === "done")) target.as_planned = "1";
+  const expectedKind = values.kind ?? visit?.kind;
   const result = await api("hc/visit-move-preview", {...target,
-    visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time || "none"});
+    visit_date: values.visit_date, staff_id: values.staff_id ?? "none", start_time: values.start_time || "none",
+    kind: expectedKind || ""});
   const {preview, warnings} = result;
   if (!preview || preview.visit_id !== (visit?.visit_id ?? null) || preview.patient_id !== patientId
-      || preview.version !== (visit?.version ?? null) || !sameMove(preview, values) || !Array.isArray(warnings)) {
+      || preview.version !== (visit?.version ?? null) || preview.kind !== expectedKind
+      || !sameMove(preview, values) || !Array.isArray(warnings)) {
     throw Object.assign(new Error(HC_ERRORS.version_conflict), {code: "version_conflict"});
   }
   return result;

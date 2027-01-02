@@ -1133,7 +1133,7 @@ _READ_FIELDS = {
     **{f"{name}/{route}": fields for name, http in _MODULE_HTTP for route, fields in http.read_fields.items()},
     "audio-clip": frozenset({"patient", "visit", "meeting", "audio", "version", "segment", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
-                                     "planned_minutes", "companions"}),
+                                     "planned_minutes", "companions", "kind"}),
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),

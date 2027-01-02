@@ -293,9 +293,10 @@ def test_patient_visit_preview_counts_new_and_reopened_plans_without_writing(db,
         return [w["count"] for w in result["warnings"] if w["code"] == "over_daily_target"]
 
     start = db.total_changes
-    result = preview(patient=str(pid), staff_id=str(actor), visit_date="2026-12-17", start_time="11:00")
+    result = preview(patient=str(pid), staff_id=str(actor), visit_date="2026-12-17", start_time="11:00",
+                     kind="pharmacy.home_visit")
     assert result["preview"] == {"patient_id": pid, "visit_id": None, "version": None, "visit_date": "2026-12-17",
-                                 "start_time": "11:00", "staff_id": actor}
+                                 "start_time": "11:00", "staff_id": actor, "kind": "pharmacy.home_visit"}
     assert targets(result) == [2]
     assert len(result["same_day"]) == 1 and result["same_day"][0]["status"] == "planned"
     assert result["absence_kind"] is None
@@ -358,7 +359,7 @@ def test_visit_move_preview_reads_warnings_without_writing(db, world):
                                  "staff_id": "none", "start_time": "none"},
                                 registry=REGISTRY, mcs_patients=[])
     assert cleared["preview"] == {"visit_id": created["visit_id"], "patient_id": pid, "version": created["version"],
-                                  "visit_date": tuesday.isoformat(), "staff_id": None, "start_time": None}
+                                  "visit_date": tuesday.isoformat(), "staff_id": None, "start_time": None, "kind": "pharmacy.home_visit"}
     assert "outside_working_day" not in [w["code"] for w in cleared["warnings"]]
 
     # 担当なし（空）で確かめると元の担当の稼働は警告に出ない — 担当を外す移動の確認は担当なしで判定する

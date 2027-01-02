@@ -515,6 +515,34 @@ def test_manual_time_does_not_warn_about_a_positionless_visit_to_the_patients_ho
         db, REGISTRY, dict(draft, kind="pharmacy.home_visit"))] == ["staff_travel_tight"]
 
 
+def test_visit_move_preview_binds_travel_warnings_to_the_requested_kind(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.001)
+    before_patient = _located_patient(db, actor, "合成 前", 45.0, 145.0)
+    _office_settings(db, actor, coefficient=1.0)
+    homecare_visits.create(db, REGISTRY, {"patient_id": before_patient, "staff_id": actor,
+                                          "kind": "pharmacy.home_visit", "visit_date": day,
+                                          "start_time": "09:00", "planned_minutes": 20}, actor=actor)
+
+    def preview(kind):
+        params = {"patient": str(target), "visit_date": day, "staff_id": str(actor),
+                  "start_time": "09:21", "planned_minutes": "20"}
+        if kind is not None:
+            params["kind"] = kind
+        return homecare_api.read(db, "visit-move-preview", params, registry=REGISTRY)
+
+    online = preview("pharmacy.online")
+    assert online["preview"]["kind"] == "pharmacy.online"
+    assert not [row for row in online["warnings"] if row["code"] == "staff_travel_tight"]
+    home = preview("pharmacy.home_visit")
+    assert home["preview"]["kind"] == "pharmacy.home_visit"
+    assert [row["code"] for row in home["warnings"] if row["code"] == "staff_travel_tight"] == ["staff_travel_tight"]
+    with pytest.raises(homecare_records.InvalidFields) as error:
+        preview("unknown.kind")
+    assert error.value.fields == ["kind"]
+
+
 def test_facility_external_visit_applies_only_while_the_patient_is_resident(world):
     db, actor, pid = world
     first, second = "2026-12-21", "2026-12-22"

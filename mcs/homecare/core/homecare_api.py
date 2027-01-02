@@ -721,7 +721,12 @@ def _read_visit_move_preview(db, params, ctx):
         start_time = None
     elif not records.clock_time(start_time):
         raise ValueError("bad_request")
+    kind = params.get("kind")
+    if kind is not None and not visits.kind_allowed(ctx.registry, kind, row.get("kind")):
+        raise records.InvalidFields(["kind"])
     hypothetical = dict(row, visit_date=day, staff_id=staff, start_time=start_time)
+    if kind is not None:
+        hypothetical["kind"] = kind
     going = params.get("companions")  # 引数がないときは今の同行のまま。noneは全員を外す
     if going is not None:
         going = [] if going == "none" else [_id(member) for member in going.split(",")]
@@ -747,8 +752,8 @@ def _read_visit_move_preview(db, params, ctx):
         db, ctx.registry, hypothetical, preview_separate=separate,
         position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
     return {**homecare_schedule.visit_day(db, hypothetical), "leaves_round": detached,
-            "preview": {key: hypothetical[key] for key in
-                        ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time")},
+            "preview": {key: hypothetical.get(key) for key in
+                        ("visit_id", "patient_id", "version", "visit_date", "staff_id", "start_time", "kind")},
             "warnings": warnings, "warning_token": homecare_schedule.warning_token(warnings)}
 
 

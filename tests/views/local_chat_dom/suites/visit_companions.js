@@ -26,7 +26,7 @@ const withStaff = check => async () => {
       if (path !== "hc/visit-move-preview") return saved.api(path, params);
       previews.push(params);
       return {preview: {patient_id: 4, visit_id: params.id ?? null, version: params.id ? version : null, visit_date: params.visit_date,
-        staff_id: Number(params.staff_id), start_time: params.start_time}, warnings: [], same_day: [], day_token: "day", warning_token: "with"};
+        staff_id: Number(params.staff_id), start_time: params.start_time, kind: params.kind}, warnings: [], same_day: [], day_token: "day", warning_token: "with"};
     };
     sandbox.reviewAction = async options => {reviews.push(options); return true;};
     sandbox.hcPost = async (op, body) => {
