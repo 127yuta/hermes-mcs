@@ -74,7 +74,8 @@ async function showPartnersOffice({organization: initial = null} = {}) {
     if (page.referrals.length) {
       const list = el("ul", null, "staff-assignments-list");
       for (const row of page.referrals.slice(0, 10)) {
-        list.append(el("li", `${row.referral_date}　${row.name}　${row.stage}`));
+        const stage = typeof REFERRAL_STAGE_LABELS !== "undefined" ? (REFERRAL_STAGE_LABELS[row.stage] || row.stage) : row.stage;
+        list.append(el("li", `${row.referral_date}　${row.name}　${stage}`));
       }
       parts.push(card("依頼の経過", [list]));
     } else {
