@@ -884,6 +884,14 @@ CONTRAST_BEAMS = (1, 8)
 _RECORD_CASE_KEYS = ("case_id", "split", "speaker_ids", "script_sha256", "pcm_sha256", "ground_truth_sha256")
 
 
+def _is_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def build_evaluation_record(
     *,
     cases: list[dict],
@@ -908,8 +916,12 @@ def build_evaluation_record(
         if (
             set(case) != set(_RECORD_CASE_KEYS)
             or case["split"] not in EVALUATION_SPLITS
-            or not case["speaker_ids"]
+            or not _is_text(case["case_id"])
             or case["case_id"] in seen
+            or not isinstance(case["speaker_ids"], (list, tuple))
+            or not case["speaker_ids"]
+            or not all(map(_is_text, case["speaker_ids"]))
+            or not all(_is_sha256(case[key]) for key in ("script_sha256", "pcm_sha256", "ground_truth_sha256"))
         ):
             raise ValueError("invalid_evaluation_record")
         seen.add(case["case_id"])
@@ -947,7 +959,12 @@ def compute_contrast_key(
     case = next((c for c in body.get("cases", []) if c["case_id"] == case_id), None)
     if case is None or record.get("record_sha256") != _sha256_json(body):
         raise ValueError("invalid_evaluation_record")
-    if variant not in CONTRAST_VARIANTS or beam not in CONTRAST_BEAMS or not engine:
+    if (
+        variant not in CONTRAST_VARIANTS
+        or type(beam) is not int or beam not in CONTRAST_BEAMS
+        or not _is_text(engine) or not _is_text(vad)
+        or not _is_sha256(weights_sha256) or not _is_sha256(settings_sha256)
+    ):
         raise ValueError("invalid_contrast_condition")
     return _sha256_json({
         "record_sha256": record["record_sha256"],

@@ -320,13 +320,41 @@ _RECOGNITION_RATES = {
     "drug_omission_rate": ("drug_omitted", "drug_total"),
     "drug_insertion_rate": ("drug_inserted", "drug_insertion_opportunities"),
     "number_unit_missing_rate": ("number_unit_missing", "number_unit_total"),
-    "negation_flip_rate": ("negation_flips", "negation_total"),
+    "negation_drop_rate": ("negation_dropped", "negation_total"),
+    "negation_insertion_rate": ("negation_inserted", "negation_insertion_opportunities"),
 }
+_COUNT_FIELDS = ("inserted_chars", "number_unit_inserted")
+_LATENCY_FIELDS = ("first_char_latency_sec", "stable_latency_sec")
+_METRIC_FIELDS = tuple(dict.fromkeys(
+    (*_DISTRIBUTION_FIELDS, *_COUNT_FIELDS, *(f for pair in _RECOGNITION_RATES.values() for f in pair))
+))
+
+
+def _finite_number(value: object, *, signed: bool = False) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and (signed or value >= 0)
+
+
+def _valid_recognition_row(row: dict) -> bool:
+    if (
+        row.get("measurement_source") not in MEASUREMENT_SOURCES
+        or row.get("stage") not in RECOGNITION_STAGES
+        or row.get("status") not in RECOGNITION_STATUSES
+        or not _recorded_text(row.get("condition_key"))
+        or not _recorded_text(row.get("utterance_id"))
+    ):
+        return False
+    if row["status"] == "failed":
+        return True
+    values = row.get("metrics")
+    return isinstance(values, dict) and all(
+        values.get(field) is None or _finite_number(values[field], signed=field in _LATENCY_FIELDS)
+        for field in _METRIC_FIELDS
+    )
 
 
 def _distribution(rows: list[dict], field: str) -> dict:
     """件数・欠測・中央値・p95（順位 ``ceil(0.95n)``）・最悪例。値が大きいほど悪い指標に使う。"""
-    values = [row.get("metrics", {}).get(field) for row in rows]
+    values = [row["metrics"].get(field) for row in rows]
     summary = _summarize_numeric(values)
     measured = sorted(
         ((float(value), str(row["utterance_id"])) for value, row in zip(values, rows) if value is not None),
@@ -335,7 +363,7 @@ def _distribution(rows: list[dict], field: str) -> dict:
         "measured_count": summary["measured_count"],
         "missing_count": summary["unmeasured_count"],
         "median": summary["median"],
-        "p95": measured[math.ceil(len(measured) * 95 / 100) - 1][0] if measured else None,
+        "p95": measured[(len(measured) * 95 + 99) // 100 - 1][0] if measured else None,
         "worst": {"value": measured[-1][0], "utterance_id": measured[-1][1]} if measured else None,
     }
 
@@ -349,26 +377,30 @@ def aggregate_recognition_conditions(rows: list[dict]) -> list[dict]:
     """
     groups: dict[tuple[str, str, str], list[dict]] = {}
     for row in rows:
-        if (
-            row.get("measurement_source") not in MEASUREMENT_SOURCES
-            or row.get("stage") not in RECOGNITION_STAGES
-            or row.get("status") not in RECOGNITION_STATUSES
-        ):
+        if not _valid_recognition_row(row):
             raise ValueError("invalid_recognition_row")
-        key = (row["measurement_source"], str(row["condition_key"]), row["stage"])
+        key = (row["measurement_source"], row["condition_key"], row["stage"])
         # 失敗試行の採点値は使わない。
         groups.setdefault(key, []).append(row if row["status"] == "completed" else {**row, "metrics": {}})
 
     result = []
     for (source, condition_key, stage), members in sorted(groups.items()):
         completed = [row for row in members if row["status"] == "completed"]
-        metrics = [row.get("metrics", {}) for row in completed]
+        metrics = [row["metrics"] for row in completed]
         rates = {}
         for name, (numerator, denominator) in _RECOGNITION_RATES.items():
             measured = [m for m in metrics if m.get(numerator) is not None and m.get(denominator) is not None]
             top = sum(m[numerator] for m in measured)
             bottom = sum(m[denominator] for m in measured)
-            rates[name] = {"numerator": top, "denominator": bottom, "rate": (top / bottom) if bottom else None}
+            rates[name] = {
+                "numerator": top if measured else None,
+                "denominator": bottom if measured else None,
+                "rate": (top / bottom) if bottom else None,
+            }
+        counts = {}
+        for field in _COUNT_FIELDS:
+            known = [m[field] for m in metrics if m.get(field) is not None]
+            counts[field] = sum(known) if known else None
         result.append({
             "measurement_source": source,
             "condition_key": condition_key,
@@ -378,8 +410,7 @@ def aggregate_recognition_conditions(rows: list[dict]) -> list[dict]:
             "failed_count": len(members) - len(completed),
             "no_recognition_count": sum(bool(m.get("no_recognition")) for m in metrics),
             "silence_count": sum(m.get("ref_chars") == 0 for m in metrics),
-            "inserted_chars": sum(m.get("inserted_chars") or 0 for m in metrics),
-            "number_unit_inserted": sum(m.get("number_unit_inserted") or 0 for m in metrics),
+            **counts,
             "rates": rates,
             "distributions": {field: _distribution(members, field) for field in _DISTRIBUTION_FIELDS},
         })
@@ -402,9 +433,10 @@ def judge_recognition_tolerances(
         ("correction_seconds", correction_seconds),
     ):
         limit = tolerances.get(f"{name}_max")
-        if limit is None:
+        # 非有限・負・bool は未設定／未測定として扱う。
+        if not _finite_number(limit):
             reasons.append(f"{name}_tolerance_unset")
-        elif observed is None:
+        elif not _finite_number(observed):
             reasons.append(f"{name}_unmeasured")
         elif observed > limit:
             reasons.append(f"{name}_exceeded")

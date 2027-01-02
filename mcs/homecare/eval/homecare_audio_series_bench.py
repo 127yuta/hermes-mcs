@@ -596,7 +596,11 @@ def engine_series_candidates(engine: str, *, diarizer_profiles: tuple[str, ...] 
     if (
         type(engine) is not str or not TOKEN_RE.fullmatch(engine)
         or engine in ("baseline_asr", audio_asr.BASELINE_CANDIDATE_ID)
-        or any(profile not in DIARIZER_PROFILE_TO_GROUP for profile in diarizer_profiles)
+        or not diarizer_profiles
+        or any(
+            profile not in DIARIZER_PROFILE_TO_GROUP or not TOKEN_RE.fullmatch(f"e2e:{engine}:{profile}")
+            for profile in diarizer_profiles
+        )
     ):
         raise ValueError("bad_plan")
     return [

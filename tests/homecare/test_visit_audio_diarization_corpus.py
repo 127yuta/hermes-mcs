@@ -510,3 +510,18 @@ def test_evaluation_record_separates_splits_and_keys_each_contrast():
     assert len(keys) == len(corpus.CONTRAST_VARIANTS)
     with pytest.raises(ValueError, match="invalid_evaluation_record"):
         corpus.compute_contrast_key({**record, "seed": 2}, variant="no_interim", **fixed)
+
+
+@pytest.mark.parametrize("broken", [{"speaker_ids": "spk1"}, {"script_sha256": ""}, {"case_id": ""}])
+def test_evaluation_record_rejects_malformed_cases(broken):
+    with pytest.raises(ValueError, match="invalid_evaluation_record"):
+        _record([{**_record_case("t1", "tuning", "spk1", "a"), **broken}])
+
+
+@pytest.mark.parametrize("broken", [{"beam": True}, {"vad": ""}, {"weights_sha256": ""}])
+def test_contrast_key_rejects_missing_conditions(broken):
+    record = _record([_record_case("t1", "tuning", "spk1", "a")])
+    fixed = {"case_id": "t1", "variant": "no_interim", "engine": "engine_x", "beam": 1, "vad": "v1",
+             "weights_sha256": "e" * 64, "settings_sha256": "f" * 64}
+    with pytest.raises(ValueError, match="invalid_contrast_condition"):
+        corpus.compute_contrast_key(record, **{**fixed, **broken})

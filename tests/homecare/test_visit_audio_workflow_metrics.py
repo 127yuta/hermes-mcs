@@ -545,3 +545,31 @@ def test_unset_unmeasured_and_exceeded_tolerances_hold():
     assert wf.judge_recognition_tolerances(
         limits, critical_error_count=0, correction_seconds=60,
     )["status"] == "within_tolerance"
+
+
+@pytest.mark.parametrize("broken", [
+    {"metrics": None}, {"condition_key": None}, {"utterance_id": ""},
+    {"metrics": {"cer": float("nan")}}, {"metrics": {"edits": True}},
+])
+def test_malformed_recognition_rows_are_rejected(broken):
+    with pytest.raises(ValueError, match="invalid_recognition_row"):
+        wf.aggregate_recognition_conditions([{**_recognition_row("u"), **broken}])
+
+
+def test_stages_stay_apart_and_unmeasured_counts_are_not_zero():
+    rows = [{**_recognition_row("u"), "stage": stage} for stage in wf.RECOGNITION_STAGES]
+    groups = wf.aggregate_recognition_conditions(rows)
+    assert {g["stage"] for g in groups} == set(wf.RECOGNITION_STAGES)
+    assert all(g["inserted_chars"] is None for g in groups)
+    assert groups[0]["rates"]["cer"]["numerator"] is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1, True])
+def test_non_finite_tolerances_and_observations_hold(bad):
+    limits = {"critical_error_count_max": 0, "correction_seconds_max": 60}
+    observed = wf.judge_recognition_tolerances(limits, critical_error_count=0, correction_seconds=bad)
+    assert observed["hold_reasons"] == ["correction_seconds_unmeasured"]
+    limit = wf.judge_recognition_tolerances(
+        {**limits, "correction_seconds_max": bad}, critical_error_count=0, correction_seconds=1,
+    )
+    assert limit["hold_reasons"] == ["correction_seconds_tolerance_unset"]

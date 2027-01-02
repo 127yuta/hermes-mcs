@@ -1326,3 +1326,21 @@ def test_engine_candidates_run_the_full_pipeline_without_baseline_reuse():
     for engine in ("baseline_asr", "", "a b"):
         with pytest.raises(ValueError, match="bad_plan"):
             bench.engine_series_candidates(engine)
+
+
+def test_engine_candidates_reject_empty_profiles_and_oversized_names():
+    for engine, profiles in (("engine_x", ()), ("e" * 60, ("none",))):
+        with pytest.raises(ValueError, match="bad_plan"):
+            bench.engine_series_candidates(engine, diarizer_profiles=profiles)
+
+
+def test_summary_records_asr_source_and_independent_checks(tmp_path):
+    def _measure(ctx):
+        return {"ok": True, "hyp_segments": _hyp_from_baseline(ctx["baseline_asr_output"], "none")}
+
+    _run_one_candidate(tmp_path, "run-asr-source", _measure)
+    cand = bench.read_summary(tmp_path, "run-asr-source")["candidates"][0]
+    assert cand["asr_source"] == "baseline_reused"
+    assert set(cand["representative_score"]["critical_terms"]["independent_checks"]) == {
+        "unspoken_quantity", "negation_mismatch", "correction_order_mismatch", "speaker_final_value_mismatch",
+    }
