@@ -15,12 +15,6 @@ on:
       - mcs/homecare/core/homecare_audio_isolation.py
       - mcs/homecare/core/homecare_audio_probe.py
       - mcs/homecare/core/homecare_transcription_engine.py
-  # PR を作るまでの検証用。PR を作るときに外す。
-  push:
-    branches: ['group/154-rt-engine']
-    paths:
-      - scripts/audio/**
-      - .github/workflows/audio-engine-check.yml
 
 permissions:
   contents: read
