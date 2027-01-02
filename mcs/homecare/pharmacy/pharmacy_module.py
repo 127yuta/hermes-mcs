@@ -183,6 +183,7 @@ MODULE = Module(
         "pharmacy.purpose.request": "ほかの職種からの依頼への対応",
     },
     manual_destinations=("pharmacy.task.bereavement",),
+    remote_visit_kinds=("pharmacy.online",),
     # 緊急の訪問は月・週の回数に入らない: 点数表で回数の決まりは定期の訪問にだけ掛かる（#790 の完了条件）。
     visit_counting={"pharmacy.monthly": ("pharmacy.home_visit", "pharmacy.physician_joint",
                                          "pharmacy.multi_staff", "pharmacy.transition_initial", "pharmacy.online",

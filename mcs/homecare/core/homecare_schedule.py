@@ -544,19 +544,27 @@ def booked_minutes(db, staff_id, day, *, include_done=False, moving_visit=None, 
                              moving_visit=moving_visit, shared=shared, rules=rules).get((staff_id, day), [])
 
 
-def _booking_detail_entries(rows, rules):
-    """Timed stops with the patient needed only to find their already saved position."""
+def _booking_detail_entries(rows, rules, registry=None):
+    """Timed stops with the patient whose saved position represents the stop, if any."""
     planned = []
+
+    def position_patient(group):
+        if registry is None:
+            return group[0]["patient_id"]
+        positionless = registry.manual_destinations | registry.remote_visit_kinds
+        row = next((row for row in group if row["kind"] not in positionless), None)
+        return row["patient_id"] if row is not None else None
+
     for row in rows:
         if row["actual_start_time"]:
             start, end = _actual_span(row, rules)
-            yield {"visit_id": row["visit_id"], "patient_id": row["patient_id"],
+            yield {"visit_id": row["visit_id"], "patient_id": position_patient([row]),
                    "start_min": start, "end_min": end}
         else:
             planned.append(row)
     for start, end, group in timed_stops(planned, rules):
         first = group[0]
-        yield {"visit_id": first["visit_id"], "patient_id": first["patient_id"],
+        yield {"visit_id": first["visit_id"], "patient_id": position_patient(group),
                "start_min": start, "end_min": end}
 
 
@@ -566,7 +574,7 @@ def _fixed_detail_calendar(db, registry, staff_ids, first, last, *, include_done
     days = _booking_days(db, staff_ids, _previous_or_first(first), last, include_done=include_done)
     for (staff_id, day), rows in days:
         remaining = (row for row in rows if row["visit_id"] != moving_visit)
-        for entry in _booking_detail_entries(remaining, rules):
+        for entry in _booking_detail_entries(remaining, rules, registry):
             for date, start, finish in _daily_spans(day, entry["start_min"], entry["end_min"]):
                 if first <= date <= last:
                     details.setdefault((staff_id, date), []).append(
@@ -949,9 +957,11 @@ def free_slots(db, registry, day, minutes, *, kind=None, staff_ids=None, horizon
             checked = []
             for window in windows:
                 day_positions = travel["positions"].get(window["date"], {})
+                positionless = kind in registry.manual_destinations or kind in registry.remote_visit_kinds
+                patient_point = None if positionless else day_positions.get(patient_id)
                 row = homecare_slot_travel.annotate_windows(
                     [window], travel["details"].get((staff_id, window["date"]), []), day_positions,
-                    travel["coefficient"], minutes, patient_point=day_positions.get(patient_id),
+                    travel["coefficient"], minutes, patient_point=patient_point,
                     moving_visit_id=moving_visit, office_point=travel["office"])[0]
                 condition = patient_conditions.get(window["date"], {})
                 if condition.get("unknown"):

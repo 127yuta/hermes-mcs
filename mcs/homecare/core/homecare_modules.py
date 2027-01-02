@@ -467,6 +467,9 @@ class Module:
     # Inert here; the semantic pipeline receives it through semantic_rubric_configuration
     # without importing this module or its screens.
     semantic_rubric: object = None
+    # Visit kinds performed without travelling to the patient's place. They still occupy time,
+    # but the patient's saved address is not a travel origin or destination.
+    remote_visit_kinds: tuple[str, ...] = ()
 
     def __post_init__(self):
         if not _NAME.match(self.name):
@@ -491,6 +494,10 @@ class Module:
             raise ValueError(f"{self.name} declares a week that starts on no weekday")
         if not set(self.manual_destinations) <= set(self.visit_kinds):
             raise ValueError("unknown manual destination kind")
+        if not set(self.remote_visit_kinds) <= set(self.visit_kinds):
+            raise ValueError("unknown remote visit kind")
+        if any(not code.startswith(self.name + ".") for code in self.remote_visit_kinds):
+            raise ValueError(f"{self.name} declares a remote visit kind outside its namespace")
         if not set(self.unavailable_events) <= set(self.event_kinds):
             raise ValueError(f"{self.name} marks an event kind it does not declare as unavailable")
         if any(not actor.kinds for actor in self.system_actors.values()):
@@ -809,6 +816,7 @@ class Registry:
         self.urgent_kinds = {k for m in self.bundled for k in m.urgent_kinds}
         # Even when a module is disabled, its old visits must never fall back to an unconfirmed address.
         self.manual_destinations = {kind for module in self.bundled for kind in module.manual_destinations}
+        self.remote_visit_kinds = {kind for module in self.bundled for kind in module.remote_visit_kinds}
         self.done_requires = {kind: codes for module in self.modules for kind, codes in module.done_requires.items()}
         self.companion_requires = {kind: codes for module in self.modules
                                    for kind, codes in module.companion_requires.items()}

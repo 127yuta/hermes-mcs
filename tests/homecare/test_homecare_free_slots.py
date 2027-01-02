@@ -409,6 +409,38 @@ def test_a_companions_visit_does_not_close_the_patient_twice(world):
     assert [(row["start"], row["end"]) for row in result["staff"][actor]] == [("09:00", "10:00"), ("10:30", "18:00")]
 
 
+@pytest.mark.parametrize("kind", ["pharmacy.online", "pharmacy.task.bereavement"])
+def test_positionless_visits_do_not_lend_the_patients_home_to_travel_estimates(world, kind):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.0)
+    previous = _located_patient(db, actor, "合成 前", 45.0, 145.0)
+    following = _located_patient(db, actor, "合成 後", 35.0, 135.0)
+    _office_settings(db, actor, coefficient=1.0)
+    base = {"staff_id": actor, "visit_date": day, "planned_minutes": 20}
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=previous, kind=kind, start_time="09:00"), actor=actor)
+    homecare_visits.create(db, REGISTRY, dict(base, patient_id=following, kind="pharmacy.home_visit",
+                                              start_time="09:50"), actor=actor)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 20, patient_id=target)
+    window = next(row for row in result["staff"][actor]
+                  if row["original_start"] == "09:20" and row["original_end"] == "09:50")
+    assert window["travel_before"] is None and "before" in window["provisional"]
+    assert homecare_slot_travel.PROVISIONAL in window["reasons"]
+
+
+def test_moving_an_online_visit_is_not_narrowed_by_the_patients_home(world):
+    db, actor, _ = world
+    day = "2026-12-21"
+    target = _located_patient(db, actor, "合成 対象", 35.0, 135.01)
+    _office_settings(db, actor, coefficient=1.0)
+
+    result = homecare_schedule.free_slots(db, REGISTRY, day, 30, patient_id=target, kind="pharmacy.online")
+    window = result["staff"][actor][0]
+    assert (window["start"], window["end"]) == ("09:00", "18:00")
+    assert window["time_only"] is True and homecare_slot_travel.TIME_ONLY in window["reasons"]
+
+
 def test_bereavement_collection_is_not_closed_by_the_ended_patients_care_conditions(world):
     db, actor, _ = world
     day = "2026-12-21"
