@@ -997,7 +997,7 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None
 def _tick_woken_transcription(server):
     """Between the periodic passes, only a woken or due transcription queue is looked at; nothing else speeds up."""
     worker = getattr(server, "transcription", None)
-    if worker is None or not worker.due():
+    if worker is None or worker.busy() or not worker.due():
         return
     try:
         with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules, migrate=False)) as db:
