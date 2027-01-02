@@ -1,18 +1,31 @@
 "use strict";
-// What ``patient_state_now.build_now`` really answers for synthetic records, unedited, and the joined history of two
-// rooms from ``patient_channel_view.combined_panel``. Each was taken from ``patient_state_items.assess`` with the record
-// builders of tests/patients/test_patient_state_now.py. Take them again when the server's shape changes.
-// The records, all of one patient, by post number (day 0 is 2026-10-15; the number in the quote is the record's ``value``):
-//   plain          1 本日7時30分、安静時の腰痛はNRS 6/10。  2 本日10時、安静時の腰痛はNRS 3/10。
-//   corrected      1 as in plain  2 本日7時30分の安静時の腰痛の訂正、NRS 5/10です。
-//   withdrawn      plain, with the withdrawal of 2 (``_withdrawal`` of that test file)
-//   lost           1 of plain, with 2 given as invalidated and the reading as outdated
-//   disputed       1 本日8時、合成薬Aを服用しました。残薬は5錠です。  2 本日8時30分、合成薬Aを飲んでいません。  3 合成薬Aを飲んだ日は不明。
-//   valueless      1 本日、昼食を摂取されました。
-//   plans          1 明日14時に訪問予定です。  2 来週、受診の予定です。  3 痛いときは合成薬Aを飲む予定です。
-//   reported_twice 1 本日8時、合成薬Aを1錠服用しました。  2 本日8時30分、合成薬Aを2錠服用しました。  3 the words of 1 on day 1
-//   wish           1 本日、長女は施設も考えたいと話された。
-//   empty          no record. unavailable: no published reading, and outdated
+// What ``patient_state_now.build_now`` answers for synthetic records, unedited, and the joined history of two rooms from
+// ``patient_channel_view.combined_panel``. Take them again when the server's shape changes, in this way:
+//   Each record is ``_at(_fact(number, category, words, day=day, details=details), hour * 3600)``, with the helpers and the
+//   constants T0, PAIN, DRUG, FRESH and ``_withdrawal`` of tests/patients/test_patient_state_now.py and
+//   test_patient_state_items.py. Day 0 is 2026-10-15. The hour is 8, the day 0 and the details empty where none is given.
+//   ``bodies`` is {message_id: evidence} of the records that stand.
+//   assessed = patient_state_items.assess(records, bodies=bodies, invalidated=(), dependency_losses=())
+//   assessed.update(bodies=bodies, sources={id: source}), one source for each record that stands: {"source": "chat",
+//     "message_id": number, "attachment_id": None, "page": None, "revision": 1, "recorded_at": posted_at_ts,
+//     "received_at": posted_at_ts + 60}. ``_now`` of that test file gives the message_id alone, so it does not make these.
+//   build_now(assessed, freshness=FRESH, unanalysed=0, outdated=False, clinical_at=T0 + 30 * 86400, item_labels=STATE_ITEMS)
+// The records by number, with their category. The number in a quote of pain is also its detail ``value``, after PAIN:
+//   plain          symptoms: 1 本日7時30分、安静時の腰痛はNRS 6/10。  2 (hour 10) 本日10時、安静時の腰痛はNRS 3/10。
+//   corrected      symptoms: 1 as in plain  2 (hour 9) 本日7時30分の安静時の腰痛の訂正、NRS 5/10です。
+//   withdrawn      as plain, with dependency_losses=_withdrawal(2)
+//   lost           1 of plain alone, with invalidated=[2] and outdated=True
+//   disputed       medications, DRUG: 1 (and residual_quantity 5錠) 本日8時、合成薬Aを服用しました。残薬は5錠です。
+//                  2 本日8時30分、合成薬Aを飲んでいません。  3 (hour 9) 合成薬Aを飲んだ日は不明。
+//   valueless      nutrition: 1 本日、昼食を摂取されました。
+//   plans          living: 1 明日14時に訪問予定です。  2 来週、受診の予定です。  medications, DRUG: 3 痛いときは合成薬Aを飲む予定です。
+//   reported_twice medications, DRUG and actual_dose 1錠, 2錠, 1錠: 1 本日8時、合成薬Aを1錠服用しました。
+//                  2 本日8時30分、合成薬Aを2錠服用しました。  3 the words of 1 on day 1
+//   wish           preferences, reported="family": 1 本日、長女は施設も考えたいと話された。
+//   empty          no record
+//   unavailable    assessed=None, with outdated=True
+//   paired_history combined_panel((11, 12), panels, "患者の状態") of two panels written by hand, one for each room: the title,
+//                  the head 痛みの経過（観察日の新しい順、日付不明は末尾）, one item (group 痛み · 直近) and one state (group 痛み)
 module.exports = {
   plain: {"version": 1, "basis": "previous_observation", "status": "ok", "rows": [{"series": "5fef5c96a25aa8c3109a4a98d548d3396694342f9c10b92c60ba131d38e75792", "item": "pain", "subject": "patient", "label": "腰痛（安静時・NRS）", "current": {"text": "3/10", "observed_at": "2026-10-15T10:00:00+09:00", "precision": "minute", "refs": ["fact-2"]}, "previous": {"text": "6/10", "observed_at": "2026-10-15T07:30:00+09:00", "precision": "minute", "refs": ["fact-1"]}, "comparison": "comparable", "missing": []}], "attention": [], "pending": [], "plans": [], "sources": {"fact-2": {"source": "chat", "message_id": 2, "attachment_id": null, "page": null, "revision": 1, "recorded_at": 1792036000, "received_at": 1792036060}, "fact-1": {"source": "chat", "message_id": 1, "attachment_id": null, "page": null, "revision": 1, "recorded_at": 1792028800, "received_at": 1792028860}}},
   corrected: {"version": 1, "basis": "previous_observation", "status": "ok", "rows": [{"series": "5fef5c96a25aa8c3109a4a98d548d3396694342f9c10b92c60ba131d38e75792", "item": "pain", "subject": "patient", "label": "腰痛（安静時・NRS）", "current": {"text": "5/10", "observed_at": "2026-10-15T07:30:00+09:00", "precision": "minute", "refs": ["fact-2"], "corrected": true, "correction_refs": ["fact-1", "fact-2"]}, "previous": null, "comparison": "no_previous", "missing": []}], "attention": [], "pending": [], "plans": [], "sources": {"fact-2": {"source": "chat", "message_id": 2, "attachment_id": null, "page": null, "revision": 1, "recorded_at": 1792032400, "received_at": 1792032460}, "fact-1": {"source": "chat", "message_id": 1, "attachment_id": null, "page": null, "revision": 1, "recorded_at": 1792028800, "received_at": 1792028860}}},
