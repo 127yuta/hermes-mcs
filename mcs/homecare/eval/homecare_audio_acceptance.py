@@ -16,7 +16,10 @@
 4. 暫定目標（30分音声 450 秒以内、全音声工程ピーク 6GB 以内）と、重要発言の誤帰属・
    薬剤量・否定の必須例および分母定義を検証する。必須例の重大誤り・欠測・復帰不明が
    1件でもあれば採用保留（``decision = "hold"``）とする。
-5. 推奨（``recommended``）と本番承認（``owner_manual``）の混同、期限切れ、途中失敗、
+5. 採用判定は schema 2 の記録だけが対象。実行条件（端末数・話者数・LLM・admission・エンジン版・
+   分離方式など）の完全一致、事前定義した待ち上限、資源の保留条件（``homecare_audio_locks.check_resources``
+   と同じ単位）、端末ごとの結果を検査する。schema 1 は旧版との比較用で ``review_ready`` にしない。
+6. 推奨（``recommended``）と本番承認（``owner_manual``）の混同、期限切れ、途中失敗、
    条件不一致を検出する。検査不能時は未実施記録のみを返し、本番を自動停止しない
    （``AUTO_STOP_PRODUCTION_ON_CHECK_ERROR = False``）。
 """
@@ -32,7 +35,11 @@ import statistics
 import time
 from typing import Any
 
-SCHEMA_VERSION = 1
+import homecare_audio_locks as locks
+
+SCHEMA_VERSION = 2
+LEGACY_SCHEMA_VERSION = 1  # 旧版との比較専用
+TEST_KINDS = ("normal", "overload")
 
 # 承認・配備・安全境界の不変定数
 APPROVAL_ELIGIBLE = False
@@ -129,6 +136,56 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _TOKEN_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/ -]{0,63}$")
 
 
+def _is_token(value: Any) -> bool:
+    return type(value) is str and bool(_TOKEN_RE.fullmatch(value))
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 1
+
+
+# 音声側の実行条件と、同時に動かす通常 LLM の条件。値の検査も兼ねる。
+AUDIO_CONDITION_KEYS = {
+    "terminals": _is_count,
+    "concurrent_speech_ratio": lambda v: type(v) in (int, float) and 0 <= v <= 1,
+    "speaker_count": _is_count,
+    "engine_version": _is_token,
+    "send_interval_ms": _is_count,
+    "speculative": lambda v: type(v) is bool,
+    "separation": _is_token,
+    "admission": lambda v: v in ("admission_on", "admission_off"),
+}
+LLM_CONDITION_KEYS = {
+    "llm_model": _is_token,
+    "llm_quantization": _is_token,
+    "llm_context_tokens": _is_count,
+    "llm_occupied_slots": lambda v: type(v) is int and v >= 0,
+}
+CONDITION_KEYS = {**AUDIO_CONDITION_KEYS, **LLM_CONDITION_KEYS}
+TERMINAL_COUNT_KEYS = ("deadline_exceeded", "critical_misattributions", "source_audio_gaps")
+# schema 2 で追加する保留理由。実測ありの記録では1件でも採用を保留する。
+RUNTIME_HOLD_REASONS = frozenset({
+    "legacy_schema_comparison_only",
+    "unsupported_schema_version",
+    "criteria_undefined",
+    "target_conditions_undefined",
+    "conditions_missing",
+    "test_kind_missing",
+    "unit_mixed",
+    "resource_unobserved",
+    "memory_hold",
+    "swap_growth_exceeded",
+    "queue_wait_exceeded",
+    "llm_generation_not_overlapped",
+    "terminal_results_missing",
+    "terminal_failed",
+    "deadline_exceeded",
+    "critical_misattribution",
+    "source_audio_gap",
+    "degraded_run",
+})
+
+
 def _is_finite_number(value: Any) -> bool:
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -188,9 +245,11 @@ def build_condition_key(
     hardware_model: str,
     os_version: str,
     memory_gb: int | float,
+    conditions: dict[str, Any] | None = None,
 ) -> str:
-    """比較軸と固定条件（実際の計算デバイスを含む）の条件キーを算出する。"""
+    """比較軸と固定条件（実際の計算デバイス・実行条件を含む）の条件キーを算出する。"""
     return _stable_hash({
+        **(conditions or {}),
         "pcm_sha256": pcm_sha256,
         "load_condition": load_condition,
         "actual_device": actual_device,
@@ -222,6 +281,8 @@ def build_blank_acceptance_record(
         "measured": False,
         "measured_at": None,
         "max_age_days": DEFAULT_MAX_AGE_DAYS,
+        "criteria": {"max_oldest_queue_wait_seconds": None, "defined_at": None},
+        "target_conditions": {name: None for name in (*CONDITION_KEYS, "actual_device")},
         "environment": {
             "hardware_model": target_hardware,
             "memory_gb": memory_gb,
@@ -412,6 +473,129 @@ def _validate_critical_examples(
     return summary, has_unmeasured, has_hold_trigger
 
 
+def _predefined_criteria(
+    record: dict[str, Any], reasons: set[str],
+) -> tuple[float | None, dict[str, Any] | None]:
+    """測定前に定めた待ち上限と、採用対象の実行条件を読む。未定なら保留にする。"""
+    raw = record.get("criteria")
+    criteria = raw if isinstance(raw, dict) else {}
+    limit = criteria.get("max_oldest_queue_wait_seconds")
+    defined_at = _parse_timestamp(criteria.get("defined_at"))
+    measured_at = _parse_timestamp(record.get("measured_at"))
+    if (not _is_nonneg_number(limit) or limit <= 0 or defined_at is None
+            or measured_at is None or defined_at > measured_at):
+        reasons.add("criteria_undefined")
+        limit = None
+    target = record.get("target_conditions")
+    if (not isinstance(target, dict)
+            or _text_or_none(target.get("actual_device")) not in VALID_ACTUAL_DEVICES
+            or not all(name in target and valid(target[name]) for name, valid in CONDITION_KEYS.items())):
+        reasons.add("target_conditions_undefined")
+        target = None
+    return limit, target
+
+
+def _terminal_problems(
+    item: dict[str, Any], terminals: int | None, reasons: set[str],
+) -> tuple[set[str], int, int]:
+    """端末ごとの結果を個別に評価し、(不合格理由, 分母, 不合格の端末数) を返す。"""
+    results = item.get("terminal_results")
+    if not isinstance(results, list) or not results or len(results) != terminals:
+        reasons.add("terminal_results_missing")
+        return set(), 0, 0
+    problems: set[str] = set()
+    failed = 0
+    for result in results:
+        if (not isinstance(result, dict)
+                or type(result.get("completed")) is not bool
+                or type(result.get("degraded")) is not bool
+                or not all(_is_nonneg_int(result.get(name)) for name in TERMINAL_COUNT_KEYS)):
+            reasons.add("terminal_results_missing")
+            failed += 1
+            continue
+        found = {reason for reason, hit in (
+            ("terminal_failed", not result["completed"]),
+            ("deadline_exceeded", result["deadline_exceeded"] > 0),
+            ("critical_misattribution", result["critical_misattributions"] > 0),
+            ("source_audio_gap", result["source_audio_gaps"] > 0),
+            ("degraded_run", result["degraded"]),
+        ) if hit}
+        problems |= found
+        failed += bool(found)
+    return problems, len(results), failed
+
+
+def _runtime_checks(
+    item: dict[str, Any],
+    load_cond: str,
+    wait_limit: float | None,
+    target: dict[str, Any] | None,
+    reasons: set[str],
+) -> tuple[set[str], dict[str, Any]]:
+    """schema 2 の測定1件を検査する。
+
+    欠測・単位混在・条件不一致は ``reasons`` へ直接加える。値の超過は候補ごとの不合格理由として返し、
+    採用対象に当たるかは呼出し側が決める。
+    """
+    problems: set[str] = set()
+    if "memory_pressure_level" in item or "swap_delta_mb" in item:
+        reasons.add("unit_mixed")
+
+    delta = item.get("max_swap_delta_bytes")
+    failures = item.get("resource_observation_failures")
+    # swap_bytes に開始時との差の最大を渡し、基準0との差として同じ判定を使う。
+    code = locks.check_resources(
+        locks.ResourceSnapshot(
+            pressure=item.get("max_pressure_level"),
+            headroom_bytes=item.get("min_headroom_bytes"),
+            swap_bytes=delta,
+            observed_at=0.0,
+        ),
+        baseline_swap_bytes=0,
+    )
+    if code == locks.DEFER_UNVERIFIABLE or not _is_nonneg_int(failures) or failures > 0:
+        reasons.add("resource_unobserved")
+    elif code == locks.DEFER_MEMORY:
+        problems.add("memory_hold")
+    elif code == locks.DEFER_SWAP:
+        problems.add("swap_growth_exceeded")
+
+    wait = item.get("oldest_queue_wait_seconds")
+    if wait_limit is not None and _is_nonneg_number(wait) and wait > wait_limit:
+        problems.add("queue_wait_exceeded")
+
+    facts: dict[str, Any] = {
+        "max_pressure_level": item.get("max_pressure_level"),
+        "min_headroom_bytes": item.get("min_headroom_bytes"),
+        "max_swap_delta_bytes": delta,
+        "conditions": {},
+        "terminal_count": 0,
+        "failed_terminals": 0,
+    }
+    if load_cond == "normal_ops_only":
+        return problems, facts
+
+    raw = item.get("conditions")
+    conditions = raw if isinstance(raw, dict) else {}
+    keys = CONDITION_KEYS if load_cond == "coexistence" else AUDIO_CONDITION_KEYS
+    valid = {name: conditions[name] for name, check in CONDITION_KEYS.items()
+             if name in conditions and check(conditions[name])}
+    facts["conditions"] = valid
+    if not all(name in valid for name in keys):
+        reasons.add("conditions_missing")
+    if target is not None and any(name in valid and valid[name] != target[name] for name in keys):
+        reasons.add("condition_mismatch")
+    if load_cond == "coexistence":
+        # モデルが常駐しただけの測定は同居の負荷にしない。
+        overlap = item.get("llm_generation_overlap_seconds")
+        if not valid.get("llm_occupied_slots") or not _is_nonneg_number(overlap) or overlap <= 0:
+            reasons.add("llm_generation_not_overlapped")
+
+    found, facts["terminal_count"], facts["failed_terminals"] = _terminal_problems(
+        item, valid.get("terminals"), reasons)
+    return problems | found, facts
+
+
 def _validate_measurements(
     record: dict[str, Any],
     env: dict[str, Any],
@@ -427,6 +611,9 @@ def _validate_measurements(
     header_hw = env.get("hardware_model")
     header_os = env.get("os_version")
     header_mem = env.get("memory_gb")
+
+    legacy = record.get("schema_version") == LEGACY_SCHEMA_VERSION
+    wait_limit, target = (None, None) if legacy else _predefined_criteria(record, reasons)
 
     seen_pcms: set[str] = set()
     if _is_sha256(header_pcm):
@@ -474,6 +661,29 @@ def _validate_measurements(
                 has_hold_trigger = True
                 continue
             profile_norm = str(profile)
+
+        test_kind = None if legacy else _text_or_none(item.get("test_kind"))
+        if not legacy and test_kind not in TEST_KINDS:
+            reasons.add("test_kind_missing")
+        if test_kind == "overload":
+            # 過負荷試験は通常性能の比較に数えない。安全に縮退しても原音欠けと重大誤帰属は保留にする。
+            results = item.get("terminal_results")
+            found, count, failed = _terminal_problems(
+                item, len(results) if isinstance(results, list) else None, reasons)
+            reasons |= found & {"critical_misattribution", "source_audio_gap"}
+            if item_status != "completed":
+                reasons.add("midrun_failure")
+                has_hold_trigger = True
+            matrix.append({
+                "index": idx,
+                "candidate_profile": profile_norm,
+                "load_condition": load_cond,
+                "test_kind": test_kind,
+                "status": item_status if isinstance(item_status, str) else "unknown",
+                "terminal_count": count,
+                "failed_terminals": failed,
+            })
+            continue
 
         # 環境条件一致チェック（明示された項目がヘッダと食い違えば条件不一致）
         if item.get("hardware_model") is not None and item.get("hardware_model") != header_hw:
@@ -562,10 +772,10 @@ def _validate_measurements(
         if not _is_nonneg_number(peak_mem):
             reasons.add("missing_measurement")
             has_hold_trigger = True
-        if pressure not in VALID_MEMORY_PRESSURE_LEVELS:
+        if legacy and pressure not in VALID_MEMORY_PRESSURE_LEVELS:
             reasons.add("memory_pressure_missing_or_invalid")
             has_hold_trigger = True
-        if not _is_finite_number(swap_delta):
+        if legacy and not _is_finite_number(swap_delta):
             reasons.add("swap_delta_missing")
             has_hold_trigger = True
         if not _is_nonneg_number(oldest_wait):
@@ -588,6 +798,25 @@ def _validate_measurements(
             if load_cond != "normal_ops_only"
             else None
         )
+
+        problems: set[str] = set()
+        facts: dict[str, Any] = {}
+        if not legacy:
+            problems, facts = _runtime_checks(item, load_cond, wait_limit, target, reasons)
+            # 通常業務単独の超過は基準負荷そのものが使えないので、候補に関係なく保留にする。
+            if load_cond == "normal_ops_only" or selected_candidate == profile_norm:
+                reasons |= problems
+            if selected_candidate == profile_norm and target is not None \
+                    and actual_device != target["actual_device"]:
+                reasons.add("actual_device_mismatch")
+                has_hold_trigger = True
+            if load_cond != "normal_ops_only":
+                pair_devices.setdefault((profile_norm, "audio"), set()).add(str(actual_device))
+                if len(pair_devices[(profile_norm, "audio")]) > 1:
+                    reasons.add("actual_device_mismatch")
+                    has_hold_trigger = True
+                if problems:
+                    exceeded_profiles.add(profile_norm)
 
         # 選択候補（または構成全体）の暫定目標判定（30分測定のみ比較完了として計上）
         if load_cond != "normal_ops_only":
@@ -616,6 +845,7 @@ def _validate_measurements(
                 hardware_model=str(header_hw or ""),
                 os_version=str(header_os or ""),
                 memory_gb=header_mem if _is_finite_number(header_mem) else 0,
+                conditions=facts.get("conditions"),
             )
             if actual_device in VALID_ACTUAL_DEVICES
             else None
@@ -641,6 +871,8 @@ def _validate_measurements(
             "recovery_verified": recovered_at_ts is not None and recovery_verified,
             "meets_30m_target": meets_30m,
             "meets_memory_target": meets_mem,
+            "test_kind": test_kind,
+            **facts,
         })
 
     # 必須マトリクス網羅確認（通常業務単独 + 5 構成 x 音声単独/同居）
@@ -687,6 +919,12 @@ def evaluate_acceptance_record(
 
     if not isinstance(record, dict):
         return record_unexecutable_check("record_malformed", now=now_ts)
+
+    record_schema = record.get("schema_version")
+    if record_schema == LEGACY_SCHEMA_VERSION:
+        reasons.add("legacy_schema_comparison_only")
+    elif record_schema != SCHEMA_VERSION:
+        reasons.add("unsupported_schema_version")
 
     _check_llm_1330_boundary(record, reasons)
     _check_recommendation_approval_confusion(record, reasons)
@@ -757,7 +995,7 @@ def evaluate_acceptance_record(
         "provisional_30m_time_exceeded",
         "provisional_peak_memory_exceeded",
         "provisional_targets_unmet",
-    }
+    } | RUNTIME_HOLD_REASONS
 
     # 未実測テンプレートに違反が混ざっていない場合は incomplete、
     # 実測ありでの欠測・誤り・復帰不明、または禁止違反がある場合は hold。
@@ -814,6 +1052,20 @@ def evaluate_acceptance_record(
         "voice_source_valid": voice_source == REQUIRED_VOICE_SOURCE,
         "measured": record_measured and not has_unmeasured,
         "reasons": sorted(reasons),
+        "record_schema_version": record_schema if type(record_schema) is int else None,
+        "thresholds": {
+            "min_headroom_bytes": locks.MIN_AUDIO_HEADROOM_BYTES,
+            "max_pressure_level": locks.MAX_PRESSURE_LEVEL,
+            "max_swap_growth_bytes": locks.MAX_SWAP_GROWTH_BYTES,
+            "max_oldest_queue_wait_seconds": (
+                record["criteria"].get("max_oldest_queue_wait_seconds")
+                if isinstance(record.get("criteria"), dict) else None),
+        },
+        "denominators": {
+            "measurements": len(matrix),
+            "terminals": sum(row.get("terminal_count", 0) for row in matrix),
+            "failed_terminals": sum(row.get("failed_terminals", 0) for row in matrix),
+        },
         "provisional_targets": {
             "max_30m_seconds": PROVISIONAL_30M_MAX_SECONDS,
             "max_peak_memory_gb": PROVISIONAL_PEAK_MEMORY_GB,

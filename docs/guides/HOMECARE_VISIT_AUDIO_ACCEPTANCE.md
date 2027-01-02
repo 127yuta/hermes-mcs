@@ -91,6 +91,25 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 重要発言の 3 区分では分母定義（`denominator_definition`）を明記し、途中中断や未完了の例も分母に含めます。
 
+## 採用判定に使う記録書式（schema 2、#2117）
+
+採用判定（`review_ready`）は `schema_version: 2` の記録だけが対象です。`schema_version: 1` は旧版との比較表を作るための書式で、必ず保留になります。
+
+記録の全体で、測定前に次を決めます。決まっていない記録は保留します。
+
+- `criteria`: 最古待ち時間の上限 `max_oldest_queue_wait_seconds` と、決めた時刻 `defined_at`（`measured_at` 以前）。上限の値はまだ決まっていません。
+- `target_conditions`: 採用する条件。`terminals`、`concurrent_speech_ratio`、`speaker_count`、`engine_version`、`send_interval_ms`、`speculative`（先行処理）、`separation`（分離方式）、`admission`（`admission_on` / `admission_off`）、`llm_model`、`llm_quantization`、`llm_context_tokens`、`llm_occupied_slots`、`actual_device`
+
+各測定には次を記録します。
+
+- `test_kind`: `normal` か `overload`。過負荷試験は通常性能の合格に数えません。過負荷でも、重大な誤帰属と原音の欠けは保留します。
+- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目が `target_conditions` と完全に一致する必要があります。
+- `llm_generation_overlap_seconds`: 音声処理と通常 LLM の生成が実際に重なった秒数。同居で0なら保留します（モデルの常駐だけの測定は数えません）。
+- `min_headroom_bytes`、`max_pressure_level`（1・2・4）、`max_swap_delta_bytes`（開始時との差の最大）、`resource_observation_failures`。空き2GiB未満、圧迫度が1を超える、swap 増が256MiBを超える、観測失敗のいずれかで保留します。schema 1 の `memory_pressure_level`・`swap_delta_mb` を混ぜると保留します。
+- `terminal_results`: 端末ごとの `completed`、`degraded`、`deadline_exceeded`、`critical_misattributions`、`source_audio_gaps`。台数分が必要で、1台の失敗でも保留します。
+
+結果には、使った閾値 `thresholds`、分母 `denominators`（測定数・端末数・不合格の端末数）、保留理由 `reasons` を返します。
+
 ## 採用保留・本番見送り条件
 
 次のいずれかに該当する場合は、検証器が `decision = "hold"` を返し、本番への採用を見送ります。
