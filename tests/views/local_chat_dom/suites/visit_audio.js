@@ -1229,6 +1229,24 @@ async function checkBandRevokeStopsTheRecordingFirst() {
   });
 }
 
+async function checkRevokeWithoutRecordingKeepsTheBandClosable() {
+  await withAudio(async saved => {
+    const posts = [];
+    fakeBoard(saved, posts);
+    const board = sandbox.api;
+    const box = saved.recorder();
+    await settle();
+    sandbox.api = async (path, query) => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}} : board(path, query);
+    sandbox.reviewAction = async () => "2026-12-24";
+    await button(box, "同意を取り消す").onclick();
+    await settle();
+    assert.match(content(band()), /録音の同意を取り消しました。/);
+    await button(band(), "閉じる").onclick();
+    assert.equal(band().hidden, true);
+  });
+}
+
 async function checkConsentFormPreselectsNothing() {
   await withAudio(async saved => {
     const posts = [];
@@ -1729,6 +1747,7 @@ module.exports = [
   collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),
   collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
   collected("V4-5c checkBandRevokeStopsTheRecordingFirst", checkBandRevokeStopsTheRecordingFirst),
+  collected("V4-5d checkRevokeWithoutRecordingKeepsTheBandClosable", checkRevokeWithoutRecordingKeepsTheBandClosable),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
   collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
   collected("VA12 checkIndependentDiarizationConsent", checkIndependentDiarizationConsent),

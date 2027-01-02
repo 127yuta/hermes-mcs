@@ -712,7 +712,9 @@ function createAudioRecorder(target, patient, isMeeting) {
       text = error.message; tone = "warn";
     }
     if (box.isConnected) await draw();
-    audioBand().say(text);
+    // 別の録音が続く間は停止ボタンを残す。それ以外は帯を閉じられる形で結果を伝える。
+    if (audioOwner) audioBand().say(text);
+    else audioBand().ended(text, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     audioTell(text, tone, box, message);
   }
   async function start() {
