@@ -399,6 +399,13 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
                 "VALUES(?, 1, ?, ?, 'none', 3, 2, 4, 'done', 'failed', 1, ?)",
                 (a1, cid, "c" * 64, now_ts - 200),
             )
+            # 話者分離の版が複数あっても、録音と試行は1件ずつ数える。
+            for diar_version in (1, 2):
+                db.execute(
+                    "INSERT INTO visit_transcript_diarizations(audio_id, transcript_version, diarization_version, "
+                    "config_digest, state, created_at, updated_at) VALUES(?, 1, ?, ?, 'failed', ?, ?)",
+                    (a1, diar_version, "c" * 64, now_ts - 200, now_ts - 200),
+                )
 
             # Recording 2 (3 days ago -> 7d only, not 24h): silent.
             a2 = db.execute(
