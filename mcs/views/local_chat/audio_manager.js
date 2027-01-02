@@ -777,7 +777,7 @@ function buildAudioManagerPanel(options = {}) {
           segment: seg.n,
           offset: nextOffset,
         }, controller ? {signal: controller.signal} : {});
-        if (stopped || !isAlive() || !btn.isConnected) return;
+        if (stopped || !isAlive() || !btn.isConnected) break;
         const samples = transcriptSamples(clip.pcm);
         const buffer = context.createBuffer(1, samples.length, clip.sample_rate);
         buffer.getChannelData(0).set(samples);
@@ -795,6 +795,8 @@ function buildAudioManagerPanel(options = {}) {
         nextOffset = clip.next_offset;
         await new Promise(resolve => setTimeout(resolve, Math.max(0, (at - (context.currentTime || 0) - 2) * 1000)));
       }
+      // 途中で範囲や画面が変わったときは、予約した音も止めて解放する。
+      finishPlay();
     } catch {
       finishPlay();
     }
