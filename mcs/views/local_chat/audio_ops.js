@@ -2200,23 +2200,22 @@ const _audioOpsModule = (() => {
         const status = await client.get("ops/audio.status", {signal: merged.signal});
         if (!read.current() || !officeMatches(expectedOffice, status)) return;
         if (!status || typeof status !== "object") throw new Error("応答を読み取れませんでした。");
-        statusData = status;
-        // 前回の候補と承認状態は持ち越さない。
-        candidates = [];
-        candidatesRead = false;
-        candidatesError = "";
+        // 読取りがすべて終わるまで表示中の状態は変えない。前回の候補と承認状態は持ち越さない。
+        let nextCandidates = [];
+        let nextCandidatesRead = false;
+        let nextCandidatesError = "";
         const takeCandidates = (reply, list) => {
           if (reply.ok && Array.isArray(list)) {
-            candidates = list;
-            candidatesRead = true;
+            nextCandidates = list;
+            nextCandidatesRead = true;
           } else {
-            candidatesError = `登録構成を取得できませんでした。${codeText(reply.data?.error, "時間をおいて再読み込みしてください。")}`;
+            nextCandidatesError = `登録構成を取得できませんでした。${codeText(reply.data?.error, "時間をおいて再読み込みしてください。")}`;
           }
         };
 
         // 候補は管理者を照合する切替 API から取得する。切替が無効なら、従来どおり比較有効時のみ inspect で取得。
         if (status.selected_config?.registry_broken === true) {
-          candidatesError = codeText("registry_corrupt");
+          nextCandidatesError = codeText("registry_corrupt");
         } else if (Array.isArray(status.candidates)) {
           takeCandidates({ok: true}, status.candidates);
         } else if (Array.isArray(status.registry?.candidates)) {
@@ -2233,6 +2232,10 @@ const _audioOpsModule = (() => {
           if (!read.current() || !officeMatches(expectedOffice, insp.data)) return;
           takeCandidates(insp, insp.data?.registry?.candidates);
         }
+        statusData = status;
+        candidates = nextCandidates;
+        candidatesRead = nextCandidatesRead;
+        candidatesError = nextCandidatesError;
         if (candidatesError) plannedSwitch = null;
 
         syncInitialSelection();

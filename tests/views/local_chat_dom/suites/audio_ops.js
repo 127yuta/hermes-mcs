@@ -620,6 +620,29 @@ async function checkSwitchKeepsCandidateFailuresApartFromNone() {
   panel.dispose();
 }
 
+async function checkSwitchKeepsShownCandidatesWhileReloading() {
+  ensureAudioOpsLoaded();
+  const list = {ok: true, candidates: [makeCandidate("1")]};
+  let release = null, hold = false;
+  const panel = sandbox.audioOpsSwitchPanel({
+    canOperate: true,
+    apiFn: async (_route, _body, opts) => {
+      if (opts?.method !== "POST") return makeStatus();
+      return hold ? new Promise(resolve => {release = () => resolve(list);}) : list;
+    },
+  });
+  await panel.load();
+  hold = true;
+  const reading = panel.load();
+  await settle();
+  panel.selectDigest("1".repeat(64)); // 読取り中の再描画
+  assert.match(content(panel.node), /切替先の構成を選ぶ[\s\S]*合成候補-1/);
+  release();
+  await reading;
+  assert.match(content(panel.node), /合成候補-1/);
+  panel.dispose();
+}
+
 async function checkSwitchBlockedStatesAndReadOnly() {
   ensureAudioOpsLoaded();
   const candMismatch = makeCandidate("4", {status: "unavailable", reasons: ["hash_mismatch"]});
@@ -771,6 +794,7 @@ module.exports = [
   collected("VA22: ASR/話者分離独立選択・分離なし明示・互換時刻補正自動選択・予約取消・期限切れ・復帰不可と手入力継続", checkSwitchIndependentSelectAlignerAndLifecycle),
   collected("構成切替は比較が無効でも候補と承認状態を読む", checkSwitchReadsCandidatesWithoutBenchmark),
   collected("構成切替は候補の取得失敗と 0 件を区別し古い候補を残さない", checkSwitchKeepsCandidateFailuresApartFromNone),
+  collected("構成切替は再読込みの待ち時間も表示中の候補を残す", checkSwitchKeepsShownCandidatesWhileReloading),
   collected("VA22: 初期OFF・実体不一致・権限なし（観察専用）", checkSwitchBlockedStatesAndReadOnly),
   collected("VA17/20/22統合: 取付け後の初回読取りと明示更新は各1回", checkIntegratedInitialRead),
   collected("VA17/20/22統合: 比較→切替遷移とポーリング・選択変更でのフォーカス維持", checkIntegratedPanelJumpAndFocusRetention),
