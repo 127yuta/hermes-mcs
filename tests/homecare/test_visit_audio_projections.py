@@ -490,7 +490,7 @@ def test_corrupted_span_fails_closed_and_old_db_stays_readable(tmp_path):
 def test_text_reads_refuse_arguments_they_would_ignore(world, route, extra):
     db, actor, patient, _other = world
     visit_id = _new_visit(db, actor, patient)
-    audio_id = _recorded(db, actor, visit_id, now=time.time() - 60.0)
+    audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, "合成の発言です"),), now=time.time() - 60.0)
     params = {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"}
     if route == "transcript-segment-confirmed":
         params["segment"] = "0"
