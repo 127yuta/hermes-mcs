@@ -80,8 +80,13 @@ TOOK = "本日8時、合成薬Aを服用しました。"
     ("本日朝、8時に合成薬Aを服用しました。", "本日昼、12時に合成薬Aは飲んでいません。"),
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、合成薬Aは飲んでいません。"),        # only one names its dose
     ("本日8時、朝の合成薬Aを服用しました。", "本日8時30分、朝食後の合成薬Aは飲んでいません。"),
-    ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。")])
-@pytest.mark.parametrize("hours", [(9, 10), (10, 9)])
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日12時、頓服の合成薬Aは服用していません。"),    # the time of a denial is no dose
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日13時、頓服の合成薬Aは飲んでいません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日13時、頓服の合成薬Aを飲み忘れました。"),
+    ("本日10時50分、頓服の合成薬Aを服用しました。", "本日11時、頓服の合成薬Aは服用していません。"),
+    ("本日15時50分、頓服の合成薬Aを服用しました。", "本日16時、頓服の合成薬Aは服用していません。")])
+@pytest.mark.parametrize("hours", [(14, 15), (15, 14)])   # every written time is before both posts
 def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_doses(used, unused, hours):
     now = _now(_use(1, used, hours=hours[0]), _use(2, unused, hours=hours[1]))
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
@@ -90,7 +95,7 @@ def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_
 @pytest.mark.parametrize("used,unused", [
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、昼の合成薬Aは服用していません。"),
     ("本日8時、朝食後に合成薬Aを服用しました。", "本日12時、昼食後の合成薬Aは服用していません。"),
-    ("本日8時、頓服の合成薬Aを服用しました。", "本日12時、頓服の合成薬Aは服用していません。")])
+    ("本日8時、朝の頓服の合成薬Aを服用しました。", "本日12時、昼の頓服の合成薬Aは服用していません。")])
 def test_two_named_doses_of_one_day_are_two_observations(used, unused):
     now = _now(_use(1, used), _use(2, unused, hours=11))
     assert _current(now) == [(("使用なし", "10-15T12:00"), "使用あり")] and now["attention"] == []
@@ -105,6 +110,16 @@ def test_the_part_of_the_day_before_an_amount_still_names_the_dose():
 def test_a_late_hour_written_with_its_part_of_the_day_is_no_dose():
     now = _now(_use(1, "本日朝8時、合成薬Aを服用しました。"), _use(2, "本日夜20時、合成薬Aは飲んでいません。", hours=20))
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
+@pytest.mark.parametrize("first,second,apart", [
+    ("10時50分", "11時", False), ("15時50分", "16時", False), ("10時", "13時30分", False), ("8時", "12時", True), ("8時", "14時", True)])
+def test_times_taken_as_needed_are_two_doses_only_hours_apart(first, second, apart):
+    now = _now(_amount(1, f"本日{first}、頓服の合成薬Aを1錠服用しました。", "1錠", hours=14),
+               _amount(2, f"本日{second}、頓服の合成薬Aを2錠服用しました。", "2錠", hours=15))
+    assert [(current["text"], previous["text"]) for current, previous in _rows_of(now, "実際の服用量")] == ([("2錠", "1錠")] if apart else [])
+    (use, before), = _rows_of(now, "使用")
+    assert (use["text"], before is not None) == ("使用あり", apart) and (_reasons(now) == []) is apart
 
 
 def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():

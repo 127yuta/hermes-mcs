@@ -104,6 +104,8 @@ _EXTENT = re.compile(r"(?:午前|午後)?\d{1,2}(?:時(?:半|\d{1,2}分)?|:\d{2}
 _SOME_DAYS = re.compile(r"\d日")
 _WINDOW = re.compile(r"1日|24時間|終日")
 _UNIT = re.compile(r"(?:ml|cc|l|mm|cm|%)", re.I)
+# Two clock times of a drug taken as needed are two doses only when they are at least this far apart (minutes).
+_DOSE_GAP = 4 * 60
 _DETAIL_VALUES = ("actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "medication_manager",
                   "self_management", "supporter", "storage_place", "swallowing", "food_texture")
 # The amounts a report gives for a drug. Only the first two are of one dose of the day: how often it is taken is a
@@ -154,26 +156,35 @@ def sites(text):
     return {_site_word(hit) for hit in _SITE.finditer(text.translate(FOLD))}
 
 
-def doses(text, drugs):
-    """The doses of the day a folded text names. Empty when it names none.
+def doses(text, drugs, *, taken):
+    """(the doses of the day a folded text names, the minutes of the day at which it was ``taken`` as needed).
 
-    A clock time names one only for a drug taken as needed, and only by its part of the day: two times
-    within one morning do not show that they were two doses."""
+    The time beside a denial may be when it was noticed, so it tells no dose."""
     as_needed = "頓服" in text
     for drug in sorted(drugs, key=len, reverse=True):
         text = text.replace(drug.translate(FOLD), "薬")
-    found = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}
+    found, times = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}, ()
     if not _NOT_A_DOSE.search(text):
         found.update(word for hit in _BARE_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]])
-        if as_needed:
-            hours = [when[0] for hit in _CLOCK.finditer(text) if (when := _hour(hit))]
-            found.update("朝" if hour < 11 else "昼" if hour < 16 else "夕" for hour in hours)
-    return frozenset(found)
+        if as_needed and taken:
+            times = {when[0] * 60 + when[1] for hit in _CLOCK.finditer(text) if (when := _hour(hit))}
+    return frozenset(found), frozenset(times)
 
 
 def different_doses(one, other):
-    """Whether both reports name their dose and none is the same. Two clock times alone do not show it."""
-    return bool(one and other and not one & other)
+    """Whether both reports name their dose and none is the same.
+
+    Two clock times alone show it only for a drug taken as needed, in two parts of the day and hours apart:
+    10:50 and 11:00 may be one dose."""
+    (named, times), (others, other_times) = one, other
+    if named and others:
+        return not named & others
+    return bool(times and other_times) and all(
+        abs(a - b) >= _DOSE_GAP and _part_of_day(a) != _part_of_day(b) for a in times for b in other_times)
+
+
+def _part_of_day(minutes):
+    return "朝" if minutes < 11 * 60 else "昼" if minutes < 16 * 60 else "夕"
 
 
 def _clauses(text):
@@ -437,8 +448,11 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
     part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
     dosed = axis == "use" or axis in _OF_ONE_DOSE and conditions.get("basis") != "1日量"
+    taken = (fact.get("temporal") or {}).get("negated") is False and not _DENIED.search(part)
     return {"extent": extent(reading.text),
-            "doses": doses(part, named) if dosed else frozenset() if axis in DRUG_AMOUNTS else None, "unclear": [kind for kind, (_, open_) in marks.items() if open_],
+            "doses": (doses(part, named, taken=taken) if dosed
+                      else (frozenset(), frozenset()) if axis in DRUG_AMOUNTS else None),
+            "unclear": [kind for kind, (_, open_) in marks.items() if open_],
             "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,
