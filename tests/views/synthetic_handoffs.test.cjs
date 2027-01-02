@@ -279,7 +279,8 @@ async function checkDeliveryHandoff(t, when) {
   await settle();
   const [doctor, care, other] = boxes;
   const rows = box => box.querySelectorAll(".document-provision");
-  assert.match(content(rows(doctor)[0]), /日付の確認が必要.*打ち消し済み/s);
+  // 提供の記録は新しい順に並ぶ。
+  assert.match(content(rows(doctor)[1]), /日付の確認が必要.*打ち消し済み/s);
   assert.equal(rows(care).length, 0);
   assert.equal(rows(other).length, 1);
   const unfinished = care.querySelector("form");
@@ -304,7 +305,7 @@ async function checkDeliveryHandoff(t, when) {
   await button(form, "画面を更新する").onclick();
   await settle();
   assert.equal(rows(doctor).length, 3);
-  assert.match(content(rows(doctor)[2]), /確定 第2版.*合成主治医/s);
+  assert.match(content(rows(doctor)[0]), /確定 第2版.*合成主治医/s);
   assert.equal(rows(care).length, 0);
   assert.doesNotMatch(content(care), /合成主治医|合成控え/);
   assert.equal(rows(other).length, 1);
@@ -316,7 +317,7 @@ async function checkDeliveryHandoff(t, when) {
   docs[0] = {...docs[0], version: 7, confirmed_version: 3, digest: "synthetic-correction"};
   await doctor.refresh();
   await care.refresh();
-  assert.match(content(rows(doctor)[2]), /打ち消し済み/);
+  assert.match(content(rows(doctor)[1]), /打ち消し済み/);
   assert.match(content(doctor), /確定 第3版.*合成主治医/s);
   assert.match(content(doctor), /文書の確定版が変わりました/);
   assert.equal(care.querySelector("form"), unfinished);
