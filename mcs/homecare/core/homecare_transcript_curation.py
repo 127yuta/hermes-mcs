@@ -930,6 +930,7 @@ def effective_speakers_for_segments(
     )
     roles_visible = (
         not diar_policy_hidden
+        and diarization.diarization_enabled(db)  # 分離行がまだ無い録音でも、OFFの間は話者役割を出さない
         and _diarization_retention_alive(db, visit_row, audio_row, transcript_version, now=now)
     )
     machine_by_seg: dict[int, list[dict]] = {}
