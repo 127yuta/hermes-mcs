@@ -514,6 +514,20 @@ def test_a_time_whose_source_was_withdrawn_is_neither_current_nor_previous(gone)
     assert ("source_withdrawn", [f"fact-{gone + 1}"]) in _reasons(now)
 
 
+def test_a_withdrawn_record_that_was_read_in_part_is_named_withdrawn():
+    fact = {**_amount(1, ONE + "しました。", "1錠"), "extraction_partial": True}
+    assert _reasons(_now(fact)) == [("partial_extraction", ["fact-1"])]
+    assert _reasons(_now(fact, losses=_withdrawal(fact))) == [("source_withdrawn", ["fact-1"])]
+
+
+def test_a_plan_is_shown_only_while_one_of_its_records_stands():
+    text = "明日8時に合成薬Aを1錠服用予定です。"
+    first, second = _amount(1, text, "1錠"), {**_amount(2, text, "1錠"), "content_hash": "1" * 64}
+    assert [entry["refs"] for entry in _now(first, second)["plans"]] == [["fact-1", "fact-2"]]
+    assert [entry["refs"] for entry in _now(first, second, losses=_withdrawal(first))["plans"]] == [["fact-2"]]
+    assert _now(first, losses=_withdrawal(first))["plans"] == []
+
+
 def test_a_withdrawn_correction_gives_no_value():
     old, fixed = _pain(1, SEVEN, "6/10"), _pain(2, "本日7時30分の安静時の腰痛の訂正、NRS 5/10です。", "5/10", hours=9)
     now = _now(old, fixed, losses=_withdrawal(fixed))

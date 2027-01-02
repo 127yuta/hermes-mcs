@@ -183,7 +183,7 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
     """(row or None, reason and records when the newest ones cannot be settled) for one series."""
     def standing_before(row):   # its own words may be what a later, unresolved correction takes back
         at = row["report"]["fact"].get("posted_at_ts") or 0
-        return not any((c["fact"].get("posted_at_ts") or 0) >= at 
+        return not any((c["fact"].get("posted_at_ts") or 0) >= at
                        and (same_matter(row["report"], c) or same_matter(alike(row["report"], (row,)), named)) for c, named in corrections)
 
     dated = [row for row in rows if row["at"]]
@@ -221,12 +221,12 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
 
 def _reason(report, withdrawn):
     fact = report["fact"]
+    if fact["id"] in withdrawn:
+        return "source_withdrawn"
     if report["state"] == "conflicting":
         return "conflicting"
     if fact.get("extraction_partial"):
         return "partial_extraction"
-    if fact["id"] in withdrawn:
-        return "source_withdrawn"
     if _corrects(fact):
         return "correction"
     return report["state"]
@@ -254,6 +254,10 @@ def _only_measures(rows):
 
 def _about_patient(subject, item):
     return subject in ("patient", "unknown") or item in _WISHES
+
+
+def _withdrawn(assessed):
+    return {r["source_fact_id"] for r in assessed["relations"] if r["type"] == "source_withdrawn"}
 
 
 def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels):
@@ -303,7 +307,7 @@ def _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels
         named = sorted({name for row in by_fact.get(report["fact"]["id"], ()) for name in row["names"]})
         return "・".join(named) or item_labels[item]
 
-    by_fact, withdrawn = {}, {r["source_fact_id"] for r in assessed["relations"] if r["type"] == "source_withdrawn"}
+    by_fact, withdrawn = {}, _withdrawn(assessed)
     for row in occurrences:
         by_fact.setdefault(row["fact_id"], []).append(row)
     repeated = {row["fact_id"] for row in occurrences if row["repeats"]}
@@ -404,7 +408,8 @@ def build_now(assessed, *, freshness, unanalysed, outdated, clinical_at, item_la
     attention = _attention(assessed, occurrences, disputes, unsettled, evidence, item_labels)
     if outdated and not any(entry["reason"] == "invalidated" for entry in attention):
         attention.append(gone)
-    plans = _plans(occurrences, evidence, item_labels, clinical_at)
+    withdrawn = _withdrawn(assessed)   # ``assess`` leaves a plan whose source was taken back a plan
+    plans = _plans([row for row in occurrences if row["fact_id"] not in withdrawn], evidence, item_labels, clinical_at)
     partial = pending or any(entry["reason"] in _INCOMPLETE for entry in attention)
     return {**result, "status": "partial" if partial else "ok" if rows or attention or plans else "empty",
             "rows": rows, "attention": attention, "plans": plans, "sources": evidence.used}
