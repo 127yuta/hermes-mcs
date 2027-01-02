@@ -50,7 +50,16 @@ _PAIRED = frozenset({"肩甲部", "肩", "側腹部", "臀部", "股関節", "�
 _SEVERAL = frozenset({"趾", "指", "歯", "創部"})   # one word for several places, so it never shows the same one twice
 _SITE = re.compile("|".join(f"(?P<s{n}>{words})" for n, words in enumerate(_SITES.values())))
 _SITE_NAMES = tuple(_SITES)
-_ABSENT = re.compile(r"なし|ない|ません")
+_ABSENT = re.compile(r"なし|ない|ません|(?<!変わり)なく")
+# A place, or a side, is that of a pain only where nothing but these words stands between the two: 「右膝の強い痛み」,
+# 「腰は安静時NRS 6」, 「痛みは腰、」. In 「右手で食事摂取」 and 「頭はしっかり」 it is that of something else.
+_PLACE = "左右|両側|左|右|" + "|".join(_SITES.values())
+_ACHE = r"(?:(?<!鎮)痛(?!風|薬|み?止)|NRS|VAS|FPS|ペインスケール)"
+_TO_ACHE = re.compile(rf"(?:{_PLACE}|第?\d+(?=[趾指])|[のにがはも側と・や、: 　()]|周囲|周辺|付近|あたり|全体|関節|筋肉|神経|術後|骨折|圧迫骨折"
+                      r"|[疼鈍激圧]|(?:安静|体動|労作|動作|歩行)時|夜間|軽度|中等度|重度|軽い|強い|鋭い|鈍い|少し|やや|かなり|時々|ズキズキ)*+"
+                      + _ACHE, re.I)
+_ACHE_AT = re.compile(rf"(?<!鎮)痛み?(?:の?(?:部位|場所))?[はが:( 　]*(?P<place>(?:{_PLACE}|[のと・や側])++)"
+                      r"(?=で?(?:[ 　]*(?:NRS|VAS|FPS)|[、。)]|$)|です|に?あり)", re.I)
 
 _MARKS = {
     "site": _SITE,
@@ -202,6 +211,12 @@ class _Reading:
         self.text, self.clauses = text, _clauses(text)
         self.marks = {kind: [(hit.start(), _site_word(hit) if kind == "site" else _SAME_WORD.get(hit.group(), hit.group().upper()))
                              for hit in _MARKS[kind].finditer(text)] for kind in kinds}
+        self.places = {site for _, site in self.marks.get("site", ())}   # every one named, of a pain or not
+        if "site" in kinds:
+            after = [hit.span("place") for hit in _ACHE_AT.finditer(text)]
+            for kind in ("site", "side"):
+                self.marks[kind] = [(hit.start(), word) for hit, (_, word) in zip(_MARKS[kind].finditer(text), self.marks[kind], strict=True)
+                                    if _TO_ACHE.match(text, hit.end()) or any(left <= hit.start() < right for left, right in after)]
         hits = list(_CLOCK.finditer(text))
         clocks = [(hit.start(), _clock(hit, text, planned)) for hit in hits]
         self.clock_ends = {hit.start(): hit.end() for hit in hits}
@@ -251,7 +266,7 @@ class _Reading:
         for detail in fact.get("details") or ():
             if detail.get("key") == "body_site" and detail.get("value"):
                 known |= sites(detail["value"]) or {detail["value"].translate(FOLD)}
-        if len(known) == 1 and {site for _, site in self.marks["site"]} <= known:
+        if len(known) == 1 and self.places <= known:
             return next(iter(known)), False
         word, undecided = self.read("site", clause)
         if word and clause is not None:

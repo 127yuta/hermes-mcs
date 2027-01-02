@@ -264,6 +264,25 @@ def test_a_pain_whose_exact_place_is_not_read_has_no_value_before_it(where, miss
     assert (row["current"]["text"], row["previous"], row["comparison"]) == ("2", None, "not_comparable") and missing in row["missing"]
 
 
+@pytest.mark.parametrize("one,other,missing", [
+    ("頭はしっかりされている。", "頭ははっきりしている。", "site"), ("右手で食事摂取。", "右手で杖を使用。", "site"),
+    ("右手で杖を使用し、", "右手で杖を使用し、", "site"), ("右手で杖を使用し", "右手で杖を使用し", "site"),
+    ("頭痛薬を内服。", "頭痛薬を内服。", "site"), ("頭痛はなく、", "頭痛はなく、", "site"),
+    ("右手で食事摂取、膝の", "右手で食事摂取、膝の", "side")])   # the side of the hand is not that of the knee
+def test_a_place_named_for_something_else_is_not_where_the_pain_is(one, other, missing):
+    row, = _now(_ache(1, f"本日、{one}安静時の痛みはNRS 6。"), _ache(2, f"本日、{other}安静時の痛みはNRS 3。", day=1))["rows"]
+    assert (row["current"]["text"], row["previous"], row["comparison"]) == ("3", None, "not_comparable") and missing in row["missing"]
+    assert not any(word in row["label"] for word in ("頭", "手", "右"))
+
+
+@pytest.mark.parametrize("where,label", [
+    ("腰に鈍痛あり、安静時NRS {}。", "腰"), ("腰は安静時NRS {}。", "腰"), ("痛みは腰、安静時NRS {}。", "腰"), ("腰、安静時の痛みはNRS {}。", "腰"),
+    ("右膝の強い痛み、安静時NRS {}。", "右"), ("右手で食事摂取。安静時の腰の痛みはNRS {}。", "腰"), ("疼痛（右膝）安静時NRS {}。", "右")])
+def test_a_place_tied_to_the_pain_still_reaches_its_value(where, label):
+    row, = _now(*(_ache(day + 1, "本日、" + where.format(score), day=day) for day, score in ((0, 6), (1, 3))))["rows"]
+    assert (row["previous"]["text"], row["comparison"]) == ("6", "comparable") and label in row["label"]
+
+
 def test_one_place_written_in_other_words_stays_one_series():
     now = _now(_ache(1, "本日、安静時の痛みはNRS 6。", details=(*ACHE, ("body_site", "腰部"))), _ache(2, "本日、安静時の腰の痛みはNRS 2。", day=1))
     row, = now["rows"]
