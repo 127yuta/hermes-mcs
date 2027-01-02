@@ -478,6 +478,7 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
 
 def test_status_lists_switch_candidates_without_benchmark(tmp_path, monkeypatch):
     env = _make_office(tmp_path, monkeypatch)
+    monkeypatch.setattr(audio_locks, "observe_resources", lambda: audio_locks.ResourceSnapshot(1, 1024, 0, 100.0))
     cand = _install_v2_candidate(env.root, active=False)
     admin_user = {"staff_id": env.admin_id, "name": "合成 管理者", "admin": True}
     handler = _make_handler(env.server, user=admin_user, cookie=env.admin_cookie)
