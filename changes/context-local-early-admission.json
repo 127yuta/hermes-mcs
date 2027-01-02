@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "送信準備中に設定を確認できない場合の作成枠を修正",
+  "summary": "端末で患者概況を作る際、設定を読み取れず一度も要求を送らなかった場合に、未使用の作成枠が残る問題を修正しました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "形式確認などで既に送信した枠や、前回から再開した処理の枠は引き続き保持します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py"
+  ]
+}

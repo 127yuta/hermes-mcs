@@ -19,6 +19,7 @@ from functools import lru_cache
 import sqlite3
 
 from inference_version import CURRENT_VERSION, current_meta_pred
+import patient_context_migration as migration
 from stats_math import finite_number
 
 # Every status `_inference_coverage` can return (drift-tested against its source).
@@ -120,6 +121,32 @@ def _quality(value):
     return None if state is None else state if state in QUALITY_STATES else "other"
 
 
+# A stored chat body usable by the planner. Bind sql_trim_whitespace() for str.strip() parity.
+_USABLE_BODY = "(body_state IS NULL OR body_state='full') AND typeof(body_text)='text' AND trim(body_text,?)<>''"
+
+
+def _message_binding(db, pid, mid):
+    """Check usability and bind the same message revision in a single read."""
+    import inference_dependency_loss as dependency_loss
+    from mcs_util import sql_trim_whitespace
+    try:
+        row = db.execute("SELECT " + dependency_loss.SOURCE_BINDING_COLUMNS
+                         + " FROM messages m WHERE m.project_id=? AND m.message_id=? AND " + _USABLE_BODY,
+                         (pid, mid, sql_trim_whitespace())).fetchone()
+    except sqlite3.OperationalError as error:
+        if not dependency_loss.retryable_batch_read_error(error):
+            raise
+        # Low SQLite limits or a snapshot without revisions: preserve the ordered checks.
+        from patient_context_plan import source_usable
+        with dependency_loss._message_snapshot(db):
+            row = db.execute("SELECT body_state, body_text FROM messages WHERE project_id=? AND message_id=?",
+                             (pid, mid)).fetchone()
+            if row is None or not source_usable({"body_state": row[0], "body_text": row[1]}):
+                return None
+            return dependency_loss.source_binding(db, pid, mid)
+    return dependency_loss.source_binding_from_columns(row) if row is not None else None
+
+
 def _source_current(db, pid, key, binding):
     """True only when the scanned source still exists, is usable and (if bound) is the same occurrence.
 
@@ -131,12 +158,7 @@ def _source_current(db, pid, key, binding):
     else:
         if not positive(key):
             raise ValueError("original_source_key_invalid")
-        row = db.execute("SELECT body_state, body_text FROM messages WHERE project_id=? AND message_id=?",
-                         (pid, key)).fetchone()
-        if (row is None or row[0] not in (None, "full")
-                or not (isinstance(row[1], str) and row[1].strip())):
-            return False
-        actual = dependency_loss.source_binding(db, pid, key)
+        actual = _message_binding(db, pid, key)
     if actual is None:
         return False
     # A legacy row without a stored binding keeps its stored outcome (never upgraded to healthy).
@@ -162,13 +184,36 @@ def _add(block, code, *, sources=False):
         block["sources"] += 1
 
 
-def _scope_valid(text):
-    """True for a stored source_scope the readers accept (``patient_context_refresh_sources._source_scope``)."""
+def _scope_valid(value):
+    """True for a stored source_scope (JSON text or its parsed array) the readers accept
+    (``patient_context_refresh_sources._source_scope``)."""
     import patient_context_refresh_sources as sources
     try:
-        return sources._source_scope(json.loads(text)) is not None
+        if isinstance(value, str):
+            value = json.loads(value)
+        return sources._source_scope(value) is not None
     except (ValueError, TypeError, RecursionError):
         return False
+
+
+# The content fields ``_state_counts`` checks, read by one multi-path extract per row: a separate
+# json_extract/json_type per field parsed a large stored result again for each of them. Only a
+# progress row's source_scope is checked; on other kinds the last path is one an object never has,
+# so a published overview's or a scan's scope is neither extracted nor decoded.
+_CONTENT_PATHS = ("'$.failure','$.held','$.quality_state','$.complete','$.audited',"
+                  "CASE WHEN a.kind=? THEN '$.source_scope' ELSE '$[0]' END")
+
+
+def _content_fields(text):
+    """``(failure, held, quality_state, complete, audited, source_scope)`` of one content object
+    (``source_scope`` is None unless it was extracted, see ``_CONTENT_PATHS``); None when the content is not a JSON object or its fields cannot be read."""
+    if text is None:
+        return None
+    try:
+        # An integer past Python's conversion limit stays a number: it must not fail the whole count.
+        return json.loads(text, parse_int=lambda digits: int(digits) if len(digits) <= 4300 else float(digits))
+    except (ValueError, RecursionError):
+        return None
 
 
 def state_counts(db):
@@ -245,29 +290,27 @@ def _state_counts(db):
     summary_failed, summary_held, scan_failed, scan_held = set(), set(), set(), set()
     published = {}
     rows = db.execute(
-        "SELECT a.project_id, a.kind, a.message_id, a.artifact_id, " + _object("a.content") + ", "
+        "SELECT a.project_id, a.kind, a.message_id, a.artifact_id, "
+        f"CASE WHEN {_object('a.content')} THEN json_extract(a.content,{_CONTENT_PATHS}) END, "
         + _field("a.meta", "source_key") + ", " + _field("a.meta", "source_key", "json_type") + ", "
         + _field("a.meta", "source_binding") + ", " + _field("a.meta", "published", "json_type") + ", "
-        + _field("a.content", "failure") + ", " + _field("a.content", "failure", "json_type") + ", "
-        + _field("a.content", "held", "json_type") + ", "
-        + _field("a.content", "quality_state") + ", " + _field("a.content", "quality_state", "json_type") + ", "
-        + _field("a.content", "complete", "json_type") + ", " + _field("a.content", "audited", "json_type") + ", "
-        + _field("a.meta", "source_scope", "json_type") + ", " + _field("a.meta", "source_scope") + ", "
-        + _field("a.content", "source_scope", "json_type") + ", " + _field("a.content", "source_scope")
+        + _field("a.meta", "source_scope", "json_type") + ", " + _field("a.meta", "source_scope")
         + " FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
         "WHERE a.kind IN (?,?,?,?) AND COALESCE(p.is_archived,0)=0 "
         "AND (a.kind=? OR a.message_id IS NULL) "
         "AND (a.kind!=? OR COALESCE(" + _field("a.meta", "invalidated") + ",0)=0) AND "
         + latest_current_pred(kinds=(state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND)),
-        (state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
+        (state.PROGRESS, state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND, state.SCAN, state.SCAN,
          state.PROGRESS, state.SCAN, state.KIND, state.LEGACY_KIND))
-    for (pid, kind, mid, artifact_id, ok, key, key_type, binding, published_type, failure, failure_type,
-         held_type, quality, quality_type, complete_type, audited_type, scope_type, scope,
-         progress_scope_type, progress_scope) in rows:
+    for (pid, kind, mid, artifact_id, fields, key, key_type, binding, published_type,
+         scope_type, scope) in rows:
         recorded.add(pid)
-        if (not ok or failure_type not in (None, "null", "text") or quality_type not in (None, "null", "text")
-                or any(value not in (None, "null", "true", "false")
-                       for value in (held_type, complete_type, audited_type))):
+        fields = _content_fields(fields)
+        if fields is not None:
+            failure, held, quality, complete, audited, progress_scope = fields
+        if (fields is None or not isinstance(failure, (str, type(None)))
+                or not isinstance(quality, (str, type(None)))
+                or not all(isinstance(value, (bool, type(None))) for value in (held, complete, audited))):
             result["invalid_rows"] += 1
             invalid.add(pid)
             continue
@@ -285,13 +328,13 @@ def _state_counts(db):
             if artifact_id > published.get(pid, (-1, False))[0]:
                 published[pid] = (artifact_id, published_type == "true")
             continue
-        if kind == state.PROGRESS and progress_scope_type not in (None, "null") and not (
-                progress_scope_type == "array" and _scope_valid(progress_scope)):
+        if kind == state.PROGRESS and progress_scope is not None and not (
+                isinstance(progress_scope, list) and _scope_valid(progress_scope)):
             # The progress reader rejects this scope for the patient, so the row is never in-progress work.
             result["invalid_rows"] += 1
             invalid.add(pid)
             continue
-        held = held_type == "true"
+        held = held is True
         quality = _quality(quality)
         if kind == state.PROGRESS:
             if held:
@@ -303,7 +346,7 @@ def _state_counts(db):
             if quality is not None:
                 result["summary_quality"][quality] += 1
             continue
-        if complete_type == "true" and audited_type == "true" and not failure:
+        if complete is True and audited is True and not failure:
             continue
         held = held or quality == "held"
         if not (held or failure or quality):
@@ -432,55 +475,68 @@ def valid_work_count_time(computed_at, now):
     return finite_number(computed_at) and 0 <= computed_at <= now + _WORK_COUNTS_SKEW_S
 
 
-def recorded_work_counts(db, now):
-    """Read the worker's last stored work-state counts, validated to fixed keys and counts.
+def is_empty_work_report(report, created):
+    """Accept only the worker's exact zero counts during setup, including pre-migration reports."""
+    stamp = report.get("computed_at")
+    if type(stamp) not in (int, float) or not 0 < stamp < 1e12 or not valid_work_count_time(stamp, created):
+        return False
+    counts = dict.fromkeys(WORK_COUNTS, 0)
+    empty = {"computed_at": stamp, "patients": 0, "counts": counts, "archived": {"patients": 0, **counts}}
+    if "migration" in report:
+        empty["migration"] = migration.empty_counts()
+    # JSON distinguishes zero from false and 0.0, unlike Python dictionary equality.
+    return json.dumps(report, sort_keys=True) == json.dumps(empty, sort_keys=True)
 
-    ``state`` is ``missing`` (no stored row yet), ``invalid`` (a row that is not fixed
-    counts, or is dated in the future), ``stale`` or ``fresh``; the counts, their
-    ``age_s`` and the archived block are present only for the last two, so a missing
-    or unreadable count never reads as zero. Any SQL error propagates (the caller
-    shows unknown)."""
-    import patient_context_refresh_state as state
-    empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
-    row = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
-                     + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
-                     (state.WORK_COUNTS,)).fetchone()
-    if row is None:
-        return {"state": "missing", **empty}
+
+def _validated_work_counts(raw, now):
+    """Only a readable count with a credible start time can attest to a stored update."""
     try:
-        value = json.loads(row[0])
+        value = json.loads(raw)
         counts = {key: value["counts"][key] for key in WORK_COUNTS}
         archived = {key: value["archived"][key] for key in ("patients", *WORK_COUNTS)}
         patients, computed_at = value["patients"], value["computed_at"]
     except (ValueError, TypeError, KeyError, RecursionError):
-        return {"state": "invalid", **empty}
+        return None
     if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
             or not valid_work_count_time(computed_at, now)):
-        return {"state": "invalid", **empty}
-    age = max(0, int(now - computed_at))
-    return {"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
-            "age_s": age, "patients": patients, "counts": counts, "archived": archived}
+        return None
+    return computed_at, patients, counts, archived, migration.recorded_counts(value.get("migration"), patients)
+
+
+def recorded_work_counts(db, now):
+    """Read the worker's last stored work-state counts, validated to fixed keys and counts.
+
+    ``state`` is ``missing`` (no stored row yet), ``invalid`` (bad counts or a start
+    time outside the allowed range, including clock skew), ``stale`` or ``fresh``. The counts, their
+    ``age_s`` and the archived block are present only for the last two, so a missing
+    or unreadable count never reads as zero. Any SQL error propagates (the caller
+    shows unknown)."""
+    return recorded_work_count_row(db, now)[0]
 
 
 def recorded_work_counts_stored_at(db, now):
     """Return the valid stored work-counts row's ``created_at`` epoch seconds, or None."""
+    return recorded_work_count_row(db, now)[1]
+
+
+def recorded_work_count_row(db, now):
+    """Return the validated count, storage time and row id from one read across replacements."""
     import patient_context_refresh_state as state
-    row = db.execute("SELECT content, created_at FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
+    empty = {"computed_at": None, "age_s": None, "patients": None, "counts": None, "archived": None}
+    row = db.execute("SELECT content, CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, artifact_id "
+                     "FROM artifacts WHERE kind=? AND project_id=0 AND message_id IS NULL AND "
                      + current_meta_pred("meta", target=CURRENT_VERSION) + " ORDER BY artifact_id DESC LIMIT 1",
                      (state.WORK_COUNTS,)).fetchone()
     if row is None:
-        return None
-    try:
-        value = json.loads(row[0])
-        counts = {key: value["counts"][key] for key in WORK_COUNTS}
-        archived = {key: value["archived"][key] for key in ("patients", *WORK_COUNTS)}
-        patients, computed_at = value["patients"], value["computed_at"]
-    except (ValueError, TypeError, KeyError, RecursionError):
-        return None
-    if (not all(_count(n) for n in (*counts.values(), *archived.values(), patients))
-            or not valid_work_count_time(computed_at, now)):
-        return None
-    return _stored_time(row[1])
+        return {"state": "missing", **empty}, None, None
+    validated = _validated_work_counts(row[0], now)
+    if validated is None:
+        return {"state": "invalid", **empty}, None, None
+    computed_at, patients, counts, archived, stages = validated
+    age = max(0, int(now - computed_at))
+    return ({"state": "stale" if age > WORK_COUNTS_STALE_S else "fresh", "computed_at": computed_at,
+             **({"migration": stages} if stages is not None else {}),
+             "age_s": age, "patients": patients, "counts": counts, "archived": archived}, _stored_time(row[1]), row[2])
 
 
 def _stored_time(value):
@@ -500,18 +556,23 @@ def recorded_times(db, pid):
     error propagates."""
     import patient_context_refresh_state as state
     from mcs_util import sql_trim_whitespace
-    # Only timestamps leave SQLite. Ordering first_seen with body_text in the
+    # Keep bodies out of this query. Ordering first_seen with body_text in the
     # result used to sort every post's full text just to find one timestamp.
     row = db.execute(
-        "SELECT MAX(first_seen),MAX(CASE WHEN (body_state IS NULL OR body_state='full') "
-        "AND typeof(body_text)='text' AND trim(body_text,?)<>'' THEN first_seen END) "
+        f"SELECT MAX(first_seen),MAX(CASE WHEN {_USABLE_BODY} THEN first_seen END) "
         "FROM messages WHERE project_id=?", (sql_trim_whitespace(), pid)).fetchone()
     times = {"ingested": _stored_time(row[0]), "analysis_ingested": _stored_time(row[1]),
              "generated": None, "published": None}
-    for created_at, published in db.execute(
-            "SELECT created_at, " + _field("meta", "published", "json_type") + " FROM artifacts WHERE kind IN (?,?) "
-            "AND project_id=? AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-            + " ORDER BY artifact_id DESC LIMIT 2", (state.KIND, state.LEGACY_KIND, pid)):
+    query = ("SELECT artifact_id,created_at," + _field("meta", "published", "json_type")
+             + " FROM artifacts WHERE kind IN (?,?) AND project_id=? AND message_id IS NULL AND "
+             + current_meta_pred("meta", target=CURRENT_VERSION))
+    params = (state.KIND, state.LEGACY_KIND, pid)
+    heads = db.execute(query + " ORDER BY artifact_id DESC LIMIT 2", params).fetchall()
+    if len(heads) == 2 and all(row[2] == "false" for row in heads):
+        prior = state._prior_to_candidates(db, query, params, heads[-1][0])
+        if prior and prior[2] == "true":
+            heads.append(prior)
+    for _, created_at, published in heads:
         # A missing timestamp on the newest row is not evidence that an older
         # overview is the newest one. The reader accepts a JSON true only.
         if _stored_time(created_at) is None or published not in (None, "null", "true", "false"):
@@ -566,7 +627,13 @@ def freshness(db, pid, ev, *, now):
     publication = "unknown"
     if isinstance(summary, dict) and summary.get("current") is True and type(summary.get("published")) is bool:
         publication = "published" if summary["published"] else "unpublished"
-    return {"analysis": status, "publication": publication, "next_generation": upcoming, "records_known": times is not None,
+    wait = inference.get("edit_wait")
+    detail = {}
+    if (status == "summary_pending" and upcoming["state"] == "open" and isinstance(wait, dict)
+            and _stored_time(wait.get("last_edit_at")) and _stored_time(wait.get("edit_review_at"))
+            and wait["last_edit_at"] <= now < wait["edit_review_at"] <= wait["last_edit_at"] + 60):
+        detail["edit_wait"] = {key: wait[key] for key in ("last_edit_at", "edit_review_at")}
+    return {**detail, "analysis": status, "publication": publication, "next_generation": upcoming, "records_known": times is not None,
             "new_input": after, **{key: (times or {}).get(key) for key in ("ingested", "generated", "published")}}
 
 

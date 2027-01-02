@@ -422,7 +422,7 @@ Slackによるファイル検査、画像・PDFのプレビュー、原文・操
 
 ### 旧v1・v2・v3の推論成果をv4へ順次置換する
 
-**チャット本文・原文revisionは保存し続ける。** 上書きできるのはLLM推論後の生成成果物であり、原文、出典、受入済み配送receiptを消す指示ではない。`extract_v1`の規則成果物、旧`extract_llm`世代、canonical投影を種類別に棚卸しする。旧JSONの`schema v2`と`semantic-facts/v2`は**データ形式名**で、旧推論エンジンv2の存在や全対象の未移行を意味しない。v1/v2/v3として実在する旧推論成果を、source/revision/既存artifact IDと依存読取先で列挙する。
+**現行のチャット本文と原文の改訂記録を保つ。** 未解析の中間版を照合するための一時保管には、[保存期限と消去条件](../guides/BCP.md#11-保存期間と消去の緊張関係)を適用する。 上書きできるのはLLM推論後の生成成果物であり、原文、出典、受入済み配送receiptを消す指示ではない。`extract_v1`の規則成果物、旧`extract_llm`世代、canonical投影を種類別に棚卸しする。旧JSONの`schema v2`と`semantic-facts/v2`は**データ形式名**で、旧推論エンジンv2の存在や全対象の未移行を意味しない。v1/v2/v3として実在する旧推論成果を、source/revision/既存artifact IDと依存読取先で列挙する。
 
 旧版を無制限に一度に再推論せず、対象・依存閉包・総call/token/retry予算・期限・再開cursorを固定した有限cohortを順番に処理する。v4を同じ原文に対して生成・Jev監査し、全必須factsと旧版だけが供給していた情報（例: `extract_v1`由来の薬剤期間）を新readerで表現できると確認してから、対象ごとの現行選択を**原子的にv4 PASSまたは別kindのSKIPPED読取用投影へ置換**する。`extract_v1`の規則成果物はLLM生成ファイルの上書き許可とは別扱い。旧workerの遅延保存は世代fenceで拒否し、旧QC・通知・集計のartifact参照を移行または終端確認する。旧QCの判定をv4への監査成功として付け替えず、旧成果物IDを参照する必要があればメタデータだけのtombstone/監査receiptへ移す。旧LLM生成payload/ファイルの物理的な上書き・削除は別の有限cleanup manifest（対象ID、source世代、`retire_after_at`、検証済み復旧手段を固定）で、参照切替と復旧用保持期間が過ぎた場合だけ許す。manifestや復旧確認が無ければ自動削除しない。最低限の版・source hash・判定・置換先ID・処理時点を示す監査receiptは残し、チャット本文は対象外にする。
 

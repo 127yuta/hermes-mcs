@@ -5,6 +5,8 @@ from unittest.mock import patch
 import pytest
 
 import cloud_inference
+import extract_llm
+import extract_llm_provider
 import patient_context_plan as plan
 import patient_context_quality_controller as quality
 import patient_context_quota as quota
@@ -274,7 +276,23 @@ def test_finite_quality_pages_resume_one_generation_without_waiting_for_lease(ru
     assert record[1]['state'] == 'unknown' and quota.inspect(led.db, 1, record[1]['input_key'], now=clock.wall)['used'] == 1
 
 
+def test_configured_shadow_keeps_one_local_generation_without_comparison(runtime, cloud, monkeypatch):
+    """Use the real route decision even though the transport fixture can simulate a comparison."""
+    led, _, local_calls = runtime
+    seed(led)
+    cloud[1][0] = 'shadow'
+    monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
+    drain_cloud(runtime)
+    record, = _records(led)
+    assert record[1]['state'] == 'complete' and record[1]['resumes'] == 0
+    assert document(led)['summary'] and sum('reports' in call for call in local_calls) == 1
+    assert step_cloud(runtime)['done'] == 0
+    assert _records(led) == [record]
+    assert not cloud[0] and not led.artifacts('cloud_usage_reserve') and not led.artifacts('cloud_compare_v1')
+
+
 def test_shadow_uses_new_token_on_the_same_generation_after_local_publication(runtime, cloud, monkeypatch):
+    """Force only the internal comparison lifecycle to exercise ownership after the local commit."""
     led, clock, _ = runtime
     seed(led)
     cloud[1][0] = 'shadow'

@@ -114,18 +114,23 @@ def _preview(handler, root, provider, enabled=None):
     except _STORAGE_ERRORS:
         return handler._error(409, "key_storage_unavailable")
     keys = local_chat_llm.key_states(root)
-    switches = local_chat_llm.switches(root, keys)
+    switches, other_uses = local_chat_llm.switches(root, keys)
     if switches[provider] is None:
         return handler._error(409, "key_storage_unavailable")
+    previous = other_uses.get(provider)
     if enabled is None:
         reason = {"missing": "register", "saved": "replace", "invalid": "repair"}[keys[provider]]
     else:
-        if keys[provider] != "saved" or enabled == switches[provider]:
+        if enabled and (keys[provider] != "saved" or switches[provider]):
+            return handler._error(409, "review_changed")
+        if not enabled and not (switches[provider] or previous):
             return handler._error(409, "review_changed")
         reason = "enable" if enabled else "disable"
         switches[provider] = enabled
+    if reason != "replace":
+        other_uses.pop(provider, None)
     present = local_chat_llm.active_cloud_keys({**keys, provider: "saved"}, switches)
-    jev_override = switches[provider] if provider == "jev" else None
+    jev_override = switches[provider] if provider == "jev" and reason != "replace" else None
     try:
         policy, digest = _configuration(root, present, jev_override)
         if base != api_key_setup.edit_base(root / ".env"):
@@ -136,8 +141,11 @@ def _preview(handler, root, provider, enabled=None):
         _owner(handler), provider, reason, time.monotonic() + REVIEW_S, present, digest, base, jev_override))
     if token is None:
         return handler._error(429, "review_busy")
-    return handler._json(200, {"provider": provider, "reason": reason, "ticket": token,
-                               "current": keys[provider], "enabled": switches[provider], "policy": policy})
+    preview = {"provider": provider, "reason": reason, "ticket": token,
+               "current": keys[provider], "enabled": switches[provider], "policy": policy}
+    if previous or other_uses:
+        preview.update(previous=previous, other_uses=other_uses)
+    return handler._json(200, preview)
 
 
 def _entry_valid(key, value):
@@ -190,7 +198,7 @@ def _save(handler, root, body, key):
             updates = {mcs_util.provider_switches()[key]: "on" if item.reason == "enable" else "off"}
         else:
             updates = {key: value}
-            if provider == "jev" and item.reason != "replace":
+            if item.reason != "replace":
                 updates[mcs_util.provider_switches()[key]] = "off"
         api_key_setup._save(root / ".env", updates, base, parent_identity=parent, admission=admitted)
     except (api_key_setup.EnvChangedBeforeReplace, api_key_setup.EnvLockError):

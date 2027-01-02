@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "閲覧できなくなった資料の再確認を送信前に止める",
+  "summary": "資料を端末内で再確認するとき、待ち時間中に閲覧権限や処理権が失われた場合は本文を送りません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "送信直前に設定を読めなかった場合は、まだ要求を送っていないことを確認して使用枠を解放します。送信済みの要求や応答不明の扱いは変わりません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py"
+  ]
+}

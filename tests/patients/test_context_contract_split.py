@@ -70,8 +70,9 @@ REVIEWED = {
              # group and retain grounded replies before a later page stops. scan_plan
              # locates known quotes in the full source; scan_source reuses those originals
              # and gives chunk-relative positions only to new answers (test_context_scan_wire).
-             # This digest includes the last fixes made before generation 5 shipped in v1.5.0.
-             5: 'd4f6062e00b382263c031bca0643106cc909d1c37d972bd8238c943eaa834ca1'},
+             # split_scan counts the same nested sentence groups without rebuilding
+             # each plan. The first shorter level, cursor and spans are unchanged.
+             5: 'e69d438a7f67e00e4bf0c63bad1df02519f0bde362fb1b49daf8f9040e0613d8'},
     # The history reader batches the original fields and revision at one snapshot.
     # The occurrence digest and the inputs selected for a patient summary are unchanged.
     # The new daily-dose and correction checks touch only clinical medication facts.
@@ -83,15 +84,46 @@ REVIEWED = {
     # The dependency-loss read only steers SQLite to another index: same rows in artifact order.
     # The latest linked summary is now found once per karte. Superseded comments
     # use the same patient linkage, artifact order and checks, including empty heads.
-    'summary': {1: 'fa55880e0c17e8df03c46cc45ad4f1baf653341b9f3dbf42fbc2c6fab7b0dca8'},
+    # Clinical corrections and medication comparisons do not apply to overview
+    # categories. The overview keeps its original target order and selection.
+    # Only clinical medications enter _unconfirmed_use, including its checks
+    # for conditions, direct requests (服用しないでほしい), obligation/necessity
+    # and non-obligation forms (服用しないといけません, 服用しないでよいです,
+    # 服用する必要があります), and medication action references. Neither a delivery time
+    # nor an adjective describing a later outcome is a medication action. None of the 26
+    # overview categories take this path, including medication_management.
+    # The projection supplies the existing scope and dose rules to
+    # patient_medication_reports only for the clinical rollup.
+    # Questions, directives and speculation are withheld only when bound
+    # to the medication in a clinical report, even with a clipped quote.
+    # Service actions, revised instructions and intake times affect only
+    # the comparison of clinical medication reports. Daily scope and the
+    # stored temporal axes for dependency checks are preserved.
+    # Summary selection, saved facts and their temporal view remain unchanged.
+    # Source-local meal and time cues affect dose comparison only, never stored overview selection.
+    # Only unbound or ambiguous karte dependencies are excluded. Valid capture and audit are unchanged.
+    # Same categories and projection. Only displaced originals with a separate, local
+    # review may resolve their own previously unverified dependency gaps.
+    # A displaced stop needs a recorded barrier for that drug and day. An
+    # unresolved retraction also blocks its target, with no new positive input.
+    # A verified withdrawal of a quoted post applies only to that post and
+    # its bound content. Medication stops keep their cross-post scope.
+    # Withdrawn reports cannot witness conflicts. Conditional denials in
+    # displaced originals do not close a review. These checks can exclude
+    # stale facts without changing the saved schema or the model protocol.
+    # The local review of a displaced chat now binds the quoted span as well
+    # as the post. Existing overview facts, model input and selection are unchanged.
+    # List marks outside a withdrawn clinical clause do not move the clause
+    # in the source. This identity applies to the clinical groups only.
+    'summary': {1: '07c82b114d8d5a759d2658c83513b5bdae65d29dba067d0a92c168c9171c3536'},
 }
 
 
-def test_clinical_medication_facts_are_disjoint_from_patient_overview_inputs():
+def test_clinical_facts_are_disjoint_from_patient_overview_inputs():
     # The rollup and overview share project(). If their input categories ever overlap,
-    # review the contribution of the medication correction rules to the summary generation.
+    # review the contribution of the clinical correction rules to the summary generation.
     assert "medication_management" in context_plan.CATEGORIES
-    assert "medications" not in context_plan.CATEGORIES
+    assert context_plan.CATEGORIES.isdisjoint({"medications", "symptoms"})
 
 
 @pytest.mark.parametrize('name', ['scan', 'summary'])

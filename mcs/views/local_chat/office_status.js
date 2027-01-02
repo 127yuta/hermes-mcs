@@ -396,27 +396,33 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
   const reads = panelReads(current.signal);
   let open = false;
   const replace = render => {
-    open = body.querySelector("details")?.open ?? open;
-    // Rendering can detach and reinsert a provider's existing controls.
+    const details = body.querySelector("details");
+    open = details?.open ?? open;
+    // Provider controls are reused, but the summary a reader reached during the read is rebuilt.
     const active = document.activeElement, held = body.contains(active);
+    const onSummary = held && active === details?.querySelector("summary");
     body.replaceChildren(...render());
-    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) {
-      active.focus({preventScroll: true});
+    if (onSummary && (document.activeElement === document.body || document.activeElement === active)) {
+      return body.querySelector("summary") || update;
     }
+    if (held && body.contains(active) && !active.hidden && document.activeElement === document.body) return active;
   };
   const load = async () => {
     if (!selected()) return;
     const read = reads.begin(selected);
     body.setAttribute("aria-busy", "true");
+    let focusTarget;
     try {
       const data = await api(path, {}, {signal: read.signal || current.signal});
-      if (read.current()) replace(() => contents(data, open));
+      if (read.current()) focusTarget = replace(() => contents(data, open));
     } catch {
-      if (read.current()) replace(() => [...(onFailure?.() || []), readProblem(failed)]);
+      if (read.current()) focusTarget = replace(() => [...(onFailure?.() || []), readProblem(failed)]);
     } finally {
       if (read.current()) {
         body.removeAttribute("aria-busy");
+        // A save keeps the update button disabled through the follow-up read.
         update.disabled = false;
+        focusTarget?.focus({preventScroll: focusTarget !== update});
       }
     }
   };
@@ -754,7 +760,8 @@ async function showLocalAI(options = {}) {
     }
     const target = resolveTarget();
     if (target && target.isConnected) {
-      if (cancelled) return;
+      // Once focused, the observer follows layout changes as the other panels arrive.
+      if (cancelled || target === landed && ro) return;
       if (panel === "cloud") {
         const det = target.closest?.("details");
         if (det && !det.open) det.open = true;

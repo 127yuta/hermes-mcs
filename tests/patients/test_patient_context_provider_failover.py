@@ -32,7 +32,7 @@ def failover(monkeypatch):
     monkeypatch.setattr(cloud_profile_contract, "resolve_profile", resolve)
     import cloud_policy
     # The stand-in is judged under its own settings, which read its own (synthetic) key.
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda provider, root=None: "synthetic-" + provider)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda provider, root=None, route=None: "synthetic-" + provider)
     return stopped
 
 

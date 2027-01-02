@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "端末の稼働報告に含む容量と経過時間の説明を訂正",
+  "summary": "稼働報告を許可する前に、台帳や手動バックアップの容量と、スナップショットの公開からの経過秒数を送ることを確認できます。",
+  "upgrade": "追加操作は不要です。送信項目、許可の条件、既存の同意は変わりません。",
+  "details": [
+    "mcs telemetry のヘルプと同意画面、ガイドで、performance の説明を実際の6項目に合わせました。"
+  ],
+  "refs": [
+    "mcs/ops/sdc/sdc_telemetry_cli.py",
+    "adapters/sdc/telemetry.py",
+    "docs/guides/SDC_SELF_MONITORING.md",
+    "tests/ops/test_sdc_telemetry_cli.py"
+  ]
+}

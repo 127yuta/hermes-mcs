@@ -379,7 +379,7 @@ def test_a_stopped_provider_moves_a_repair_only_when_no_other_provider_repairs(
                                            'routes': ['patient_context']})
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *_args: 'synthetic-key')
     settings = cloud_policy.resolve_settings(CFG, worker.HOME)[0]
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg: settings)
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', lambda _cfg, *, route=None, root=None: settings)
     stopped = settings['provider']
     monkeypatch.setattr(cloud_policy, 'global_block_reason', lambda _ledger, *, model: (
         'payment_required' if not alternate or cloud_policy.model_provider(model) == stopped else None))

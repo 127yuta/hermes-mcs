@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "患者概況の作成枠を確保した直後の設定エラーに対応",
+  "summary": "端末で患者概況の作成枠を確保した直後に設定を読めなかった場合、未送信の新しい枠を解放し、待機後に作成を再開できるようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "送信済みの処理や中断後に再開した処理の枠は引き続き保持します。日次の上限と作成間隔に変更はありません。"
+  ],
+  "refs": [
+    "mcs/extract/llm/extract_llm_resident.py"
+  ]
+}

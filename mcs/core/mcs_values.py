@@ -85,3 +85,23 @@ def strict_json(raw):
         raise ValueError("nonfinite_json_number")
 
     return json.loads(raw, object_pairs_hook=pairs, parse_constant=constant, parse_float=_finite_json_float)
+
+
+def strict_json_object(text, *, max_depth: int) -> dict | None:
+    """Read one model answer, counting nested objects and arrays (root is level 1)."""
+    if not isinstance(text, str):
+        return None
+    try:
+        value = strict_json(text)
+    except (ValueError, RecursionError):
+        return None
+
+    # The decoder's recursion limit varies by Python version. Walk only as
+    # far as the response schema permits, including fields a caller ignores.
+    def fits(node, remaining):
+        if not isinstance(node, (dict, list)):
+            return True
+        children = node.values() if isinstance(node, dict) else node
+        return remaining > 0 and all(fits(child, remaining - 1) for child in children)
+
+    return value if isinstance(value, dict) and fits(value, max_depth) else None

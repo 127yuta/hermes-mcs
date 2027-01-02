@@ -46,6 +46,8 @@ from extract_llm_context import (
     _frame_medications,
     _frame_refs,
     _guard_superseded_request,
+    frozen_karte_current,
+    has_karte_prefix,
 )
 from extract_llm_engine import (
     first_request_prompts,
@@ -72,6 +74,7 @@ from extract_llm_pass_guards import (
 from extract_llm_prepare import (
     _backlog_report,
     _ensure_v1,
+    _karte_relink_unowned,
     _plan_units,
     _prefilter_enabled,
     _prepare_jobs,
@@ -305,7 +308,7 @@ def run_pending(ledger, limit: int = 20, budget_s: float = 180,
                                      write_wait_s=write_wait_s, deadline=deadline)
     try:
         terminal_cloud_loss = bool(allow_cloud and not cloud_only
-                                   and cloud_request_guard.terminal_loss_code(load_config()) is not None)
+                                   and cloud_request_guard.terminal_loss_code(load_config(), route="reextract") is not None)
     except Exception:
         terminal_cloud_loss = False
     return _ExtractPass(
@@ -736,7 +739,8 @@ class _ExtractPass:
                 current=lambda: (_owns_current_source(self.ledger, r, r["_cloud_lease"])
                                  and _prior_matches(self.ledger.db, r, r.get("_expected_prior"))
                                  and _protected_prior_current(self.ledger.db, r)),
-                dispatch_current=lambda: not r.get("_checkpoint_conflict"),
+                dispatch_current=lambda: (not r.get("_checkpoint_conflict")
+                    and frozen_karte_current(self.ledger.db, r, r.get("_frame"))),
                 dispatch=self._owner_call, owner={"lease": self.leases[index]}, selection=r["_cloud_selection"],
                 cache_heads=_CLOUD_CACHE_HEADS, input_binding=_chunk_context(r, ctx, checkpoint=True),
                 changed=lambda: _source_provably_changed(self.ledger, r),
@@ -991,6 +995,28 @@ class _ExtractPass:
                 except (ValueError, TypeError, KeyError, sqlite3.Error, OSError, RuntimeError):
                     return local_rebuild.UNVERIFIED
             r["_superseded_guard"] = permitted   # runs inside the adoption transaction
+        elif r.get("_karte_relinked"):
+            # A reservation can land between preparation and the local claim.
+            def unowned():
+                try:
+                    return _karte_relink_unowned(self.ledger.db, r)
+                except sqlite3.Error:
+                    return False
+
+            def request_guard(prompt, kind="first"):
+                return None if self._owner_call(unowned) else "cloud_unit_unresolved"
+
+            r["_superseded_guard"] = unowned
+        # Older local frames without medication hints bypass the engine's
+        # medication guard. Keep their permit/financial checks on every call.
+        if provider is None and _frame_medications(r) is None and has_karte_prefix(ctx):
+            prior_guard = request_guard
+
+            def request_guard(prompt, kind="first"):
+                if not self._owner_call(lambda: _extraction_dispatch_current(
+                        self.ledger, r, self.leases[index], self.deadline)):
+                    return "currentness_unverified"
+                return prior_guard(prompt, kind=kind) if prior_guard else None
         with pin_target(r["_target"]):
             return llm_extract(r["body_text"], context=ctx, hints=hints,
                            **({"references": _frame_refs(r)} if _frame_refs(r) else {}),
@@ -1909,6 +1935,7 @@ class _ExtractPass:
                 provider = cloud_inference.CloudInferenceUnit(self.ledger, r["_cloud_config"], route="reextract", project_id=r["project_id"],
                     message_id=r["message_id"], unit_key=str(r["message_id"]), deadline=self.deadline,
                     current=lambda r=r: _current(self.ledger, r["message_id"], r["content_hash"]),
+                    dispatch_current=lambda r=r: frozen_karte_current(self.ledger.db, r, r.get("_frame")),
                     dispatch=lambda fn, **kw: fn(), owner={"after_commit": True}, selection=r["_cloud_selection"],
                     cache_heads=_CLOUD_CACHE_HEADS, input_binding=_chunk_context(r, ctx, checkpoint=True),
                     changed=lambda r=r: _source_provably_changed(self.ledger, r))

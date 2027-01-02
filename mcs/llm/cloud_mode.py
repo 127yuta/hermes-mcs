@@ -16,10 +16,14 @@ def _cloud_route_state(cfg, route, project_id, *, send_open=None, root=None):
         # A closed send route can never need provider settings — resolving
         # them here would read provider keys for work that cannot send.
         return "off", "route_closed"
-    settings = cloud_inference.resolve_cloud_settings(cfg)
+    settings = cloud_inference.resolve_cloud_settings(cfg, route=route, root=root)
     if not cloud_policy.in_scope(settings, route, project_id):
         return "off", "scope"
     mode = settings["mode"]
+    if mode == "shadow" and cloud_policy.requires_explicit_send(route):
+        # No comparison POST. Keep any paid history under the strict
+        # recovery guard, unlike an explicit withdrawal of the whole scope.
+        return "off", "provider_disabled"
     purpose = "patient_context" if route == "patient_context" else "backlog"
     selection, errors = cloud_profile_contract.resolve_runtime_profile(
         cfg, route=route, purpose=purpose, root=root)
@@ -29,7 +33,7 @@ def _cloud_route_state(cfg, route, project_id, *, send_open=None, root=None):
     # prior attempt. Turning the route off here could send an unknown unit locally.
     # The key's problem is named now, with the mode: a key that the next read finds usable
     # was a temporary read failure, which waits, never an unknown stop.
-    stop = cloud_policy.key_stop(cfg, root) if mode in ("on", "shadow") else None
+    stop = cloud_policy.key_stop(cfg, root, route=route) if mode in ("on", "shadow") else None
     return ("off", stop) if stop else (mode, None)
 
 

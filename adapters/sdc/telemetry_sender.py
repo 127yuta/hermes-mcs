@@ -6,7 +6,7 @@ import uuid
 
 from .connector import Connector
 from .inventory_sender import endpoint_hash
-from .telemetry import MAX_REPORT_BYTES, SECTIONS, build_report, collect_sections, latest_error_at
+from .telemetry import LLM_HEALTH_OK, MAX_REPORT_BYTES, SECTIONS, build_report, collect_sections, latest_error_at
 from . import telemetry_outbox
 from .transport import TransportError
 
@@ -47,6 +47,17 @@ def initial_status(revision):
 
 def canonical_raw(report):
     return json.dumps(report, ensure_ascii=True, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('ascii')
+
+
+def _next_report(outbox):
+    # A queued report is immutable across retries. Leave old, unrecognized
+    # health values to normal expiry without blocking later, eligible reports.
+    for entry in outbox['entries']:
+        report = entry['report']
+        llm = report['sections'].get('llm', {})
+        if isinstance(llm, dict) and ('health' not in llm or llm['health'] == LLM_HEALTH_OK):
+            return report
+    return None
 
 
 class TelemetrySender:
@@ -198,11 +209,11 @@ class TelemetrySender:
         if status.get('next_due', 0) > now:
             self._write_status(status)
             return 'SDC_TELEMETRY_BACKOFF'
-        if not outbox['entries']:
+        report = _next_report(outbox)
+        if report is None:
             status['next_due'] = 0
             self._write_status(status)
             return 'SDC_TELEMETRY_BACKOFF'
-        report = outbox['entries'][0]['report']
         raw = canonical_raw(report)
         if len(raw) > MAX_REPORT_BYTES or not set(report['sections']) <= allowed:
             telemetry_outbox.remove(self.store, report['report_id'])
@@ -229,7 +240,7 @@ class TelemetrySender:
         if not isinstance(result, dict) or set(result) != {'code', 'report_id', 'sections', 'request_id'} or result.get('report_id') != report['report_id'] or result.get('code') not in ('accepted', 'duplicate') or not isinstance(result.get('sections'), list) or set(result['sections']) != set(report['sections']) or not valid_request_id:
             return self._save(status, 'SDC_TELEMETRY_PROTOCOL_ERROR', stopped=True)
         telemetry_outbox.remove(self.store, report['report_id'])
-        remaining = telemetry_outbox.read(self.store)['entries']
+        remaining = _next_report(telemetry_outbox.read(self.store))
         status.update(sequence=max(status.get('sequence', 0), report['sequence']), next_due=now + 60 if remaining else 0, failures=0,
                       device_id=current_state.get('device_id'), last_report_id=report['report_id'], sent_at=int(now * 1000))
         return self._save(status, 'SDC_TELEMETRY_ACCEPTED')

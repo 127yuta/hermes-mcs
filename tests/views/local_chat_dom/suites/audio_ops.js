@@ -599,6 +599,32 @@ async function checkSwitchBlockedStatesAndReadOnly() {
   roPanel.dispose();
 }
 
+async function checkIntegratedInitialRead() {
+  ensureAudioOpsLoaded();
+  const previous = globalThis.connectByParent;
+  try {
+    globalThis.connectByParent = true;
+    for (const initialTab of ["status", "runs", "switch"]) {
+      const calls = [], route = initialTab === "runs" ? "ops/audio.runs" : "ops/audio.status";
+      const panel = sandbox.buildAudioOpsPanel({initialTab, canOperate: false, apiFn: async (path, _, options) => {
+        calls.push([path, options.method]);
+        return initialTab === "runs" ? {state: "idle", enabled: false, history: []} : makeStatus();
+      }});
+      try {
+        document.body.append(panel.node);
+        await panel.load();
+        assert.deepEqual(calls, [[route, "GET"]], initialTab + " は初回表示で一度だけ取得する");
+        assert.ok(panel[initialTab + "Panel"].state(), "表示時の読取りが終わるまで待つ");
+        await panel.load();
+        assert.deepEqual(calls, [[route, "GET"], [route, "GET"]], "表示中の明示更新では取り直す");
+      } finally {
+        panel.dispose();
+        panel.node.remove();
+      }
+    }
+  } finally {globalThis.connectByParent = previous;}
+}
+
 async function checkIntegratedPanelJumpAndFocusRetention() {
   ensureAudioOpsLoaded();
   const candA = makeCandidate("a", {asr: {method: "synthetic_asr", runtime_version: "1.0", quantization: "fp16"}});
@@ -689,5 +715,6 @@ module.exports = [
   collected("VA20: 空・全件除外・1候補失敗・閲覧専用の制限", checkRunsEmptyAllExcludedOneFailedAndReadOnly),
   collected("VA22: ASR/話者分離独立選択・分離なし明示・互換時刻補正自動選択・予約取消・期限切れ・復帰不可と手入力継続", checkSwitchIndependentSelectAlignerAndLifecycle),
   collected("VA22: 初期OFF・実体不一致・権限なし（観察専用）", checkSwitchBlockedStatesAndReadOnly),
+  collected("VA17/20/22統合: 取付け後の初回読取りと明示更新は各1回", checkIntegratedInitialRead),
   collected("VA17/20/22統合: 比較→切替遷移とポーリング・選択変更でのフォーカス維持", checkIntegratedPanelJumpAndFocusRetention),
 ];

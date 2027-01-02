@@ -102,7 +102,9 @@ def _observed_snapshot(unit, latest):
     """
     original = unit.snapshot
     if (unit.lane != "A" or latest is None or latest["source_sig"] == original["source_sig"]
-            or latest["input_sig"] != original["input_sig"] or unit.mode != "on"):
+            or latest["input_sig"] != original["input_sig"]
+            # A resumed overview was signed for its sender when the unit opened, whatever the mode is now.
+            or unit.mode != "on" and not unit.resumed_overview):
         return latest
     sender = original["route"]["provider"]
     live = latest["route"]["provider"]
@@ -111,6 +113,22 @@ def _observed_snapshot(unit, latest):
     provider = unit.provider
     paid = unit.resumed_overview if provider is None else provider.possibly_sent or provider.provider_fixed
     return patient_context_refresh_sources._on_provider(latest, sender) if paid else latest
+
+
+def _selected_occurrence_matches(unit, latest, write_state):
+    """Check the same source occurrence before sending and before saving."""
+    if unit.selected_source is None:
+        return True
+    key = context_plan.source_key(unit.selected_source)
+    actual = next((row for row in latest["sources"] if context_plan.source_key(row) == key), None)
+    if actual is None:
+        return False
+    if write_state is not None and write_state["source_key"] == key:
+        occurrence = write_state["occurrence"]
+    else:
+        occurrence = patient_context_refresh_state._digest(
+            patient_context_refresh_sources._source_occurrence(unit.ledger.db, unit.pid, actual))
+    return occurrence == patient_context_refresh_state._digest(unit.selected_occurrence)
 
 
 class _Unit:
@@ -131,13 +149,16 @@ class _Unit:
         self.pid = claim.pid
         self.lane = claim.lane
         self.snapshot = snapshot
-        self.resumed_overview = self.lane == "A" and snapshot["source_sig"] != claim.snapshot["source_sig"]
+        # The selection signs the live route; a resumed overview is signed for its original sender.
+        self.selected_source_sig = claim.snapshot["source_sig"]
+        self.resumed_overview = self.lane == "A" and snapshot["source_sig"] != self.selected_source_sig
         self.source_keys = claim.source_keys
         self.progress = (patient_context_refresh_readiness._reopened(claim.progress, cfg)
                          if claim.lane == "A" else claim.progress)
         self.frozen_ver = claim.frozen_ver
         self.frozen_scan_sig = frozen_scan_sig
         self.generation_plan = claim.generation_plan
+        self.migration = (claim.generation_plan or {}).get("migration")
         self.rotation = claim.rotation
         self.stats = claim.stats
         self.selected_at = claim.selected_at
@@ -216,9 +237,7 @@ class _Unit:
         self.source_pass_content = None
         self.refreshed_quality = None
         self.live_cfg = None
-        self.data_version = None
         self.fresh = None
-        self.scans_now = None
         self.completed_receipts = None
         self.waited = 0
 
@@ -304,7 +323,7 @@ class _Unit:
             patient_context_refresh_state._cloud_scan_binding(
                 source_sig, latest["contract"], latest["route"]["provider"], occurrence)}
 
-    def current(self, *, after_commit=False):
+    def current(self, *, after_commit=False, require_full=False):
         """Whether this pass may still send and save. ``readiness_state`` names a refusal:
         ``changed`` when the unit's own input changed (its paid answers are stale), ``moved``
         when only something else of the patient did, ``unknown`` when neither is proven."""
@@ -317,43 +336,44 @@ class _Unit:
                 ready, observed, write_state = patient_context_refresh_readiness._readiness_for_write(
                     ledger, pid, cfg, self.write_proof, deadline=self.deadline,
                     complete=self.complete, allow_dependency_repair=lane != "A", source_keys=source_keys)
-                latest = _observed_snapshot(self, observed)
-                self.readiness_state = "moved" if latest is not observed and ready == "changed" else ready
-                if ready != 'verified' or latest is None:
-                    if latest is not None and latest['source_sig'] != snapshot['source_sig']:
-                        self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
-                    return False
             else:
                 write_state = None
-                observed = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-                latest = _observed_snapshot(self, observed)
+                # Compare the very rows readiness inspected, including when it refused.
+                observation = {}
                 ready = patient_context_refresh_readiness._inference_ready(ledger, pid, cfg, deadline=self.deadline, complete=self.complete,
-                                         allow_dependency_repair=lane != "A", source_keys=source_keys)
-                self.readiness_state = 'verified' if ready else 'unknown'
-                if latest['source_sig'] != snapshot['source_sig']:
-                    self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                    allow_dependency_repair=lane != "A", source_keys=source_keys, observed_out=observation)
+                observed = observation.get("snapshot") or patient_context_refresh_sources._snapshot(
+                    ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
                 ready = 'verified' if ready else 'unknown'
-            actual = next((row for row in latest["sources"] if self.selected_source is not None
-                           and context_plan.source_key(row) == context_plan.source_key(self.selected_source)), None)
+            latest = _observed_snapshot(self, observed)
+            self.readiness_state = "moved" if latest is not observed and ready == "changed" else ready
+            if latest is not None and latest["source_sig"] != snapshot["source_sig"]:
+                self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                return False
+            if ready != "verified" or latest is None:
+                return False
+            # A new source or a change in acquisition need not invalidate a scoped summary.
+            # They do invalidate its first-full exemption before the generation is reserved.
+            if require_full and not patient_context_refresh_sources._full_coverage(latest):
+                self.readiness_state = 'moved'
+                return False
+            key = context_plan.source_key(self.selected_source) if self.selected_source is not None else None
             cached = (write_state is not None and latest is observed and write_state['cloud'] == (self.cloud_input is not None)
-                and write_state['source_key'] == (context_plan.source_key(self.selected_source)
-                                                  if self.selected_source is not None else None))
-            unchanged = (latest["source_sig"] == snapshot["source_sig"]
-                    and (self.cloud_input is None or (write_state['cloud_input'] if cached
+                      and write_state['source_key'] == key)
+            unchanged = ((self.cloud_input is None or (write_state['cloud_input'] if cached
                          else patient_context_refresh_state._cloud_input_binding(ledger.db, pid, latest)) == self.cloud_input)
-                    and ready == "verified"
                     and (after_commit or (write_state['scan_sig'] if cached
                                           else patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
                          == self.frozen_scan_sig
                          and patient_context_refresh_state._published_version(ledger.db, pid) == self.frozen_ver)
-                    and (self.selected_source is None or actual is not None
-                         and (write_state['occurrence'] if cached
-                              else patient_context_refresh_state._digest(
-                                  patient_context_refresh_sources._source_occurrence(ledger.db, pid, actual)))
-                             == patient_context_refresh_state._digest(self.selected_occurrence)))
+                    and _selected_occurrence_matches(self, latest, write_state if cached else None))
             if not unchanged:
-                if ready == 'verified':
-                    self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                self.readiness_state = 'changed' if self.answer_stale(latest) else 'moved'
+                return False
+            fence = (self.generation_plan or {}).get("publication_fence") if lane == "A" else None
+            if (not after_commit and fence is not None and fence != patient_context_refresh_state._publication_fence(
+                    patient_context_refresh_state._overview_rows(ledger.db, pid))):
+                self.readiness_state = 'moved'
                 return False
             if (not self.admit() or self.generation_claim is not None
                     and not context_quota.owns(ledger.db, pid, self.generation_claim,
@@ -368,6 +388,12 @@ class _Unit:
 
     def generation_admit(self):
         """Whether the pass is still admitted and still owns the generation slot it claimed, if any."""
+        # Cloud sends have their own provider_current fence. A local overview
+        # can lose its input or publication between the format probe and body.
+        if self.generation_claim is not None and self.provider is None and not self.generation_quality:
+            # A comparison uses the local pass after it published its own
+            # overview, just as in begin_generation and provider_current.
+            return self.current(after_commit=self.shadow_unit is not None)
         return self.admit() and (self.generation_claim is None or context_quota.owns(
             self.ledger.db, self.pid, self.generation_claim, now=patient_context_refresh_state.time.time()))
 
@@ -387,7 +413,9 @@ class _Unit:
         with patient_context_refresh_sources._scan_writer_wait(ledger.db, self.deadline):
             try:
                 ledger.db.execute('BEGIN IMMEDIATE')
-                if not extract_llm._writer_current(full=True) or not self.current(after_commit=after_commit):
+                first_full = generation_plan['catchup'] and not generation_plan['rebuilt']
+                if not extract_llm._writer_current(full=True) or not self.current(
+                        after_commit=after_commit, require_full=first_full):
                     raise patient_context_refresh_state.Deferred('patient_context_readiness_unverified')
                 stamp = patient_context_refresh_state.time.time()
                 remaining = self.deadline - patient_context_refresh_state.time.monotonic()
@@ -867,6 +895,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
     import cloud_inference
     import cloud_profile_contract
     pid, lane, snapshot, source_keys, stats = claim.pid, claim.lane, claim.snapshot, claim.source_keys, claim.stats
+    migrating = (claim.generation_plan or {}).get("migration")
     if lane == "A":
         # Facts need hydrated items; the hydrated read must still match the
         # selection-time signature the reused progress reset came from.
@@ -875,7 +904,7 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
             return None, {"status": "source_changed", "done": 0, **stats}
         hydrated["_cloud_scan"] = snapshot.get("_cloud_scan")
         try:
-            snapshot = patient_context_refresh_sources._overview_request(ledger.db, pid, cfg, hydrated)
+            snapshot = hydrated if migrating else patient_context_refresh_sources._overview_request(ledger.db, pid, cfg, hydrated)
         except cloud_inference.CloudFallback:
             return None, {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified", **stats}
     frozen_scan_sig = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
@@ -886,7 +915,10 @@ def _open_unit(ledger, cfg, claim, *, now, workday_id, deadline, admit, complete
         meta.update(source_scope=source_keys, source_coverage=snapshot['source_coverage'])
     # One reading gives the mode and, when it is off, why: the unit's decisions and its quality
     # step all use this reading.
-    mode, off_reason = extract_llm.cloud_route_mode(ledger, cfg, "patient_context", pid)
+    # A migration cannot dispatch, supersede or shadow a paid unit. It may
+    # only project verified evidence or ask the already admitted local lane.
+    mode, off_reason = (("off", None) if migrating or lane == "B" and snapshot.get("_chat_review") else
+                        extract_llm.cloud_route_mode(ledger, cfg, "patient_context", pid))
     if role == "local" and mode == "on":
         # The cloud took this patient between its selection and now: a local lane never sends.
         return None, {"status": "deferred", "done": 0, "reason": "patient_context_role_changed", **stats}

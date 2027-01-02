@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from homecare_records import InvalidFields
-from homecare_store import Conflict
+from homecare_store import Conflict, transaction
 import homecare_testkit as kit
 import pharmacy_read_carryover_registration as registration
 from test_pharmacy_medication_changes import _drug, _world
@@ -687,6 +687,30 @@ class ReadCarryoverApi(TestCase):
         body = self.reviewed(request)
         record = self.w.write("prescription.create", body)["record"]
         self.assertEqual(record["lines"][0]["pack_exclusion"], "preference")
+
+    def test_reuse_resolved_draft_source_and_recheck_merge_on_save(self):
+        queries = []
+        self.db.set_trace_callback(queries.append)
+        try:
+            offered = self.adoption()
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual(sum("SELECT merged_into FROM pharmacy_rx_sources" in q for q in queries), 1)
+        self.assertTrue(offered["adopted"]["prep_groups"])
+        sources = registration.sources
+        old = sources.find(self.db, self.values["institution"], self.values["department"])
+        with transaction(self.db):
+            target = sources.link_or_create_tx(self.db, "合成統合先", self.values["department"])
+        merged = sources.merge(self.db, old, target, "合成の統合", expected_version=1, actor=self.w.actor)
+        self.values["institution"] = "合成統合先"
+        request = self.adoption()
+        self.assertEqual(request["adopted"], offered["adopted"])
+        self.assertNotEqual(request["candidate_digest"], offered["candidate_digest"])
+        self.values["prep_groups"] = [self.group]
+        body = self.reviewed(request)
+        sources.unmerge(self.db, old, "合成の解除", expected_version=merged["version"], actor=self.w.actor)
+        with self.assertRaises(InvalidFields):
+            self.w.write("prescription.create", body)
 
     def test_earlier_or_stale_partner_cannot_replace_actual_comparison(self):
         request = self.adoption()

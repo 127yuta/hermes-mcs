@@ -92,6 +92,50 @@ def test_explicit_change_replaces_exported_duplicate(tmp_path, terminal):
     assert path.read_text() == 'OTHER=keep\nTYPESAFE_API_KEY=synthetic-new\n'
 
 
+@pytest.mark.parametrize('index', range(3))
+@pytest.mark.parametrize('extra', ['export ', 'export    ', 'export\t', None])
+def test_only_a_valid_key_replacement_preserves_an_explicit_grant(tmp_path, terminal, capsys, index, extra):
+    key, _ = api_key_setup.KEYS[index]
+    switch = mcs_util.provider_switches()[key]
+    path = tmp_path / '.env'
+    preserved = b'# unrelated\r\nOTHER=keep\r\n'
+    duplicate = f'{extra}{key}=synthetic-duplicate\r\n' if extra else ''
+    path.write_bytes(preserved + f'{key}=synthetic-old\r\n{duplicate}{switch}=on\r\n'.encode())
+    path.chmod(0o600)
+    selections = ['2', '2', '2', '1']
+    selections[index] = '1'
+    answers(terminal, selections, [fitting_key(index)])
+    assert api_key_setup.run(tmp_path) == 0
+    assert path.read_bytes().startswith(preserved)
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert mcs_util.stored_provider_key_problem(key, tmp_path) is None
+    assert mcs_util.saved_provider_key_matches(key, tmp_path, fitting_key(index))
+    assert mcs_util.provider_enabled(key, tmp_path, require_explicit=True) is (extra is None)
+    output = capsys.readouterr()
+    assert 'synthetic' not in output.out + output.err
+
+
+@pytest.mark.parametrize('previous', ['', 'MCS_OPENAI_API_KEY="broken\n'])
+def test_registration_does_not_reactivate_an_orphaned_grant(tmp_path, terminal, previous):
+    path = tmp_path / '.env'
+    path.write_text(previous + 'MCS_OPENAI_ENABLED=on\n')
+    path.chmod(0o600)
+    answers(terminal, ['2', '2', '1', '1'], [fitting_key(2)])
+    assert api_key_setup.run(tmp_path) == 0
+    assert mcs_util.provider_enabled('MCS_OPENAI_API_KEY', tmp_path, require_explicit=True) is False
+    assert mcs_util.saved_provider_key_matches('MCS_OPENAI_API_KEY', tmp_path, fitting_key(2))
+
+
+def test_repair_cannot_delete_a_neighbour_hidden_by_a_control_character(tmp_path, terminal):
+    path = tmp_path / '.env'
+    before = b'MCS_OPENAI_API_KEY=synthetic-old\vOTHER=keep\nMCS_OPENAI_ENABLED=on\n'
+    path.write_bytes(before)
+    path.chmod(0o600)
+    answers(terminal, ['2', '2', '1', '1'], [fitting_key(2)])
+    assert api_key_setup.run(tmp_path) == 1
+    assert path.read_bytes() == before
+
+
 def test_post_publication_failure_reports_unknown(tmp_path, terminal, capsys):
     answers(terminal, ['1', '2', '2', '1'], ['synthetic-key'])
     original = api_key_setup.safe_io.atomic_write

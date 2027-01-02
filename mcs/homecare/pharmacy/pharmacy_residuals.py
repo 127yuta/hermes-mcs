@@ -408,7 +408,7 @@ def matching_lines(row, rx):
 
 def attach_day_reasons(db, patient, records):
     """Review holds once for the page, including prescriptions with no inquiry."""
-    page_courses = [adjustments.conversion_courses(db, rx) for rx in records]
+    page_courses = adjustments.page_conversion_courses(db, patient, records)
     regimen.check_holds(db, patient, [course for courses in page_courses for course in courses])
     for rx, courses in zip(records, page_courses, strict=True):
         rx["residual_day_reasons"] = [course.day_reason() for course in courses]

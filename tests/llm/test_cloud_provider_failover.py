@@ -14,6 +14,13 @@ import cloud_circuit
 from ledger import Ledger
 
 
+def _credentials(root, keys):
+    # Keep both switches on so removing a key tests that key's absence alone.
+    env = root / ".env"
+    env.write_text("MCS_ANTHROPIC_ENABLED=on\nMCS_OPENAI_ENABLED=on\n" + keys)
+    env.chmod(0o600)
+
+
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     now = datetime(2026, 12, 22, 12, tzinfo=cloud_policy.JST).timestamp()
@@ -23,9 +30,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     import cloud_inference
     monkeypatch.setattr(cloud_inference, "HOME", str(tmp_path))
-    env = tmp_path / ".env"
-    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
-    env.chmod(0o600)
+    _credentials(tmp_path, "MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
     with closing(Ledger(str(tmp_path / "ledger.db"))) as db:
         yield tmp_path, db
 
@@ -79,7 +84,7 @@ def test_auto_offers_every_keyed_provider_under_its_own_models(world, model):
         "gpt-6-luna", "low" if model == "gpt-6-luna" else "medium")
     for env, provider in (("MCS_ANTHROPIC_API_KEY=synthetic-a\n", "anthropic"),
                           ("MCS_OPENAI_API_KEY=synthetic-b\n", "openai")):
-        (root / ".env").write_text(env)
+        _credentials(root, env)
         settings, errors = cloud_policy.resolve_settings(cfg, str(root))
         assert (settings["provider"], settings["mode"], errors) == (provider, "on", [])
         assert list(cloud_profile_contract.offered_profiles(cfg, str(root))) == [provider]
@@ -137,7 +142,7 @@ def test_every_provider_stopped_keeps_the_first_with_its_reason(world):
 
 def test_a_keyless_alternate_is_skipped(world):
     root, db = world
-    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    _credentials(root, "MCS_ANTHROPIC_API_KEY=synthetic-a\n")
     cfg = _cfg(root)
     _stop(db, "anthropic")
     selection, errors = _choose(root, db, cfg)
@@ -264,7 +269,7 @@ def test_patient_context_also_moves_to_the_alternate(world, purpose):
     _stop(db, "anthropic")
     selection, errors = _choose(root, db, cfg, "patient_context", purpose)
     assert errors == [] and selection["provider"] == "openai"
-    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    _credentials(root, "MCS_ANTHROPIC_API_KEY=synthetic-a\n")
     selection, errors = _choose(root, db, cfg, "patient_context", purpose)
     assert selection["provider"] == "anthropic" and errors == ["payment_required"]
 
@@ -315,7 +320,7 @@ def test_a_stand_in_that_cannot_send_gets_no_settings(world):
     cfg["cloud_llm"]["mode"] = "dry_run"
     assert judged() is None
     cfg["cloud_llm"]["mode"] = "on"
-    (root / ".env").write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\n")
+    _credentials(root, "MCS_ANTHROPIC_API_KEY=synthetic-a\n")
     assert judged() is None
 
 

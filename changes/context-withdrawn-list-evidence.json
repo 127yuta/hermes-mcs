@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "箇条書きに含まれる撤回済みの報告を区別",
+  "summary": "引用に箇条書きの記号や空白が含まれる場合も、撤回済みの中止報告と服用実績が矛盾すると誤って扱わないようにしました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "同じ投稿に複数の報告がある場合は、原文上の位置を照合し、撤回の対象になっていない報告を残します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_projection.py"
+  ]
+}

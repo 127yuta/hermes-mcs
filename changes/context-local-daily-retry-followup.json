@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "クラウド送信の対象外の患者でも資料の再点検後の待機時間を守るように修正",
+  "summary": "クラウド送信を有効にしていても、送信対象外の患者をローカルで再点検するときは、延期から60秒間は同じ資料への要求を繰り返しません。応答に60秒以上かかっても、延期の記録後に結果の保存が中断した場合は、再起動後も残り時間を待ちます。",
+  "upgrade": "追加操作は不要です。旧形式の自動保留は、原典から患者と処理元を確認できる通常のローカル走査に限り、従来の期限後に再点検します。クラウドの送信対象や承認条件は変わりません。",
+  "details": [
+    "延期の記録時に、同じ原典、入力、処理方式と予約であることを照合します。別の処理が予約を差し替えた場合は、その予約の期限を変更しません。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": [
+    "mcs/patients/patient_context_refresh_readiness.py",
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_work.py"
+  ]
+}

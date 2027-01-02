@@ -20,7 +20,7 @@ CFG = {"cloud_llm": {"mode": "off"}, "semantic": JEV_ON}
 @pytest.fixture(autouse=True)
 def provider(monkeypatch):
     keys = {"anthropic": "synthetic-key"}
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: keys.get(name))
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: keys.get(name))
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
     return keys
 

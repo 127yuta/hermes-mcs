@@ -20,7 +20,8 @@ def test_cloud_reads_full_original_after_local_checkpoint(runtime, cloud, monkey
     seed(ledger, body=body)
     configured = cloud_inference.resolve_cloud_settings({})
     with monkeypatch.context() as patch:
-        patch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: {**configured, "mode": "off"})
+        patch.setattr(cloud_inference, "resolve_cloud_settings",
+                      lambda cfg, *, route=None, root=None: {**configured, "mode": "off"})
         patch.setattr(extract_llm, "_cloud_mode", lambda *args: "off")
         follow_cloud_mode(patch, extract_llm)
         patch.setattr(extract_llm_prepare, "_cloud_mode", extract_llm._cloud_mode)

@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "処方箋の読取りと前回調剤案の確認で重複する照会を削減",
+  "summary": "処方箋をまとめて読み取るときや前回の調剤案を確認するときに、同じ記録を繰り返し読み込む処理を減らしました。表示する候補、閲覧範囲、登録時の再確認に変更はありません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "旧方式のキーが一致した紙の競合と、患者本人の比較対象を一緒に取得します。再撮影した登録済みの紙と比較候補の調剤条件もまとめて取得します。",
+    "前回調剤案の照合には、同じ取引で確認した処方元の統合先を使います。前回処方に別の番号が保存されている場合は統合先を照会します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_read_matches.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/homecare/pharmacy/pharmacy_read_carryover_registration.py"
+  ]
+}

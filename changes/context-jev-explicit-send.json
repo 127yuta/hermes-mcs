@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "患者の概況・資料と抽出結果の外部品質確認に、Jevへの送信設定を反映",
+  "summary": "患者の概況・資料と投稿の抽出結果を外部で品質確認するには、Jev専用のキーと送信設定の明示的なオンが必要です。キーだけを登録した場合は送信しません。再確認や修復後の判定でも、送信直前に設定を確認します。ローカル判定や通常の意味解析の設定は変わりません。",
+  "upgrade": "これらの品質確認にJevを使う場合は、登録したキーを確認し、Jevへの送信をオンにしてください。すでにオンの場合、追加操作は不要です。保存済みの回答や、不合格・結果不明の記録は引き続き照合します。",
+  "details": ["新しい外部判定はJev専用キーと送信許可の両方を確認します。保存済みの判定や送信済みの回答は、送信をオフにした後も照合できます。"],
+  "refs": ["mcs/semantic/semantic_jev.py", "mcs/semantic/semantic_drain.py", "mcs/patients/patient_context_quality_controller.py"],
+  "meaning_contract": "unchanged"
+}

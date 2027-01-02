@@ -1,0 +1,13 @@
+{
+  "category": "security",
+  "title": "共有する稼働状況に含める患者コンテキストの計測状態を制限",
+  "summary": "患者コンテキストの計測状態は、計測済み、前回値の引き継ぎ、不明の3種類だけを書き出します。",
+  "upgrade": "追加操作は不要です。状態スナップショットの形式と項目名は変わりません。",
+  "details": [
+    "patient_context_status は recorded、stale_measurement、unknown だけを受け付けます。それ以外の値は書き出さず、項目名を unavailable に載せます。"
+  ],
+  "refs": [
+    "mcs/ops/status_snapshot.py",
+    "tests/ops/test_status_snapshot.py"
+  ]
+}

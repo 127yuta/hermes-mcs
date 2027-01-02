@@ -202,7 +202,7 @@ def test_keyless_cloud_keeps_route_identity_and_finishes_same_pipeline(runtime, 
     import cloud_policy
     import extract_llm
     import semantic_jev
-    from anthropic_context_testkit import CFG
+    from anthropic_context_testkit import CFG, resolve_worker_settings
     from test_patient_context_refresh import seed, step
     import patient_context_refresh_state as state
 
@@ -210,8 +210,7 @@ def test_keyless_cloud_keeps_route_identity_and_finishes_same_pipeline(runtime, 
     monkeypatch.setitem(CFG, 'cloud_llm', {'mode': 'on', 'provider': provider,
                                          'project_ids': [1], 'routes': ['patient_context']})
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda cfg: cloud_policy.resolve_settings(cfg, extract_llm.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
     monkeypatch.setattr(semantic_jev, 'api_key', lambda *args: jev_key)
     monkeypatch.setattr(cloud_inference, 'CloudInferenceUnit',
@@ -277,7 +276,7 @@ def test_local_judge_quality_pass_is_bound_without_external_jev_spend(quality_ow
     if judge == 'default':
         cfg['semantic'].pop('mode')
         cfg['semantic'].pop('judge', None)
-        monkeypatch.setattr(semantic_jev, 'api_key', lambda root=None: None)
+        monkeypatch.setattr(semantic_jev, 'api_key', lambda root=None, require_explicit=False: None)
     else:
         cfg['semantic']['judge'] = 'local'
     cfg['semantic']['daily_request_budget'] = 0

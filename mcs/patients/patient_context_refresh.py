@@ -22,6 +22,7 @@ from inference_version import VERSION_KEY as VERSION_KEY, current_meta_pred as c
 import patient_context_plan as context_plan  # noqa: F401 - retained module alias
 import patient_context_selection as context_selection  # noqa: F401 - retained module alias
 import patient_context_schedule as context_schedule
+import patient_context_migration as migration
 import patient_context_quota as context_quota  # noqa: F401 - retained module alias
 import mcs_queries as context_queries  # noqa: F401 - retained module alias
 import patient_context_refresh_state
@@ -165,6 +166,7 @@ from patient_context_refresh_selection import (
     _release_patient_lock,
     _scan_covered as _scan_covered,
     _scan_key,
+    _same_turn,
     _select_patient as _select_patient,
     _selection_lock as _selection_lock,
     _wait_selection_lock as _wait_selection_lock
@@ -233,7 +235,7 @@ def run_due(ledger, cfg, *, deadline, admit, complete=None, local_admit=None, ro
     if unit is None:
         if record_status_enabled:
             # One bounded slice of the counts doctor reads; it never changes this unit.
-            _record_status_quietly(ledger, cfg, deadline)
+            _record_status_quietly(ledger, cfg, deadline, role=role)
         unit = _run_due(ledger, cfg, deadline=deadline, admit=admit,
                         complete=complete, local_admit=local_admit, role=role)
     try:
@@ -262,7 +264,19 @@ STATUS_RECORD_SLICE_S = 10
 _STATUS_COUNT = "_patient_context_status_count"
 
 
-def record_status(ledger, cfg, *, deadline):
+def status_count_ready(ledger):
+    """Has the worker served the startup or post-write wait and can it take a slice?"""
+    count = getattr(ledger, _STATUS_COUNT, None)
+    return (count is not None and getattr(ledger, "_patient_context_completed", None) is None
+            and patient_context_refresh_state.time.monotonic() - count["since"] >= STATUS_RECORD_INTERVAL_S)
+
+
+def status_count_active(ledger):
+    """Whether there is another slice or a pending write for this count."""
+    return "started" in getattr(ledger, _STATUS_COUNT, {})
+
+
+def record_status(ledger, cfg, *, deadline, role="any"):
     """Advance this worker's count of every patient's work state by one slice, storing it once complete.
 
     Each call resumes after the last patient counted, so the count finishes however many
@@ -271,6 +285,7 @@ def record_status(ledger, cfg, *, deadline):
     only, never patients. A finished count whose write found no time or a busy database
     is kept and written by a later call without counting again. Returns a fixed code."""
     import extract_llm
+    from mcs_util import HOME
     clock = patient_context_refresh_state.time
     db = ledger.db
     if not options(cfg)["enabled"]:
@@ -280,20 +295,36 @@ def record_status(ledger, cfg, *, deadline):
     if _STATUS_COUNT not in ledger.__dict__:
         ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
     count = ledger.__dict__[_STATUS_COUNT]
-    if clock.monotonic() - count["since"] < STATUS_RECORD_INTERVAL_S:
+    if not status_count_ready(ledger):
         return "waiting"
     wall_now = clock.time()
-    stored_at = patient_context_status.recorded_work_counts_stored_at(db, wall_now)
+    recorded, stored_at, row_id = patient_context_status.recorded_work_count_row(db, wall_now)
+    if stored_at is not None and not patient_context_status.valid_work_count_time(stored_at, wall_now):
+        # A clock rollback must not make a future write suppress every slice.
+        stored_at = None
+    # Once a write was old enough for a recount, moving the wall clock back must
+    # neither renew the child's turn nor discard the local rescue between slices.
+    # This is worker state, independent of both the current attempt and the inference contract.
+    wait = getattr(ledger, "_patient_context_status_worker_wait", None)
+    same_write = wait is not None and wait[0] == row_id
+    expired = same_write and clock.monotonic() >= wait[1]
+    recent = stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S
     if "started" not in count:
-        if stored_at is not None and wall_now - stored_at < STATUS_RECORD_INTERVAL_S:
+        age = recorded["age_s"]
+        if not same_write and (recent or age is not None and age < STATUS_RECORD_INTERVAL_S):
             return "fresh"
-        age = patient_context_status.recorded_work_counts(db, wall_now)["age_s"]
-        if age is not None and age < STATUS_RECORD_INTERVAL_S:
+        # Only a local lane probes the recorder, only when starting a count.
+        # A stalled child cannot extend the wait by more than one interval.
+        if (role == "local" and not expired and stored_at is not None and recorded["state"] == "fresh"
+                and recorded["computed_at"] <= stored_at and wall_now - stored_at < 2 * STATUS_RECORD_INTERVAL_S
+                and cloud_backlog.role_alive(HOME, cloud_backlog.status_worker_role()) is True):
+            if not same_write:
+                ledger._patient_context_status_worker_wait = (row_id, clock.monotonic() + STATUS_RECORD_INTERVAL_S)
             return "fresh"
         counts, archived = patient_context_refresh_readiness.empty_status_counts()
-        count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived, content=None)
-    elif stored_at is not None and (stored_at > count["started"]
-                                    or wall_now - stored_at < STATUS_RECORD_INTERVAL_S):
+        count.update(started=wall_now, after=None, checked=0, counts=counts, archived=archived,
+                     migration=migration.empty_counts(), content=None)
+    elif not same_write and stored_at is not None and (stored_at > count["started"] or recent):
         # Another worker stored a count while this worker was still counting: drop duplicate work.
         ledger.__dict__[_STATUS_COUNT] = {"since": clock.monotonic()}
         return "fresh"
@@ -314,12 +345,14 @@ def record_status(ledger, cfg, *, deadline):
             # The worker's writer has no progress handler here, so a read that returns is
             # whole: it is kept even past the slice, never read again by every later unit.
             checked = patient_context_refresh_readiness.count_status(
-                db, cfg, patients, count["counts"], count["archived"], deadline=stop, interruptible=False)
+                db, cfg, patients, count["counts"], count["archived"], deadline=stop, interruptible=False,
+                migration_counts=count["migration"])
             if checked:
                 count["after"], count["checked"] = patients[checked - 1], count["checked"] + checked
             if checked < len(patients):
                 return "counting"
             count["content"] = {"counts": dict(count["counts"]), "archived": dict(count["archived"]),
+                                "migration": dict(count["migration"]),
                                 "patients": count["checked"] - count["archived"]["patients"],
                                 "computed_at": count["started"]}
         # The write waits for a busy database only within this slice, never into the unit's time.
@@ -356,10 +389,10 @@ def record_status(ledger, cfg, *, deadline):
         os.close(fd)
 
 
-def _record_status_quietly(ledger, cfg, deadline):
+def _record_status_quietly(ledger, cfg, deadline, *, role):
     """Run ``record_status`` for a unit; a failure is reported with fixed fields and never reaches the unit."""
     try:
-        return record_status(ledger, cfg, deadline=deadline)
+        return record_status(ledger, cfg, deadline=deadline, role=role)
     except Exception as exc:
         # The count may hold part of a failed slice: drop it and wait an interval before a new one.
         ledger.__dict__[_STATUS_COUNT] = {"since": patient_context_refresh_state.time.monotonic()}
@@ -407,13 +440,16 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
     the publisher fence, not this lock, decides whether the save is still current."""
     returned = []
     patient_lock = []
+    previous = ledger.__dict__.get(_PREFER)
     prefer = _preferred_patient(ledger, cfg)
+    # Only expiration, not a child or paid-history wait, ends a bounded turn here.
+    yield_pid = previous[0] if previous is not None and prefer is None else None
     history_waits = _history_waits(ledger)
     if prefer in history_waits:
         prefer = None
     unit = _run_due_unit(ledger, cfg, deadline=deadline, admit=admit, complete=complete,
                          local_admit=local_admit, returned=returned, role=role,
-                         patient_lock=patient_lock, prefer=prefer,
+                         patient_lock=patient_lock, prefer=prefer, yield_pid=yield_pid,
                          passed_over=_child_waits(ledger, role), history_waits=history_waits)
     try:
         try:
@@ -437,6 +473,8 @@ def _run_one_unit(ledger, cfg, *, deadline, admit, complete, local_admit, role):
         # used up, or another worker holds its lock): the fair turn decides from the next pass,
         # instead of reading it again every pass.
         ledger.__dict__.pop(_PREFER, None)
+    if yield_pid is not None and selected is not None and selected != yield_pid and isinstance(result, dict):
+        result["continuation_yielded"] = 1
     _remember_patient(ledger, selected, result)
     # A normal return relinquishes only the usable quota lease. Suspended paid
     # work, exceptions and generator close retain their existing ownership.
@@ -477,31 +515,48 @@ def _preferred_patient(ledger, cfg):
     return pid
 
 
-def _child_waits(ledger, role):
-    """The patients this worker passes over while their unit waits for a context child.
+def _active_waits(ledger, name):
+    """Drop expired selection hints, including the dictionary after the last wait."""
+    waits = ledger.__dict__.get(name)
+    if waits:
+        now = patient_context_refresh_state.time.monotonic()
+        for pid in [pid for pid, until in waits.items() if until <= now]:
+            del waits[pid]
+    if not waits:
+        ledger.__dict__.pop(name, None)
+    return waits or {}
 
-    Only a takeover waits for a child; any other role forgets the waits."""
-    waits = ledger.__dict__.get(_CHILD_WAIT)
+
+def _remember_wait(ledger, name, pid, seconds, *, per_pass=1):
+    # One worker per ledger, resident passes at least a second apart.
+    limit = seconds * per_pass
+    waits = _active_waits(ledger, name)
+    # Even a faster direct caller cannot evict a live wait. A cache miss
+    # still goes through the usual request history, reservation and retry gates.
+    if pid in waits or len(waits) < limit:
+        waits[pid] = patient_context_refresh_state.time.monotonic() + seconds
+        ledger.__dict__[name] = waits
+
+
+def _forget_wait(ledger, name, pid):
+    waits = ledger.__dict__.get(name)
+    if waits is not None:
+        waits.pop(pid, None)
+        if not waits:
+            ledger.__dict__.pop(name, None)
+
+
+def _child_waits(ledger, role):
+    """Only a takeover waits for a child; any other role forgets the waits."""
     if role != "local_takeover":
         ledger.__dict__.pop(_CHILD_WAIT, None)
         return frozenset()
-    if not waits:
-        return frozenset()
-    now = patient_context_refresh_state.time.monotonic()
-    for pid in [pid for pid, until in waits.items() if until <= now]:
-        del waits[pid]
-    return frozenset(waits)
+    return frozenset(_active_waits(ledger, _CHILD_WAIT))
 
 
 def _history_waits(ledger):
     """Patients this worker paces individually after a proven paid-history conflict."""
-    waits = ledger.__dict__.get(_HISTORY_WAIT)
-    if not waits:
-        return frozenset()
-    now = patient_context_refresh_state.time.monotonic()
-    for pid in [pid for pid, until in waits.items() if until <= now]:
-        del waits[pid]
-    return frozenset(waits)
+    return frozenset(_active_waits(ledger, _HISTORY_WAIT))
 
 
 def _next_unit_ready(result):
@@ -525,14 +580,14 @@ def _remember_patient(ledger, pid, result):
     if pid is None or not isinstance(result, dict):
         return
     if result.get("reason") == CHILD_WAIT_REASON:
-        ledger.__dict__.setdefault(_CHILD_WAIT, {})[pid] = (
-            patient_context_refresh_state.time.monotonic() + CHILD_WAIT_S)
-    history = ledger.__dict__.setdefault(_HISTORY_WAIT, {})
+        _remember_wait(ledger, _CHILD_WAIT, pid, CHILD_WAIT_S, per_pass=CHILD_WAIT_UNITS)
+    elif result.get("done"):
+        _forget_wait(ledger, _CHILD_WAIT, pid)
     if (result.get("reason") == "patient_context_cloud_not_sent"
             and result.get("cloud_refusal") in cloud_send_admission.HISTORY_CODES):
-        history[pid] = patient_context_refresh_state.time.monotonic() + HISTORY_WAIT_S
+        _remember_wait(ledger, _HISTORY_WAIT, pid, HISTORY_WAIT_S)
     else:
-        history.pop(pid, None)
+        _forget_wait(ledger, _HISTORY_WAIT, pid)
     previous = ledger.__dict__.get(_PREFER)
     if _next_unit_ready(result) and not result.get("rescan"):
         units, since = ((previous[1] + 1, previous[2]) if previous is not None and previous[0] == pid
@@ -558,7 +613,7 @@ class _Claim(NamedTuple):
 
 
 def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role, patient_lock, prefer,
-                passed_over, history_waits):
+                passed_over, history_waits, yield_pid=None):
     """Select the pass's unit and claim it: the lane's turn and the attempt are written under the
     writer fence, after the selection is checked again.
 
@@ -570,12 +625,16 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
         scan_observed = {}
         best, pid, scan_rotation, scanned, waiting, covered, scan_reads, scan_interrupts = _select_patient(
             ledger, cfg, now, deadline, admit, complete, observed_out=scan_observed, role=role,
-            patient_lock_out=patient_lock, prefer=prefer, passed_over=passed_over,
+            patient_lock_out=patient_lock, prefer=prefer, yield_pid=yield_pid, passed_over=passed_over,
             history_waits=history_waits)
         stats = {"scanned": scanned, "waiting": waiting, "covered": covered,
                  "scan_reads": scan_reads, "scan_interrupts": scan_interrupts,
                  "scan_ms": _elapsed_ms(started)}
         stats.update({key: scan_observed[key] for key in _SCAN_COUNTER_KEYS if key in scan_observed})
+        if "edit_review_at" in scan_observed:
+            stats["edit_waiting"] = 1
+            if "edit_publication_age_s" in scan_observed:
+                stats["edit_publication_age_s"] = scan_observed["edit_publication_age_s"]
         if pid is not None and pid == prefer:
             stats["continued"] = 1   # the patient this worker stayed with, not the fair turn's
         selected_at = patient_context_refresh_state.time.monotonic()
@@ -605,6 +664,9 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                       else "patient_context_patient_invalid" if skipped
                       else "patient_context_waiting" if waiting
                       else NOTHING_DUE_REASON if idle else "patient_context_scan_incomplete")
+            if (reason == "patient_context_waiting" and not scan_interrupts
+                    and "edit_review_at" in scan_observed):
+                stats["edit_review_at"] = scan_observed["edit_review_at"]
             return None, {"status": "deferred" if waiting or not covered else "complete", "done": 0,
                           **({"reason": reason} if waiting or not covered or idle else {}), **stats}
         snapshot, progress, frozen_ver = best[lane]
@@ -624,12 +686,13 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     ledger.db.rollback()
                     return None, {"status": "deferred", "done": 0, "reason": "patient_context_scan_incomplete", **stats}
                 # Another patient's scan, of either role, may advance without consuming this lane's turn.
-                same_rotation = (latest_rotation[1] == scan_rotation[1]
-                    and {k: v for k, v in latest_rotation[0].items() if k not in _SCAN_KEYS}
-                        == {k: v for k, v in scan_rotation[0].items() if k not in _SCAN_KEYS})
+                same_rotation = _same_turn(latest_rotation, scan_rotation, _SCAN_KEYS)
                 current = (patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN < deadline and admit()
                     and extract_llm._writer_current(full=True)
                     and patient_context_refresh_state._published_version(ledger.db, pid) == frozen_ver
+                    and (lane != "A" or not (generation_plan or {}).get("publication_fence")
+                         or patient_context_refresh_state._publication_fence(
+                             patient_context_refresh_state._overview_rows(ledger.db, pid)) == generation_plan["publication_fence"])
                     and same_rotation
                     and ready == "verified" and actual is not None and actual['source_sig'] == snapshot['source_sig'])
                 if not current:
@@ -637,16 +700,29 @@ def _claim_unit(ledger, cfg, *, now, workday_id, deadline, admit, complete, role
                     changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
                     return None, {"status": "source_changed" if changed else "deferred", "done": 0,
                                   **({"reason": "patient_context_readiness_unverified"} if not changed else {}), **stats}
-                rotation = latest_rotation[0]
+                rotation = dict(latest_rotation[0])
+                rotation.pop(scan_key + "_idle", None)
                 if lane != "A":
                     # B/C may use a wider cohort than the last overview attempt.
                     # Keep that attempt's retry state bound to its original input.
                     progress, _ = patient_context_refresh_state._latest(
                         ledger.db, patient_context_refresh_state.PROGRESS, pid)
-                progress = {**progress, "last_attempt": now,
-                            "last_attempt_unit": rotation.get("units", 0) + 1,
-                            "workday_id": workday_id,
-                            **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"], "source_scope": source_keys} if lane == "A" else {})}
+                if (generation_plan or {}).get("migration"):
+                    # The old publication keeps its workday, eligibility and retry state.
+                    # Only a generation lease, not this observation, owns the right to infer.
+                    prior = progress.get(migration.RETRY)
+                    count = (prior.get("attempts", 0) if isinstance(prior, dict)
+                             and prior.get("input_key") == generation_plan["input_key"] else 0)
+                    until = now + max(0, deadline - patient_context_refresh_state.time.monotonic())
+                    progress = {**progress, migration.RETRY: migration.retry(
+                        generation_plan, "processing", until, attempts=count if type(count) is int else 0)}
+                    stats["migration"] = generation_plan["migration"]
+                else:
+                    progress = {**progress, "last_attempt": now,
+                                "last_attempt_unit": rotation.get("units", 0) + 1,
+                                "workday_id": workday_id,
+                                **({"source_sig": snapshot["source_sig"], "input_sig": snapshot["input_sig"],
+                                    "source_scope": source_keys} if lane == "A" else {})}
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
                 patient_context_refresh_state._replace(ledger, patient_context_refresh_state.PROGRESS, 0, {**rotation, "cursor": next_cursor, "units": rotation.get("units", 0) + 1}, scan_rotation[1])
                 if not extract_llm._writer_current(full=True):
@@ -698,7 +774,7 @@ def _unit_result(u):
 
 
 def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, returned, role="any",
-                  patient_lock=None, prefer=None, passed_over=(), history_waits=()):
+                  patient_lock=None, prefer=None, passed_over=(), history_waits=(), yield_pid=None):
     if ledger.db.in_transaction:
         return {"status": "deferred", "done": 0, "reason": "transaction_active"}
     local_admit = local_admit or admit
@@ -714,7 +790,7 @@ def _run_due_unit(ledger, cfg, *, deadline, admit, complete, local_admit, return
     claim, unclaimed = _claim_unit(
         ledger, cfg, now=now, workday_id=workday_id, deadline=deadline, admit=admit, complete=complete,
         role=role, patient_lock=patient_lock, prefer=prefer, passed_over=passed_over,
-        history_waits=history_waits)
+        history_waits=history_waits, yield_pid=yield_pid)
     if claim is None:
         return unclaimed
     u, unopened = _open_unit(ledger, cfg, claim, now=now, workday_id=workday_id, deadline=deadline, admit=admit,

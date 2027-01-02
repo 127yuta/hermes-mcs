@@ -441,6 +441,20 @@ def runtime_config(cfg: dict, *, root=None) -> tuple[dict, list]:
     return semantic_config(cfg, key_present=runtime_key_present(cfg, root), root=root)
 
 
+def patient_quality_config(cfg, *, settling_key=None):
+    """Keep the configured judge's identity separate from permission for a new request.
+
+    A legacy key can select the external judge without authorizing dispatch.
+    Only an already reserved response may use the original, now disabled key.
+    """
+    from mcs_util import saved_provider_key_matches
+    key = jev.quality_api_key()
+    if not key and settling_key and saved_provider_key_matches("TYPESAFE_API_KEY", None, settling_key):
+        key = settling_key
+    policy, errors = semantic_config(cfg, key_present=bool(key) or runtime_key_present(cfg, None))
+    return policy, errors, None if local_judge(policy) else key
+
+
 def runtime_review_held(cfg: dict, *, root=None) -> bool:
     """True when this installation's facility review keeps Jev from running."""
     import external_transfer

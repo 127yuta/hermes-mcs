@@ -36,6 +36,7 @@ import drug_map
 from mcs_queries import (FACT_KINDS_SQL, current_extract_pred, current_fact_pred,
                          med_is_patient_current, item_unverified)
 from mcs_util import loads_dict
+from patient_context_projection import medication_use_questioned
 from clinical_display import (format_vital_line, item_scope, lab_retracted, medication_display_name,
                               room_subject, scoped_vitals, selected_vitals, vital_line)
 from semantic_render import FACT_ATTRIBUTE_LABELS
@@ -412,7 +413,7 @@ def dictionary_unmatched(ref) -> bool:
 def med_in_patient_scope(m: dict, context) -> bool:
     """A selected med reads as the patient's own: current, or explicitly planned
     where the source says planned (shown as [予定])."""
-    if not med_is_patient_current(m):
+    if not med_is_patient_current(m) or medication_use_questioned(m, context[0]):
         return False
     scope = item_scope(m, context, str(m["name"]))
     return scope == "patient" or (scope == "planned" and m.get("status") == "planned")

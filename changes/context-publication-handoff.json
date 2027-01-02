@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "概況の更新中も、根拠を確認できる前版を参照できます",
+  "summary": "新しい資料を加えた概況が品質確認を通らなかったときも、前版の根拠と合格記録が引き続き有効なら、その版と未反映件数を表示します。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "同じ入力への不合格や原典の失効、公開停止を引き継ぎます。履歴からは再公開しません。",
+    "前版で扱った資料を落とす候補には生成枠を使いません。公開版と候補の同一性を処理開始時と保存前に照合し、退避した記録を確定前に検証します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_refresh_save.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/patients/patient_context_refresh_state.py"
+  ]
+}

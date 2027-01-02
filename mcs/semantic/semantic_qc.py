@@ -18,6 +18,7 @@ import sys
 import time
 from collections import deque
 from contextlib import suppress
+from contextvars import ContextVar
 from typing import NamedTuple
 
 import mcs_util
@@ -451,6 +452,35 @@ def qc_work_due(db, scfg, now, due_by, *, checkpoint=None):
     return False
 
 
+# The managed client and reservation callback outlive the preparation of
+# individual messages. Keep the exact job guard scoped to this evaluation,
+# including nested calls, without mutating a shared client.
+_active_qc = ContextVar("active_extract_qc", default=None)
+
+
+def send_authorized(ledger, key, read_config, generation, *, project_id):
+    """Recheck this evaluation after waiting for the writer or transport."""
+    from semantic_policy import external_jev_send_allowed, jev_scope_excludes, semantic_config
+
+    active = _active_qc.get()
+    if active is None:
+        return False
+    owner, pid, guard = active
+    if owner is not ledger or pid != project_id:
+        return False
+    live = read_config()
+    if live is None or runtime.config_generation(live) != generation:
+        return False
+    policy, errors = semantic_config(live, key_present=bool(key))
+    if (errors or policy["extract_qc"] != "annotate" or not external_jev_send_allowed(policy, key)
+            or jev_scope_excludes(policy, project_id)):
+        return False
+    guard("jev_attempt", dispatch=True)
+    return (not runtime.circuit_open(ledger)
+            and (policy["until"] is None or time.time() < mcs_util.until_epoch(policy["until"]))
+            and jev.quality_key_current(ledger, key))
+
+
 def _process_qc_job(ledger, scfg: dict, job, jev_client,
                     deadline: float, reserve_fn=None,
                     cfg_path: str | None = None,
@@ -481,21 +511,34 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         return done()
     art, ex, questions, layout, state, binding, answered = prepared
 
-    def guard(stage):
+    def guard(stage, *, dispatch=False):
         if skip_reason is not None and not local_judge(scfg):
             try:
-                semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path)
+                semantic_jev_window.verify_jev_skip(ledger, skip_reason, scfg, lane=lane, cfg_path=cfg_path,
+                                                    key_reader=jev.quality_api_key)
             except (jev.JevError, ValueError):
                 raise runtime.RuntimeOff(stage + ':jev_unverified') from None
         def current_source():
+            # Check both original values, even if an edit left the stored
+            # hash or artifact ID unchanged. A missing patient is not readable.
+            match = ""
+            args = (mid,)
+            if dispatch:
+                match = (" AND m.project_id=? AND m.body_text IS ? AND a.content IS ?"
+                         " AND EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
+                         " AND p.fetch_state IS NOT 'forbidden')")
+                args += (pid, state["target"]["text"], art[0])
             row = ledger.db.execute(
-                f"SELECT content_hash,{qc_source_id(version=extract_llm.EXTRACT_VERSION)} "
-                "FROM messages m WHERE message_id=?", (mid,)).fetchone()
+                "SELECT m.content_hash,a.artifact_id FROM messages m JOIN artifacts a "
+                f"ON a.artifact_id={qc_source_id(version=extract_llm.EXTRACT_VERSION)} "
+                "WHERE m.message_id=?" + match, args).fetchone()
             return f"{row[0]}:{row[1]}" if row else None
+        # The final check already read a verified policy without waiting for
+        # settings locks. Do not wait for them while holding the DB writer.
         runtime.guard(
             ledger, token, deadline=deadline,
             expected_config_generation=config_generation,
-            expected_mode=scfg["mode"], cfg_path=cfg_path,
+            expected_mode=scfg["mode"], cfg_path=None if dispatch else cfg_path,
             load_cfg=load_config, parse_cfg=runtime_config,
             source_fingerprint=f"{art[1]}:{art[2]}", current_source=current_source,
             stage=stage)
@@ -574,9 +617,13 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                               check_stop=lambda: semantic_jev_window.check_standing_stop(ledger, retryable=True))
     remaining = {qid: q for qid, q in questions.items() if qid not in answered}
     try:
-        out = (jev.evaluate_chunked(client, state, remaining, deadline,
-                                    scfg["max_questions_per_request"])
-               if remaining else {"answers": {}})
+        scope = _active_qc.set((ledger, pid, guard))
+        try:
+            out = (jev.evaluate_chunked(client, state, remaining, deadline,
+                                        scfg["max_questions_per_request"])
+                   if remaining else {"answers": {}})
+        finally:
+            _active_qc.reset(scope)
     except jev.JevError as error:
         with suppress(Exception):
             jev_client.last_error = error

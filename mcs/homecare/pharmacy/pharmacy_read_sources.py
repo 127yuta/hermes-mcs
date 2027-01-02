@@ -191,8 +191,13 @@ def paper_conflicts(db, key_pairs, *, patient_id):
     ``exact_v2``（主キー一致・拒否）、``legacy_row``（旧行との互換キー一致・拒否）、
     ``legacy_projection_only``（別新行と旧投影のみ一致・要選択）を返す。
     """
+    return paper_matches(db, key_pairs, patient_id=patient_id)[0]
+
+
+def paper_matches(db, key_pairs, *, patient_id):
+    """競合表示と、同じ旧投影を持つこの患者の比較先を一緒に求める。複数なら表示を伏せても比較先は残す。"""
     if not key_pairs:
-        return {}
+        return {}, {}
     if not isinstance(key_pairs, dict):
         raise InvalidFields(["read"])
     for key, legacy in key_pairs.items():
@@ -201,7 +206,7 @@ def paper_conflicts(db, key_pairs, *, patient_id):
             raise InvalidFields(["read"])
     rows = db.execute("""
         WITH wanted AS (SELECT key AS requested, value AS legacy FROM json_each(?))
-        SELECT w.requested, s.patient_id, s.read_key, s.read_key_version, s.legacy_read_key,
+        SELECT w.requested, s.patient_id, s.read_key, s.read_key_version,
                p.prescription_id, p.issued_on
         FROM wanted w JOIN pharmacy_read_sources s
             ON s.released_at IS NULL AND (
@@ -209,11 +214,11 @@ def paper_conflicts(db, key_pairs, *, patient_id):
                 OR (s.read_key_version IS NULL AND s.read_key=w.legacy)
                 OR (s.read_key_version=2 AND s.legacy_read_key=w.legacy AND s.read_key<>w.requested)
             )
-        LEFT JOIN pharmacy_read_prescriptions b USING(read_source_id)
+        LEFT JOIN pharmacy_read_prescriptions b ON b.read_source_id=s.read_source_id AND s.patient_id=?
         LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=b.prescription_id
-            AND p.patient_id=s.patient_id AND p.voided_at IS NULL""", (json.dumps(key_pairs),))
+            AND p.patient_id=s.patient_id AND p.voided_at IS NULL""", (json.dumps(key_pairs), patient_id))
     rank = {"exact_v2": 3, "legacy_row": 2, "legacy_projection_only": 1}
-    found = {}
+    found, projected = {}, {}
     for row in rows:
         key = row["requested"]
         if row["read_key"] == key:
@@ -225,6 +230,8 @@ def paper_conflicts(db, key_pairs, *, patient_id):
         own = row["patient_id"] == patient_id
         shown = ({"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
                  if own and row["prescription_id"] is not None else None)
+        if kind == "legacy_projection_only" and shown:
+            projected.setdefault(key, {})[row["prescription_id"]] = row["issued_on"]
         prev = found.get(key)
         if prev is None or rank[kind] > rank[prev["kind"]]:
             found[key] = {
@@ -240,4 +247,4 @@ def paper_conflicts(db, key_pairs, *, patient_id):
             if not own or prev["match_count"] > 1:
                 prev["own"] = prev["own"] and own
                 prev["shown"] = None
-    return found
+    return found, projected

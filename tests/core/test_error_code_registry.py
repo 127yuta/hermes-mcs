@@ -90,7 +90,8 @@ def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
             "legacy_archive_changed", "legacy_archive_exists", "legacy_archive_missing", "legacy_archive_scan_limit",
             "legacy_archive_unverified", "model_lock_missing", "release_unconfirmed", "update_completion_unverified",
             "update_lock_changed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
-    assert "drain_schedule_invalid" in INGEST_ERROR_CODES
+    assert {"chat_revision_origin_invalid", "chat_revision_review_invalid", "chat_revision_transaction_required",
+            "drain_schedule_invalid"} <= INGEST_ERROR_CODES
     assert {"cloud_key_unverified", "cloud_local_restart_refused"} <= CLOUD_ACCOUNTING_ERROR_CODES
     for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES | CLOUD_ACCOUNTING_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code

@@ -13,10 +13,12 @@ import pytest
 import extract_llm_source_contract
 import mcs_setup
 import setup_doctor
+import patient_context_migration
 import patient_context_refresh
 import patient_context_refresh_readiness
 import patient_context_refresh_state
 import patient_context_status
+import tenant_database
 import writer_lock
 from common_testkit import make_ledger
 from extract_testkit import _message
@@ -492,8 +494,27 @@ def test_archived_patients_are_counted_apart_from_publishable_work(stored_ledger
     archived = {key: n for key, n in stored['archived'].items() if key != 'patients'}
     # the same bare patient once active and once archived: equal blocks, never summed together
     assert stored['counts'] == archived and sum(archived.values()) > 0
-    assert set(stored) == {'counts', 'archived', 'patients', 'computed_at'}
+    assert set(stored) == {'counts', 'archived', 'patients', 'computed_at', 'migration'}
+    assert stored['migration'] == {**patient_context_migration.empty_counts(), 'unpublished': 1}
     assert 'private' not in json.dumps(stored)
+
+
+def test_empty_worker_count_only_allows_exact_zero_migration_before_registration(stored_ledger, monkeypatch):
+    assert _record(stored_ledger, monkeypatch) == 'recorded'
+    [stored] = _stored_rows(stored_ledger)
+    db = stored_ledger.db
+    assert stored['migration'] == patient_context_migration.empty_counts()
+    assert tenant_database.check_legacy(db, 'ledger', None)
+    counts = stored.pop('migration')
+    for value in (None, {}, {**counts, 'pending': 1}, {**counts, 'current': False},
+                  {**counts, 'reproject': 0.0}, {**counts, 'other': 0}):
+        db.execute('UPDATE artifacts SET content=? WHERE kind=?',
+                   (json.dumps({**stored, 'migration': value}), patient_context_refresh_state.WORK_COUNTS))
+        assert not tenant_database.check_legacy(db, 'ledger', None)
+    # Reports predating staged migration omitted the entire block.
+    db.execute('UPDATE artifacts SET content=? WHERE kind=?',
+               (json.dumps(stored), patient_context_refresh_state.WORK_COUNTS))
+    assert tenant_database.check_legacy(db, 'ledger', None)
 
 
 def test_stale_stored_count_shows_its_age_and_is_never_healthy(stored_ledger, monkeypatch):

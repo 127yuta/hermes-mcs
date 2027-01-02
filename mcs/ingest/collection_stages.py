@@ -846,7 +846,7 @@ def stage_karte_summary(adapter, ledger, result, deadline,
     Any failure keeps
     the project out of selection for 6 h (KARTE_SUMMARY_BACKOFF_S), so
     a dead karte cannot starve the cap — and on deep runs up to KARTE_SUMMARY_FILL
-    live projects, prioritizing never-fetched summaries then summaries last
+    live projects, prioritizing missing current summaries then summaries last
     fetched at least 24 h ago (oldest first). At most
     KARTE_SUMMARY_TICK_CAP GETs per run, stopping KARTE_SUMMARY_MARGIN_S
     before the deadline; runs after notify. Per-project MCSErrors are
@@ -858,8 +858,8 @@ def stage_karte_summary(adapter, ledger, result, deadline,
     due = ledger.karte_summary_due()
     targets = list(due)
     if jobs_only:
-        missing = ledger.karte_summary_missing(KARTE_SUMMARY_FILL)
-        targets += missing + ledger.karte_summary_stale(KARTE_SUMMARY_FILL - len(missing))
+        missing, stale = ledger.karte_summary_refresh_targets(KARTE_SUMMARY_FILL)
+        targets += (missing + stale)[:KARTE_SUMMARY_FILL]
     due_set = set(due)
     gets = 0
     for pid in dict.fromkeys(targets):

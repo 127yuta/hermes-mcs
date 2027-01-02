@@ -994,6 +994,33 @@ class ResidualReconciliation(TestCase):
                 self.assertIsNone(self.read(paper)["lines"][number - 1]["active_days"])
                 item = self.use(paper, item, reason="逆順の検証のため取消")
 
+    def test_candidate_page_reads_inquiries_once_and_matches_individual_courses(self):
+        records = [self.issue(drug(amount="2" if n == 0 else "1"), institution=f"合成医院{n}") for n in range(6)]
+        expected = {rx["prescription_id"]: [""] for rx in records}
+
+        def inquiry_reads():
+            reads = []
+            self.db.set_trace_callback(reads.append)
+            try:
+                self.assertEqual(self.candidates(), expected)
+            finally:
+                self.db.set_trace_callback(None)
+            return sum("FROM pharmacy_inquiries i " in sql for sql in reads)
+
+        self.assertEqual(inquiry_reads(), 0)
+        for rx in records[:-1]:
+            self.ask(rx)
+        self.assertEqual(inquiry_reads(), 1)
+        self.resolve(records[0], records[1])
+        self.resolve(records[2], records[2])
+        for rx in records[:2]:
+            expected[rx["prescription_id"]] = ["unconfirmed"]
+        self.assertEqual(self.candidates(), expected)
+        self.assertEqual(adjustments.page_conversion_courses(self.db, self.patient, records),
+                         [adjustments.conversion_courses(self.db, rx) for rx in records])
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            adjustments.page_conversion_courses(self.db, self.patient, [*records, dict(records[0], patient_id=self.patient + 1)])
+
     def test_candidate_page_and_detail_follow_applied_changes_on_the_matching_row_only(self):
         other = drug(drug_name="合成薬B", drug_code="690000002")
         rx = self.issue(drug(amount="2"), other)

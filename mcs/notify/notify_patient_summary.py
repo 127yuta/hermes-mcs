@@ -1,10 +1,9 @@
 """通知カード・患者コンテキスト表示が共有する取得範囲・連携サマリー・記録抜粋の補助。"""
 from __future__ import annotations
 
-import json
 import sqlite3
 from local_chat_vocabulary import ACQUISITION_STATES
-from mcs_queries import karte_summary_block, karte_summary_bound
+from karte_summary_queries import bound_karte_meta, karte_summary_block, karte_summary_content
 from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context, pharmacy_state_items
 from mcs_queries import incomplete_reply_roots
 from notify_card_footer import today_jst
@@ -250,7 +249,7 @@ def _karte_summary_from_artifact(db, project_id) -> dict | None:
     """Newest karte_summary artifact in the rollup's block shape; None
     when the summary was never fetched or the newest one is unreadable —
     an older summary never stands in for it. A summary of another karte
-    than the patient's current one is not this patient's (mcs_queries.karte_summary_bound)."""
+    than the patient's current one is not this patient's (bound_karte_meta)."""
     return _karte_summary_reading(db, project_id)[1]
 
 
@@ -264,17 +263,11 @@ def _karte_summary_reading(db, project_id) -> tuple[str, dict | None]:
         (project_id,)).fetchone()
     if not row:
         return "not_fetched", None
-    try:
-        c = json.loads(row["content"])
-    except (ValueError, TypeError, RecursionError):
+    meta = bound_karte_meta(row["meta"], row["karte_id"])
+    block = karte_summary_block(karte_summary_content(row["content"], meta))
+    if block is None:
         return "unknown", None
-    try:
-        meta = json.loads(row["meta"] or "{}")
-    except (ValueError, TypeError, RecursionError):
-        meta = None
-    if not isinstance(c, dict) or not karte_summary_bound(meta, row["karte_id"]):
-        return "unknown", None
-    return "stored", karte_summary_block(c)
+    return "stored", block
 
 
 def _karte_summary_line(ks) -> str:

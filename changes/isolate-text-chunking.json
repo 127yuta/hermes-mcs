@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "投稿本文の分割処理を設定の読み込みから分離",
+  "summary": "投稿を解析する際に、設定や通信の処理を読み込まずに本文を分割できるようにしました。分割位置と文字数の上限は変わりません。",
+  "upgrade": "追加の操作は不要です。保存済みの解析結果を引き続き使えます。",
+  "details": [],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/core/text_chunking.py", "mcs/core/mcs_util.py", "mcs/extract/clinical/clinical_chunking.py"]
+}

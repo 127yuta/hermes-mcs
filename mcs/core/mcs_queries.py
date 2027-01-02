@@ -31,7 +31,7 @@ from patient_context import merged_context
 from projection_version import PROJECTION_VERSION
 from extraction_predicates import (EXTRACT_FEEDBACK_KIND, FACT_KINDS, FACT_KINDS_SQL, _newer_marked_extract,
                                    current_extract_pred, current_fact_pred, current_v4_id, json_or_null)
-from karte_summary_queries import karte_source_record, karte_summary_bound
+from karte_summary_queries import bound_karte_sources
 from medication_queries import item_unverified
 
 # One-release re-exports: callers and running processes that loaded an older
@@ -40,7 +40,9 @@ from extraction_predicates import (  # noqa: F401
     CANONICAL_PROJECTION_KIND, ELIGIBLE_MESSAGE, HOLD_PROGRESS_SET, V4_PROJECTION_KIND, current_projection_id,
     current_projection_pred, current_qc_pred, current_v4_pred, json_object_or_null, qc_source_id,
     source_extract_pred)
-from karte_summary_queries import karte_summary_block, karte_summary_current, karte_summary_row  # noqa: F401
+from karte_summary_queries import (  # noqa: F401
+    bound_karte_meta, karte_source_record, karte_summary_block, karte_summary_bound, karte_summary_current,
+    karte_summary_row)
 from medication_queries import (  # noqa: F401
     CHANGE_ACTIONS, CHANGE_ACTIONS_SQL, ITEM_CONFIRMED_SQL, JSON_OBJECT_SQL, MED_ACTIONS, MED_CAPABILITY_PATTERNS,
     MED_NOT_CAPABILITY_SQL, MED_PATIENT_CURRENT_SQL, TRANSITION_EVENTS_SQL, iter_period_ends,
@@ -148,6 +150,12 @@ def current_message_read_scope(db):
         anchor.close()
 
 
+def _selected_artifact_blocked_sql(inference_target):
+    newer = _newer_marked_extract('a', 'm', inference_target)
+    return ("EXISTS (SELECT 1 FROM messages m WHERE a.kind='extract_llm' AND m.message_id=a.message_id "
+            f"AND (a.project_id IS NULL OR a.project_id=m.project_id) AND EXISTS ({newer}))")
+
+
 def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_VERSION,
                                   material=False, adverse_review=True, allow_partial=False):
     """Check a marked extraction against its exact retained progress witness.
@@ -163,22 +171,29 @@ def selected_artifact_proof_valid(db, artifact_id, *, inference_target=CURRENT_V
         return False
     db.execute('SAVEPOINT selected_artifact_proof')
     try:
-        row = db.execute("SELECT kind, CASE WHEN kind='extract_llm' AND ("
+        # Fold the newer-marked check into material reads. Keep the full
+        # message SQL below exact for the quality witness's updated_seen filter.
+        fields = ("kind, CASE WHEN kind='extract_llm' AND ("
             "CASE WHEN json_valid(content) THEN json_type(content,'$.__mcs_internal_proof_v1') IS NOT NULL ELSE 0 END "
             "OR CASE WHEN json_valid(meta) THEN json_type(meta,'$.internal_proof_version') IS NOT NULL "
-            "OR json_type(meta,'$.internal_proof_hash') IS NOT NULL ELSE 0 END) THEN 1 ELSE 0 END marked "
-            "FROM artifacts WHERE artifact_id=?", (artifact_id,)).fetchone()
-        if row is None:
-            return False
-        if row['kind'] == 'extract_llm':
-            newer = _newer_marked_extract('a', 'm', inference_target)
-            blocked = db.execute('SELECT 1 FROM artifacts a JOIN messages m ON m.message_id=a.message_id '
-                'AND (a.project_id IS NULL OR a.project_id=m.project_id) WHERE a.artifact_id=? '
-                f'AND EXISTS ({newer})', (artifact_id,)).fetchone()
-            if blocked:
+            "OR json_type(meta,'$.internal_proof_hash') IS NOT NULL ELSE 0 END) THEN 1 ELSE 0 END marked")
+        source = "FROM artifacts a WHERE a.artifact_id=?"
+        if material:
+            blocked = _selected_artifact_blocked_sql(inference_target)
+            row = db.execute(f"SELECT {fields}, {blocked} AS blocked {source}", (artifact_id,)).fetchone()
+            if row is None or row['blocked']:
                 return False
-        if not row['marked'] and not material:
-            return True
+        else:
+            # Non-LLM reads need neither a message nor a valid inference target.
+            row = db.execute(f"SELECT {fields} {source}", (artifact_id,)).fetchone()
+            if row is None:
+                return False
+            if row['kind'] == 'extract_llm':
+                blocked = _selected_artifact_blocked_sql(inference_target)
+                if db.execute(f"SELECT 1 {source} AND {blocked}", (artifact_id,)).fetchone():
+                    return False
+            if not row['marked']:
+                return True
         if _proof_read_active.get():
             return False
         selected = db.execute('SELECT a.content,a.meta,a.model,m.* FROM artifacts a JOIN messages m '
@@ -1174,8 +1189,8 @@ def _attachment_page_status(db, pid, attachment_id, cfg):
         return status, ready, identity
 
 
-def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
-    """Distinguish excluded attachment formats from unknown or unfinished OCR work."""
+def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None, pending_parents=None):
+    """Check OCR work, optionally recording unfinished parents for this selection only."""
     import attachment_ocr
     from snapshot_access import table_exists
     if mid is not None and (type(mid) is not int or mid <= 0):
@@ -1196,7 +1211,8 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
     identities = []
     unrecovered = 0
     if result["mode"] == "on" and table_exists(db, "attachments"):
-        for row in db.execute("SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at "
+        extra = ",a.message_id" if pending_parents is not None else ""
+        for row in db.execute(f"SELECT a.attachment_id,a.state,a.sha256,a.bytes,a.downloaded_at{extra} "
                 "FROM attachments a JOIN messages m ON m.message_id=a.message_id "
                 "WHERE m.project_id=? AND a.state IS NOT 'withdrawn' "
                 + ('AND m.message_id=? ' if mid is not None else '')
@@ -1218,6 +1234,8 @@ def attachment_ocr_coverage(db, pid, cfg, *, mid=None, message_ids=None):
                     identity.extend([status["artifact_id"], status["proof"], policy])
             else:
                 result["eligible"] += 1
+                if pending_parents is not None and not ready:
+                    pending_parents.add(row["message_id"])
                 if ready is None:
                     result["pending"] += 1
                 else:
@@ -1693,16 +1711,10 @@ def patient_context_sources(db, pid, *, hydrate=True, mid=None, cfg=None,
     scope = patient_context_scope(db, pid)
     rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='karte_summary' "
                       "AND project_id=? ORDER BY +artifact_id DESC", (pid,))
-    latest = True
-    for row in rows:
-        meta = loads_dict(row[2]) or {}
-        if not scope or not karte_summary_bound(meta, scope["karte_id"]):
-            continue
-        source_key = "karte:" + str(row[0])
-        current_record, latest = latest, False
-        if isinstance(mid, str) and mid != source_key:
-            continue
-        source = karte_source_record(row, pid, historical=not current_record)
+    if not scope:
+        return
+    key = mid if isinstance(mid, str) else None
+    for source in bound_karte_sources(rows, pid, scope["karte_id"], source_key=key):
         yield {**source, "items": extract_context(source["body_text"]) if hydrate else []}
 
 

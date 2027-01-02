@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "患者の概況で初回の更新間隔の免除を誤って使う問題を修正",
+  "summary": "最初の完全な概況を作る直前に新着が届いたり、資料の取得が未完了に戻ったりした場合は、すべての資料が揃うまで初回の免除を残します。完全な概況をすでに公開した後は、一部の資料の走査に失敗しても、復旧時に通常の3時間の更新間隔を守ります。1日4回の上限は変わりません。",
+  "upgrade": "追加操作は不要です。使用済みの生成枠はそのまま残ります。",
+  "details": ["生成枠を確保する直前の取得状態と、過去に完全版を公開したかを再確認します。"],
+  "refs": ["mcs/patients/patient_context_refresh_unit.py", "mcs/patients/patient_context_refresh_save.py", "mcs/patients/patient_context_refresh_selection.py", "mcs/patients/patient_context_refresh_sources.py"]
+}

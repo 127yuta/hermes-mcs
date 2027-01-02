@@ -42,6 +42,8 @@ from extract_testkit import _ledger, _message
 from common_testkit import follow_cloud_mode
 
 _REAL_CLOUD_PROVIDER = cloud_inference.CloudInferenceUnit
+_REAL_CLOUD_API_KEY = worker.cloud_policy.api_key
+_REAL_JEV_API_KEY = semantic_jev.api_key
 
 
 REQUEST_IDENTITY = {'input_key': '1' * 64, 'candidate_key': '2' * 64,
@@ -1390,15 +1392,17 @@ def test_switch_after_post_keeps_answer_for_original_request(quality_owner, tmp_
     led, clock, cfg, doc, sends, _ = quality_owner
     env = tmp_path / ".env"
     initial = "TYPESAFE_API_KEY=synthetic-jev-key\nMCS_ANTHROPIC_API_KEY=synthetic-anthropic-key\n"
+    # Only the selected switch changes during the synthetic POST.
+    initial += "MCS_ANTHROPIC_ENABLED=on\n" if switch == "MCS_JEV_ENABLED" else "MCS_JEV_ENABLED=on\n"
     if other:
-        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\n"
-    before = initial + (f"{switch}=off\n" if enabled else "")
+        initial += "MCS_OPENAI_API_KEY=synthetic-second-key\nMCS_OPENAI_ENABLED=on\n"
+    before = initial + switch + ("=off\n" if enabled else "=on\n")
     env.write_text(before)
     env.chmod(0o600)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
     monkeypatch.setattr(worker, "HOME", str(tmp_path))
-    monkeypatch.setattr(semantic_jev, "api_key", lambda *_: mcs_util.private_env_value("TYPESAFE_API_KEY"))
-    monkeypatch.setattr(worker.cloud_policy, "api_key", lambda *_: mcs_util.private_env_value("MCS_ANTHROPIC_API_KEY"))
+    monkeypatch.setattr(semantic_jev, "api_key", _REAL_JEV_API_KEY)
+    monkeypatch.setattr(worker.cloud_policy, "api_key", _REAL_CLOUD_API_KEY)
     if enabled:
         name, key = worker.cloud_policy.selected_credential(worker.HOME, cfg)
         assert (name == "MCS_OPENAI_API_KEY" and key) if other else key is None
@@ -1607,10 +1611,7 @@ def test_summary_skip_evidence_ignores_failure_from_another_input(tmp_path):
 def _overview_save_meta_for_quality_test(led, input_key, identity, *, skipped):
     from types import SimpleNamespace
     cfg = {'extract': {'patient_context': {'enabled': True, 'publication': True}}}
-    snapshot = {'source_sig': 'source-sig', 'sources': [],
-                'route': {'contract': 'scan-contract', 'provider': None, 'local_model_pinned': False},
-                'dependencies': {'complete': True}, 'acquisition': {'complete': True},
-                'attachment_coverage': {'complete': True}}
+    snapshot = patient_context_refresh_sources._snapshot(led.db, 1, cfg)
     result = {'facts_sig': 'facts-sig', 'summary': [], 'temporal_view': {'groups': {}, 'relations': []}}
     unit = SimpleNamespace(ledger=led, cfg=cfg, pid=1, snapshot=snapshot, result=result, progress={},
                            frozen_scan_sig='scan-sig', meta={}, generation_plan={}, source_keys=None,
@@ -1632,6 +1633,8 @@ def test_repaired_candidate_pass_does_not_publish_the_failed_old_candidate(tmp_p
     ledger = _ledger(tmp_path)
     try:
         ledger.ensure_patient(1)
+        with ledger.db:
+            ledger.db.execute("UPDATE patients SET fetch_state='complete', history_floor=-1 WHERE project_id=1")
         input_key = 'a' * 64
         old_candidate, repaired_candidate = 'b' * 64, 'c' * 64
         base = {VERSION_KEY: CURRENT_VERSION, 'input_key': input_key, 'audit_key': 'd' * 64}

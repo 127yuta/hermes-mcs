@@ -8,6 +8,9 @@ import patient_context_artifacts as context_artifacts
 from mcs_util import safe_error_code
 from inference_version import current_meta_pred
 import patient_context_plan as context_plan
+import patient_context_migration as migration
+import patient_context_revision_review as revision_review
+import patient_context_quota as context_quota
 import patient_context_selection as context_selection
 import mcs_queries as context_queries
 import patient_context_refresh_state
@@ -15,7 +18,8 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import patient_context_quality_controller
-from patient_context_refresh_selection import _generation_input
+from patient_context_refresh_selection import _can_reuse_overview, _generation_input, _quality_inputs
+from patient_context_refresh_save import _save_daily_scan_wait
 from patient_context_refresh_unit import _quality_unavailable_detail
 
 
@@ -35,6 +39,10 @@ def _work_unit(u):
     try:
         if u.lane == "A":
             _work_overview(u)
+        elif u.lane == "B" and u.snapshot.get("_chat_review"):
+            stopped = revision_review.work(u, patient_context_quality_controller._scan)
+            if stopped is not None:
+                return stopped
         else:
             stopped = _work_sources(u)
             if stopped is not None:
@@ -53,8 +61,17 @@ def _work_unit(u):
                 and (u.provider is None or not u.provider.possibly_sent)):
             u.return_generation('unsent', proven_unsent=True)
         u.discard_if_changed()
+    except migration.EvidenceLost:
+        u.failure = "patient_context_migration_evidence_lost"
     except (ValueError, TypeError, KeyError, TimeoutError) as exc:
         u.failure = safe_error_code(exc)
+        if (u.failure == "patient_context_incomplete_response" and u.lane == "B"
+                and not u.rescan and u.mode == "off" and not u.cloud_requested):
+            # Keep the public code. Only these fixed local causes can reach the retry record.
+            reason = getattr(exc, "local_scan_reason", None)
+            u.scan_failure_reason = (reason if type(reason) is str and reason in (
+                "local_transport", "local_server", "local_protocol", "local_rejected", "local_rate_limit")
+                else "local_incomplete")
     if u.result is None and u.failure is None and u.deferred_reason is None:
         return {"status": "deferred", "done": 0}
     if patient_context_refresh_state.time.monotonic() >= u.deadline or not u.admit():
@@ -69,30 +86,23 @@ def _work_overview(u):
     """Lane A: build the patient's overview from the scanned facts, reusing a current one and auditing it when required."""
     ledger, cfg, pid, snapshot, meta, workday_id, now = u.ledger, u.cfg, u.pid, u.snapshot, u.meta, u.workday_id, u.now
     u.progress = patient_context_refresh_readiness._reopened(u.progress, cfg)
-    generation_plan, quality_required = u.generation_plan, u.quality_required
+    generation_plan = u.generation_plan
     u.cloud_wait_unit = patient_context_refresh_readiness._overview_wait_unit(snapshot, u.frozen_scan_sig)
     u.guard_summary_sources()
-    if patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
-        borrowed = ledger.db.in_transaction
-        if not borrowed:
-            ledger.db.execute("BEGIN")
-        try:
-            facts, total, projected, u.summary_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                ledger.db, pid, cfg, snapshot, workday_id)
-        finally:
-            if not borrowed:
-                ledger.db.rollback()
+    if u.migration:
+        _upgrade_publication(u)
+        return
+    inputs = _quality_inputs(ledger.db, pid, cfg, snapshot, workday_id)
+    if inputs is not None:
+        facts, total, projected, u.summary_input_key = inputs
     else:
         facts, total, projected = patient_context_refresh_sources._all_facts(
             ledger.db, pid, snapshot, workday_id, projected=True, cfg=cfg)
         u.summary_input_key = None
     u.facts = facts
     old, old_meta = patient_context_refresh_state._latest(ledger.db, patient_context_refresh_state.KIND, pid)
-    overview_bound = patient_context_refresh_readiness._overview_input_matches(ledger.db, pid, cfg, old_meta, snapshot)
-    route_consistent = False
-    reuse_route = None
     changed = patient_context_refresh_state._facts_sig(facts)
-    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts):
+    if generation_plan is None or generation_plan['input_key'] != _generation_input(snapshot, facts_sig=changed):
         raise patient_context_refresh_state.Deferred('patient_context_source_changed')
     summary_scans = patient_context_refresh_sources._current_scans(
         ledger.db, pid, snapshot["sources"], snapshot["route"], cfg=cfg)
@@ -100,37 +110,22 @@ def _work_overview(u):
     # A finished overview (quality-checked, input unchanged) is evidence on its own
     # provenance: a settings-only backend, model or profile change never reprocesses
     # it. The backend comparison still governs unfinished work and local replacement.
-    finished_overview = bool(old and old_meta.get("summary_checked") is True
-                             and patient_context_refresh_readiness._publication_route(cfg, old_meta) is not None)
+    # _can_reuse_overview checks the published route for every backend.
     same_backend = (not facts or u.mode != "on" or old_meta.get("local_fallback") is True
                     or old_meta.get("provider") == snapshot["route"]["provider"]
-                    or finished_overview
+                    or old_meta.get("summary_checked") is True
                     or not cloud_sources_ready and not old_meta.get("provider"))
-    if old and overview_bound and same_backend:
-        route_consistent = patient_context_refresh_readiness._overview_route_consistent(
-            ledger.db, pid, cfg, old_meta)
-        if route_consistent:
-            reuse_route = patient_context_refresh_readiness._snapshot_reuse_route(cfg, old_meta, snapshot)
-    same = old.get("facts_sig") == changed and overview_bound and route_consistent and reuse_route is not None and same_backend
-    if (same_backend and old_meta.get("quality_audit_key") and overview_bound and route_consistent
-            and old_meta.get("scan_sig") == u.frozen_scan_sig
-            and reuse_route is not None
-            and patient_context_refresh_sources._summary_valid(
-                ledger.db, pid, old, {context_plan.source_key(s): s for s in snapshot["sources"]}, allow_historical=True)):
-        same = True
+    same = same_backend and _can_reuse_overview(
+        ledger.db, pid, cfg, snapshot, old, old_meta, changed, scan_sig=u.frozen_scan_sig)
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, old_meta, snapshot, same)
     reused_input_key = None
-    if quality_snapshot is not snapshot and patient_context_quality_receipts._summary_quality_failure_recorded(ledger.db, pid):
-        borrowed = ledger.db.in_transaction
-        if not borrowed:
-            ledger.db.execute("BEGIN")
-        try:
-            _, _, _, reused_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                ledger.db, pid, cfg, quality_snapshot, workday_id)
-        finally:
-            if not borrowed:
-                ledger.db.rollback()
-    if (same and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
+    if quality_snapshot is not snapshot:
+        # The worker's first read may already have ended. Recheck on the pinned route.
+        pinned = _quality_inputs(ledger.db, pid, cfg, quality_snapshot, workday_id)
+        if pinned is not None:
+            reused_input_key = pinned[3]
+    restore_pass = generation_plan.get("restore_pass")
+    if (same and restore_pass is None and old_meta.get("provider") is not None and snapshot["route"].get("provider") is None
             and reused_input_key is not None
             and patient_context_quality_receipts._summary_prior_quality_failure(
                 ledger.db, pid, reused_input_key)):
@@ -153,7 +148,13 @@ def _work_overview(u):
         for key in ("quality_repair_ref", "cloud_receipts"):
             if key in old_meta:
                 meta[key] = old_meta[key]
-    if facts and not same or quality_required:
+    if restore_pass is not None:
+        # A receipt-only claim cannot turn into generation or a fresh question.
+        if not same or not quality_required or old_meta.get("quality_audit_key") != restore_pass:
+            raise patient_context_refresh_state.Deferred("patient_context_source_changed")
+        if "generation_input_key" in old_meta:
+            meta["generation_input_key"] = old_meta["generation_input_key"]
+    elif facts and not same or quality_required:
         generation_plan['needed'] = True
         if facts and not same:
             u.cloud_wait()
@@ -164,7 +165,7 @@ def _work_overview(u):
             u.quality_route = quality_snapshot["route"]
             quality_status, quality_result = u.quality_step(
                 ledger, pid, cfg, workday_id, old, u.deadline, u.generation_admit, base_meta=old_meta,
-                quality_route=u.quality_route)
+                quality_route=u.quality_route, **({"restore_pass": restore_pass} if restore_pass is not None else {}))
             repaired = None
             if quality_status == "candidate":
                 if quality_result.get("repair_ref") is not None:
@@ -197,9 +198,11 @@ def _work_overview(u):
             u._summary_quality_transient_unknown = transient_unknown
             if patient_context_refresh_state.quality_unsettled(quality_status) and not transient_unknown:
                 # Read outside the run lock from the rows this unit read; the save's input recheck
-                # proves the scan rows, the overview row and the source signature unchanged.
+                # proves the scan rows, the overview row and the source signature unchanged. The next
+                # selection compares the key on its live route, not on a resumed overview's sender.
                 u.summary_quality_key = patient_context_refresh_sources._summary_quality_state_key(
-                    cfg, snapshot, summary_scans, (old, old_meta), quality_status, u.workday_id)
+                    cfg, {**snapshot, "source_sig": u.selected_source_sig}, summary_scans, (old, old_meta),
+                    quality_status, u.workday_id, db=ledger.db, pid=pid)
             raise patient_context_refresh_state.Deferred("summary_quality_" + quality_status)
         u.quality_keys = quality_result.pop("_keys")
         u.quality_skipped = quality_status == "skipped"
@@ -210,7 +213,7 @@ def _work_overview(u):
             u.facts = facts
             changed = repaired["facts_sig"]
             projected = repaired["temporal_view"]
-        quality_policy, problems = semantic_policy.runtime_config(cfg)
+        _, problems = semantic_policy.runtime_config(cfg)
         if problems or not patient_context_quality_receipts._quality_scope_allowed(ledger.db, pid, cfg, snapshot["sources"]):
             raise patient_context_refresh_state.Deferred("summary_quality_promotion")
         meta["quality_audit_key"] = u.quality_identity["audit_key"]
@@ -242,6 +245,86 @@ def _work_overview(u):
                     ledger.db, pid, snapshot["sources"], snapshot["route"], facts, cfg=cfg)}
 
 
+def _verified_generation(u, original, old, meta, facts):
+    """Prove the named slot belongs to this edition, before any new model call.
+
+    A local quality turn can finish a previously paid cloud draft. In that
+    case only the producer of the slot changes, never the signed source set.
+    A repair may have selected a different order after the original claim.
+    """
+    key = meta.get("generation_input_key")
+    if key is None:
+        return not old["facts"] and not meta.get("quality_audit_key")
+    if not context_quota.completed_input(u.ledger.db, u.pid, key, now=u.now):
+        return False
+    selections = (old["facts"], facts) if meta.get("quality_repair_ref") else (old["facts"],)
+    signatures = []
+    for selected in selections:
+        signature = patient_context_refresh_state._facts_sig(selected)
+        if key == _generation_input(original, facts_sig=signature):
+            return True
+        signatures.append(signature)
+    if not (original["route"]["provider"] and meta.get("quality_audit_key")):
+        return False
+    local = patient_context_refresh_sources._on_provider(original, None)
+    return any(key == _generation_input(local, facts_sig=sig) for sig in signatures)
+
+
+def _upgrade_publication(u):
+    """Re-derive from the pinned originals. A previous overview is a check, never a model input."""
+    db, pid, cfg = u.ledger.db, u.pid, u.cfg
+    previous, old, meta = patient_context_refresh_state._shown_row(db, pid)
+    if previous != u.generation_plan["previous_id"]:
+        raise patient_context_refresh_state.Deferred("patient_context_source_changed")
+    pinned = patient_context_refresh_readiness._publication_route(cfg, meta)
+    if pinned is None:
+        raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
+    original = patient_context_refresh_sources._snapshot(
+        db, pid, cfg, route=pinned, source_keys=meta.get("source_scope"))
+    if (original["source_sig"] != meta.get("source_sig")
+            or original["_signed"] != u.snapshot["_signed"]
+            or not patient_context_refresh_sources._full_coverage(original)
+            or not patient_context_refresh_readiness._migration_visible(db, pid, cfg, old, meta)):
+        raise patient_context_refresh_state.Deferred("patient_context_readiness_unverified")
+    audited = bool(meta.get("quality_audit_key"))
+    workday = meta.get("workday_id") or meta.get("night_id")
+    facts, total, projection, all_facts, full_projection = patient_context_refresh_sources._all_facts(
+        db, pid, original, workday, include_all=True, cfg=cfg)
+    if not _verified_generation(u, original, old, meta, facts):
+        raise patient_context_refresh_state.Deferred("patient_context_generation_unverified")
+    if audited and meta.get("quality_repair_ref"):
+        facts, total, projection = all_facts, len(all_facts), full_projection
+    # In a repaired summary the approved selection may have its own order. Never
+    # substitute an equally sized set or a quote from a different original.
+    if total != old.get("facts_total") or (not audited and len(facts) != len(old["facts"])):
+        raise migration.EvidenceLost
+    verified = migration.projected_facts(old["facts"], facts)
+    u.facts = verified
+    u.meta = dict(meta)
+    if u.generation_plan.get("verified_schedule"):
+        u.meta["quality_schedule_key"] = u.generation_plan["verified_schedule"]
+    generated = old["generated_at"]
+    if u.migration == "regenerate":
+        if audited or meta.get("provider") or not u.local_admit():
+            raise patient_context_refresh_state.Deferred("patient_context_local_capacity")
+        u.begin_generation()
+        summary = patient_context_quality_controller._summary(
+            cfg, verified, u.deadline, lambda: u.local_admit() and u.generation_admit(),
+            source_sig=original["source_sig"],
+            local_guard=lambda prompt: u.guard_local_input("summary", None, prompt, allow=False))
+        if not migration.retains_citations(old["summary"], summary):
+            raise migration.EvidenceLost
+        generated = u.now
+    else:
+        by_id = {fact["id"]: fact for fact in verified}
+        summary = [{"text": context_selection.summary_text(by_id[item["fact_ids"][0]]),
+                    "fact_ids": item["fact_ids"]} for item in old["summary"]]
+    u.result = {**old, "facts": verified, "facts_sig": patient_context_refresh_state._facts_sig(verified),
+                "temporal_view": {key: projection[key] for key in ("groups", "relations")},
+                "summary": summary, "generated_at": generated,
+                "as_of": u.now if u.migration == "regenerate" else old["as_of"]}
+
+
 def _new_rescan_checkpoint(active, cfg):
     """The first hidden checkpoint of a rescan, bound to the active scan it tries to improve."""
     return {"cursor": 0, "complete": False, "audited": False, "rescan_state": "scanning",
@@ -267,11 +350,12 @@ def _work_sources(u):
     for index, candidate in enumerate(usable_sources):
         key = context_plan.source_key(candidate)
         stored = scans.get(key, {})
-        cloud_pending = (lane == "B" and patient_context_refresh_readiness._needs_cloud_scan(
-            stored, u.mode == "on"))
-        ready = patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg)
-        ordinary = ready and ((lane == "B" and (not stored.get("complete") or cloud_pending)) or
-                              (lane == "C" and stored.get("complete") and not stored.get("audited")))
+        if lane == "C":
+            ordinary = patient_context_refresh_readiness._audit_due(snapshot, key, stored, u.now, cfg)
+        else:
+            cloud_pending = patient_context_refresh_readiness._needs_cloud_scan(stored, u.mode == "on")
+            ordinary = ((not stored.get("complete") or cloud_pending) and key not in waiting
+                        and patient_context_refresh_readiness._ready({} if cloud_pending else stored, u.now, cfg))
         reopened = bool(stored.get("failure") and patient_context_refresh_readiness._retry_signal_changed(stored, cfg))
         if lane != 'B':
             source_order = index
@@ -279,7 +363,7 @@ def _work_sources(u):
             source_order = (1, 0, index)
         else:
             source_order = (0, -(candidate.get('parent_message_id') or candidate.get('message_id') or 0), index)
-        if ordinary and (lane != "B" or key not in waiting):
+        if ordinary:
             entries.append((0 if reopened else 1, source_order, candidate, stored, None))
             continue
         due = rescan_targets.get(key)
@@ -306,13 +390,20 @@ def _work_sources(u):
         u.cloud_wait_unit = patient_context_refresh_readiness._scan_wait_unit(candidate, rescan=due is not None)
         if due is not None:
             hidden = due.get("hidden")
+            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
+                ledger.db, pid, context_plan.source_key(candidate))
+            # A hold or a change to hidden chunks between selection and this
+            # save fence is invisible to the active scan signature.
+            if hidden and hidden.get("rescan_state") == "failed":
+                if (hidden.get("source_occurrence") != u.selected_occurrence
+                        or patient_context_refresh_readiness._rescan_due(
+                            ledger.db, pid, cfg, u.source, stored, snapshot["route"], now=u.now) != due):
+                    return {"status": "source_changed", "done": 0}
             u.rescan = True
             u.rescan_restart = due.get("restart") is True
             u.rescan_signal_key = patient_context_refresh_state._rescan_signal(cfg)
             u.saved = (_new_rescan_checkpoint(stored, cfg) if hidden is None or u.rescan_restart
                        else {key: value for key, value in hidden.items() if key != "_artifact_id"})
-            u.frozen_rescan_sig = patient_context_refresh_sources._rescan_sig(
-                ledger.db, pid, context_plan.source_key(candidate))
         if lane == "B":
             return _work_scan(u)
         _work_audit(u)
@@ -522,9 +613,14 @@ def _work_scan(u):
         # A past equal input is not a new dispatch right. A
         # lost checkpoint cannot infer a completed cursor.
         raise ValueError("patient_context_original_unit_unverified")
+    if (not u.rescan and u.mode == "off" and not u.cloud_requested
+            and patient_context_refresh_readiness._daily_local_scan_retry(saved, cfg)):
+        stopped = _save_daily_scan_wait(u)
+        if stopped is not None:
+            return stopped
     u.result = u.infer(lambda backend, reset, metrics=None, comparison=False, local_guard=None: patient_context_quality_controller._scan(
         cfg, source, {} if reset else {**saved, "facts": []} if comparison else saved, workday_id, u.deadline,
-        u.admit if backend else u.local_admit, local_guard=local_guard, comparison=comparison,
+        u.admit if backend else lambda: u.local_admit() and u.current(), local_guard=local_guard, comparison=comparison,
         **({"provider": backend} if backend else {}),
         **({"metrics": metrics} if metrics is not None else {})),
         unit_key="scan:" + str(context_plan.source_key(source)), mid=source["message_id"] or None, saved=saved)
@@ -560,7 +656,7 @@ def _work_audit(u):
     result = u.result = {**saved, "audited": True, "audited_chunks_sig": saved["_chunks_sig"]}
     # Reconstruct all quotations, refusing stored polarity or
     # subject rewrites; confidence scores are not evidence.
-    audited_ids = []
+    audited_ids, rescan_spans = [], []
     with _audit_read(u):
         chunk_rows = (patient_context_refresh_sources._rescan_chunks(ledger.db, pid, source, saved) if u.rescan
                       else patient_context_refresh_sources._source_chunks(ledger.db, pid, source, snapshot["route"], saved))
@@ -568,25 +664,31 @@ def _work_audit(u):
             if len(context_plan.validated_source_facts(source, part.get("facts"))) != len(part.get("facts", [])):
                 raise ValueError("patient_context_audit_mismatch")
             audited_ids.append(part["_artifact_id"])
+            if u.rescan:
+                rescan_spans.append(part.get("chunk_span"))
+        if u.rescan and saved.get("complete") is True and (
+                audited_ids != list(saved["_rescan_units"])
+                or not context_plan.ranges_complete(rescan_spans, source["body_length"])):
+            raise ValueError("patient_context_chunk_proof_invalid")
     result["_audited_chunk_ids"] = audited_ids
     if not (u.cloud_requested or patient_context_quality_receipts._has_prior_quality_failure(ledger.db, pid, purpose='source')):
         for key in ("source_quality_state", "quality_state", "quality_hold_key",
                     "quality_repeats", "quality_reask_at", "quality_refused_sig"):
             result.pop(key, None)
         return
+    rescan_key = u.rescan_signal_key if u.rescan else None
     try:
         quality_status, quality_result = u.quality_step(
             ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
-            source_rescan_key=u.rescan_signal_key if u.rescan else None)
+            source_rescan_key=rescan_key)
+        if quality_status == "source_candidate":
+            quality_status, quality_result = u.quality_step(
+                ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
+                source_candidate_ref=quality_result, source_rescan_key=rescan_key)
     except (patient_context_refresh_state.Deferred, ValueError, RuntimeError) as exc:
         u.result = None
         raise patient_context_refresh_state.Deferred(
             "source_quality_unavailable:" + (_quality_unavailable_detail(exc) or type(exc).__name__)) from None
-    if quality_status == "source_candidate":
-        quality_status, quality_result = u.quality_step(
-            ledger, pid, cfg, workday_id, {}, u.deadline, u.admit, source=source,
-            source_candidate_ref=quality_result,
-            source_rescan_key=u.rescan_signal_key if u.rescan else None)
     if quality_status not in ("passed", "skipped"):
         u.result = None
         if quality_status in ("unknown", "deferred") and "repair_stopped" in (quality_result or {}):
@@ -598,17 +700,19 @@ def _work_audit(u):
                 patient_context_refresh_state.time.time())[1]
         elif quality_status == "unknown" and quality_result is not None:
             import semantic_runtime
-            # Only a request outcome that stays unknown waits for a changed input, or until a
-            # request of it left without an answer may be asked once more.
+            # A competing check already saw an unanswered request. Read its reask time once:
+            # the owner can replace the reservation at any point. Without a time, only the
+            # owner may hold indefinitely; the competitor must recheck for a late answer.
             try:
-                problem = semantic_runtime.patient_summary_request_problem(
+                unclaimed = quality_result.get("_unclaimed", False)
+                unresolved = unclaimed or semantic_runtime.patient_summary_request_problem(
                     ledger.db, pid, quality_result, quality_result["fact_ids"],
-                    purpose="source")
-                u.source_quality_unknown_held = problem is not None
+                    purpose="source") is not None
                 u.source_quality_reask_at = (semantic_runtime.patient_source_reask_at(
                     ledger.db, pid, quality_result, quality_result["fact_ids"])
-                    if u.source_quality_unknown_held else None)
-                u._source_quality_transient_unknown = problem is None
+                    if unresolved else None)
+                u.source_quality_unknown_held = unresolved and (not unclaimed or u.source_quality_reask_at is not None)
+                u._source_quality_transient_unknown = not unresolved
             except (ValueError, KeyError, TypeError):
                 u.source_quality_unknown_held = False
                 u._source_quality_transient_unknown = False

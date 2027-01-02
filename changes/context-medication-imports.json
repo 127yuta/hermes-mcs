@@ -1,0 +1,9 @@
+{
+  "category": "changed",
+  "title": "服薬実績を照合する処理の依存関係を整理",
+  "summary": "患者ごとの集計で、服用の希望や指示と実績を区別する処理に、集計側から既存の判定規則を渡します。判定結果と画面の表示は変わりません。",
+  "upgrade": "追加操作は不要です。保存済みの結果と意味解析の承認を引き続き利用できます。モデル、取得範囲、通知、既読化、承認条件、既定値は変わりません。",
+  "meaning_contract": "unchanged",
+  "details": ["服薬照合の処理から抽出側への読み込みを外し、患者ごとの集計に使う判定規則を呼び出し元で選びます。保存済みの抽出結果を読み直す条件は変えません。"],
+  "refs": ["mcs/patients/patient_context_projection.py", "mcs/patients/patient_medication_reports.py"]
+}

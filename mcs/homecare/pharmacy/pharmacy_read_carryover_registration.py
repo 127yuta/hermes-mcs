@@ -129,7 +129,7 @@ def _in_draft(draft, adopted, previous):
             _req(_shape(dict(group, positions=list(mapping.values())), draft["lines"]) in actual)
 
 
-def _previous(db, prior):
+def _previous(db, prior, current_source):
     if prior.get("onetime") is not None:
         try:
             onetime_store.packaging.source_binding(prior)
@@ -137,7 +137,9 @@ def _previous(db, prior):
             prior = {**prior, **onetime_store._saved_inputs(db, onetime_store._read(db, prior["prescription_id"]))}
         except (ValueError, KeyError, TypeError, AttributeError, IndexError):
             prior = dict(prior, content_changed=True)
-    return _course(prior, sources.key_of(db, prior))
+    # 保存済みの処方は統合前の番号を持つことがある。今回の統合先と異なるときだけ解決する。
+    source = current_source if prior.get("source_id") == current_source else sources.key_of(db, prior)
+    return _course(prior, source)
 
 
 def _period_targets(body, draft, req):
@@ -165,15 +167,15 @@ def _plan_and_signature(db, req, draft, read, adopted, periods):
     # 登録と同じ取引で選んだ比較元だけを使う。要求された任意の処方番号を読まない。
     selection = draft["selection"]
     prior = selection["previous"]
+    # prescriptions.draft が同じ取引で解決した統合先。未登録の表記（-1）は _course が None にする。
+    current = _course(draft, draft.get("source_id"))
     if RECOVERY or (not prior and not any(adopted.values()) and not req.get("candidate_digest")):
-        current = _course(draft, sources.key_of(db, draft))
         plan = carryover_plan.plan_read_carryover(current, None, entry_route=req["entry_route"], read=read, disabled=RECOVERY)
         return plan, None, None
     _req(selection["state"] == "ok" and prior and prior.get("prescription_kind") == "regular"
          and not prior.get("voided_at") and prior["patient_id"] == draft["patient_id"]
          and all(prior[name] == value for name, value in req["previous"].items()))
-    previous = _previous(db, prior)
-    current = _course(draft, sources.key_of(db, draft))
+    previous = _previous(db, prior, current["source_key"])
     # 採用後は既に包外が記入されている。実際の入力と照合してから候補算出用の複製だけ元に戻す。
     for item in adopted.get("pack_exclusions", []):
         pos = item.get("position")

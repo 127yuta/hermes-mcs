@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "患者の概況で添付の未点検ページが少なく表示される問題を修正",
+  "summary": "添付の一部だけを概況に使ったときも、現在のOCR結果にある全ページを集計します。文字のあるページのうち、概況に採用して点検を終えたもの以外は未点検に数えます。抽出待ちのページも件数に含めます。",
+  "upgrade": "追加の操作は不要です。概況の公開条件と根拠の選び方は変わりません。",
+  "details": ["概況の対象を絞るときに、対象外のページは件数だけを残します。空白ページは未点検に数えません。"],
+  "refs": ["mcs/patients/patient_context_refresh_sources.py", "tests/patients/test_context_partial_ocr_counts.py"],
+  "meaning_contract": "unchanged"
+}

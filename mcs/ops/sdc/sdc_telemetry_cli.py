@@ -25,7 +25,7 @@ _SECTION_TEXT = {
     'logs': '実行ログのイベント名・時刻・重大度（本文は送りません）',
     'mcs': 'ヘルス状態・実行状態・状態理由・バックアップ状態',
     'errors': 'error/criticalイベント名と回数',
-    'performance': 'ディスク空き・ledger・snapshotの固定容量カウンタ',
+    'performance': 'ディスクの空き容量、台帳の容量と空き容量、書き込みログ（WAL）の容量、スナップショットの公開からの経過秒数、手動バックアップの合計容量',
     'jobs': 'job queueの件数と最古滞留秒数（job ID・payloadは送りません）',
     'release': '実行モード・配備commit・Python/macOS版',
     'host': 'CPUコア数・load平均・メモリ空き%・swap使用量（数値のみ）',

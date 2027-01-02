@@ -462,20 +462,38 @@ def provider_switches():
     }
 
 
-def _send_setting(lines, name):
-    """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
+def _private_assignments(lines, name, *, strict=False):
+    """Include damaged and exported assignments when checking uniqueness."""
     # A BOM is not whitespace to Python. Detect a prefixed assignment as
     # damaged, not an absent opt-out, including when a second line says on.
     assignment = re.compile(r"^[\s\ufeff]*(?:export[\s\ufeff]+)?" + re.escape(name) + r"\b")
-    entries = [line for line in lines if assignment.match(line)]
-    if not entries or entries == [name + "=on"]:
+
+    def matches(line):
+        if assignment.match(line):
+            return True
+        if not strict or line.isprintable():
+            return False
+        # Count hidden names as damaged assignments. Never use a fragment
+        # as a value: only the original physical line can grant permission.
+        marked = "".join(c if c.isprintable() else "\n" for c in line)
+        return any(assignment.match(part) for part in marked.split("\n"))
+
+    return [line for line in lines if matches(line)]
+
+
+def _send_setting(lines, name, *, require_explicit=False):
+    """Existing installations have no switch. Ambiguous or damaged settings never enable sending."""
+    entries = _private_assignments(lines, name, strict=require_explicit)
+    if not entries:
+        return not require_explicit
+    if entries == [name + "=on"]:
         return True
     if entries == [name + "=off"]:
         return False
     return None
 
 
-def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
+def _private_env_lookup(key: str, root=None, *, stored=False, require_explicit=False, strict=False) -> tuple:
     """(value, None) or (None, fixed reason code); the code never carries file content."""
     from safe_io import fdopen_owned
     try:
@@ -499,7 +517,11 @@ def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
             raw = stream.read(DOTENV_MAX_BYTES + 1)
         if len(raw) > DOTENV_MAX_BYTES:
             return None, "env_file_too_large"
-        lines = raw.decode("utf-8").splitlines()
+        strict = strict or require_explicit
+        text = raw.decode("utf-8")
+        # splitlines() also terminates values at VT, bare CR and Unicode
+        # separators. Only LF and CRLF can terminate an explicit grant.
+        lines = text.replace("\r\n", "\n").split("\n") if strict else text.splitlines()
     except OSError:
         return None, "env_file_unreadable"
     except UnicodeError:
@@ -507,16 +529,24 @@ def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
     # Inspect the switch and its credential in the same read, including for long-running workers.
     switches = provider_switches()
     if key in switches.values():
-        enabled = _send_setting(lines, key)
+        enabled = _send_setting(lines, key, require_explicit=require_explicit)
         if enabled is None:
             return None, "provider_switch_invalid"
         return ("on" if enabled else "off"), None
+    if require_explicit and (stored or key not in switches):
+        return None, "provider_switch_invalid"
     if not stored and key in switches:
-        enabled = _send_setting(lines, switches[key])
+        enabled = _send_setting(lines, switches[key], require_explicit=require_explicit)
         if enabled is None:
             return None, "provider_switch_invalid"
-        if not enabled:
+        if not enabled and not require_explicit:
             return None, "provider_disabled"
+    if strict:
+        lines = _private_assignments(lines, key, strict=True)
+        if len(lines) > 1:
+            return None, "key_duplicate"
+        if lines and not lines[0].startswith(key + "="):
+            return None, "key_export_prefix" if "export" in lines[0] else "key_whitespace_or_control"
     matches = [line.split("=", 1)[1] for line in lines if line.startswith(key + "=")]
     if not matches:
         exported = any(line.startswith("export " + key + "=") for line in lines)
@@ -524,15 +554,25 @@ def _private_env_lookup(key: str, root=None, *, stored=False) -> tuple:
     if len(matches) != 1:
         return None, "key_duplicate"
     value = matches[0]
+    if strict and not value.isprintable():
+        return None, "key_whitespace_or_control"
     try:
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            if strict and value[0] == "'" and "'" in value[1:-1]:
+                return None, "key_quote_invalid"
             value = json.loads(value) if value[0] == '"' else value[1:-1]
+        elif strict and ('"' in value or "'" in value):
+            return None, "key_quote_invalid"
     except ValueError:
         return None, "key_quote_invalid"
     if not isinstance(value, str) or not value:
         return None, "key_empty"
-    if any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value):
+    if (strict and not value.isprintable()) or any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value):
         return None, "key_whitespace_or_control"
+    # Preserve key-loss diagnostics for an absent credential. A registered
+    # key needs a positive grant in this very same snapshot for patient work.
+    if require_explicit and not enabled:
+        return None, "provider_disabled"
     return value, None
 
 
@@ -551,21 +591,28 @@ def until_epoch(value) -> float:
     return parsed.timestamp()
 
 
-def private_env_value(key: str, root=None) -> str | None:
+def private_env_value(key: str, root=None, *, require_explicit=False) -> str | None:
     """Read a provider key from an owner-only regular MCS dotenv, never the environment."""
-    return _private_env_lookup(key, root)[0]
+    return _private_env_lookup(key, root, require_explicit=require_explicit)[0]
 
 
-def private_env_problem(key: str, root=None, *, stored=False) -> str | None:
+def private_env_problem(key: str, root=None, *, stored=False, require_explicit=False) -> str | None:
     """Return a fixed problem code. Setup can inspect registration independently of dispatch."""
-    return _private_env_lookup(key, root, stored=stored)[1]
+    return _private_env_lookup(key, root, stored=stored, require_explicit=require_explicit)[1]
 
 
-def provider_enabled(key: str, root=None) -> bool | None:
+def stored_provider_key_problem(key: str, root=None) -> str | None:
+    """Check registration with the dispatch parser, independently of the send switch."""
+    if key not in provider_switches():
+        return "provider_switch_invalid"
+    return _private_env_lookup(key, root, stored=True, strict=True)[1]
+
+
+def provider_enabled(key: str, root=None, *, require_explicit=False) -> bool | None:
     """The local send switch, independent of key presence, facility approval and spending limits."""
-    value, problem = _private_env_lookup(provider_switches()[key], root)
+    value, problem = _private_env_lookup(provider_switches()[key], root, require_explicit=require_explicit)
     if problem == "env_file_missing":
-        return True
+        return not require_explicit
     return None if problem else value == "on"
 
 
@@ -808,36 +855,9 @@ def search_fold(text):
 
 
 def text_chunks(text: str, size: int = 3000) -> list:
-    """Split into <=size chunks at line/sentence boundaries, hard-
-    splitting only as a last resort. The concatenation of all chunks is
-    the original text — full coverage, never head-only processing
-    (§12.3, AT-017)."""
-    if type(size) is not int or size < 1:
-        raise ValueError("chunk_size_must_be_positive_integer")
-    if not text:
-        return []
-    if len(text) <= size:
-        return [text]
-    out, buf = [], ""
-    for seg in re.split(r"(?<=\n)", text):
-        if len(buf) + len(seg) <= size:
-            buf += seg
-            continue
-        if buf:
-            out.append(buf)
-            buf = ""
-        start = 0
-        while len(seg) - start > size:
-            cut = max(seg.rfind("。", start, start + size),
-                      seg.rfind("\n", start, start + size)) + 1
-            if cut <= start:
-                cut = start + size
-            out.append(seg[start:cut])
-            start = cut
-        buf = seg[start:]
-    if buf:
-        out.append(buf)
-    return out
+    """Keep the public splitter available without requiring it in update-only bundles."""
+    from text_chunking import text_chunks as split
+    return split(text, size)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

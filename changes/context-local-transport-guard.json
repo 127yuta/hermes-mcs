@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "処理枠を待つ間に閲覧権限を失った資料のローカルAIへの送信を停止",
+  "summary": "ローカルAIの処理枠を待つ間に閲覧できなくなった資料は、枠が空いても送りません。概況の作り直しや再試行、移行でも、送信の直前に患者と原典を確かめます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訂正で置き換わった投稿を照合するときも、送信直前に利用期限と原典の対応を確かめます。",
+    "未送信と確認できた初回の作成枠だけを戻します。すでに送信した記録や応答が不明な再試行の枠は残します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_quality_controller.py",
+    "mcs/patients/patient_context_refresh_unit.py",
+    "mcs/patients/patient_context_refresh_work.py",
+    "mcs/llm/transport/local_llm.py"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "カルテや閲覧権限が変わった後の旧本文の扱いを修正",
+  "summary": "カルテの変更や閲覧権限の回復後は、投稿の全文を改めて取得するまで、変更前の本文を訂正の照合に使いません。照合用の本文と途中経過が公開用コピーの空き領域に残る問題も修正しました。",
+  "upgrade": "更新後から自動で適用します。既存のバックアップの保存期間は変わりません。",
+  "details": [
+    "一覧で投稿の一部を取得しても、全文を取得したことにはしません。元のカルテに戻った場合も、全文の再取得が必要です。",
+    "照合が済んだとき、投稿を削除したとき、保全から24時間が過ぎたときに、一時保全した本文と途中経過を消去します。常駐処理は待機中も期限を確認し、書き込めないときは次の機会に消去を再試行します。期限後は消去を待たずに利用を止めます。"
+  ],
+  "refs": [
+    "mcs/core/chat_revision_evidence.py",
+    "mcs/core/ledger/ledger_capture.py",
+    "mcs/core/snapshots.py",
+    "mcs/extract/llm/extract_llm_resident.py",
+    "tests/core/test_chat_revision_evidence.py"
+  ]
+}

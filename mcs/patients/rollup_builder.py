@@ -10,6 +10,7 @@ from clinical_values import patient_item_scope, patient_current_vitals
 from clinical_medication_text import fold_surface
 from clinical_labs import lab_analyte, lab_candidate
 import patient_context
+from patient_channels import patient_fields
 import patient_context_projection as context_state
 from measurement_timeline import measurement_date_conflict, measurement_sentence
 import inference_version as inference
@@ -323,7 +324,7 @@ def _close_rollup_cursor(cursor):
 
 
 def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, deadline=None,
-                 count_all_requests=False) -> dict:
+                 count_all_requests=False, _dependencies=None) -> dict:
     # All source, artifact and progress checks must observe the same snapshot.
     # Releasing a nested savepoint leaves the caller's transaction untouched.
     _check_deadline(deadline)
@@ -331,7 +332,7 @@ def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIM
     try:
         with contextlib.ExitStack() as resources:
             result = _build_rollup(db, project_id, request_limit=request_limit, cfg=cfg, resources=resources, deadline=deadline,
-                                count_all_requests=count_all_requests)
+                                count_all_requests=count_all_requests, dependencies=_dependencies)
             _check_deadline(deadline)
     except BaseException as error:
         try:
@@ -347,8 +348,9 @@ def build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIM
 
 
 def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LIMIT, cfg=None, resources, deadline=None,
-                  count_all_requests=False) -> dict:
-    patient = db.execute("SELECT patient_name FROM patients WHERE project_id=?", (project_id,)).fetchone()
+                  count_all_requests=False, dependencies=None) -> dict:
+    _, karte_column = patient_fields(db, ("karte_id",))
+    patient = db.execute(f"SELECT patient_name,{karte_column} FROM patients WHERE project_id=?", (project_id,)).fetchone()
     patient_name = patient[0] if patient else None
     measurement_complete, fetch_status, history_status, pending_jobs = _acquisition_state(db, project_id)
     attachments = _attachment_count(db, project_id)
@@ -391,9 +393,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             raise RollupSourceUnverified('rollup_source_page_unavailable')
     else:
         first_page = []
-    # 連携サマリー (#21): the newest karte_summary artifact, or None when
-    # never fetched — 空 (fetched, nothing registered) stays distinct.
-    ks = karte_summary_current(db, project_id)
+    # Both the summary and the memo require the same current original.
+    ks = karte_summary_current(db, project_id, karte_id=patient[1] if patient else None)
     out["karte_summary"] = None if ks is None else {
         **karte_summary_block(ks), "fetched_at": ks.get("fetched_at")}
     context = {}
@@ -612,7 +613,8 @@ def _build_rollup(db, project_id: int, *, request_limit: int | None = REQUEST_LI
             _track_next_planned(plan, m, v1, patient_name, as_of)
 
     clinical_facts = dependency_loss.bind_facts(db, [*med_state.values(), *symptom_facts.values()])
-    dependencies = dependency_loss.read(db, project_id)
+    if dependencies is None:
+        dependencies = dependency_loss.read(db, project_id)
     clinical = context_state.project(clinical_facts, dependency_losses=dependencies["losses"])
     out["clinical_state"] = {**clinical, "facts": [_clinical_reference(fact) for fact in clinical_facts],
         "dependencies": {key: dependencies[key] for key in ("complete", "gaps", "signature", "coverage")}}

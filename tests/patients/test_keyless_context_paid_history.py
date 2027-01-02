@@ -15,6 +15,7 @@ import extract_llm
 import extract_llm_provider
 import patient_context_refresh_state as state
 import patient_context_refresh as refresh
+from anthropic_context_testkit import resolve_worker_settings
 from test_context_cloud_update_identity import real_cloud, runtime, cloud, finish
 from test_patient_context_refresh import seed, step
 from common_testkit import follow_cloud_mode
@@ -45,8 +46,7 @@ def test_missing_key_never_replaces_a_paid_context_with_missing_result(runtime, 
         "SELECT * FROM artifacts WHERE kind LIKE 'cloud_usage_%' ORDER BY artifact_id")]
     sent, local = len(posts), len(local_calls)
     monkeypatch.setattr(cloud_policy, 'provider_key', lambda *args: None)
-    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings',
-                        lambda value: cloud_policy.resolve_settings(value, extract_llm.HOME)[0])
+    monkeypatch.setattr(cloud_inference, 'resolve_cloud_settings', resolve_worker_settings)
     monkeypatch.setattr(extract_llm, '_cloud_mode', extract_llm_provider._cloud_mode)
     for _ in range(4):
         result = step(runtime, cfg=cfg)

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "投稿の訂正が続くときに、途中の概況でその日の最後の作成枠を使う問題を修正",
+  "summary": "すぐに処理できる訂正が概況から抜ける場合は、その投稿の解析を進めます。ローカルでその日の4回目の概況を新たに作るときは、最後の訂正から60秒後に再判定します。日本時間の23時58分以降は訂正による待ち時間を加えません。ほかの患者の処理は続けます。",
+  "upgrade": "追加操作は不要です。患者ごとの1日4回の上限、原則3時間の作成間隔、クラウドの送信条件は変わりません。",
+  "details": [
+    "前回公開した概況の対象と、現在の患者・投稿・改訂履歴を照合します。新着だけの場合や、予約済みの処理を再開する場合には待ち時間を加えません。",
+    "別の患者に順番を譲った後も、すぐに反映できる訂正を省いた概況で最後の枠を使いません。添付待ちや保留がある場合は、確認できた範囲での部分公開を維持します。",
+    "ローカルで概況の入力を送る直前にも原典と作成権を確認します。送信後に原典が変わったときは古い結果を公開せず、使用済みの作成枠を維持します。"
+  ],
+  "refs": ["mcs/patients/patient_context_edit.py", "mcs/patients/patient_context_refresh_selection.py", "mcs/patients/patient_context_refresh.py", "mcs/patients/patient_context_refresh_unit.py", "mcs/patients/patient_context_quality_controller.py"]
+}

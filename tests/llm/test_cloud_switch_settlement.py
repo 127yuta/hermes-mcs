@@ -41,6 +41,34 @@ import patient_context_refresh as refresh
 import provider_registry
 
 
+class ExplicitProviderSwitch(unittest.TestCase):
+    def test_only_one_exact_grant_in_the_private_credential_file_counts(self):
+        for key, switch in mcs_util.provider_switches().items():
+            with self.subTest(key=key), TemporaryDirectory() as root, patch.dict(os.environ, {switch: "on"}):
+                env = Path(root) / ".env"
+                self.assertFalse(mcs_util.provider_enabled(key, root, require_explicit=True))
+                for setting, expected in (("", False), ("=off", False), ("=on", True), ("=ON", None),
+                                          ("=on\n" + switch + "=on", None),
+                                          ("=on\n\ufeff" + switch + "=off", None),
+                                          ("=on\nexport " + switch + "=on", None)):
+                    env.write_text(f"{key}=synthetic\n" + (switch + setting if setting else ""))
+                    env.chmod(0o600)
+                    self.assertIs(mcs_util.provider_enabled(key, root, require_explicit=True), expected)
+                    self.assertEqual(bool(mcs_util.private_env_value(key, root, require_explicit=True)),
+                                     expected is True)
+                    if not setting:
+                        self.assertTrue(mcs_util.provider_enabled(key, root))
+                        self.assertTrue(mcs_util.private_env_value(key, root))
+                        self.assertEqual(mcs_util.private_env_problem(key, root, require_explicit=True),
+                                         "provider_disabled")
+                for credential in ("", f"{key}=", f"{key}=a\n{key}=b", f"{key}=a b"):
+                    env.write_text(f"{switch}=on\n{credential}")
+                    self.assertIsNone(mcs_util.private_env_value(key, root, require_explicit=True))
+                env.write_text(f"{switch}=on\n{key}=synthetic")
+                env.chmod(0o644)
+                self.assertIsNone(mcs_util.private_env_value(key, root, require_explicit=True))
+
+
 class CloudSwitchSettlement(unittest.TestCase):
     @contextmanager
     def scenario(self, route="patient_context", original="openai", *, pinned=False, implicit=False,
@@ -82,7 +110,9 @@ class CloudSwitchSettlement(unittest.TestCase):
         for provider, enabled in ((self.other, other), (self.original, original)):
             key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
             value = "changed" if replace and provider == self.original else provider
-            lines.extend([f"{key}=synthetic-{value}", f"{mcs_util.provider_switches()[key]}={enabled}"])
+            lines.append(f"{key}=synthetic-{value}")
+            if enabled is not None:
+                lines.append(f"{mcs_util.provider_switches()[key]}={enabled}")
         self.env.write_text("\n".join(lines) + "\n")
         self.env.chmod(0o600)
 
@@ -121,7 +151,7 @@ class CloudSwitchSettlement(unittest.TestCase):
                     lambda client, *args, **kw: self.post(client, *args, **kw)))
             yield
 
-    def seed_summary(self):
+    def seed_local_extraction(self):
         db = self.ledger.db
         row = dict(db.execute("SELECT * FROM messages WHERE message_id=1").fetchone())
         row.update(_source_binding=inference_dependency_loss.source_binding(db, 1, 1),
@@ -132,6 +162,10 @@ class CloudSwitchSettlement(unittest.TestCase):
             db.execute("UPDATE patients SET fetch_state='complete', history_floor=-1 WHERE project_id=1")
             self.assertEqual(extract_llm._replace_current_tx(self.ledger, row, '{"summary":"synthetic"}',
                              integrity=integrity, extra_meta={"thin_retried": True}), "written")
+        return row
+
+    def seed_summary(self):
+        self.seed_local_extraction()
         self.on_post = lambda: None
         self.reply = '{"new":[{"u":[0],"category":"living","subject":"unspecified","details":[]}]}'
         self.save_context(self.context_work("B"))
@@ -371,7 +405,7 @@ class CloudSwitchSettlement(unittest.TestCase):
                 self.assertEqual(len({json.loads(r["meta"])["logical_request_fp"] for r in reservations}), 2)
                 self.assertFalse(self.ledger.artifacts("cloud_usage_disposition"))
 
-    def unit(self, *, binding="original", max_attempts=2):
+    def unit(self, *, binding="original", max_attempts=2, current=None):
         pin = None
         if self.pinned:
             pin = cloud_profile_contract.route_contract(self.cfg, {"provider": self.original},
@@ -380,7 +414,7 @@ class CloudSwitchSettlement(unittest.TestCase):
             self.assertIsNotNone(pin)
         return cloud_inference.CloudInferenceUnit(self.ledger, self.cfg, route=self.route, project_id=1,
             unit_key="synthetic", message_id=1, deadline=time.monotonic() + 120,
-            current=lambda: self.current, dispatch=lambda call, **kw: call(), transport=self.transport,
+            current=current or (lambda: self.current), dispatch=lambda call, **kw: call(), transport=self.transport,
             input_binding=mcs_util.payload_hash(binding), pin=pin, max_attempts=max_attempts)
 
     def ask(self, unit, prompt="synthetic prompt"):

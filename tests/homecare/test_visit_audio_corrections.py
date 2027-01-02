@@ -457,11 +457,13 @@ def test_heard_audio_rejected_after_audio_deleted_or_expired(db):
     assert ok["heard_audio"] is False
 
 
-def test_resolve_transcript_reference_and_change_impacts_contract(db):
+def test_resolve_transcript_reference_and_change_impacts_contract(db, monkeypatch):
+    # 訂正値「125」が実行時刻の桁と偶然一致しないよう、録音と再生期限の判定に同じ時計を使う。
+    now = 1_800_000_000.0
+    monkeypatch.setattr(time, "time", lambda: now + 10)
     db, actor, patient = _world(db)
     visit_id = _new_visit(db, actor, patient)
     raw = "合成の血糖値は朝110でした"
-    now = time.time() - 10.0
     audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, raw),), now=now)
     ctx = _session(actor)
 
@@ -567,9 +569,19 @@ def test_resolve_transcript_reference_and_change_impacts_contract(db):
     serialized = json.dumps(impacts, ensure_ascii=False)
     for forbidden in (raw, "125", "合成秘密氏名", "合成秘密家族", "S1"):
         assert forbidden not in serialized
-    assert [item["action"] for item in impacts] == ["speaker_role", "segment_speaker_role", "correct"]
-    assert impacts[2]["correction_version"] == 1
-    assert (impacts[2]["segment_n"], impacts[2]["char_start"], impacts[2]["char_end"]) == (0, 8, 11)
+    expected = [
+        {"action": "speaker_role", "segment_n": 0, "char_start": 0, "char_end": len(raw),
+         "correction_version": None, "created_at": now + 4},
+        {"action": "segment_speaker_role", "segment_n": 0, "char_start": 0, "char_end": 5,
+         "correction_version": None, "created_at": now + 5},
+        {"action": "correct", "segment_n": 0, "char_start": 8, "char_end": 11,
+         "correction_version": 1, "created_at": now + 6},
+    ]
+    assert impacts == expected
+    # 辞書の等値比較だけでは True と 1、整数と浮動小数点数を区別できない。
+    for item, wanted in zip(impacts, expected, strict=True):
+        for key, value in wanted.items():
+            assert type(item[key]) is type(value)
 
     # オフサイト除外後は ok=False, stale=True, reason="offsite_excluded", body=""
     db.execute("DELETE FROM visit_transcript_segments WHERE audio_id=?", (audio_id,))

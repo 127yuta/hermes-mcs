@@ -58,6 +58,17 @@ def test_partial_qc_capture_records_only_selected_cohort_and_keeps_pending_sourc
     assert not led.db.execute("SELECT 1 FROM artifacts WHERE kind LIKE 'cloud_%'").fetchone()
 
 
+def test_partial_qc_does_not_coerce_a_text_source_id_to_the_selected_integer(runtime):
+    led, clock, _ = runtime
+    cfg, proof = _capture(runtime)
+    with led.db:
+        led.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.source_artifact_id',"
+                       "CAST(json_extract(meta,'$.source_artifact_id') AS TEXT)) "
+                       "WHERE kind='extract_qc' AND message_id=1")
+    assert not readiness._inference_ready(led, 1, cfg, deadline=clock.mono + 600, source_keys=[1])
+    assert _replay(runtime, cfg, proof)[0] == 'unknown'
+
+
 @pytest.mark.parametrize('change', ['clock_rollback', 'cohort_expansion'])
 def test_partial_qc_replay_rechecks_live_window_when_old_sql_still_matches(runtime, monkeypatch, change):
     led, clock, calls = runtime

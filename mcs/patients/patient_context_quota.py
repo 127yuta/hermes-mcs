@@ -179,6 +179,15 @@ def inspect(db, pid, input_key, *, now, catchup=False):
     return _decision(_history(db, pid, now), input_key, now, catchup)
 
 
+def completed_input(db, pid, input_key, *, now):
+    """Verify the generation receipt a completed publication names, without claiming a slot."""
+    if not valid_hash(input_key):
+        return False
+    records, _ = _history(db, pid, now)
+    return [doc["state"] for _, doc in records
+            if doc["input_key"] == input_key and doc["state"] != "released"] == ["complete"]
+
+
 def next_generation(db, pid, *, now):
     """When the limits next allow a new overview of this patient, for a status line; read-only.
 

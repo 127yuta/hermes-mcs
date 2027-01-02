@@ -254,6 +254,36 @@ const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
   assert.equal(writes.length, 0);
 });
 
+const checkPublicationStates = () => withReview(async ({show, respond}) => {
+  const withFresh = fresh => ({...data, rooms: {11: {analysis_label: "解析完了", ...fresh}}});
+  const latest = 1768455000, prior = 1768454000;
+  const display = async fresh => {
+    respond(() => withFresh(fresh));
+    return content(await show());
+  };
+  let text = await display({generated: latest, published: latest, publication: "published"});
+  assert.match(text, /概要作成\s+2026\/1\/15 14:30:00\s+公開\s+2026\/1\/15 14:30:00/);
+  assert.doesNotMatch(text, /未公開|公開\s+確認できません/);
+  text = await display({generated: latest, published: prior, publication: "published"});
+  assert.match(text, /最新の概要作成\s+2026\/1\/15 14:30:00（未公開）\s+公開中の版の作成\s+2026\/1\/15 14:13:20/);
+  for (const published of [null, undefined, 0, "unreadable"]) {
+    text = await display({generated: latest, published, publication: "published"});
+    assert.match(text, /公開\s+公開済み（時刻不明）/);
+    assert.doesNotMatch(text, /未公開|1970|unreadable/);
+  }
+  for (const published of [undefined, prior]) {
+    text = await display({generated: latest, published, publication: "unpublished"});
+    assert.match(text, /概要作成\s+2026\/1\/15 14:30:00\s+公開\s+未公開/);
+    assert.doesNotMatch(text, /公開\s+不明|公開\s+2026|14:13:20/);
+  }
+  for (const state of [{}, {publication: null}, {publication: "unknown"}, {publication: "unavailable"},
+    {publication: "future_state"}]) {
+    text = await display({generated: latest, published: prior, ...state});
+    assert.match(text, /公開\s+確認できません/);
+    assert.doesNotMatch(text, /公開\s+2026|14:13:20|公開済み|公開中の版|未公開/);
+  }
+});
+
 const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
   const change = {group: null, current: observation.key, label: observation.label + "（対象：家族）",
     comparison: "unconfirmed", reason: "未確認の報告があります"};
@@ -268,4 +298,5 @@ const checkUnchecked = () => withReview(async ({show, respond, writes}) => {
 module.exports = [whenPharmacy(collected("state unchecked observation", checkUnchecked)),
   whenPharmacy(collected("state assigned reader and writer", checkRevocation)),
   whenPharmacy(collected("state observation provenance", checkSourcePeriod)), whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
+  whenPharmacy(collected("state publication display", checkPublicationStates)),
   whenPharmacy(collected("state patient and range", checkLate))];

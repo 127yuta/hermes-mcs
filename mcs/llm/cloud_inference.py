@@ -85,6 +85,9 @@ def _history_read_error(phase, error, *, observation=None):
             (TypeError, "type_error"), (KeyError, "key_error"),
             (cloud_client.CloudError, "cloud_error")) if isinstance(error, cls)), "read_error")
         values = {"phase": phase, "error_category": category}
+        if phase == "request_send_block_reason" and getattr(error, "shared_accounting", False) is True:
+            # This unit's own history verified before the shared accounting check failed.
+            values["history_scope"] = "shared_accounting"
         if isinstance(error, cloud_client.CloudError):
             for field, value, allowed in (
                     ("error_kind", error.kind, _HISTORY_CLOUD_KINDS),
@@ -495,17 +498,37 @@ class _UnitGuard:
                 or cloud_policy.semantic_kept_local(live, root=HOME)):
             raise CloudFallback("cloud_send_blocked")
 
-    def current_settings(self, *, reserving=False):
+    def check_sender(self, settings):
+        """New work needs a live opt-in for the very key bound to this client."""
+        if not cloud_policy.requires_explicit_send(self.route):
+            return
+        if settings["mode"] != "on":
+            self.unit._refuse("pre_send", "mode_off")
+            raise CloudFallback("cloud_send_blocked")
+        provider = self.unit.selection["provider"]
+        if settings["provider"] != provider:
+            raise CloudObservationIncomplete("cloud_profile_changed")
+        key = cloud_policy.provider_key(provider, HOME, self.route)
+        if not key or key != self.unit.client.api_key:
+            name = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+            problem = cloud_policy.private_env_problem(name, HOME, require_explicit=True)
+            self.unit._refuse("pre_send", problem or "env_file_unreadable")
+            raise CloudObservationIncomplete("cloud_key_unverified")
+
+    def current_settings(self, *, reserving=False, sending=False):
         pin = self.unit._send_pin
-        if pin is None and not (reserving and self.route == "semantic_backlog"):
+        check_sender = (reserving or sending) and cloud_policy.requires_explicit_send(self.route)
+        if pin is None and not check_sender and not (reserving and self.route == "semantic_backlog"):
             return _current_cloud_settings()
 
         def resolve(live):
             if reserving:
                 self._check_semantic_send(live)
-            if pin is None:
-                return resolve_cloud_settings(live)
-            return self._pinned(live, pin, inference=True)[0]
+            settings = (resolve_cloud_settings(live) if pin is None
+                        else self._pinned(live, pin, inference=True)[0])
+            if check_sender:
+                self.check_sender(settings)
+            return settings
 
         return _read_settings(resolve)
 
@@ -589,7 +612,8 @@ class _UnitGuard:
             self.unit._refuse("pre_send", "checkpoint_unverified")
             raise cloud_client.CloudNotSent("not_sent", "checkpoint_unverified")
 
-    def __call__(self, *, inference=True):
+    def _check_profile(self, *, inference):
+        """Re-resolve the client's grant without running any caller-supplied input checks."""
         if self.unit.final_disposition is not None:
             # Restoring the old source or scope cannot revive a discarded answer.
             raise CloudFallback("cloud_unit_changed")
@@ -609,7 +633,6 @@ class _UnitGuard:
                 if inference:
                     self._check_semantic_send(live)
                     self._admit_send(now)
-                denied = not self.current()
         except CloudFallback:
             raise
         except Exception:
@@ -617,8 +640,26 @@ class _UnitGuard:
         if denied:
             self.unit._denial_proven = changed
             raise CloudFallback("cloud_unit_changed")
+        return now
+
+    def verify_sender(self):
+        """Neither a wait for the database nor an input check may outlive the grant."""
+        self.check_sender(self._check_profile(inference=True))
+
+    def __call__(self, *, inference=True):
+        self._check_profile(inference=inference)
+        try:
+            if not self.current():
+                self.unit._denial_proven = False
+                raise CloudFallback("cloud_unit_changed")
+        except CloudFallback:
+            raise
+        except Exception:
+            raise CloudObservationIncomplete("cloud_guard_unverified") from None
         if inference and self.dispatch_current is not None:
             self._checkpoint()
+        if inference and cloud_policy.requires_explicit_send(self.route):
+            self.verify_sender()
 
 
 class CloudInferenceUnit:
@@ -702,6 +743,7 @@ class CloudInferenceUnit:
         # repeat refusal, and whether any effectful step (recovered answer used,
         # request slot / reservation / HTTP entered) ever began. Never reset.
         self._verified_repeat = False
+        self._shared_accounting_refused = False   # the last call met unverifiable shared totals
         self._effect_started = False
         self.discard_reason = discard_reason
         self.deadline = deadline
@@ -789,6 +831,8 @@ class CloudInferenceUnit:
             guard.reserved_caps.clear()
             guard.reserved_caps.update(current_caps)
             hook = {"on_reserved_tx": on_reserved_tx} if on_reserved_tx is not None else {}
+            if cloud_policy.requires_explicit_send(route):
+                hook["verify_sender"] = guard.verify_sender
             try:
                 return cloud_policy.usage_reserver(ledger, current_cfg, route=route, project_id=project_id,
                     unit_key=unit_key, message_id=self.message_id, owner=self.owner,
@@ -1200,6 +1244,7 @@ class CloudInferenceUnit:
                 # Only the guard's own classification names the stop; any other
                 # error (a locked database, say) may be gone by the next pass.
                 refusal = getattr(error, "history_refusal", None)
+                self._shared_accounting_refused = getattr(error, "shared_accounting", False) is True
                 blocked_error = self._history_denial(refusal)
                 if getattr(error, "verified_repeat", False) is True:
                     self._verified_repeat = True
@@ -1218,7 +1263,7 @@ class CloudInferenceUnit:
 
     def _send_fresh(self, request, http_deadline):
         prompt, tokens, prefix, response_format = request
-        capacity = self._current_settings()["max_concurrency"]
+        capacity = self._current_settings(sending=True)["max_concurrency"]
         self._effect_started = True   # admission to new request work
         with cloud_backlog.request_slot(HOME, capacity) as held:
             if not held:
@@ -1235,6 +1280,7 @@ class CloudInferenceUnit:
         observation = ({'recovery_path': 'unknown'}
                        if self.route == 'reextract' and self.message_id is not None else None)
         self.refusal = self.provider_stop = None
+        self._shared_accounting_refused = False
         try:
             http_deadline = min(self.deadline, deadline) - COMMIT_MARGIN
             if time.monotonic() >= http_deadline:
@@ -1323,7 +1369,11 @@ def supersede_refused(unit, local_admits=None, restart_member=False, guard_previ
     :meth:`CloudInferenceUnit.supersede_local`, which applies the
     account stop only where ``local_admits`` confirms local work takes the member over and,
     with ``restart_member``, ends the member's other facts requests too. Any
-    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates."""
+    refusal or read failure is False: the unit keeps its hold. A lost run lock propagates.
+    Unverifiable shared totals refuse every replacement, so a call they refused is not judged
+    again here: that would only re-read the period's history while holding the write lock."""
+    if getattr(unit, "_shared_accounting_refused", False) is True:
+        return False
     refusal = getattr(unit, "refusal", None)
     terminal_loss = _terminal_loss(unit)
     if not (type(refusal) is tuple and len(refusal) == 2
@@ -1437,12 +1487,12 @@ def guard_reextract_local(ledger, cfg, prompt, *, project_id, message_id, unit_k
         message_id=message_id, unit_key=unit_key, request_factory=request)
 
 
-def resolve_cloud_settings(cfg):
+def resolve_cloud_settings(cfg, *, route=None, root=None):
     if not cfg:
         # an unreadable config (load_config's {}) never auto-enables the paid
         # route: a real config always carries mcs_login_id, so {} means unread
         return cloud_policy.cloud_config({})[0]
-    return cloud_policy.resolve_settings(cfg, HOME)[0]
+    return cloud_policy.resolve_settings(cfg, HOME if root is None else root, route=route)[0]
 
 
 # Reuse key: the provider and its fixed request shape. The inference rule

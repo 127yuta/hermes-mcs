@@ -125,9 +125,9 @@ def test_loaded_helper_digest_change_keeps_candidate_identity(monkeypatch, key):
     assert candidate.candidate_fingerprint(CFG) == before
 
 
-@pytest.mark.parametrize("name", ["clinical_allergies", "clinical_measurements"])
+@pytest.mark.parametrize("name", ["clinical_allergies", "clinical_measurements", "text_chunking", "patient_context_categories"])
 def test_clinical_helper_is_a_loaded_source_whose_edits_are_classified_for_holds(name):
     import extract_llm_source_contract
 
     assert extract_llm._LOADED_SOURCE_PATHS[name] == importlib.import_module(name).__file__
-    assert name in extract_llm_source_contract._HOLD_SOURCES
+    assert name in extract_llm_source_contract.hold_source_names()

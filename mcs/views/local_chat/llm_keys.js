@@ -16,12 +16,15 @@ const LLM_CLOUD_STATES = new Map([
   ["unavailable", "新規送信先なし"],
 ]);
 
-function llmPolicySummary(policy) {
+function llmPolicySummary(policy, otherUses = {}) {
   const rows = [];
   if (!LLM_CLOUD_STATES.has(policy?.state)) return readProblem("クラウドLLMの送信設定を取得できませんでした。");
   const names = keys => (keys || []).map(name => LLM_PROVIDERS.get(name)).filter(Boolean);
   const targets = names(policy.providers), continuing = names(policy.continuing), running = names(policy.in_flight_only);
-  rows.push(["MCSの新規処理", ["クラウドLLM", LLM_CLOUD_STATES.get(policy.state), ...targets].join(" ・ ")]);
+  const legacyCloud = names(Object.keys(otherUses).filter(name => name !== "jev"));
+  const state = legacyCloud.length && policy.state === "no_key" ? "患者コンテキストと再解析の送信先なし" : LLM_CLOUD_STATES.get(policy.state);
+  rows.push(["MCSの新規処理", ["クラウドLLM", state, ...targets].join(" ・ ")]);
+  if (legacyCloud.length) rows.push(["その他の送信先", "意味解析や在宅台帳の設定により送信する場合あり ・ " + legacyCloud.join(" ・ ")]);
   if (continuing.length) rows.push(["処理中の患者コンテキスト", "開始時の送信先を継続する場合あり ・ " + continuing.join(" ・ ")]);
   if (running.length) rows.push(["患者コンテキスト", "再開は停止。実行中の処理に限り送信の可能性あり ・ " + running.join(" ・ ")]);
   const {scope_count: included, excluded_count: excluded} = policy;
@@ -73,6 +76,7 @@ function llmPolicySummary(policy) {
       details.push("1日最大" + jev.daily_requests + "件");
     }
     rows.push(["Jevの意味チェック", details.join(" ・ ")]);
+    if (otherUses.jev) rows.push(["Jevの品質確認", "患者コンテキストと抽出の品質確認では送信しません。"]);
   }
   return kv(rows);
 }
@@ -123,6 +127,7 @@ async function reviewLLMKey(preview, selected) {
     feedback.classList.toggle("ai-progress-warning", Boolean(issue));
   };
   const state = preview.current === "saved" ? "登録済みのキーを差し替えます" :
+    preview.previous === "invalid_key" ? "一部の処理で使われる可能性があるキーを差し替えます" :
     preview.current === "invalid" ? "読み込めないキーを差し替えます" : "未登録";
   const controls = el("div", null, "llm-key-review",
     field,
@@ -136,14 +141,17 @@ async function reviewLLMKey(preview, selected) {
   observer?.observe(document.body, {childList: true, subtree: true});
   try {
     const fields = [["現在", state]];
-    if (preview.enabled === false) fields.push(["保存後", "送信はオフのままです。利用を始めるには送信をオンにします。"]);
+    const unspecified = preview.other_uses?.[preview.provider] === "unspecified";
+    if (unspecified) fields.push(["保存後", "送信設定は未指定のままです。一部の処理では新しいキーで送信する場合があります。"]);
+    else if (preview.previous === "invalid_key") fields.push(["保存後", "この提供元への送信をオフにします。"]);
+    else if (preview.enabled === false) fields.push(["保存後", "送信はオフのままです。利用を始めるには送信をオンにします。"]);
     return await reviewAction({title: provider + "のAPIキーを" + action, fields,
-      description: (preview.enabled === false ? "保存だけでは送信を開始しません。送信をオンにすると、" : "保存後に") +
+      description: (preview.enabled === false && !unspecified ? "保存だけでは送信を開始しません。送信をオンにすると、" : "保存後に") +
         "患者情報が外部へ送られ、費用が発生する場合があります。" +
         (jev ? "意味チェックの設定、施設の許可と利用上限が適用されます。" :
           "在宅台帳の送信にもMCSと同じ施設確認の条件が適用されます。" +
           "キーの登録に加え、台帳の送信設定と用途ごとの有効化・評価の承認が必要です。"),
-      controls: [el("strong", "保存後のMCS送信設定"), llmPolicySummary(preview.policy), controls],
+      controls: [el("strong", "保存後のMCS送信設定"), llmPolicySummary(preview.policy, preview.other_uses), controls],
       accept: action + "して保存", collect: () => {
         if (!selected() || !confirm.checked || !key.value) return null;
         const value = key.value;
@@ -165,10 +173,12 @@ async function reviewLLMSwitch(preview, selected) {
   const detail = preview.enabled ?
     "利用条件を満たすと、患者情報や過去の投稿が外部に送られ、費用が発生する場合があります。施設の許可や利用上限は変わりません。" :
     "この提供元への新しい送信を止めます。登録したキーは残り、すでに送った依頼の結果や費用は引き続き記録します。";
-  return reviewAction({title: label + "の" + action, fields: [["送信設定", preview.enabled ? "オフ → オン" : "オン → オフ"]],
+  const from = preview.previous === "unspecified" ? "未指定" : preview.previous === "invalid_key" ? "キー要確認" :
+    preview.enabled ? "オフ" : "オン";
+  return reviewAction({title: label + "の" + action, fields: [["送信設定", from + (preview.enabled ? " → オン" : " → オフ")]],
     description: detail + (preview.provider === "jev" ? "接続テストは行いません。支払い状況や復旧の確認は別途必要です。" :
       "自動選択では別の提供元に送る場合があります。変更後の送信先を確認してください。"),
-    controls: [el("strong", "変更後のMCS送信設定"), llmPolicySummary(preview.policy),
+    controls: [el("strong", "変更後のMCS送信設定"), llmPolicySummary(preview.policy, preview.other_uses),
       el("div", null, "llm-key-review", el("label", null, "hc-check",
         el("span", "送信先・範囲と費用を確認しました"), confirm))],
     accept: action, collect: () => selected() && confirm.checked || null});
@@ -189,15 +199,16 @@ function llmKeyControls({selected, load, update}) {
   const lookup = "保存結果が届いていません。キーを再送せず、今回の結果だけを確認できます。";
   const rows = new Map();
   let busy = false;
-  function forProvider(provider, key, enabled) {
+  function forProvider(provider, key, enabled, otherUses) {
     const label = LLM_PROVIDERS.get(provider);
     const known = ["saved", "missing", "invalid"].includes(key);
     if (!session.current() || !known && !pending.has(provider) && !rows.get(provider)?.status.textContent) return null;
     if (!rows.has(provider)) {
       const button = el("button", "", "button", {type: "button"});
-      const toggle = el("button", "", "button", {type: "button", hidden: true});
+      const turnOff = el("button", "", "button", {type: "button", hidden: true});
+      const turnOn = el("button", "", "button", {type: "button", hidden: true});
       const status = el("div", "", "llm-key-status", {role: "status", tabIndex: -1});
-      const row = el("div", null, "llm-key-actions", toggle, button, status);
+      const row = el("div", null, "llm-key-actions", turnOff, turnOn, button, status);
       let lastSave = null;
       const show = (text, warn = false) => {
         lastSave = null;
@@ -212,17 +223,22 @@ function llmKeyControls({selected, load, update}) {
         const text = ticket ? "今回の保存結果を確認" : row.dataset.key === "missing" ? "APIキーを登録" : "APIキーを変更";
         button.textContent = text;
         button.setAttribute("aria-label", label + "の" + text);
-        toggle.hidden = blocked || Boolean(ticket) || row.dataset.key !== "saved" || !row.dataset.enabled;
-        toggle.textContent = row.dataset.enabled === "true" ? "送信をオフにする" : "送信をオンにする";
-        toggle.setAttribute("aria-label", label + "の" + toggle.textContent);
+        const active = !blocked && !ticket && row.dataset.enabled;
+        turnOff.hidden = !active || !(row.dataset.enabled === "true" || row.dataset.otherUses);
+        turnOn.hidden = !active || row.dataset.key !== "saved" || row.dataset.enabled !== "false";
+        for (const toggle of [turnOff, turnOn]) {
+          toggle.textContent = toggle.hidden ? "" : toggle === turnOn ? "送信をオンにする" : "送信をオフにする";
+          toggle.setAttribute("aria-label", label + "の" + toggle.textContent);
+        }
       };
-      const refresh = (key, enabled) => {
+      const refresh = (key, enabled, otherUses) => {
         if (!lastSave) return;
-        if (key !== "saved" || (typeof lastSave.enabled === "boolean" && enabled !== lastSave.enabled)) {
+        if (key !== lastSave.key || otherUses !== lastSave.otherUses ||
+            (typeof lastSave.enabled === "boolean" && enabled !== lastSave.enabled)) {
           show("保存時の設定と一致しません。現在の登録状態と送信設定を確認してください。" + lastSave.audit, true);
         }
       };
-      rows.set(provider, {row, actions: [button, toggle], caption, status, refresh});
+      rows.set(provider, {row, actions: [button, turnOff, turnOn], caption, status, refresh});
       const run = async trigger => {
         const current = () => session === llmKeySession && session.current() && selected();
         if (busy || trigger.hidden || !current() || update.getAttribute("aria-busy") === "true") return;
@@ -244,8 +260,8 @@ function llmKeyControls({selected, load, update}) {
             if (current() && reply.status === 403) return refused(reply);
           } else {
             show("登録状況と送信先を確認しています…");
-            const switching = trigger === toggle;
-            const target = row.dataset.enabled === "false";
+            const switching = trigger !== button;
+            const target = trigger === turnOn;
             const preview = await post("preview", switching ? {enabled: target} : {});
             if (!current()) return;
             const data = preview.data || {};
@@ -258,9 +274,11 @@ function llmKeyControls({selected, load, update}) {
             let value = switching ? await reviewLLMSwitch(data, current) : await reviewLLMKey(data, current);
             if (!value || !current() || pending.has(provider)) return;
             ticket = data.ticket;
+            const remaining = data.other_uses?.[provider];
             const text = switching ? (target ? "送信をオンにしました。" : "送信をオフにしました。") :
+              remaining ? "キーを保存しました。送信設定は未指定です。" :
               data.enabled === false ? "キーを保存しました。送信はオフです。" : "保存済み・接続未確認。";
-            receipt = {text, enabled: data.enabled};
+            receipt = {text, enabled: data.enabled, otherUses: remaining, key: switching && data.current === "invalid" ? "invalid" : "saved"};
             pending.set(provider, {ticket, receipt});
             finishFocus = watchActionFocus(trigger);
             show(switching ? "送信設定を保存しています…" : "キーを保存しています…");
@@ -279,7 +297,7 @@ function llmKeyControls({selected, load, update}) {
             pending.delete(provider);
             const audit = state === "saved" ? "" : "保存後の操作記録を確認できません。";
             show(receipt.text + audit, Boolean(audit));
-            lastSave = {enabled: receipt.enabled, audit};
+            lastSave = {...receipt, audit};
             await load();
           } else if (state === "rejected") {
             pending.delete(provider);
@@ -303,11 +321,13 @@ function llmKeyControls({selected, load, update}) {
         }
       };
       button.onclick = () => run(button);
-      toggle.onclick = () => run(toggle);
+      turnOff.onclick = () => run(turnOff);
+      turnOn.onclick = () => run(turnOn);
     }
     const {row, caption, refresh} = rows.get(provider);
-    if (known) refresh(key, enabled);
+    if (known) refresh(key, enabled, otherUses);
     row.dataset.enabled = typeof enabled === "boolean" ? String(enabled) : "";
+    row.dataset.otherUses = otherUses || "";
     row.dataset.key = known ? key : "";
     caption();
     return row;

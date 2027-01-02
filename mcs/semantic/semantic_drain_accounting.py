@@ -1,5 +1,6 @@
 """Persist semantic drain outcomes and per-job accounting."""
 from __future__ import annotations
+import cloud_circuit
 import semantic_transport
 import json
 import math
@@ -153,7 +154,7 @@ class _JobAccounting:
             counts[job["kind"]] = counts.get(job["kind"], 0) + 1
         self.out["job_metrics"].append(metric)
         if used and not semantic_policy.local_judge(scfg):
-            runtime.record_circuit_result(self.ledger, getattr(client, "last_error", None))
+            cloud_circuit.record_jev_attempt(self.ledger, getattr(client, "last_error", None))
             if reserve_fn is None:
                 # Real requests reserve usage before POST. Only injected
                 # clients without attempt hooks need a delta after the job.

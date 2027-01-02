@@ -1,5 +1,7 @@
 """Exercise a single immutable application revision in isolation and keep only bounded CI metrics."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -72,6 +74,26 @@ def _checks(level, site, reports, variant):
     return checks
 
 
+def _check_results(level, checks, command):
+    """Overlap read-only probes of one build, keeping acceptance and transfer measurements isolated."""
+    def independent(item):
+        return level == "generator" and item[0] in {
+            "smoke", "http_cf", "smoke_cf", "http_node", "smoke_node", "smoke_webkit",
+        }
+
+    def execute(item):
+        name, args = item
+        return name, command(*args)
+
+    for parallel, batch in groupby(checks, independent):
+        if parallel:
+            # Each command owns its temporary profile and ephemeral port. Report failures in plan order.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                yield from pool.map(execute, batch)
+        else:
+            yield from map(execute, batch)
+
+
 def run(tag, level, temp, *, candidate, command=_call):
     variant = validate(tag, level)
     if not re.fullmatch("[a-f0-9]{40}", candidate):
@@ -109,8 +131,8 @@ def run(tag, level, temp, *, candidate, command=_call):
                 problem = "unclassified_operations"
     if not problem:
         results = {}
-        for name, check in _checks(level, site, reports, variant):
-            code, elapsed = command(*check)
+        checks = _checks(level, site, reports, variant)
+        for name, (code, elapsed) in _check_results(level, checks, command):
             results[name] = {"exit": code, "seconds": elapsed}
             if code:
                 problem = problem or name

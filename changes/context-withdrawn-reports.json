@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "撤回した記録を服薬状況の比較から除く",
+  "summary": "薬の中止を明確に撤回した場合は、その中止を理由に別の服薬報告を矛盾扱いしません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "撤回しない場合の連絡や、撤回するか決まっていない記述は確認待ちのままにします。明確な撤回は元の投稿と本文の版を照合してから反映します。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_projection.py"
+  ]
+}

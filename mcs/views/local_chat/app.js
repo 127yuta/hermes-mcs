@@ -1280,13 +1280,15 @@ function flagLines(flags) {
   });
 }
 function observedChanges(row) {
-  // Times are when the collector saw the change, not when the author made it; earlier text is not kept.
+  // The collector timestamps detection. Earlier versions cannot be opened here.
   const chips = [];
   if (row.change_observed_at != null) chips.push(chip(`変更を検知（取得側の観測 ${postTime(row.change_observed_at)}）`, "info"));
   if (row.deleted_observed_at != null) chips.push(chip(`削除を観測（取得側の観測 ${postTime(row.deleted_observed_at)}）`, "muted"));
   // observed-change lets a folding view (the chat deck's compact density) keep these in sight.
   for (const item of chips) {
-    item.title = "MCS の投稿者が変更・削除した時刻ではなく、取得側がそれを見つけた時刻です。以前の本文は保存していません。";
+    item.title = "まちそいが変更・削除を検知した時刻です。投稿者が操作した時刻とは異なる場合があります。" +
+      "照合前に上書きされた本文は、照合のためだけに同じ台帳に一時保管します。再表示や外部送信はしません。" +
+      "照合の成功、投稿の削除、保管開始から24時間のうち、最も早い時点で台帳から消去します。バックアップの保管期間は従来どおりです。";
     item.className += " observed-change";
   }
   return chips;

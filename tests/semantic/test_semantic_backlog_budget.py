@@ -555,7 +555,29 @@ def test_retry_reason_is_per_job_and_keeps_the_first_cause(tmp_path, monkeypatch
         db.close()
 
 
-def _admitted_per_pass(monkeypatch, passes, base=None):
+def _arrival_resident(monkeypatch, tmp_path, background, *notified):
+    """Use the real SQLite reads for arrival windows, approvals and revision expiry."""
+    from extract_testkit import _ledger, _message
+
+    def open_ledger(_path):
+        led = _ledger(tmp_path)
+        if notified:
+            led.save_messages([_message(mid=mid) for mid in notified])
+            with led.db:
+                led.db.execute("UPDATE messages SET notified_at=?", (time.time(),))
+        return led
+
+    def unexpected_error(error):
+        # A retry before background() runs would never advance the synthetic clock.
+        raise error
+
+    _resident(monkeypatch, [], background, ("--stop-after", "100000"))
+    monkeypatch.setattr(extract_llm, "Ledger", open_ledger)
+    monkeypatch.setattr(extract_llm_resident, "Ledger", open_ledger)
+    monkeypatch.setattr(extract_llm_resident.cloud_backlog_codes, "_exception_observation", unexpected_error)
+
+
+def _admitted_per_pass(monkeypatch, tmp_path, passes, base=None):
     """Run the resident over `passes` (each advancing the clock by just over
     half SEMANTIC_FIRST_S) and return the admission set of every extraction."""
     clock = [1000.0]
@@ -570,17 +592,7 @@ def _admitted_per_pass(monkeypatch, passes, base=None):
             raise result
         return {"errors": [], **result}
 
-    class DB:
-        def execute(self, sql, params=()):
-            if "command_receipts" in sql:
-                return []                       # no approved rebuilds in this fixture
-            assert "notified_at" in sql
-            return [(7,)]
-
-    _resident(monkeypatch, [], background, ("--stop-after", "100000"))
-    monkeypatch.setattr(extract_llm, "Ledger",
-                        lambda *a: type("L", (), {"db": DB(), "close": lambda self: None})())
-    monkeypatch.setattr(extract_llm_resident, 'Ledger', extract_llm.Ledger)
+    _arrival_resident(monkeypatch, tmp_path, background, 7)
     monkeypatch.setattr(extract_llm, "legacy_admissions",
                         lambda *a: None if base is None else set(base))
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
@@ -594,14 +606,14 @@ def _admitted_per_pass(monkeypatch, passes, base=None):
 
 
 @pytest.mark.parametrize("base", [None, {7, 9}, {9}, set()])
-def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, base):
+def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, tmp_path, base):
     """Owner decision 2026-10-10: semantic backlog before re-extraction.
     After a pass that ran a semantic job, the resident extracts only
     recently notified arrivals (the tick's realtime set); once no semantic
     job has run for SEMANTIC_FIRST_S, re-extraction resumes. A restricted
     admission set (e.g. a canonical cohort) is only narrowed, never widened."""
     assert extract_llm._ARRIVAL_CARRY_S == run_derive.REALTIME_CARRY_S
-    admitted = _admitted_per_pass(monkeypatch, [
+    admitted = _admitted_per_pass(monkeypatch, tmp_path, [
         {"job_metrics": [{"kind": "semantic", "status": "done"}]},
         {"job_metrics": [{"kind": "extract_qc", "status": "done"}]},  # QC turn
         {"job_metrics": []}], base)                                   # nothing due
@@ -611,13 +623,13 @@ def test_semantic_work_goes_first_while_semantic_jobs_run(monkeypatch, base):
     assert admitted == [base, narrowed, narrowed, base]
 
 
-def test_semantic_passes_that_only_wait_do_not_hold_re_extraction(monkeypatch):
+def test_semantic_passes_that_only_wait_do_not_hold_re_extraction(monkeypatch, tmp_path):
     """Review condition: a semantic job that keeps deferring without work
     (a resource wait, an LLM that was never sent) must not extend the
     window forever. Only a pass that finished a job or saved a stage counts:
     a short or failed job (the drain records an unsaved short defer as
     retry), an error and a busy lock leave re-extraction unrestricted."""
-    admitted = _admitted_per_pass(monkeypatch, [
+    admitted = _admitted_per_pass(monkeypatch, tmp_path, [
         {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 0},
         {"job_metrics": [{"kind": "semantic", "status": "deferred_short"}]},
         {"job_metrics": [{"kind": "semantic", "status": "error"}]},
@@ -628,10 +640,10 @@ def test_semantic_passes_that_only_wait_do_not_hold_re_extraction(monkeypatch):
     assert admitted == [None] * 8
 
 
-def test_semantic_pass_that_saved_a_stage_holds_re_extraction(monkeypatch):
+def test_semantic_pass_that_saved_a_stage_holds_re_extraction(monkeypatch, tmp_path):
     """A job that saved a stage before it ran short did semantic work; a QC
     pass that saved one does not open or extend the window."""
-    admitted = _admitted_per_pass(monkeypatch, [
+    admitted = _admitted_per_pass(monkeypatch, tmp_path, [
         {"job_metrics": [{"kind": "semantic", "status": "retry"}], "progressed": 1},
         {"job_metrics": [{"kind": "extract_qc", "status": "retry"}], "progressed": 1},
         {"job_metrics": [{"kind": "extract_qc", "status": "done"}], "progressed": 1}])
@@ -641,7 +653,7 @@ def test_semantic_pass_that_saved_a_stage_holds_re_extraction(monkeypatch):
 @pytest.mark.parametrize("base", [None, {7, 9}, {9}, set()])
 @pytest.mark.parametrize("expire_window", [False, True])
 def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
-        monkeypatch, base, expire_window):
+        monkeypatch, tmp_path, base, expire_window):
     clock = [1000.0]
     runs = []
     semantic_passes = []
@@ -656,13 +668,6 @@ def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
         return {"errors": [], "job_metrics": [
             {"kind": "semantic", "status": "done"}]}
 
-    class DB:
-        def execute(self, sql, params=()):
-            if "command_receipts" in sql:
-                return []                       # no approved rebuilds in this fixture
-            assert "notified_at" in sql
-            return [(7,)]
-
     def record(*_args, **kwargs):
         runs.append((kwargs["admitted_ids"], kwargs["oldest_first"],
                      kwargs.get("archived_first", False),
@@ -670,15 +675,12 @@ def test_continuous_semantic_fair_turn_keeps_admission_and_budget(
                      kwargs.get("approved_first", False)))
         return {"done": 1, "failed": 0, "left": 1, "selected": 1}
 
-    _resident(monkeypatch, [], background, ("--stop-after", "100000"))
+    _arrival_resident(monkeypatch, tmp_path, background, 7)
     if expire_window:
         # The semantic deadline is set *after* background returns. Advance
         # through the resident's following pause, not inside background alone.
         monkeypatch.setattr(extract_llm.time, "sleep", lambda _seconds:
                             clock.__setitem__(0, clock[0] + extract_llm.SEMANTIC_FIRST_S + 1))
-    monkeypatch.setattr(extract_llm, "Ledger",
-                        lambda *a: type("L", (), {"db": DB(), "close": lambda self: None})())
-    monkeypatch.setattr(extract_llm_resident, 'Ledger', extract_llm.Ledger)
     monkeypatch.setattr(extract_llm, "legacy_admissions",
                         lambda *a: None if base is None else set(base))
     monkeypatch.setattr(extract_llm_admission, 'legacy_admissions', extract_llm.legacy_admissions)
@@ -775,7 +777,7 @@ def test_archive_turn_respects_admission_and_falls_back_to_active(
         db.close()
 
 
-def test_a_semantic_pass_does_not_idle_on_an_empty_extraction(monkeypatch):
+def test_a_semantic_pass_does_not_idle_on_an_empty_extraction(monkeypatch, tmp_path):
     """While semantic goes first the restricted extraction usually selects
     nothing; a semantic pass that ended without progress must not then
     trigger the 120 s queue-drained poll."""
@@ -789,11 +791,7 @@ def test_a_semantic_pass_does_not_idle_on_an_empty_extraction(monkeypatch):
             raise result
         return {"errors": [], **result}
 
-    _resident(monkeypatch, [], background, ("--stop-after", "100000"))
-    monkeypatch.setattr(extract_llm, "Ledger", lambda *a: type("L", (), {
-        "db": type("DB", (), {"execute": lambda self, *a: []})(),
-        "close": lambda self: None})())
-    monkeypatch.setattr(extract_llm_resident, 'Ledger', extract_llm.Ledger)
+    _arrival_resident(monkeypatch, tmp_path, background)
     monkeypatch.setattr(extract_llm.time, "sleep", sleeps.append)
     monkeypatch.setattr(extract_llm, "run_pending", lambda *a, **k: {
         "done": 0, "failed": 0, "left": 0, "selected": 0})

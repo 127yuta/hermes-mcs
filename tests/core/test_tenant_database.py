@@ -292,6 +292,22 @@ def test_request_without_its_patient_or_post_blocks_registration(first_tick, tmp
     assert db.execute("SELECT COUNT(*) FROM requests").fetchone()[0] == 1
 
 
+def test_revision_storage_flag_does_not_prove_an_empty_ledger():
+    with closing(sqlite3.connect(":memory:")) as db:
+        _initialize(db, "ledger")
+        assert db.execute("SELECT * FROM chat_revision_storage").fetchall() == [(1, 1)]
+        _reject_startup_mutations(
+            db,
+            "UPDATE chat_revision_storage SET secure_from_start=0",
+            "UPDATE chat_revision_storage SET secure_from_start=2",
+            "INSERT INTO chat_revision_boundary VALUES(1,1)",
+            "INSERT INTO chat_revision_full VALUES(1,2,1)",
+            "INSERT INTO chat_revision_evidence VALUES(1,2,3,'hash','binding',NULL,1,'{}','{}','checksum')",
+        )
+        db.execute("DROP TABLE chat_revision_storage")
+        assert tenant.check_legacy(db, "ledger", None)
+
+
 def test_startup_metadata_does_not_exempt_business_rows_or_unknown_tables():
     with closing(sqlite3.connect(":memory:")) as db:
         _initialize(db, "ledger")

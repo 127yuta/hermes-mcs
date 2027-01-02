@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
 import _mcs_path as _mcs_path  # noqa: F401
 from ledger import Ledger as Ledger
+import inference_dependency_loss as dependency_loss
 import inference_version as inference
 from mcs_util import HOME as HOME, loads_dict as loads_dict, strict_json as strict_json, load_config as load_config
 from writer_lock import acquire_run_lock as acquire_run_lock
@@ -104,11 +105,18 @@ def rebuild(ledger, project_id: int, *, cfg=None, deadline=None) -> int:
     try:
         source_sig = _publication_source_signature(ledger.db, project_id, **timed)
         ref_generation = generation_signature(ledger.db)
-        message_sig = _message_source_signature(ledger.db, project_id, rollup_source_pages.time.time(), **timed)
+        # Both consumers borrow this one patient's read snapshot. The writer
+        # still checks every source row independently after a concurrent commit.
+        observed = rollup_source_pages.time.time()
+        rollup_source_pages._check_deadline(deadline)
+        dependencies = dependency_loss.read(ledger.db, project_id)
+        message_sig = _message_source_signature(ledger.db, project_id, observed,
+                                                dependency_signature=dependencies["signature"], **timed)
         has_projection = _has_projection(ledger.db, project_id)
         ref_sig = ledger.db.execute(_REF_SIG_SQL.format(pid="?"),
                                     (REF_KIND, project_id)).fetchone()[0]
-        d = build_rollup(ledger.db, project_id, cfg=cfg, count_all_requests=True, **timed)
+        d = build_rollup(ledger.db, project_id, cfg=cfg, count_all_requests=True,
+                         _dependencies=dependencies, **timed)
         list_counts = {**d.pop("_request_reply_counts"),
                          "message_count": d["msg_count"], "latest_at": d.get("last_activity_ts")}
         rollup_source_pages._check_deadline(deadline)

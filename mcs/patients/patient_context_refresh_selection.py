@@ -6,7 +6,9 @@ import re
 import sqlite3
 import time
 from mcs_util import safe_error_code, valid_hash
+import patient_context_edit as edit
 import patient_context_plan as context_plan
+import patient_context_migration as migration
 import patient_context_schedule as context_schedule
 import patient_context_scan_limits
 import patient_context_quota as context_quota
@@ -21,6 +23,19 @@ from patient_context_refresh_state import acquire_run_lock
 
 def _scan_key(role):
     return "patient_scan_local" if role in ("local", "local_takeover") else "patient_scan"
+
+
+def _idle_scan_key(key):
+    return key + "_idle"
+
+
+def _same_turn(latest, observed, scan_keys):
+    """Only the regular and idle read cursors may advance without consuming a lane."""
+    if latest[1] != observed[1]:
+        return False
+    cursors = set(scan_keys).union(_idle_scan_key(key) for key in scan_keys)
+    return ({k: v for k, v in latest[0].items() if k not in cursors}
+            == {k: v for k, v in observed[0].items() if k not in cursors})
 
 
 def _advance_patient_scan(ledger, expected, bookmark, deadline, admit, *, observed_out=None,
@@ -89,14 +104,37 @@ def _scan_covered(db, seen):
                       (json.dumps(sorted(seen)),)).fetchone() is None
 
 
-def _generation_input(snapshot, facts):
+def _generation_input(snapshot, *, facts_sig):
     # A cloud route generates without the local model; a local one counts a
     # model change as a new generation against the quota.
     route = snapshot['route']
     producer = route['provider'] if route['provider'] else {'local_model': route['local_model']}
     return patient_context_refresh_state._digest([
         "patient_context_generation_v1", snapshot['source_sig'],
-        patient_context_refresh_state._facts_sig(facts), snapshot['contract'], producer])
+        facts_sig, snapshot['contract'], producer])
+
+
+def _quality_inputs(db, pid, cfg, snapshot, workday_id):
+    """Read facts and all QA input keys when a prior failure needs to be compared."""
+    if not patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
+        return None
+    owns_read = not db.in_transaction
+    if owns_read:
+        db.execute("BEGIN")
+    try:
+        return patient_context_refresh_sources._summary_quality_input_keys(db, pid, cfg, snapshot, workday_id)
+    finally:
+        if owns_read:
+            db.rollback()
+
+
+def _can_reuse_overview(db, pid, cfg, snapshot, old, meta, facts_sig, *, scan_sig=None):
+    """Prove reuse independently in the selection read and again on the claimed input."""
+    return (bool(old) and patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, snapshot)
+            and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
+            and patient_context_refresh_readiness._snapshot_reuse_route(cfg, meta, snapshot) is not None
+            and patient_context_refresh_sources._reusable_summary(
+                db, pid, old, meta, snapshot, facts_sig, scan_sig=scan_sig))
 
 
 def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
@@ -116,50 +154,29 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
     except cloud_inference.CloudFallback:
         raise ValueError('patient_context_generation_unverified') from None
     workday_id, _ = patient_context_refresh_state.workday_window(now)
-    quality_input_key = None
-    if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
-        owns_read = not db.in_transaction
-        if owns_read:
-            db.execute('BEGIN')
-        try:
-            facts, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                db, pid, cfg, hydrated, workday_id)
-        finally:
-            if owns_read:
-                db.rollback()
+    read_changes = db.total_changes if db.in_transaction else None
+    inputs = _quality_inputs(db, pid, cfg, hydrated, workday_id)
+    if inputs is not None:
+        facts, _, _, quality_input_key = inputs
     else:
         facts, _ = patient_context_refresh_sources._all_facts(db, pid, hydrated, workday_id, cfg=cfg)
+        quality_input_key = None
     old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-    overview_bound = patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, hydrated)
-    same = (bool(old) and old.get('facts_sig') == patient_context_refresh_state._facts_sig(facts)
-        and overview_bound
-        and patient_context_refresh_readiness._overview_route_consistent(db, pid, cfg, meta)
-        and patient_context_refresh_readiness._snapshot_reuse_route(cfg, meta, hydrated) is not None)
+    facts_sig = patient_context_refresh_state._facts_sig(facts)
+    same = _can_reuse_overview(db, pid, cfg, hydrated, old, meta, facts_sig)
     quality_snapshot = patient_context_refresh_readiness._overview_quality_snapshot(cfg, meta, hydrated, same)
-    if quality_snapshot is not hydrated:
-        if patient_context_quality_receipts._summary_quality_failure_recorded(db, pid):
-            owns_read = not db.in_transaction
-            if owns_read:
-                db.execute('BEGIN')
-            try:
-                _, _, _, quality_input_key = patient_context_refresh_sources._summary_quality_input_keys(
-                    db, pid, cfg, quality_snapshot, workday_id)
-            finally:
-                if owns_read:
-                    db.rollback()
+    # Pinning a published route makes a shallow copy. Only an identical scope,
+    # signature and route in this same unmodified read can share the QA keys.
+    if quality_snapshot is not hydrated and not (
+            db.in_transaction and read_changes == db.total_changes and quality_snapshot == hydrated):
+        pinned = _quality_inputs(db, pid, cfg, quality_snapshot, workday_id)
+        if pinned is not None:
+            quality_input_key = pinned[3]
     quality = patient_context_quality_receipts._summary_quality_required(db, pid, quality_snapshot, quality_input_key)
-    key = _generation_input(hydrated, facts)
-    prior_coverage = meta.get('source_coverage')
-    if prior_coverage is not None and not isinstance(prior_coverage, dict):
-        raise ValueError('patient_context_generation_unverified')
-    prior_coverage = prior_coverage or {}
-    partial = bool(prior_coverage and (prior_coverage.get('unreflected')
-        or prior_coverage.get('acquisition_complete') is False))
-    coverage = snapshot.get('source_coverage') or {}
-    full = (snapshot['acquisition']['complete'] and not coverage.get('unreflected')
-        and snapshot['dependencies']['complete'] and snapshot['attachment_coverage']['complete'])
+    key = _generation_input(hydrated, facts_sig=facts_sig)
+    partial = patient_context_refresh_sources._partial_overview(meta)
     catchup = False
-    if partial and full:
+    if partial and not meta.get('prior_full_publication') and patient_context_refresh_sources._full_coverage(snapshot):
         scans = patient_context_refresh_sources._current_scans(
             db, pid, snapshot['sources'], snapshot['route'], cfg=cfg)
         full = all(patient_context_refresh_sources._scan_usable(scans.get(context_plan.source_key(source), {}))
@@ -178,9 +195,10 @@ def _generation_plan(db, pid, cfg, snapshot, now, *, cohort=False):
         if taken is not None and not valid_hash(taken):
             raise ValueError('patient_context_generation_unverified')
         catchup = taken is None or taken == key
-    return {'input_key': key, 'catchup': catchup, 'rebuilt': rebuilt,
+    restore_pass = snapshot.get('_restore_summary_pass')
+    return {'input_key': key, 'catchup': catchup, 'rebuilt': rebuilt, 'restore_pass': restore_pass,
             'quality_input_key': quality_input_key, 'quality_required': quality,
-            'needed': bool(facts) and not same or quality}
+            'needed': restore_pass is None and (bool(facts) and not same or quality)}
 
 
 _WAIT_COUNTER_KEYS = (
@@ -258,7 +276,7 @@ class _Selection:
     """One selection pass: its inputs, the scan bookmark it holds and the counters its stages share."""
 
     def __init__(self, ledger, cfg, now, deadline, admit, complete, *, observed_out, role, patient_lock_out,
-                 prefer, passed_over, history_waits):
+                 prefer, passed_over, history_waits, yield_pid=None):
         self.ledger = ledger
         self.cfg = cfg
         self.now = now
@@ -270,6 +288,7 @@ class _Selection:
         self.patient_lock_out = patient_lock_out
         # Taken (set to None) by the first reservation.
         self.prefer = prefer
+        self.yield_pid = yield_pid
         self.passed_over = passed_over
         self.history_waits = history_waits
         self.cloud_scan = patient_context_refresh_readiness._cloud_scan_for(ledger, cfg)
@@ -282,6 +301,10 @@ class _Selection:
         self.best, self.selected = {}, None
         self.rescan_fallback = None
         self.selecting_rescan = False
+        self.migration_fallback = None
+        self.selecting_migration = False
+        self.first_fair_after = None
+        self.fair_wrapped = False
         # The live PROGRESS row (content, meta) the scan bookmark was last read from or written to.
         self.rotation = None
         self.covered = False
@@ -306,16 +329,16 @@ class _Selection:
             return True
         return False
 
-    def persist(self, value):
+    def persist(self, value, *, key=None):
         """Write ``value`` as this role's scan bookmark if ``rotation`` is still the live row; any refusal interrupts the scan."""
         self.rotation = _advance_patient_scan(self.ledger, self.rotation, value, self.deadline, self.admit,
-                                              observed_out=self.observed_out, key=self.scan_key)
+                                              observed_out=self.observed_out, key=key or self.scan_key)
         if self.rotation is None:
             raise patient_context_refresh_sources._ScanInterrupted('patient_context_scan_changed')
 
 
 def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out=None, role="any",
-                    patient_lock_out=None, prefer=None, passed_over=(), history_waits=()):
+                    patient_lock_out=None, prefer=None, passed_over=(), history_waits=(), yield_pid=None):
     """Advance a bounded scan before evaluating each patient's current evidence.
 
     ``role`` skips the patients another worker role serves, a patient another worker holds
@@ -323,12 +346,13 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
     or in ``history_waits`` (paced after a paid-history conflict) is skipped as waiting. The selected
     patient's lock is appended to ``patient_lock_out`` as ``(pid, fd)``; without that list no
     lock outlives the selection. ``prefer`` is evaluated
-    first, without moving the scan bookmark."""
+    first, without moving the scan bookmark. After a bounded turn, ``yield_pid``
+    is considered last among the ordinary candidates this scan actually reaches."""
     if observed_out is not None:
         observed_out.update(dict.fromkeys(_SCAN_COUNTER_KEYS, 0))
     sel = _Selection(ledger, cfg, now, deadline, admit, complete, observed_out=observed_out, role=role,
                      patient_lock_out=patient_lock_out, prefer=prefer, passed_over=passed_over,
-                     history_waits=history_waits)
+                     history_waits=history_waits, yield_pid=yield_pid)
     try:
         with patient_context_room_links.reading():
             _scan_candidates(sel)
@@ -373,7 +397,17 @@ def _select_patient(ledger, cfg, now, deadline, admit, complete, *, observed_out
 def _scan_candidates(sel):
     """Reserve and evaluate a bounded set of candidates, each reserved under the selection lock,
     until one is selected or the scan covers every patient."""
+    def consider(reader, pid):
+        outcome = _consider_patient(sel, reader, pid)
+        if outcome == 'selected':
+            sel.selected = pid
+            # Peers may have claimed a different patient's lane during this read.
+            sel.rotation = patient_context_refresh_state._latest(
+                sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+        return outcome
+
     candidates = 0
+    postponed = None
     while candidates < _CANDIDATE_LIMIT and not sel.covered and sel.role_skips < _ROLE_SKIP_LIMIT:
         fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
         if fd is None:
@@ -395,29 +429,60 @@ def _scan_candidates(sel):
             candidates += spent
             if pid is None and spent == 0 and sel.role_skips > skipped_before:
                 continue   # a batch of other-role skips uses no candidate
-            if pid is not None and pid not in sel.seen:
-                outcome = _consider_patient(sel, reader, pid)
+            if pid is not None and pid == sel.yield_pid:
+                # Already charged to the ordinary scan. Keep only its ID, never
+                # a patient lock or a stale offer, while giving peers a turn.
+                sel.seen.add(pid)
+                postponed = pid
+            elif pid is not None and pid not in sel.seen:
+                outcome = consider(reader, pid)
                 if outcome == 'selected':
-                    sel.selected = pid
-                    # Peers may have claimed a different patient's lane during this read.
-                    sel.rotation = patient_context_refresh_state._latest(
-                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
                     break
                 if preferred or outcome in ('skipped', 'other_role'):
                     continue
             if sel.role_skips < _ROLE_SKIP_LIMIT and _scan_covered(reader.db, sel.seen):
                 sel.covered = True
-    if sel.selected is None and not sel.best and sel.rescan_fallback is not None:
-        pid = sel.rescan_fallback
+    # A bounded slice alone cannot prove that the normal queue is idle.
+    # Check the remembered patient afresh under its own lock.
+    if sel.selected is not None or sel.best or sel.scan_interrupts:
+        return
+    if postponed is not None:
+        with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
+            if consider(reader, postponed) == 'selected':
+                return
+    rescan = sel.rescan_fallback is not None
+    pid = sel.rescan_fallback if rescan else _idle_candidate(sel)
+    if pid is None:
+        return
+    try:
+        with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
+            sel.selecting_rescan, sel.selecting_migration = rescan, not rescan
+            consider(reader, pid)
+    finally:
+        sel.selecting_rescan = sel.selecting_migration = False
+
+
+def _idle_candidate(sel):
+    """Carry a single hint with the existing fair walk. It grants no patient or publication rights."""
+    if sel.covered:
+        return sel.migration_fallback
+    if sel.rotation is None or sel.first_fair_after is None:
+        return None
+    rotation = sel.rotation[0]
+    key = _idle_scan_key(sel.scan_key)
+    previous = rotation.get(key)
+    cursor = context_schedule._bookmark(rotation.get(sel.scan_key))
+    pid, hint = context_schedule.idle_after_walk(
+        previous, sel.role, sel.migration_fallback, sel.first_fair_after, cursor, sel.fair_wrapped)
+    if hint != previous:
+        fd, reason = _wait_selection_lock(sel.ledger.db, sel.deadline)
+        if fd is None:
+            raise _SelectionUnavailable(reason)
         try:
-            with patient_context_refresh_sources._candidate_reader(sel.ledger, sel.deadline) as reader:
-                sel.selecting_rescan = True
-                if _consider_patient(sel, reader, pid) == 'selected':
-                    sel.selected = pid
-                    sel.rotation = patient_context_refresh_state._latest(
-                        sel.ledger.db, patient_context_refresh_state.PROGRESS, 0)
+            sel.persist(hint, key=key)
         finally:
-            sel.selecting_rescan = False
+            os.close(fd)
+    return pid
 
 
 def _reserve_candidate(sel, reader, candidate_budget):
@@ -427,6 +492,8 @@ def _reserve_candidate(sel, reader, candidate_budget):
         pid, sel.prefer = sel.prefer, None
         return pid, 1
     bookmark = sel.rotation[0].get(sel.scan_key)
+    if sel.first_fair_after is None:
+        sel.first_fair_after = context_schedule._bookmark(bookmark)["fair_after"]
     yield_after = patient_context_refresh_state.time.monotonic() + 1.0
     entry_role_skips = sel.role_skips
     spent = 0
@@ -447,6 +514,8 @@ def _reserve_candidate(sel, reader, candidate_budget):
         finally:
             reader.db.scan_until = sel.deadline - patient_context_refresh_state.COMMIT_MARGIN
         bookmark, pid = plan['next'], plan['project_id']
+        if pid is None and bookmark["turn"] == 0:
+            sel.fair_wrapped = True
         if pid is not None and pid in sel.seen:
             spent += 1
             if spent >= candidate_budget or patient_context_refresh_state.time.monotonic() >= yield_after:
@@ -522,13 +591,25 @@ def _read_patient(sel, reader, pid):
         source_keys = list(keys) if keys else None
         observed = {}
         sel.scan_reads += 1
+        heads = patient_context_refresh_state._overview_rows(reader.db, pid)
+        overview = heads[0][1:] if heads else ({}, {})
         snapshot, progress, pending = patient_context_refresh_readiness._pending(
             reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid),
-            source_keys=source_keys, observed_out=observed, read=read)
+            source_keys=source_keys, observed_out=observed, read=read, overview=overview)
         if patient_context_refresh_state._out_of_scope(snapshot):
             return 'skipped'
-        for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
+        for scope in _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
+            if ('A' in scope[4] and scope[2]['A'] and _loses_publication(
+                    reader.db, pid, sel.cfg, scope[0], heads, read=read)):
+                scope[2]['A'] = False
             _judge_scope(sel, reader, pid, published, scope)
+        if not sel.best and heads and not snapshot["unfinished"]:
+            _offer_migration(sel, reader, pid, published, snapshot, progress, heads[0])
+        if 'A' in sel.best:
+            sel.best['A'][0]['_generation_plan']['publication_fence'] = patient_context_refresh_state._publication_fence(heads)
+            shown = next((row[1:] for row in heads if row[2].get("published") is True), None)
+            if shown is not None:
+                _mark_ready_edit(sel, reader.db, pid, snapshot, observed["scans"], shown, whole)
     except (ValueError, TypeError, KeyError) as exc:
         # One patient's unreadable stored state skips only that patient;
         # SQLite, I/O and scan interruptions still abort the whole pass.
@@ -550,19 +631,214 @@ def _read_patient(sel, reader, pid):
     return None
 
 
-def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read):
+def _loses_publication(db, pid, cfg, candidate, heads, *, read=None):
+    """A narrower cohort can supersede a published one only after it actually expired."""
+    if not heads or not candidate.get("source_coverage", {}).get("unreflected"):
+        return False
+    shown = next((row for row in heads if row[2].get("published") is True), None)
+    if not shown:
+        return False
+    _, doc, meta = shown
+    try:
+        keys = patient_context_refresh_sources._source_scope(meta.get("source_scope"))
+        if keys is None:
+            # Publications from before explicit cohorts must prove their original scope.
+            whole = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, read=read)
+            prior = patient_context_refresh_readiness._legacy_publication_snapshot(
+                db, pid, cfg, doc, meta, whole, read=read) or whole
+            keys = [context_plan.source_key(source) for source in prior["sources"]]
+        if set(keys).issubset(candidate.get("source_scope") or ()):
+            return False
+    except (ValueError, TypeError):
+        return False  # Invalid scopes cannot pass the publication reader.
+    return patient_context_refresh_readiness.context_view_input(db, pid, cfg=cfg) is not None
+
+
+def _summary_keys(snapshot, observed):
+    """Keep only publishable scans and parents whose attachments can be signed as complete."""
+    if not snapshot['sources']:
+        return []
+    pending_parents = observed["pending_parents"]
+    scans = observed["scans"]
+    dependencies = snapshot["dependencies"]
+    if dependencies.get("review_unscoped"):
+        return []
+    reviewing = {origin["message_id"] for origin, _ in dependencies.get("chat_reviews", ())}
+    reviewing.update(dependencies.get("review_excluded", ()))
+    if not snapshot['attachment_coverage']['complete'] and not pending_parents:
+        return []  # Invalid OCR settings cannot establish a complete parent.
+    keys = []
+    for source in snapshot['sources']:
+        parent = source.get('parent_message_id') or source['message_id']
+        if parent in pending_parents or parent in reviewing:
+            continue
+        key = context_plan.source_key(source)
+        if not context_plan.source_usable(source) or patient_context_refresh_sources._scan_publishable(scans.get(key, {})):
+            keys.append(key)
+    return keys
+
+
+def _corrections(db, pid, snapshot, shown, *, now, keys=None):
+    """Pass only usable chat originals covered by this publication to the revision ledger."""
+    try:
+        covered = set(patient_context_refresh_sources._source_scope(shown[1].get("source_scope")) or ())
+    except ValueError:
+        return {}
+    if keys is not None:
+        covered.intersection_update(keys)
+    current = {}
+    for source in snapshot["sources"]:
+        patient_context_refresh_sources._scan_check(db)
+        mid = context_plan.source_key(source)
+        if (mid in covered and source.get("project_id") == pid and source.get("source") == "chat"
+                and source.get("message_id") == mid and context_plan.source_usable(source)
+                and valid_hash(source.get("content_hash"))):
+            current[mid] = source["content_hash"]
+    return edit.corrections(db, pid, current, shown, now=now)
+
+
+def _review_time(db, pid, snapshot, shown, *, now):
+    if snapshot["route"]["provider"] or snapshot.get("_cloud_scan"):
+        return None
+    return edit.review_time(_corrections(db, pid, snapshot, shown, now=now), now=now,
+                            day_end=patient_context_refresh_state.workday_window(now)[1])
+
+
+def _edit_scope_ready(keys, shown, whole):
+    """A new post awaiting extraction or scanning must not end an existing edit wait."""
+    if len(keys) == len(whole["sources"]):
+        return True
+    try:
+        prior = patient_context_refresh_sources._source_scope(shown[1].get("source_scope"))
+    except ValueError:
+        return False
+    return bool(prior) and set(prior).issubset(keys)
+
+
+def _mark_ready_edit(sel, db, pid, snapshot, scans, shown, whole):
+    """Withdraw only A from this offer. Patient preference and lane rotation stay independent."""
+    candidate = sel.best["A"][0]
+    generation = candidate["_generation_plan"]
+    quota = candidate.get("_generation_quota")
+    if (not quota or not generation["needed"] or generation.get("migration") or generation.get("rebuilt")
+            or not patient_context_refresh_state.options(sel.cfg)["publication"]
+            or patient_context_refresh_readiness._publication_route(sel.cfg, shown[1]) is None):
+        return
+    if candidate is not snapshot and ("B" in sel.best or "C" in sel.best):
+        # An older *finished* local overview can share the subset's key. It
+        # has nothing in flight to recover. Never delay a paid or unfinished claim.
+        if quota.get("resume") and (snapshot["route"]["provider"] or not context_quota.completed_input(
+                db, pid, generation["input_key"], now=sel.now)):
+            return
+        if _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
+            del sel.best["A"]
+            return
+    if (quota.get("resume") or quota.get("unverified_records") or generation["catchup"]
+            or not patient_context_refresh_sources._full_coverage(whole)
+            or not _edit_scope_ready(candidate.get("source_scope", ()), shown, whole)
+            or candidate.get("source_failures") or candidate.get("_source_recheck")):
+        return
+    if quota.get("used") != context_quota.DAILY_LIMIT - 1:
+        return
+    wait = _review_time(db, pid, candidate, shown, now=sel.now)
+    if wait:
+        del sel.best["A"]
+        if sel.observed_out is not None:
+            at = wait["edit_review_at"]
+            sel.observed_out["edit_review_at"] = min(sel.observed_out.get("edit_review_at", at), at)
+            # Report the oldest last publication held up by an edit, never its patient or timestamp.
+            marker = shown[1].get(migration.BINDING)
+            published = marker.get("published_at") if isinstance(marker, dict) else None
+            if (context_quota._time(published) and 0 < published <= sel.now
+                    and marker.get("method") == migration.METHOD
+                    and type(marker.get("project_id")) is int and marker["project_id"] == pid):
+                sel.observed_out["edit_publication_age_s"] = max(
+                    sel.observed_out.get("edit_publication_age_s", 0), int(sel.now - published))
+
+
+def _ready_edit(db, pid, sel, snapshot, candidate, scans, shown):
+    """An omitted, immediately actionable correction should be read before a partial A."""
+    if not patient_context_refresh_sources._full_coverage(snapshot) or snapshot.get("_source_recheck"):
+        return False
+    omitted = set(snapshot["source_scope"]).difference(candidate["source_scope"])
+    ready = set()
+    for source in snapshot["sources"]:
+        patient_context_refresh_sources._scan_check(db)
+        key = context_plan.source_key(source)
+        if key not in omitted or source.get("source") != "chat" or source.get("extraction_partial"):
+            continue
+        scan = scans.get(key, {})
+        if (scan.get("failure") or scan.get("held") or scan.get("_quality_held") or scan.get("_quality_block")
+                or key in snapshot.get("_cloud_waiting", ()) or source["body_length"] > context_plan.SCAN_CHUNK):
+            continue
+        if ("B" in sel.best and not scan or "C" in sel.best
+                and patient_context_refresh_readiness._audit_due(snapshot, key, scan, sel.now, sel.cfg)):
+            ready.add(key)
+    return bool(ready and _corrections(db, pid, snapshot, shown, now=sel.now, keys=ready))
+
+
+def edit_wait_for_patient(db, pid, cfg, *, now):
+    """Read the local wait only if the overview is otherwise ready. Never claim a unit."""
+    from types import SimpleNamespace
+    from patient_read_scope import read_snapshot
+
+    if (not all(patient_context_refresh_state.options(cfg).values())
+            or patient_context_refresh_readiness._cloud_scan_for(SimpleNamespace(db=db), cfg)(pid)):
+        return None
+    with read_snapshot(db, "context_edit_wait", "patient_context_source_changed"):
+        return _local_edit_wait(db, pid, cfg, now)
+
+
+def _local_edit_wait(db, pid, cfg, now):
+    from types import SimpleNamespace
+
+    shown = patient_context_refresh_state._shown(db, pid)
+    if (not shown[1].get("published")
+            or patient_context_refresh_readiness._publication_route(cfg, shown[1]) is None):
+        return None
+    route = patient_context_refresh_state._route(cfg)
+    read = patient_context_refresh_sources._read_sources(db, pid, cfg)
+    whole = patient_context_refresh_sources._snapshot(db, pid, cfg, route=route, hydrate=False, read=read)
+    if (not patient_context_refresh_sources._full_coverage(whole)
+            or patient_context_refresh_state._out_of_scope(whole)):
+        return None
+    wait = _review_time(db, pid, whole, shown, now=now)
+    if not wait:
+        return None
+    keys = list(patient_context_refresh_readiness._eligible_source_keys(
+        SimpleNamespace(db=db), pid, cfg, whole, deadline=float("inf")))
+    if not keys or not _edit_scope_ready(keys, shown, whole):
+        return None
+    observed = {}
+    snapshot, progress, due = patient_context_refresh_readiness._pending(
+        db, pid, cfg, now=now, route=route, estimate=True, source_keys=keys, read=read, observed_out=observed)
+    if (not due["A"] or progress.get("rebuild_summary") or _summary_keys(snapshot, observed) != keys
+            or snapshot.get("source_failures")):
+        return None
+    generation = _generation_plan(db, pid, cfg, snapshot, now, cohort=True)
+    if not generation["needed"] or generation["catchup"]:
+        return None
+    quota = context_quota.inspect(db, pid, generation["input_key"], now=now, catchup=generation["catchup"])
+    if (quota["allowed"] and not quota["resume"] and not quota["unverified_records"]
+            and quota["used"] == context_quota.DAILY_LIMIT - 1):
+        return wait
+    return None
+
+
+def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, observed, read, overview):
     """The patient's lane scopes: B/C over its eligible sources, and A over the sources a summary may use.
 
     Each is ``(snapshot, progress, pending, source_keys, lanes)``; one scope serves all three
     lanes when both cover the same sources."""
     scopes = [(snapshot, progress, pending, source_keys, ('B', 'C'))]
+    if snapshot.get("_chat_review"):
+        # A ready displaced revision can affect another report. Resolve it before
+        # spending a slot. A held one leaves the ordinary partial scope available.
+        return [(snapshot, progress, pending, source_keys, ('B',))]
     # Same candidate, connection, read transaction, scope,
     # contract, cfg and estimate: reuse the stored read
     # _pending just made instead of reading it again.
-    scans = observed["scans"]
-    summary_keys = [context_plan.source_key(source) for source in snapshot['sources']
-        if not context_plan.source_usable(source)
-        or patient_context_refresh_sources._scan_publishable(scans.get(context_plan.source_key(source), {}))]
+    summary_keys = _summary_keys(snapshot, observed)
     if summary_keys or not snapshot['sources']:
         summary_keys = summary_keys or None
         if summary_keys == source_keys:
@@ -571,9 +847,15 @@ def _lane_scopes(sel, reader, pid, snapshot, progress, pending, source_keys, obs
             sel.scan_reads += 1
             summary_snapshot, summary_progress, summary_pending = patient_context_refresh_readiness._pending(
                 reader.db, pid, sel.cfg, now=sel.now, cloud_scan=sel.cloud_scan(pid), source_keys=summary_keys,
-                read=read)
+                read=read, overview=overview)
             scopes.append((summary_snapshot, summary_progress, summary_pending, summary_keys, ('A',)))
     return scopes
+
+
+def _empty_partial_overview(snapshot):
+    """Only a complete observation may be checkpointed solely from empty or deleted sources."""
+    return bool((snapshot.get('source_coverage', {}).get('unreflected') or not snapshot['acquisition']['complete'])
+                and not any(context_plan.source_usable(source) for source in snapshot['sources']))
 
 
 def _judge_scope(sel, reader, pid, published, scope):
@@ -581,10 +863,7 @@ def _judge_scope(sel, reader, pid, published, scope):
 
     A ready scope offers its lanes that are still due in ``sel.best``."""
     candidate, state, due, scope_keys, lanes = scope
-    if ('A' in lanes and due['A']
-            and (candidate.get('source_coverage', {}).get('unreflected')
-                 or not candidate['acquisition']['complete'])
-            and not any(context_plan.source_usable(source) for source in candidate['sources'])):
+    if 'A' in lanes and due['A'] and _empty_partial_overview(candidate):
         due['A'] = False
     rescan_pending = candidate.get("_rescan_pending") or {}
     rescan_offered = [lane for lane in lanes if lane in ("B", "C") and rescan_pending.get(lane)]
@@ -622,6 +901,44 @@ def _judge_scope(sel, reader, pid, published, scope):
                 sel.rescan_fallback = pid
 
 
+def _offer_migration(sel, reader, pid, published, snapshot, progress, head):
+    """Choose at most one old, otherwise idle live publication. No archive or model reads here."""
+    previous, doc, meta = head
+    if (not all(patient_context_refresh_state.options(sel.cfg).values())
+            or snapshot["scope"].get("is_archived") or progress.get("held") or progress.get("failure")
+            or migration.phase(doc, meta, progress, now=sel.now, previous_id=previous)["state"] not in ("pending", "running")
+            or not patient_context_refresh_sources._full_coverage(snapshot)
+            or patient_context_refresh_readiness._publication_route(sel.cfg, meta) is None):
+        return
+    # Resuming this edition must not borrow the original publication's generation.
+    # Its target key also stays stable across process and day boundaries.
+    key = patient_context_refresh_state._digest([migration.METHOD, pid, previous,
+        meta["source_sig"], doc.get("facts_sig"), snapshot["summary_contract"]])
+    generate = bool(doc["facts"] and not meta.get("quality_audit_key") and not meta.get("provider"))
+    if generate:
+        quota = context_quota.inspect(reader.db, pid, key, now=sel.now)
+        if not quota["allowed"]:
+            sel.count("wait_generation_quota")
+            sel.waiting += 1
+            if sel.observed_out is not None:
+                _note_generation_denial(sel.observed_out, quota)
+            return
+    if not sel.selecting_migration:
+        if sel.migration_fallback is None:
+            sel.migration_fallback = pid
+        return
+    if not _scope_readiness(sel, reader, pid, snapshot, snapshot.get("source_scope"), ("A",)):
+        sel.count("wait_readiness_unverified")
+        sel.waiting += 1
+        return
+    snapshot["_generation_plan"] = {
+        "migration": "regenerate" if generate else "reproject", "previous_id": previous,
+        "previous_sig": meta["source_sig"], "input_key": key, "catchup": False, "rebuilt": False,
+        "needed": generate, "quality_required": bool(meta.get("quality_audit_key")),
+        "verified_schedule": snapshot.get("_verified_schedule")}
+    sel.best["A"] = snapshot, progress, published
+
+
 def _generation_quota(sel, reader, pid, candidate, lanes):
     """Plan lane A's generation for the scope and inspect its quota; an unverifiable plan is not allowed.
 
@@ -636,6 +953,7 @@ def _generation_quota(sel, reader, pid, candidate, lanes):
         if exc.args == (_GENERATION_UNVERIFIED,):
             quota['reason'] = _GENERATION_UNVERIFIED
     candidate['_generation_plan'] = generation
+    candidate['_generation_quota'] = quota
     return quota
 
 

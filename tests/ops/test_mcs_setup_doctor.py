@@ -451,17 +451,28 @@ def test_doctor_restart_receipt_refuses_unsafe_file(tmp_path, monkeypatch, kind)
         receipt.symlink_to(target)
     elif kind == "fifo":
         os.mkfifo(receipt)
-        bounded_python(tmp_path, """
+        setup = """
 from types import SimpleNamespace
+import os
 import mcs_setup
 import environment_diagnostics
 import lifecycle_io
 mcs_setup.HOME = sys.argv[1]
 lifecycle_io.subprocess.run = lambda *a, **k: SimpleNamespace(returncode=1, stdout='')
 environment_diagnostics.gateway_sources_mtime = lambda checkout: None
+receipt = os.path.join(mcs_setup.HOME, "data", "gateway_restart.json")
+opened = []
+def check_open(event, args):
+    if event == "open" and args[0] == receipt:
+        assert args[2] & os.O_NONBLOCK and args[2] & os.O_NOFOLLOW
+        opened.append(receipt)
+sys.addaudithook(check_open)
+"""
+        bounded_python(tmp_path, """
 source = environment_diagnostics.source_status({'runtime_mode': 'standalone'}, probe=True, paths=mcs_setup._service_paths())
+assert opened == [receipt]
 assert source['restart_request'] == {'status': 'unknown'}
-""", tmp_path)
+""", tmp_path, setup=setup)
         return
     elif kind == "directory":
         receipt.mkdir()

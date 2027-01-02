@@ -397,7 +397,7 @@ const _audioOpsModule = (() => {
         clearTimer();
         onHide?.();
       } else {
-        onReveal?.();
+        return onReveal?.();
       }
     }
 
@@ -419,7 +419,7 @@ const _audioOpsModule = (() => {
 
     function setVisible(next) {
       manualVisible = Boolean(next);
-      checkVisibility();
+      return checkVisibility();
     }
 
     function dispose() {
@@ -477,9 +477,7 @@ const _audioOpsModule = (() => {
         generation++;
         reads.cancel();
       },
-      onReveal: () => {
-        void load();
-      },
+      onReveal: load,
     });
 
     function classifyStatus(data) {
@@ -805,9 +803,7 @@ const _audioOpsModule = (() => {
         generation++;
         reads.cancel();
       },
-      onReveal: () => {
-        void load();
-      },
+      onReveal: load,
     });
 
     function operateAllowed() {
@@ -1652,7 +1648,7 @@ const _audioOpsModule = (() => {
       onReveal: () => {
         // 再表示時は必ずサーバー構成を再取得する。
         plannedSwitch = null;
-        void load();
+        return load();
       },
     });
 
@@ -2303,27 +2299,27 @@ const _audioOpsModule = (() => {
     });
 
     const panels = {status: statusPanel, runs: runsPanel, switch: switchPanel};
+    function showTab(key) {
+      activeTab = key;
+      for (const [name, panel] of Object.entries(panels)) {
+        if (name !== key) panel.setVisible(false);
+      }
+      return panels[key].setVisible(true);
+    }
     const tabsView = tabbedPanels([
       ["status", "稼働状況", [statusPanel.node]],
       ["runs", "候補比較", [runsPanel.node]],
       ["switch", "構成切替", [switchPanel.node]],
     ], activeTab, {
       label: "訪問録音の運用管理",
-      onSelect: key => {
-        activeTab = key;
-        for (const [k, panel] of Object.entries(panels)) {
-          panel.setVisible(k === key);
-        }
-      },
+      onSelect: showTab,
     });
 
     const node = el("section", null, "audio-ops", tabsView.node);
 
     async function load() {
-      for (const [k, panel] of Object.entries(panels)) {
-        panel.setVisible(k === activeTab);
-      }
-      await panels[activeTab].load();
+      // Mounting a detached panel triggers its reveal read. Only refresh explicitly if already shown.
+      await (showTab(activeTab) ?? panels[activeTab].load());
     }
 
     function dispose() {

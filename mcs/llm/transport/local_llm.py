@@ -13,6 +13,7 @@ tool access.  There is no cloud fallback and no service change.
 """
 from __future__ import annotations
 
+from collections.abc import MutableMapping
 import fcntl
 import json
 import math
@@ -456,7 +457,9 @@ def _slots_snapshot(endpoint: str, deadline: float | None, request=None):
     return slots
 
 
-_PROBE_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
+# Only known server states may leave the probe. A token-shaped string can
+# still be an arbitrary value, even when the HTTP status is 200.
+REPORTED_HEALTH_CODES = ("ok",)
 
 
 def probe_status(endpoint: str, deadline: float | None = None, request=None) -> dict:
@@ -479,7 +482,7 @@ def probe_status(endpoint: str, deadline: float | None = None, request=None) -> 
             if status == 200 and len(raw) <= bounded_http.MAX_RESPONSE_BYTES:
                 body = json.loads(raw.decode("utf-8"))
                 value = body.get("status") if isinstance(body, dict) else None
-                if isinstance(value, str) and _PROBE_CODE.fullmatch(value):
+                if isinstance(value, str) and value in REPORTED_HEALTH_CODES:
                     out["health"] = value
         except Exception:
             pass   # an unavailable endpoint is unknown, not evidence of health
@@ -1130,7 +1133,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
          extra_payload: dict | None = None,
          request_fn=None, error_out: dict | None = None,
          turn_min_s: float = 0.0, history: list | None = None,
-         system: str | None = None) -> dict | None:
+         system: str | None = None, send_allowed=None) -> dict | None:
     """One chat-completions round trip.
 
     Returns ``{"text", "finish_reason", "usage", "status"}`` on a parsed
@@ -1197,6 +1200,12 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
         sent_slot = None
         try:
             with wire(endpoint, body) as outgoing:
+                # The slot and the backend switch can each block. Recheck the
+                # caller's permission after both waits, before marking a send.
+                if send_allowed is not None and not send_allowed():
+                    if error_out is not None:
+                        error_out["kind"] = "not_sent"
+                    return None
                 sent_slot = outgoing.get("id_slot")
                 _note_direct_send(outgoing)
                 try:
@@ -1555,8 +1564,8 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     return "plain"
 
 
-# Shared response-format ladder state. The first rung a caller probes is
-# permanent; lower rungs are retried upward after the cooldown so a server
+# Shared response-format ladder state. The first rung a caller probes needs
+# no retry; lower rungs are retried upward after the cooldown so a server
 # restart/model swap can recover the stronger constraint.
 FORMAT_PROBE_RETRY_S = 600
 FORMAT_REJECT_STATUSES = (400, 404, 422)
@@ -1568,6 +1577,76 @@ NEXT_FORMAT = {"schema": "object", "object": "plain"}
 # into a busy server rather than never learning the format again.
 PROBE_DEFER_STARVATION_S = 300.0
 _probe_defer_since: dict = {}
+# Keep several concurrent targets, but forget retired settings on subsequent
+# lookups. The idle horizon exceeds both the probe wait and the retry interval.
+_FORMAT_MEMORY_LIMIT = 64
+_FORMAT_IDLE_S = 3600
+_format_lock = Lock()
+
+
+def _make_recent(memory, key):
+    """Reserve the newest position under _format_lock, dropping the least recently used pair."""
+    memory.pop(key, None)
+    if len(memory) >= _FORMAT_MEMORY_LIMIT:
+        memory.pop(next(iter(memory)))
+
+
+class FormatMemory(MutableMapping):
+    """Expose (mode, verdict time) pairs while tracking idle time separately."""
+
+    def __init__(self):
+        self._entries = {}
+
+    def __len__(self):
+        return len(self._entries)
+
+    def __iter__(self):
+        with _format_lock:
+            return iter(tuple(self._entries))
+
+    def __getitem__(self, key):
+        with _format_lock:
+            return self._entries[key][0]
+
+    def __delitem__(self, key):
+        with _format_lock:
+            del self._entries[key]
+
+    def clear(self):
+        with _format_lock:
+            self._entries.clear()
+
+    def __setitem__(self, key, entry):
+        with _format_lock:
+            _make_recent(self._entries, key)
+            self._entries[key] = (entry, entry[1])
+
+    def cached(self, key, strongest, retry_s, now):
+        with _format_lock:
+            for pair, ((mode, stamp), touched) in tuple(self._entries.items()):
+                fresh = (now - touched < _FORMAT_IDLE_S if mode == strongest
+                         else mode is not None and now - stamp < retry_s)
+                if not fresh:
+                    del self._entries[pair]
+            hit = self._entries.pop(key, None)
+            if hit is None:
+                return None
+            # A hit must not rebase a later extraction downgrade on the access time.
+            entry, _ = hit
+            self._entries[key] = (entry, now)
+            return entry[0]
+
+
+def _defer_probe(key, now, busy):
+    """Consume a mature wait once. A missing or evicted pair starts a fresh busy interval."""
+    with _format_lock:
+        since = _probe_defer_since.get(key, now)
+        if not busy or now - since >= PROBE_DEFER_STARVATION_S:
+            _probe_defer_since.pop(key, None)
+            return False
+        _make_recent(_probe_defer_since, key)
+        _probe_defer_since[key] = since
+        return True
 
 
 def format_key(endpoint: str, model: str) -> str:
@@ -1612,22 +1691,30 @@ def remember_plain_format(path: str, endpoint: str, model: str, *,
         pass
 
 
-def cached_format(memory: dict, endpoint: str, model: str, ladder: tuple,
+def cached_format(memory: MutableMapping, endpoint: str, model: str, ladder: tuple,
                   retry_s: float = FORMAT_PROBE_RETRY_S, clock=None):
     """The pair's usable cached verdict, or ``None`` when absent/stale."""
+    now = (clock or time.monotonic)()
+    if _probe_defer_since:
+        with _format_lock:
+            for pair, started in tuple(_probe_defer_since.items()):
+                if now - started >= _FORMAT_IDLE_S:
+                    del _probe_defer_since[pair]
+    if isinstance(memory, FormatMemory):
+        return memory.cached((endpoint, model), ladder[0], retry_s, now)
     entry = memory.get((endpoint, model))
     if entry is None:
         return None
     mode, ts = entry
     if mode == ladder[0]:
         return mode
-    if mode is not None and (clock or time.monotonic)() - ts < retry_s:
+    if mode is not None and now - ts < retry_s:
         return mode
     return None
 
 
 def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
-                        memory: dict, client_route: str,
+                        memory: MutableMapping, client_route: str,
                         retry_s: float = FORMAT_PROBE_RETRY_S,
                         durable_path: str | None = None,
                         timeout: float = 10,
@@ -1653,25 +1740,20 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     kw = dict(timeout=timeout, deadline=deadline, request_fn=request_fn,
               slot=slot, error_out=err_out, verify=verify)
     try:
+        key = (endpoint, model)
         if admission_enabled():
             # a permit already gates the admitted probe's share of the
             # server; deferring on top would only delay the format verdict
             mode = admitted_probe_format(client_route, endpoint, model, schema, **kw)
+            if mode is not None or err_out.get("sent"):
+                with _format_lock:
+                    _probe_defer_since.pop(key, None)
         else:
             now = (clock or time.monotonic)()
             activity = slot_activity(endpoint, deadline, request_fn)
-            key = (endpoint, model)
-            if activity and all(activity.values()):
-                since = _probe_defer_since.setdefault(key, now)
-                if now - since < PROBE_DEFER_STARVATION_S:
-                    # unobserved by choice: the caller defers exactly as it
-                    # would for a busy turn, and nothing is charged anywhere
-                    err_out["probe_deferred"] = 1
-                    return None
-            # probing at all — quiet or starved past the cap — restarts the
-            # defer clock, so one starved probe does not wave every later
-            # probe straight into the same congestion
-            _probe_defer_since.pop(key, None)
+            if _defer_probe(key, now, activity and all(activity.values())):
+                err_out["probe_deferred"] = 1
+                return None
             mode = probe_format(endpoint, model, schema, **kw)
     except Exception:
         if not catch_exceptions:

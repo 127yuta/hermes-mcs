@@ -43,6 +43,7 @@ from extract_llm_context import (
     _frame_refs,
     _medication_reference_current,
     _thread_context,
+    frozen_karte_current,
 )
 from extract_llm_progress import (
     cloud_completion_any,
@@ -492,7 +493,9 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
     frame = r.get("_frame")
     if frame is not None:
         current_frame = extraction_context.load(ledger.db, frame.get("artifact_id"), dict(source))
-        if current_frame is None or current_frame["digest"] != frame.get("digest"):
+        # Identical prompt text can belong to a different karte after dispatch.
+        if (current_frame is None or current_frame["digest"] != frame.get("digest")
+                or not frozen_karte_current(ledger.db, source, current_frame)):
             return _commit_rejected(diagnostic_row, "context")
         if not _frame_references_current(ledger.db, dict(source), current_frame):
             return _commit_rejected(diagnostic_row, "reference")
@@ -639,7 +642,8 @@ def _replace_current_tx(ledger, r, content: str, ctx: bool = False,
         witnesses = [_artifact_witness(cur.lastrowid, KIND, r, content, actual_model, meta_json, created_at)]
         _verify_atomic_witness(ledger.db, r, witnesses)
         if previous is not None:
-            witnesses.extend(inference_baseline.retain_extraction_tx(ledger.db, r["project_id"], previous))
+            witnesses.extend(inference_baseline.retain_extraction_tx(
+                ledger.db, r["project_id"], previous, changed=changed))
         import inference_dependency_loss as dependency_loss
         replaced_ids = [row[0] for row in ledger.db.execute(
             "SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? "

@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "患者コンテキストの再走査後に監査を再開できるよう修正",
+  "summary": "再走査を終えた資料の監査で一時的なエラーが起きても、先頭区間の結果を失わず、待機時間が過ぎると監査から再開します。",
+  "upgrade": "追加の操作は不要です。すでに無効になった区間は復元しません。",
+  "details": [
+    "入力と保存済みの全区間を照合し、途中までの再走査は続きの区間から再開します。品質確認の保留や再試行の上限は維持します。"
+  ],
+  "refs": ["mcs/patients/patient_context_refresh_readiness.py", "mcs/patients/patient_context_refresh_work.py"]
+}

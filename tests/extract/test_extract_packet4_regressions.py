@@ -678,6 +678,8 @@ def test_revival_resumes_after_a_full_clean_page_without_chasing_arrivals(db, mo
     ("2026-10-04T00:00:00+09:00", "2026-10-05", False),
 ])
 def test_karte_context_uses_explicit_instants_without_rounding(db, updated, posted, expected):
+    with db.db:
+        db.db.execute("UPDATE patients SET karte_id=1 WHERE project_id=1")
     db.karte_summary_store(1, 1, {"comment": "架空の参考情報", "updated_at": updated})
     block = extract_llm._karte_block(db.db, 1, posted)
     assert bool(block) is expected
@@ -692,6 +694,8 @@ def test_karte_context_uses_explicit_instants_without_rounding(db, updated, post
 ])
 def test_karte_utc_suffix_is_an_explicit_instant(db, updated, posted):
     # the runtime floor is Python 3.14, whose fromisoformat reads "Z"
+    with db.db:
+        db.db.execute("UPDATE patients SET karte_id=1 WHERE project_id=1")
     db.karte_summary_store(1, 1, {"comment": "架空のUTC参考情報", "updated_at": updated})
     assert "架空のUTC参考情報" in extract_llm._karte_block(db.db, 1, posted)
 

@@ -1,5 +1,6 @@
 """Bounded context snapshots, source scan proof and original repair checkpoints."""
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -9,6 +10,7 @@ import sqlite3
 from types import SimpleNamespace
 import initial_import_state
 import inference_dependency_loss as dependency_loss
+import patient_context_revision_review as revision_review
 import patient_context_artifacts as context_artifacts
 from mcs_util import html_to_text, loads_dict, valid_hash
 from inference_version import current_meta_pred, read_version
@@ -23,12 +25,16 @@ from patient_context_refresh_state import _source_sig
 from patient_read_scope import read_snapshot
 
 
-def _source_scope(value):
+def _valid_source_key(key):
     import original_source_keys
+    return type(key) is int and key > 0 or isinstance(key, str) and original_source_keys.valid(key)
+
+
+def _source_scope(value):
     if value is None:
         return None
     if (not isinstance(value, (list, tuple)) or not value
-            or any(not (type(key) is int and key > 0 or original_source_keys.valid(key)) for key in value)
+            or any(not _valid_source_key(key) for key in value)
             or len(set(value)) != len(value)):
         raise ValueError('patient_context_source_scope_invalid')
     return tuple(value)
@@ -87,7 +93,25 @@ def _signatures(snapshot, provider):
     return scan, patient_context_refresh_state._digest(overview)
 
 
-def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None):
+class _ScopedSources(list):
+    """Only selected originals may be signed or cited. Keep counts alone for omitted OCR pages."""
+
+    def __init__(self, rows, source_keys, cutoff):
+        super().__init__()
+        selected = set(source_keys) if source_keys is not None else None
+        self.omitted_pages = self.omitted_nonempty = self.omitted_pending = 0
+        for row in rows:
+            if ((selected is None or context_plan.source_key(row) in selected)
+                    and (cutoff is None or (row.get("first_seen") or 0) <= cutoff)):
+                self.append(row)
+            elif row["source"] == "attachment_ocr":
+                self.omitted_pages += 1
+                self.omitted_nonempty += int(not row.get("empty"))
+                self.omitted_pending += int(row.get("extraction_ready") is False)
+
+
+def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_keys=None, read=None, recorded=None,
+              pending_parents=None):
     """Read the patient's sources and sign the selected ones with their dependencies.
 
     ``read`` (``_read_sources``) replaces the scope and source queries when it is still current;
@@ -105,11 +129,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             scope = context_queries.patient_context_scope(db, pid)
             sources = _source_rows(db, pid, cfg, hydrate=hydrate) if scope else []
         observed_count = len(sources)
-        if source_keys is not None:
-            selected = set(source_keys)
-            sources = [source for source in sources if context_plan.source_key(source) in selected]
-        if cutoff is not None:
-            sources = [source for source in sources if (source.get("first_seen") or 0) <= cutoff]
+        if source_keys is not None or cutoff is not None:
+            sources = _ScopedSources(sources, source_keys, cutoff)
         for source in sources if recorded else ():
             if context_plan.source_key(source) in recorded:
                 source["_recorded_sig"] = recorded[context_plan.source_key(source)]
@@ -120,14 +141,14 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
                            bool(source.get("historical"))))
         route = patient_context_refresh_state._route(cfg, pid) if route is None else route
         contract, summary_contract = route["contract"], patient_context_refresh_state._summary_contract()
-        dependencies = dependency_loss.read(db, pid, **({'source_keys': source_keys} if source_keys is not None else {}))
+        dependencies = dependency_loss.read(db, pid, source_keys=source_keys, retained_chat=revision_review.available)
         acquisition = initial_import_state.acquisition_status(db, pid)
-        if source_keys is None:
-            attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg)
-        else:
-            mids = sorted({source.get('parent_message_id') or source['message_id'] for source in sources
-                           if source.get('parent_message_id') or source.get('message_id')})
-            attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, message_ids=mids)
+        coverage_args = {} if pending_parents is None else {"pending_parents": pending_parents}
+        if source_keys is not None:
+            coverage_args["message_ids"] = sorted({
+                source.get('parent_message_id') or source['message_id'] for source in sources
+                if source.get('parent_message_id') or source.get('message_id')})
+        attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, **coverage_args)
         result = {"scope": scope, "sources": sources, "_signed": signed,
                   "room_link_revision": patient_context_room_links.revision(pid),
                   "contract": contract, "summary_contract": summary_contract,
@@ -149,6 +170,21 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
     finally:
         if owns_read:
             db.rollback()
+
+
+def _full_coverage(snapshot):
+    """Coverage outside the scan rows, including changes a scoped signature deliberately omits."""
+    return (snapshot['acquisition']['complete'] and not snapshot.get('source_coverage', {}).get('unreflected')
+            and snapshot['dependencies']['complete'] and snapshot['attachment_coverage']['complete'])
+
+
+def _partial_overview(meta):
+    """Whether the saved scope or its scans prove this overview was partial."""
+    coverage = meta.get('source_coverage')
+    if coverage is not None and not isinstance(coverage, dict):
+        raise ValueError('patient_context_generation_unverified')
+    return bool(coverage and (coverage.get('unreflected') or coverage.get('acquisition_complete') is False
+                              or meta.get('all_scans_usable') is False))
 
 
 def _on_provider(snapshot, provider):
@@ -491,16 +527,7 @@ def _current_scans_snapshot(db, pid, sources, route, *, cfg=None, check_quality=
         # rewritten since the marker existed has no marker key and is read by its stored state.
         refused = (scan.get("quality_refused_sig") == scan["_chunks_sig"] if "quality_refused_sig" in scan
                    else patient_context_refresh_state.quality_refused(scan.get("quality_state")))
-        # A deferral waits by its retry time alone, unless it is held until a stated time.
-        if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
-                or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
-            scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
-                _source_quality_state_key(db, pid, cfg, by_key[key], scan["_chunks_sig"],
-                                          unknown=scan["quality_state"] in ("unknown", "deferred"))
-                and not _reask_due(scan))
-            # A released unknown keeps its state: it is still reported until it is checked again.
-            if not scan["_quality_held"] and scan["quality_state"] != "unknown":
-                scan["quality_state"] = None
+        _restore_source_quality_hold(db, pid, cfg, by_key[key], scan)
         if (check_quality and quality_required and scan.get("audited")
                 and (cfg is None or not _source_quality_verified(db, pid, by_key[key], route, cfg, scan,
                     scan_proof=(db, pid, _source_sig(by_key[key]), route, changes, scan, hydrate_ids.get(key, []))))):
@@ -605,7 +632,7 @@ def _rescan_sig(db, pid, source_key=None):
 
 
 def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
-    """Live hidden chunk rows bound to one hidden scan, as raw rows."""
+    """Live hidden chunks as (artifact id, stored content, decoded metadata)."""
     meta = scan.get("_source_meta") or {}
     signal = _rescan_signal(meta)
     if signal is None:
@@ -632,11 +659,23 @@ def _rescan_chunk_entries(db, pid, source, scan, *, artifact_ids=None):
     return out
 
 
+def _rescan_chunk_proof(rows):
+    """Bind this read to the selected rows without changing the stored content signature."""
+    proofs = [patient_context_refresh_state._digest([meta.get("chunk_key"), content]) for _, content, meta in rows]
+    units = {artifact_id: meta.get("unit_key") for artifact_id, _, meta in rows}
+    return units, patient_context_refresh_state._digest(sorted(proofs))
+
+
 def _rescan_chunks(db, pid, source, scan):
     """Read hidden rescan chunks in the same validated shape as original chunks."""
-    rows = ((content, meta, artifact_id) for artifact_id, content, meta in
-            _rescan_chunk_entries(db, pid, source, scan))
-    yield from _source_chunk_rows(rows, source, {"contract": scan.get("_source_meta", {}).get("contract")}, scan)
+    rows = _rescan_chunk_entries(db, pid, source, scan)
+    # A missing or replaced part must not turn a completed audit into an
+    # empty or partial one between checkpoint selection and quotation checks.
+    if scan.get("complete") is not True or not rows:
+        raise ValueError("patient_context_chunk_proof_invalid")
+    if _rescan_chunk_proof(rows) != (scan.get("_rescan_units"), scan.get("_chunks_sig")):
+        raise ValueError("patient_context_artifact_changed")
+    yield from _source_chunk_rows(rows, source, {"contract": scan["_source_meta"]["contract"]}, scan)
 
 
 def _current_rescan(db, pid, source, active, route, *, signal=None):
@@ -663,13 +702,17 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
     artifact_id, doc, meta = selected
     scan = _scan_checkpoint(doc, meta)
     scan["_artifact_id"] = artifact_id
-    proofs, units, ranges = [], {}, []
-    for chunk_id, content, row_meta in _rescan_chunk_entries(db, pid, source, scan):
-        proofs.append(patient_context_refresh_state._digest([row_meta.get("chunk_key"), content]))
+    chunks = _rescan_chunk_entries(db, pid, source, scan)
+    scan["_rescan_units"], scan["_chunks_sig"] = _rescan_chunk_proof(chunks)
+    units, ranges = {}, []
+    for _, content, row_meta in chunks:
         chunk = loads_dict(content) or {}
         part, count, unit_key = chunk.get("part"), chunk.get("parts"), row_meta.get("unit_key")
-        if (not isinstance(unit_key, str) or type(part) is not int or type(count) is not int
-                or not 0 <= part < count):
+        if (type(part) is not int or type(count) is not int or not 0 <= part < count <= source.get("body_length", 0)
+                or not isinstance(row_meta.get("source_occurrence"), dict)
+                or row_meta.get("source_binding") != row_meta["source_occurrence"].get("source_binding")
+                or unit_key != patient_context_refresh_state._stored_unit_key(row_meta, chunk.get("chunk_span"))
+                or row_meta.get("chunk_key") != patient_context_refresh_state._digest([unit_key, part])):
             ranges.append(None)
             continue
         unit = units.setdefault(unit_key, {"span": chunk.get("chunk_span"), "count": count, "seen": set(), "valid": True})
@@ -678,12 +721,25 @@ def _current_rescan(db, pid, source, active, route, *, signal=None):
         unit["seen"].add(part)
     for unit in units.values():
         ranges.append(unit["span"] if unit["valid"] and len(unit["seen"]) == unit["count"] else None)
-    scan["_chunks_sig"] = patient_context_refresh_state._digest(sorted(proofs))
     if scan.get("audited_chunks_sig") != scan["_chunks_sig"]:
         scan["audited"] = False
     if scan.get("complete") and not context_plan.ranges_complete(ranges, source.get("body_length", 0)):
         scan.update(complete=False, audited=False, held=True, failure="patient_context_chunk_proof_invalid")
     return scan
+
+
+def _restore_source_quality_hold(db, pid, cfg, source, scan):
+    """Restore a hold against this scan's own completed chunks, including hidden rescans."""
+    # A deferral waits by its retry time alone, unless it is held until a stated time.
+    if (patient_context_refresh_state.quality_unsettled(scan.get("quality_state"))
+            or scan.get("quality_state") == "deferred" and scan.get("quality_reask_at") is not None):
+        scan["_quality_held"] = (cfg is None or scan.get("quality_hold_key") ==
+            _source_quality_state_key(db, pid, cfg, source, scan["_chunks_sig"],
+                                      unknown=scan["quality_state"] in ("unknown", "deferred"))
+            and not _reask_due(scan))
+        # A released unknown keeps its state: it is still reported until it is checked again.
+        if not scan["_quality_held"] and scan["quality_state"] != "unknown":
+            scan["quality_state"] = None
 
 
 def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False):
@@ -701,7 +757,7 @@ def _source_quality_state_key(db, pid, cfg, source, chunks_sig, *, unknown=False
     return patient_context_refresh_state._digest(["unknown/2", key]) if unknown else key
 
 
-def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_id):
+def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_id, *, db=None, pid=None):
     """Bind an overview check's unsettled ``verdict`` to the inputs that could change it.
 
     They are the overview row checked (``overview``: its content and meta), the facts the
@@ -711,10 +767,20 @@ def _summary_quality_state_key(cfg, snapshot, scans, overview, verdict, workday_
     spent repair reservations, credentials kept outside the settings, cloud usage records and
     retention deletions are not in it. A change of only those is taken up when the wait ends: at
     most ``SUMMARY_QUALITY_WAIT_MAX_S`` later for a hold or an unknown, on the next workday for a
-    failure."""
-    return patient_context_refresh_state._digest([
+    failure. For a missing PASS the earlier overview already identifies an audit:
+    include changes to the evidence that can now settle that audit without a send."""
+    parts = [
         "summary-quality-hold/1", cfg, patient_context_refresh_state._quality_assessment_for_config(cfg), workday_id,
-        snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict])
+        snapshot["source_sig"], _scan_facts_sig(snapshot["sources"], scans), list(overview), verdict]
+    meta = overview[1]
+    if db is not None and valid_hash(meta.get("quality_audit_key")) and meta.get("quality_audit_status") != "SKIPPED":
+        parts.append(patient_context_quality_receipts._summary_restore_evidence(
+            db, pid, meta["quality_audit_key"], verdict))
+    try:
+        return patient_context_refresh_state._digest(parts)
+    except UnicodeEncodeError:
+        # A corrupt overview cannot be the input the previous wait was bound to.
+        return None
 
 
 def _reask_due(scan):
@@ -800,21 +866,22 @@ def _source_chunks(db, pid, source, route, scan, *, artifact_ids=None):
     meta = scan.get("_source_meta") or {"source_sig":_source_sig(source), **scan.get("_binding", {})}
     rows = context_artifacts.original_rows(db, pid, context_plan.source_key(source), meta, scan,
         artifact_ids=artifact_ids, body_size=source.get("body_length"), current_only=True)
-    yield from _source_chunk_rows(((row["content"], row["meta"], row["artifact_id"]) for row in rows),
+    yield from _source_chunk_rows(((row["artifact_id"], row["content"], loads_dict(row["meta"]) or {}) for row in rows),
                                  source, route, scan)
 
 
 def _source_chunk_rows(rows, source, route, scan):
-    for row in rows:
-        doc, meta = loads_dict(row[0]) or {}, loads_dict(row[1]) or {}
+    """Both readers supply decoded metadata alongside the stored content."""
+    for artifact_id, content, meta in rows:
         if (meta.get("invalidated") in (None, False, 0)
                 and meta.get("source_key") == context_plan.source_key(source) and meta.get("source_sig") == _source_sig(source)
                 and _scan_piece_accepts(route, meta)
                 and _binding(meta) == scan.get("_binding")):
+            doc = loads_dict(content) or {}
             if not isinstance(doc.get("facts"), list) or len(doc["facts"]) > context_plan.MAX_SOURCE_FACTS:
                 yield {"chunk_span": None, "facts": []}
             else:
-                yield {**doc, "_artifact_id": row[2]}
+                yield {**doc, "_artifact_id": artifact_id}
 
 
 
@@ -912,8 +979,15 @@ def _coverage(db, pid, sources, route, facts, *, cfg=None, read_proof=None):
     records = [s for s in sources if s["source"] == "karte_summary"]
     pages = [s for s in sources if s["source"] == "attachment_ocr"]
     attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg or {})
-    page_unscanned = sum(not s.get("empty") and (not context_plan.source_usable(s)
-        or not scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages)
+    page_count = len(pages)
+    page_pending = sum(s.get("extraction_ready") is False for s in pages)
+    page_analyzed = sum(not s.get("empty") and context_plan.source_usable(s)
+                        and bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages)
+    page_unscanned = sum(not s.get("empty") for s in pages) - page_analyzed
+    if isinstance(sources, _ScopedSources):
+        page_count += sources.omitted_pages
+        page_pending += sources.omitted_pending
+        page_unscanned += sources.omitted_nonempty
     return {"fetched": len(messages), "analyzed": complete,
             "karte_records": {"stored": len(records), "historical": sum(bool(s.get("historical")) for s in records),
                 "analyzed": sum(bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in records if context_plan.source_usable(s)),
@@ -923,9 +997,8 @@ def _coverage(db, pid, sources, route, facts, *, cfg=None, read_proof=None):
             "observed_empty": sum(s.get("body_state") in (None, "full") and s.get("body_length") == 0 for s in messages),
             "incomplete": sum(s.get("body_state") not in (None, "full", "deleted") for s in messages),
             "acquisition": dict(patient) if patient else None,
-            "attachments": {"count": attachments, "pages": len(pages), "processing": attachment_coverage,
-                "analyzed": sum(context_plan.source_usable(s) and bool(scans.get(context_plan.source_key(s), {}).get("complete")) for s in pages),
-                "extraction_pending": sum(s.get("extraction_ready") is False for s in pages),
+            "attachments": {"count": attachments, "pages": page_count, "processing": attachment_coverage,
+                "analyzed": page_analyzed, "extraction_pending": page_pending,
                 "unscanned": page_unscanned,
                 "analysis": ("not_assessed" if attachment_coverage["mode"] == "off" else
                     "complete" if attachment_coverage["complete"] and not page_unscanned else "partial")},
@@ -943,30 +1016,64 @@ def _hydrate_source_body(db, pid, source):
     return row[0] if row else ""
 
 
-def _summary_valid(db, pid, doc, sources, *, allow_historical=False):
+def _summary_structure_valid(doc, sources, *, allow_historical=False):
+    """Check the stored overview against shallow sources without reading any original body."""
     facts, summary = doc.get("facts"), doc.get("summary")
     if (not isinstance(facts, list) or len(facts) > context_selection.MAX_FACTS
             or not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY):
         return False
     by_id = {}
     for fact in facts:
-        source = sources.get(fact.get("source_key")) if isinstance(fact, dict) else None
+        if (not isinstance(fact, dict) or not _valid_source_key(fact.get("source_key"))
+                or not isinstance(fact.get("id"), str) or fact["id"] in by_id
+                or not isinstance(fact.get("text"), str)):
+            return False
+        source = sources.get(fact["source_key"])
         if not source or source.get("historical") and not allow_historical:
             return False
-        if "body_text" not in source:
-            source["body_text"] = _hydrate_source_body(db, pid, source)
-        if not context_plan.validated_source_facts(source, [fact]) or fact["id"] in by_id:
-            return False
         by_id[fact["id"]] = fact
+    selected = set()
     for sentence in summary:
         if not isinstance(sentence, dict) or set(sentence) != {"text", "fact_ids"}:
             return False
         ids = sentence["fact_ids"]
         if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or ids[0] not in by_id or sentence["text"] != context_selection.summary_text(by_id[ids[0]])):
+                or ids[0] in selected or ids[0] not in by_id
+                or sentence["text"] != context_selection.summary_text(by_id[ids[0]])):
             return False
-    return (doc.get("facts_sig") == patient_context_refresh_state._facts_sig(facts)
-            and (bool(summary) if facts else summary == []))
+        selected.add(ids[0])
+    try:
+        return bool(summary) == bool(facts) and doc.get("facts_sig") == patient_context_refresh_state._facts_sig(facts)
+    except UnicodeEncodeError:
+        # Escaped unpaired surrogates survive JSON decoding but cannot be signed.
+        return False
+
+
+def _summary_valid(db, pid, doc, sources, *, allow_historical=False):
+    """Recheck the citations before displaying or reusing an overview."""
+    if not _summary_structure_valid(doc, sources, allow_historical=allow_historical):
+        return False
+    for fact in doc["facts"]:
+        source = sources[fact["source_key"]]
+        if "body_text" not in source:
+            source["body_text"] = _hydrate_source_body(db, pid, source)
+        if not context_plan.validated_source_facts(source, [fact]):
+            return False
+    return True
+
+
+def _reusable_summary(db, pid, doc, meta, snapshot, facts_sig, *, scan_sig=None):
+    """Plan and execute reuse on the same evidence, including a QA-repaired fact selection."""
+    audited = bool(meta.get("quality_audit_key"))
+    if doc.get("facts_sig") != facts_sig:
+        if not audited:
+            return False
+        if scan_sig is None:
+            scan_sig = patient_context_refresh_state._scan_sig(db, pid, source_keys=snapshot.get("source_scope"))
+        if meta.get("scan_sig") != scan_sig:
+            return False
+    return _summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in snapshot["sources"]},
+                          allow_historical=audited)
 
 
 def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=False, cfg=None, read_proof=None):
@@ -992,34 +1099,33 @@ def _all_facts(db, pid, snapshot, workday_id, *, projected=False, include_all=Fa
             prior_scan, prior_route = earlier[context_plan.source_key(source)]
             for fact in _scan_facts(db, pid, source, prior_route, prior_scan):
                 dest.setdefault(fact["id"], fact)
-    state = context_state.project(dependency_loss.bind_facts(db, facts.values()),
-                                  dependency_losses=snapshot["dependencies"]["losses"])
-    bucket = {fid: group for group, ids in state["groups"].items() for fid in ids}
-    for fact in facts.values():
-        fact["view_bucket"] = bucket[fact["id"]]
-    related = {}
-    for relation in state["relations"]:
-        for fid in (relation.get("source_fact_id"), relation.get("target_fact_id")):
-            if fid is not None:
-                related.setdefault(fid, []).append(relation)
-    for fact in facts.values():
-        fact["relations"] = related.get(fact["id"], [])
-    selected, total = context_selection.select_facts(facts)
-    if include_all:
-        combined = {key: dict(value) for key, value in {**facts, **historical}.items()}
-        quality_state = context_state.project(dependency_loss.bind_facts(db, combined.values()),
-                                              dependency_losses=snapshot["dependencies"]["losses"])
-        quality_buckets = {fid: group for group, ids in quality_state["groups"].items() for fid in ids}
-        quality_relations = {}
-        for relation in quality_state["relations"]:
+
+    def project(rows):
+        state = context_state.project(dependency_loss.bind_facts(db, rows.values()),
+                                      dependency_losses=snapshot["dependencies"]["losses"])
+        bucket = {fid: group for group, ids in state["groups"].items() for fid in ids}
+        related = {}
+        for relation in state["relations"]:
             for fid in (relation.get("source_fact_id"), relation.get("target_fact_id")):
                 if fid is not None:
-                    quality_relations.setdefault(fid, []).append(relation)
-        for fact in combined.values():
-            fact["view_bucket"] = quality_buckets[fact["id"]]
-            fact["relations"] = quality_relations.get(fact["id"], [])
-        return selected, total, state, sorted(combined.values(), key=lambda fact: fact["id"]), quality_state
-    return (selected, total, state) if projected else (selected, total)
+                    related.setdefault(fid, []).append(relation)
+        for fact in rows.values():
+            fact["view_bucket"] = bucket[fact["id"]]
+            fact["relations"] = related.get(fact["id"], [])
+        return state
+
+    state = project(facts)
+    selected, total = context_selection.select_facts(facts)
+    if not include_all:
+        return (selected, total, state) if projected else (selected, total)
+
+    # Copy the bounded selection and its projection together: nested evidence and
+    # relation spans must not be shared with the quality reader.
+    selected, display_state = deepcopy((selected, state))
+    if not db.in_transaction or any(source.get("historical") for source in snapshot["sources"]):
+        facts.update(historical)
+        state = project(facts)
+    return selected, total, display_state, sorted(facts.values(), key=lambda fact: fact["id"]), state
 
 
 def _quality_input_basis(db, pid, snapshot, all_facts, state):
@@ -1082,7 +1188,7 @@ def _quality_input_key(db, pid, snapshot, all_facts, state):
     return _quality_input_basis(db, pid, snapshot, all_facts, state)[0]
 
 
-def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None):
+def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_proof=None, proof_for=None):
     """Read the overview facts and exact quality input key inside one SQLite snapshot."""
     if not db.in_transaction:
         raise RuntimeError("patient_summary_snapshot_required")
@@ -1091,6 +1197,13 @@ def _summary_quality_input_facts(db, pid, cfg, snapshot, workday_id, *, read_pro
         cutoff=snapshot.get('publication_cutoff'))
     if quality_snapshot['source_sig'] != snapshot['source_sig']:
         raise ValueError('patient_context_source_changed')
+    return _hydrated_quality_input_facts(db, pid, cfg, quality_snapshot, workday_id, read_proof, proof_for)
+
+
+def _hydrated_quality_input_facts(db, pid, cfg, quality_snapshot, workday_id, read_proof, proof_for):
+    """Check the route's own scans and facts over sources hydrated in this read."""
+    if read_proof is None and proof_for is not None:
+        read_proof = proof_for(quality_snapshot, cfg)
     facts, total, state, quality_facts, quality_state = _all_facts(
         db, pid, quality_snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
     try:
@@ -1113,48 +1226,81 @@ def _summary_quality_input_keys(db, pid, cfg, snapshot, workday_id, *, read_proo
     rather than silently reused. If an alternate cannot be recomputed, ``None``
     makes the receipt comparison fail closed.
     """
-    facts, total, state, input_key = _summary_quality_input_facts(
-        db, pid, cfg, snapshot, workday_id, read_proof=read_proof)
-    keys = [input_key]
-    if db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind IN (?,?) LIMIT 1",
-                  (pid, patient_context_refresh_state.QUALITY_FAIL,
-                   patient_context_refresh_state.QUALITY_PASS)).fetchone() is None:
-        return facts, total, state, tuple(keys)
-    current_keys = {context_plan.source_key(source) for source in snapshot['sources']}
-    routes = [snapshot['route']]
-    opposite = dict(snapshot['route'])
-    if opposite.get('provider') is not None:
-        opposite['provider'] = None
-    else:
-        import cloud_inference
-        try:
-            opposite['provider'] = cloud_inference.cloud_provider_contract_keyless(
-                cfg if cfg is not None else {}, route='patient_context', purpose='patient_context')
-        except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError, OSError, RuntimeError):
-            keys.append(None)
-            opposite = None
-    if opposite is not None and opposite != snapshot['route']:
-        routes.append(opposite)
+    if not db.in_transaction:
+        raise RuntimeError("patient_summary_snapshot_required")
+    has_receipts = db.execute("SELECT 1 FROM artifacts WHERE project_id=? AND kind IN (?,?) LIMIT 1",
+                              (pid, patient_context_refresh_state.QUALITY_FAIL,
+                               patient_context_refresh_state.QUALITY_PASS)).fetchone() is not None
+    # A scope alias may share the scan checks, never the signed quality input.
+    # A different route or source binding gets its own proof from this read.
+    with _scan_read_owner(db, pid) if has_receipts else nullcontext() as proof_for:
+        facts, total, state, input_key = _summary_quality_input_facts(
+            db, pid, cfg, snapshot, workday_id, read_proof=read_proof, proof_for=proof_for)
+        if not has_receipts:
+            return facts, total, state, (input_key,)
+        keys = _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for)
+        return facts, total, state, tuple(dict.fromkeys([input_key, *keys]))
+
+
+def _quality_providers(cfg, current):
+    """The overview's own provider, local, and each configured automatic choice.
+
+    This is only a comparison of signatures. A keyless lookup normally picks the
+    first provider even when another produced the failed overview. Put each one
+    first in a disabled copy so no credential or permission is needed to compare.
+    """
+    import cloud_inference
+    import cloud_policy
+
+    settings, errors = cloud_policy.cloud_config(cfg)
+    if errors:
+        raise ValueError("patient_context_source_changed")
+    providers = [current] if current is None else [current, None]
+    order = settings["provider_order"]
+    count = len(order) if settings["provider"] == "auto" else 1
+    for index in range(count):
+        block = dict(cfg.get("cloud_llm", {}), mode="off", provider_order=order[index:] + order[:index])
+        provider = cloud_inference.cloud_provider_contract_keyless(
+            {**cfg, "cloud_llm": block}, route="patient_context", purpose="patient_context")
+        if provider not in providers:
+            providers.append(provider)
+    return providers
+
+
+def _alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for, *, hydrated=False):
+    """Hydrate each scope once per read, then verify every distinct provider independently."""
+    import cloud_inference
+
+    keys = []
+    source_keys = [context_plan.source_key(source) for source in snapshot["sources"]]
+    scoped = snapshot.get("source_scope")
+    route = snapshot["route"]
+    cutoff = snapshot.get("publication_cutoff")
     try:
-        for route_index, route in enumerate(routes):
-            scoped = snapshot.get('source_scope')
-            variants = [_snapshot(
-                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=scoped)]
-            other_scope = ([context_plan.source_key(source) for source in snapshot['sources']]
-                           if scoped is None else None)
-            variants.append(_snapshot(
-                db, pid, cfg, route=route, cutoff=snapshot.get('publication_cutoff'), source_keys=other_scope))
-            for variant_index, representation in enumerate(variants):
-                if {context_plan.source_key(source) for source in representation['sources']} != current_keys:
+        providers = _quality_providers(cfg if cfg is not None else {}, route["provider"])
+    except (cloud_inference.CloudFallback, ValueError, TypeError, KeyError, OSError, RuntimeError):
+        return [None]
+    try:
+        current = snapshot if hydrated else _snapshot(
+            db, pid, cfg, route=route, cutoff=cutoff, source_keys=scoped)
+        if current["source_sig"] != snapshot["source_sig"]:
+            return [None]
+        other = _snapshot(db, pid, cfg, route=route, cutoff=cutoff,
+                          source_keys=source_keys if scoped is None else None)
+        scopes = [current]
+        if {context_plan.source_key(source) for source in other["sources"]} == set(source_keys):
+            scopes.append(other)
+        for index, provider in enumerate(providers):
+            for scope in scopes:
+                if index == 0 and scope is current:
                     continue
-                if route_index == 0 and variant_index == 0:
-                    continue
-                _, _, _, alternate_key = _summary_quality_input_facts(
-                    db, pid, cfg, representation, workday_id)
+                representation = scope if index == 0 else _on_provider(scope, provider)
+                _, _, _, alternate_key = _hydrated_quality_input_facts(
+                    db, pid, cfg, representation, workday_id, read_proof if index == 0 else None, proof_for)
                 keys.append(alternate_key)
     except (ValueError, TypeError, KeyError):
         keys.append(None)
-    return facts, total, state, tuple(dict.fromkeys(keys))
+    return keys
 
 
 def _quality_input(db, pid, snapshot, all_facts, state, summary, assessment_contract, display_projection):
@@ -1202,19 +1348,32 @@ def _quality_capture(db, pid, cfg, workday_id, summary, assessment_contract, dis
             or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
             or not snapshot["attachment_coverage"]["complete"]):
         raise ValueError("patient_summary_quality_source_incomplete")
-    scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
-    for source in snapshot["sources"]:
-        if source.get("body_state") not in (None, "full", "deleted"):
-            raise ValueError("patient_summary_quality_source_incomplete")
-        if source.get("body_state") != "deleted" and not isinstance(source.get("body_text"), str):
-            raise ValueError("patient_summary_quality_source_incomplete")
-        if context_plan.source_usable(source):
-            scan = scans.get(context_plan.source_key(source), {})
-            if not _scan_usable(scan):
+    # Only this capture's completeness and fact reads share a proof. The next
+    # capture (including the save-time recheck) observes its own snapshot.
+    compare_failures = patient_context_quality_receipts._summary_quality_failure_recorded(db, pid)
+    with _scan_read_owner(db, pid) if read_proof is None or compare_failures else nullcontext() as proof_for:
+        if read_proof is None:
+            read_proof = proof_for(snapshot, cfg)
+        scans = _scans_from_read(db, pid, snapshot["sources"], snapshot["route"], cfg, read_proof)
+        for source in snapshot["sources"]:
+            if source.get("body_state") not in (None, "full", "deleted"):
                 raise ValueError("patient_summary_quality_source_incomplete")
-    _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
-    identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)
-    return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state}
+            if source.get("body_state") != "deleted" and not isinstance(source.get("body_text"), str):
+                raise ValueError("patient_summary_quality_source_incomplete")
+            if context_plan.source_usable(source):
+                scan = scans.get(context_plan.source_key(source), {})
+                if not _scan_usable(scan):
+                    raise ValueError("patient_summary_quality_source_incomplete")
+        _, _, _, facts, state = _all_facts(db, pid, snapshot, workday_id, include_all=True, cfg=cfg, read_proof=read_proof)
+        identity = _quality_input(db, pid, snapshot, facts, state, summary, assessment_contract, display_projection)
+        # The paid repair signs the entire identity. Keep the other representations
+        # separate, with their own route proofs from this same read. None means no
+        # comparison was made: a failure arriving after capture must block a skip.
+        alternate_keys = (tuple(_alternate_quality_keys(db, pid, cfg, snapshot, workday_id, read_proof, proof_for,
+                                                       hydrated=True))
+                          if compare_failures else None)
+    return {"identity": identity, "sources": snapshot["sources"], "facts": facts, "state": state,
+            "alternate_input_keys": alternate_keys}
 
 
 def _source_quality_capture(db, pid, cfg, source_key, assessment, *, route=None, scan_proof=None, candidate_ref=None, rescan_signal_key=None,

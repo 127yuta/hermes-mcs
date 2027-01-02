@@ -1,0 +1,12 @@
+{
+  "category": "fixed",
+  "title": "別の処理が始めたJevの一時停止を、患者の品質確認と投稿の意味解析で維持",
+  "summary": "患者の品質確認を始めた後に別の処理がJevへの送信を一時停止した場合、予約時と送信直前に停止を確認し、不正な回答への再質問も見送ります。先に送った投稿の意味解析が遅れて成功しても、待機時間が終わるまで停止を維持します。",
+  "upgrade": "追加操作は不要です。受信済みの回答の保存、未回答の予約、利用回数の数え方は変わりません。",
+  "details": [
+    "予約後に送信を中止した場合は、送信を始めていないことが確認できた予約に限り、従来どおり未送信として記録します。",
+    "投稿の意味解析と患者の品質確認が同じ回路を更新するときは、最新の停止状態を読み取ってから記録するまでを一つのトランザクションで行います。"
+  ],
+  "meaning_contract": "unchanged",
+  "refs": ["mcs/patients/patient_context_quality_controller.py", "mcs/semantic/semantic_drain_accounting.py", "mcs/llm/admission/cloud_circuit.py"]
+}

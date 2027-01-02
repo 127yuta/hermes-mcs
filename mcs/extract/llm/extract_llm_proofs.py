@@ -21,6 +21,7 @@ from extraction_provenance import (
 )
 from clinical_chunking import PLAN_VERSION, plan_chunks
 import mcs_queries
+import inference_baseline
 import inference_dependency_loss
 import mcs_util
 import extraction_medications
@@ -1157,3 +1158,4 @@ def _verify_atomic_witness(db, r, witnesses):
         _verify_created_artifact_tx(db, item['artifact_id'], kind=item['kind'],
             project_id=item['project_id'], message_id=item['message_id'], content=item['content'],
             model=item['model'], meta=item['meta'], created_at=item['created_at'])
+        inference_baseline.verify_unique_tx(db, item)

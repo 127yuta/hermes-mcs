@@ -28,12 +28,14 @@ from extract_llm_context import (
     _context_contract,
     _context_contracts,
     _example_kwargs,
+    _frozen_karte_links,
     _guard_superseded_request,
     _medication_reference_current,
     _pending_context_frame,
     _pending_frames,
     _pending_superseded_scan,
     _thread_context,
+    has_karte_prefix,
 )
 from extract_llm_prompts import (
     _CTX_TOTAL_MAX,
@@ -355,6 +357,55 @@ def _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection):
     return selection
 
 
+def _karte_relink_unowned(db, r):
+    return not cloud_request_guard.owns_request(db, route="reextract", project_id=r["project_id"],
+                                               message_id=r["message_id"])
+
+
+def _local_karte_attempt(db, r, attempt, enabled):
+    """Return the local attempt and whether relinking requires reservation checks."""
+    if not has_karte_prefix(r["_input_context"]):
+        return attempt, False
+    model = r["_target"][1]
+    current = None
+    relinked_to = None
+    contracts = None
+    # Only an intact frame of this source and attempt can establish a switch.
+    # Keep the original binding for ordinary resumes, including pre-pin frames.
+    for row in db.execute(
+            "SELECT artifact_id,meta FROM artifacts WHERE kind=? AND project_id=? "
+            "AND message_id=? AND model=? ORDER BY artifact_id DESC",
+            (extraction_context.KIND, r["project_id"], r["message_id"], model)):
+        frame = extraction_context.load(db, row[0], r)
+        if not frame or not has_karte_prefix(frame["text"]):
+            continue
+        if contracts is None:
+            contracts = _context_contracts()
+        variants = extraction_context.karte_attempts(attempt, loads_dict(row[1]))
+        matched = next((item for item in variants if extraction_context._matches_any_attempt(
+            frame, r, model=model, contracts=contracts, attempts=(item,), enabled=enabled)), None)
+        if matched is None:
+            continue
+        links = _frozen_karte_links(db, r, frame)
+        if links is None:
+            raise ValueError("pending_context_reference_changed")
+        # Returning to the original frame restores its exact binding, but
+        # does not end the reservation checks required by a proven switch.
+        if links[0] == links[1] and current is None:
+            current = matched
+        if links[0] != links[1] or "karte_id" in matched:
+            relinked_to = links[1]
+        if current is not None and relinked_to is not None:
+            break
+    if relinked_to is None:
+        return attempt, False
+    if not _karte_relink_unowned(db, r):
+        raise ValueError("pending_context_reference_changed")
+    if current is None:
+        current = {**attempt, "karte_id": relinked_to}
+    return current, True
+
+
 def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
                   background=False, cloud_only=False, load_checkpoints=True, deadline=None,
                   blocked_reasons=None, blocked_rows=None) -> tuple[list, int, int]:
@@ -439,7 +490,7 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         reserved = mode == "off" and allow_cloud and not superseded and rebuild_state is None \
             and cloud_request_guard.owns_request(ledger.db, route="reextract",
                                                  project_id=r["project_id"], message_id=r["message_id"])
-        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME) if reserved else None
+        loss = cloud_request_guard.terminal_loss_code(cfg, root=HOME, route="reextract") if reserved else None
         if loss is not None:
             r['_terminal_cloud_loss'] = loss
         decision = cloud_request_guard.owned_unit_decision(
@@ -508,6 +559,8 @@ def _prepare_jobs(ledger, rows, target, prefilter: bool, *, allow_cloud=True,
         attempt["auto_retry"] = auto if type(auto) is int and auto >= 0 else 0
         stage = "load"
         try:
+            if mode == "off" and not superseded and rebuild_state is None and not r.get("qc_cloud"):
+                attempt, r["_karte_relinked"] = _local_karte_attempt(ledger.db, r, attempt, enabled)
             if mode == "on" and not r.get("qc_cloud"):
                 selection = _resume_cloud_profile(ledger, cfg, r, attempt, enabled, selection)
                 r["_cloud_selection"] = selection

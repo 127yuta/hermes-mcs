@@ -18,7 +18,7 @@ __all__ = ['page_store', 'routed', 'local_then_cloud']
 @pytest.fixture
 def two_providers(page_store, monkeypatch):
     ledger, cfg, key, local_calls, anthropic_calls, answers = page_store
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda provider, root=None: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda provider, root=None, route=None: 'synthetic-key')
     openai_calls = []
 
     def request(self, method, body, timeout, **kwargs):

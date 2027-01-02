@@ -1007,15 +1007,24 @@ def test_shadow_can_be_published_without_repeating_inference(runtime):
     [{'fact_ids': None}], [{'fact_ids': 'invalid'}], [{'fact_ids': [{}]}],
     [{'fact_ids': []}], [{'fact_ids': ['unknown'], 'text': 'invented'}]])
 def test_corrupt_summary_shape_is_hidden_without_exception(runtime, summary):
-    led, _, _ = runtime
+    led, clock, calls = runtime
     seed(led)
     finish(runtime)
     value = document(led)
+    expected = value['summary']
     value['summary'] = summary
     led.db.execute('UPDATE artifacts SET content=? WHERE kind=? AND project_id=1',
                    (json.dumps(value), patient_context_refresh_state.KIND))
     led.db.commit()
     assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG) is None
+    snapshot, _, pending = patient_context_refresh_readiness._pending(led.db, 1, CFG, now=clock.wall)
+    assert snapshot['unfinished'] and pending == {'A': True, 'B': False, 'C': False}
+    before = len(calls)
+    result = step(runtime)
+    assert result.get('lane') == 'A' and result['done'] == 1, result
+    assert patient_context_refresh_readiness.context_view_input(led.db, 1, cfg=CFG)['summary'] == expected
+    assert step(runtime)['done'] == 0
+    assert len(calls) == before + 1 and 'reports' in calls[-1]
 
 
 def test_quote_keeps_preceding_family_plan_and_negation_paragraph(runtime, monkeypatch):

@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 
 
@@ -22,17 +23,20 @@ class CheckVariantTest(unittest.TestCase):
         self.unclassified, self.varying = [], False
         self.failing = {}
 
+    @staticmethod
+    def name(call):
+        words = ("cf", "node", "webkit", "/hermes-mcs/", "--measure", "--publishable")
+        return " ".join([Path(call[2] if call[1] == "-IB" else call[1]).stem, *(w for w in words if w in call[2:])])
+
     @property
     def names(self):
         """The programs started, each with the options that tell its runs apart."""
-        words = ("cf", "node", "webkit", "/hermes-mcs/", "--measure", "--publishable")
-        return [" ".join([Path(call[2] if call[1] == "-IB" else call[1]).stem, *(w for w in words if w in call[2:])])
-                for call in self.calls]
+        return [self.name(call) for call in self.calls]
 
     def fake(self, *args):
         self.calls.append(args)
         for word, code in self.failing.items():
-            if word in self.names[-1]:
+            if word in self.name(args):
                 return code, 2
         if "--tag" in args:
             output = args[args.index("--output") + 1]
@@ -91,11 +95,39 @@ class CheckVariantTest(unittest.TestCase):
         for tag, name in (("HEAD", "head"), ("v1.5.1", "stable")):
             self.calls = []
             self.assertIsNone(runner.run(tag, "generator", self.temp, candidate="a" * 40, command=self.fake)["failure"])
-            self.assertEqual(self.names, ["build", "inspect_artifact", "acceptance", "smoke", "http_check cf",
-                                          "smoke cf", "http_check node /hermes-mcs/", "smoke node /hermes-mcs/",
-                                          "smoke webkit", "smoke --measure", "build"])
+            self.assertEqual(self.names[:3], ["build", "inspect_artifact", "acceptance"])
+            self.assertCountEqual(self.names[3:-2], ["smoke", "http_check cf", "smoke cf", "http_check node /hermes-mcs/",
+                                                     "smoke node /hermes-mcs/", "smoke webkit"])
+            self.assertEqual(self.names[-2:], ["smoke --measure", "build"])
             report = json.loads((self.temp / f"careboard-reports/{name}-checks.json").read_text())["checks"]
             self.assertTrue(report["rebuild"]["identical"])
+
+    def test_generator_overlaps_two_browsers_and_drains_them_before_measurement(self):
+        pair = threading.Barrier(2, timeout=5)
+        lock = threading.Lock()
+        active, finished = set(), set()
+
+        def check(*args):
+            name = self.name(args)
+            if not name.startswith("smoke") or name == "smoke --measure":
+                if name == "smoke --measure":
+                    self.assertEqual(finished, {"smoke", "smoke cf", "smoke node /hermes-mcs/", "smoke webkit"})
+                return self.fake(*args)
+            with lock:
+                active.add(name)
+                self.assertLessEqual(len(active), 2)
+            pair.wait()
+            with lock:
+                active.remove(name)
+                finished.add(name)
+            return (9 if name == "smoke" else 1), 2
+
+        result = runner.run("HEAD", "generator", self.temp, candidate="a" * 40, command=check)
+        self.assertEqual(result["failure"], "smoke")
+        report = json.loads((self.temp / "careboard-reports/head-checks.json").read_text())["checks"]
+        self.assertEqual([report[name]["exit"] for name in ("smoke", "smoke_cf", "smoke_node", "smoke_webkit")],
+                         [9, 1, 1, 1])
+        self.assertTrue(report["rebuild"]["identical"])
 
     def test_a_build_that_cannot_be_repeated_is_a_failure(self):
         self.varying = True

@@ -23,7 +23,7 @@ def test_patient_context_still_resolves_its_real_profile(monkeypatch):
                         'project_ids': [1], 'routes': ['patient_context']}}
     seen = []
 
-    def key(backend, root=None):
+    def key(backend, root=None, route=None):
         seen.append(backend)
         return 'synthetic-key'
 
@@ -54,8 +54,9 @@ def test_off_reason_names_the_check_that_closed_the_cloud(monkeypatch, block, ke
     cfg = {'cloud_llm': dict(block)}
     state = dict(external_transfer.UNREADABLE) if review == 'unreadable' else dict(review)
     monkeypatch.setattr(external_transfer, 'status', lambda root=None: dict(state))
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: None if key_problem else 'synthetic-key')
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: key_problem)
+    monkeypatch.setattr(cloud_policy, 'provider_key',
+                        lambda backend, root=None, route=None: None if key_problem else 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: key_problem)
     assert provider.cloud_off_reason(None, cfg, 'patient_context', pid) == reason
     # The reason exists exactly when the mode check answers off, and is always a declared code.
     assert (provider._cloud_mode(None, cfg, 'patient_context', pid) == 'off') == (reason is not None)
@@ -71,14 +72,14 @@ def test_off_reason_of_a_closed_route_reads_no_credentials(monkeypatch):
 
 def test_off_reason_of_an_unresolvable_profile_and_an_unnamed_key_problem(monkeypatch):
     cfg = {'cloud_llm': dict(_ON)}
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None, route=None: 'synthetic-key')
     monkeypatch.setattr(cloud_profile_contract, 'resolve_profile', lambda *args, **kwargs: (None, ['config: synthetic']))
     assert provider.cloud_off_reason(None, cfg, 'patient_context', 1) == 'profile_invalid'
     monkeypatch.undo()
     # The key read failed although the next read of its file finds no problem: a temporary read
     # failure, still named and never left as available.
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: None)
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None, route=None: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: None)
     assert provider._cloud_mode(None, cfg, 'patient_context', 1) == 'off'
     assert provider.cloud_off_reason(None, cfg, 'patient_context', 1) == 'env_file_unreadable'
 
@@ -103,12 +104,12 @@ def test_a_read_that_fails_once_waits_instead_of_a_scope_stop(monkeypatch, flaky
     import cloud_send_admission
     import external_transfer
     cfg = {'cloud_llm': dict(_OMITTED)}
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: None)
     if flaky == 'key':
         monkeypatch.setattr(external_transfer, 'status', lambda root=None: dict(_REVIEW_OPEN))
         calls = _flaky_once(monkeypatch, 'provider_key', lambda: None, lambda: 'synthetic-key')
     else:
-        monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: 'synthetic-key')
+        monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None, route=None: 'synthetic-key')
         reads = []
 
         def status(root=None):
@@ -129,7 +130,7 @@ def test_a_read_that_fails_once_waits_instead_of_a_scope_stop(monkeypatch, flaky
 def test_a_declared_exclusion_stays_a_scope_stop_after_a_flaky_key_read(monkeypatch):
     import external_transfer
     monkeypatch.setattr(external_transfer, 'status', lambda root=None: dict(_REVIEW_OPEN))
-    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args: None)
+    monkeypatch.setattr(cloud_policy, 'private_env_problem', lambda *args, require_explicit=False: None)
     _flaky_once(monkeypatch, 'provider_key', lambda: None, lambda: 'synthetic-key')
     cfg = {'cloud_llm': {**_OMITTED, 'project_ids': [2]}}
     assert provider.cloud_route_mode(None, cfg, 'patient_context', 1) == ('off', 'scope')
@@ -140,7 +141,7 @@ def test_a_declared_exclusion_stays_a_scope_stop_after_a_flaky_key_read(monkeypa
 def test_a_closed_backlog_window_stays_a_scope_stop(monkeypatch):
     import external_transfer
     monkeypatch.setattr(external_transfer, 'status', lambda root=None: dict(_REVIEW_OPEN))
-    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None: 'synthetic-key')
+    monkeypatch.setattr(cloud_policy, 'provider_key', lambda backend, root=None, route=None: 'synthetic-key')
     monkeypatch.delenv(cloud_policy.BACKLOG_WORKER_ENV, raising=False)
     cfg = {'cloud_llm': {**_ON, 'routes': ['reextract', 'patient_context']}}
     # The route is closed outside the backlog worker: a second reading cannot reopen it.

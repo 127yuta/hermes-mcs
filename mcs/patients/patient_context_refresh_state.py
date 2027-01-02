@@ -265,11 +265,8 @@ def quality_credential_tag(cfg):
     """Fingerprint only the credentials the configured quality path can use."""
     import cloud_policy
     import extract_llm
-    import semantic_jev
     import semantic_policy
-    raw_jev_key = semantic_jev.api_key()
-    policy = semantic_policy.semantic_config(cfg, key_present=bool(raw_jev_key))[0]
-    jev_key = None if semantic_policy.local_judge(policy) else raw_jev_key
+    _, _, jev_key = semantic_policy.patient_quality_config(cfg)
     return _credential_tag(jev_key, cloud_policy.selected_key(extract_llm.HOME, cfg))
 
 
@@ -384,13 +381,32 @@ def _latest(db, kind, pid, mid=None):
     return (loads_dict(row[0]) or {}, loads_dict(row[1]) or {}) if row else ({}, {})
 
 
+def _prior_to_candidates(db, query, params, before_id):
+    """First non-private record, including an unreadable or withdrawn one. Never skip that boundary."""
+    return db.execute(query + " AND artifact_id<? AND CASE WHEN json_valid(meta) THEN "
+                      "json_type(meta,'$.published') END IS NOT 'false' ORDER BY +artifact_id DESC LIMIT 1",
+                      (*params, before_id)).fetchone()
+
+
 def _overview_rows(db, pid):
-    """The patient's newest overview rows, newest first, as ``(artifact_id, content, meta)``: at most the
-    newest one and the published one kept beside it."""
-    rows = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
-                      "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION)
-                      + " ORDER BY +artifact_id DESC LIMIT 2", (KIND, LEGACY_KIND, pid)).fetchall()
-    return [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
+    """Return the latest candidate and its live predecessor. Never read the archive here."""
+    query = ("SELECT artifact_id,content,meta FROM artifacts WHERE kind IN (?,?) AND project_id=? "
+             "AND message_id IS NULL AND " + current_meta_pred("meta", target=CURRENT_VERSION))
+    params = (KIND, LEGACY_KIND, pid)
+    rows = db.execute(query + " ORDER BY +artifact_id DESC LIMIT 2", params).fetchall()
+    result = [(row[0], loads_dict(row[1]) or {}, loads_dict(row[2]) or {}) for row in rows]
+    if len(result) == 2 and all(meta.get("published") is False for _, _, meta in result):
+        # A second private candidate must not hide the current publication. Stop at
+        # the first non-candidate, including a malformed record or a withdrawal.
+        prior = _prior_to_candidates(db, query, params, result[-1][0])
+        if prior and (meta := loads_dict(prior[2]) or {}).get("published") is True:
+            result[1] = (prior[0], loads_dict(prior[1]) or {}, meta)
+    return result
+
+
+def _publication_fence(rows):
+    """Bind both heads, including in-place changes hidden by a newer progress id."""
+    return hashlib.sha256(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _shown_row(db, pid):
@@ -402,7 +418,8 @@ def _shown_row(db, pid):
     rows = _overview_rows(db, pid)
     if not rows:
         return None, {}, {}
-    return next((row for row in rows if row[2].get("published") is True), rows[0])
+    shown = next((row for row in rows if row[2].get("published") is True), rows[0])
+    return (None, {}, {}) if shown[2].get("invalidated") else shown
 
 
 def _shown(db, pid):
@@ -420,8 +437,8 @@ def _drop_kept_tx(db, pid):
     prior = db.execute("DELETE FROM artifacts WHERE artifact_id=? RETURNING *", (rows[1][0],)).fetchone()
     if prior is None:
         raise RuntimeError("patient_context_write_unverified")
-    witness = inference_baseline.retain_tx(db, inference_baseline.OVERVIEW, pid, prior)
-    inference_baseline.verify_tx(db, witness)
+    for witness in inference_baseline.retain_context_tx(db, inference_baseline.OVERVIEW, pid, [prior]):
+        inference_baseline.verify_tx(db, witness)
     return True
 
 
@@ -479,6 +496,12 @@ def _same_scan(saved, content):
         saved.get(key) == content.get(key) for key in (saved.keys() | content.keys()) - _scan_audit_fields)
 
 
+def _same_result(row, content, meta):
+    """Only an exact rewrite leaves all of the existing evidence in place."""
+    return (row["model"] == meta.get("model", "") and row["meta"] == json.dumps(meta, ensure_ascii=False)
+            and row["content"] == json.dumps(content, ensure_ascii=False))
+
+
 def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, keep=None):
     """Write the row in place of the current rows of its slot; ``keep`` names one row to leave."""
     # Linked summaries have no messages row; their checkpoint is patient-scoped.
@@ -492,22 +515,32 @@ def _replace(ledger, kind, pid, content, meta, mid=None, *, write_count=None, ke
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END IS ?"
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.backend_slot') END=?" if kind == SCAN else "")
                       + (" AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.chunk_key') END=?" if kind == CHUNK else "")
-                      + (" RETURNING *" if kind in (KIND, SCAN) else ""),
+                      + (" RETURNING *" if kind in (KIND, SCAN, CHUNK) else ""),
                       (keep, *kinds, pid, mid, meta.get("source_key"), *([meta['backend_slot']] if kind == SCAN else []),
                        *([meta["chunk_key"]] if kind == CHUNK else [])))
-    witness = None
-    if kind in (KIND, SCAN):
-        archive = inference_baseline.OVERVIEW if kind == KIND else inference_baseline.SCAN
-        witness = inference_baseline.retain_context_tx(
-            ledger.db, archive, pid, deleted.fetchall(),
-            rewritten=None if kind == KIND else lambda saved: _same_scan(saved, content))
+    witnesses = []
+    if kind == SCAN:
+        witnesses = inference_baseline.retain_context_tx(
+            ledger.db, inference_baseline.SCAN, pid, deleted.fetchall(),
+            rewritten=lambda saved, prior: prior.get("source_sig") == meta.get("source_sig") and _same_scan(saved, content))
+    elif kind in (KIND, CHUNK):
+        displaced = deleted.fetchall()
+        if kind == KIND:
+            changed = meta.get("published") is not True or not any(
+                row["kind"] == kind and _same_result(row, content, meta) for row in displaced)
+            witnesses = inference_baseline.retain_context_tx(
+                ledger.db, inference_baseline.OVERVIEW, pid, displaced, changed=changed)
+        elif displaced:
+            # Older parts without a unit key are displaced only by this per-part delete.
+            witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
     artifact_id = ledger.artifact_add_tx(kind, json.dumps(content, ensure_ascii=False),
                                          project_id=pid, message_id=mid, model=meta.get("model", ""), meta=meta)
-    inference_baseline.verify_tx(ledger.db, witness)
+    for witness in witnesses:
+        inference_baseline.verify_tx(ledger.db, witness)
     if write_count is not None:
         if deleted.rowcount < 0:
             raise ValueError("patient_context_source_adoption_changed")
-        write_count[0] += deleted.rowcount + 1 + int(witness is not None and witness["inserted"])
+        write_count[0] += deleted.rowcount + 1 + sum(row["inserted"] for row in witnesses)
     elif not _adoption_artifact_matches(ledger.db, artifact_id, kind, pid, mid, content, meta):
         raise RuntimeError("patient_context_write_unverified")
     return artifact_id
@@ -569,13 +602,17 @@ def _save_source_chunk_tx(ledger, pid, mid, source_key, chunk_span, facts, meta)
         + current_meta_pred("meta", target=CURRENT_VERSION)
         + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.unit_key') END=? RETURNING *",
         (CHUNK, pid, unit_key)).fetchall()
-    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced)
-    replacement_ids = []
-    for part in range(parts):
-        replacement_ids.append(_replace(ledger, CHUNK, pid,
-            {"chunk_span": chunk_span, "part": part, "parts": parts,
-             "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]},
-            {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])}, mid))
+    shards = [
+        ({"chunk_span": chunk_span, "part": part, "parts": parts,
+          "facts": facts[part * context_plan.MAX_SOURCE_FACTS:(part + 1) * context_plan.MAX_SOURCE_FACTS]},
+         {**meta, "unit_key": unit_key, "chunk_key": _digest([unit_key, part])})
+        for part in range(parts)]
+    # A unit is one result. Even a change confined to the last part displaces the entire set.
+    rewritten = len(displaced) == parts and all(
+        row["message_id"] == (mid or None) and _same_result(row, body, _artifact_meta(CHUNK, info, mid))
+        for row, (body, info) in zip(sorted(displaced, key=lambda r: r["artifact_id"]), shards))
+    witnesses = inference_baseline.retain_chunks_tx(ledger.db, pid, displaced, changed=not rewritten)
+    replacement_ids = [_replace(ledger, CHUNK, pid, body, info, mid) for body, info in shards]
     if loss_snapshot is not None:
         dependency_loss.record_tx(ledger.db, loss_snapshot, replacement_ids=replacement_ids)
     for witness in witnesses:
@@ -964,10 +1001,13 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
             if isinstance(ref, dict) and valid_hash(ref.get("repair_input_key")):
                 keys.add(ref["repair_input_key"])
             yield row
-        for key in sorted(keys):
+        if keys:
+            # One pass over this patient's candidates. The stored digest orders the
+            # 64-character hex keys lexically, then each key's rows by artifact ID.
+            key = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_input_key') END"
             for row in db.execute("SELECT message_id,content,meta FROM artifacts WHERE kind=? "
-                    "AND project_id=? AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_input_key') END=? "
-                    "ORDER BY +artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, key)):
+                    f"AND project_id=? AND {key} IN (SELECT value FROM json_each(?)) "
+                    f"ORDER BY {key},+artifact_id", (SOURCE_REPAIR_CANDIDATE, pid, json.dumps(sorted(keys)))):
                 yield tuple(row)
     return _digest_iter(rows())
 

@@ -49,7 +49,7 @@ def test_cloud_stop_uses_the_passed_provider_snapshot(db, monkeypatch, provider,
 
 @pytest.mark.parametrize("kind", ["auth_error", "payment_required", "pricing_unverified"])
 def test_cloud_stop_is_visible_and_human_reset_clears_it(db, monkeypatch, kind):
-    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None, route=None: "synthetic-key")
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
     cloud_circuit.record_circuit_result(db, AnthropicError(kind), kind="cloud_circuit")
     reason = "cloud_llm_" + kind
@@ -76,7 +76,7 @@ def test_disabled_scope_and_intentional_pause_do_not_raise_alarm(db, monkeypatch
 
 
 def test_repeated_failure_is_bounded_and_error_text_never_enters_reason(db, monkeypatch):
-    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: "synthetic-key")
+    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None, route=None: "synthetic-key")
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
     # the unified cloud ceiling: the circuit opens only once consecutive
     # failures reach CLOUD_MAX_ATTEMPTS, never below it
@@ -211,10 +211,10 @@ def test_keyless_warning_never_resets_terminal_cloud_failure(db, monkeypatch):
     cloud_circuit.record_circuit_result(db, AnthropicError("auth_error"), kind="cloud_circuit")
     before = [dict(row) for row in db.artifacts("cloud_circuit")]
     cfg = {"cloud_llm": {"mode": "on", "project_ids": None}}
-    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: None)
+    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None, route=None: None)
     assert backlog_health.cloud_stop_reason(db.db, cfg) == "no_api_key"
     assert [dict(row) for row in db.artifacts("cloud_circuit")] == before
-    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None: "synthetic-private-key")
+    monkeypatch.setattr(cloud_policy, "api_key", lambda root=None, route=None: "synthetic-private-key")
     assert backlog_health.cloud_stop_reason(db.db, cfg) == "auth_error"
     assert "synthetic-private-key" not in str(health_alert_text._CLOUD_REASON_JA["cloud_llm_no_api_key"])
 
@@ -295,7 +295,7 @@ def test_restore_pause_refuses_an_unusable_restore_time(db, restored_at):
 def test_one_stopped_provider_is_degraded_not_stalled_while_another_can_send(
         db, monkeypatch, tmp_path, stopped, keys, state):
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
-    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None: "synthetic" if name in keys else None)
+    monkeypatch.setattr(cloud_policy, "provider_key", lambda name, root=None, route=None: "synthetic" if name in keys else None)
     monkeypatch.setattr(cloud_policy, "pricing_valid", lambda now=None, **kw: True)
     db.db.execute("BEGIN IMMEDIATE")
     with db.db:

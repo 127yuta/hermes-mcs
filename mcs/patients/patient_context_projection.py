@@ -1,10 +1,16 @@
 """Project source-bound context history without replacing facts or guessing clinical state."""
 from datetime import datetime, timedelta
+from itertools import product
 import re
 import hashlib
 import json
+import math
 
+import chat_revision_receipts
+import clinical_scope
+import patient_medication_reports
 from mcs_util import locate_quote_span
+from mcs_values import payload_hash
 from clinical_medication_text import medication_dose_issue
 
 from clinical_scope import (CURRENT_MARK, FAMILY_PERSON, OTHER_PERSON, current_medication_continuation, source_axes,
@@ -387,17 +393,112 @@ def dependency_axes(fact):
     return sorted({axis for axis, _ in _values(fact)})
 
 
+def dependency_assertion(fact):
+    """Bind a quoted occurrence across extractors without retaining its text."""
+    span, quote = fact.get("evidence_span"), fact.get("evidence")
+    if (not isinstance(quote, str) or not quote or not isinstance(span, (list, tuple)) or len(span) != 2
+            or not all(type(i) is int for i in span) or span[0] < 0 or span[1] - span[0] != len(quote)):
+        return None
+    # Extractors can include the list marker, whitespace or final 。 around
+    # the same assertion. Keep absolute source offsets and all clinical words.
+    left = quote.lstrip()
+    if left.startswith(("・", "●", "◦", "•", "◆", "◇", "▪", "■")):
+        left = left[1:].lstrip()
+    assertion = left.rstrip().removesuffix("。").rstrip()
+    if not assertion:
+        return None
+    start = span[1] - len(left)
+    return payload_hash([fact["project_id"], fact.get("source_key", fact["message_id"]),
+                         fact["content_hash"], start, start + len(assertion)])
+
+
 def dependency_values(fact):
     """Return transient comparison material; callers must not persist these values."""
     return _values(fact)
 
 
+def _displaced_mentions(body):
+    """Locate possible invalidations independently of the model's selected facts."""
+    references = [m for pattern in (_CORRECTION, _PRIOR_CORRECTION) for m in pattern.finditer(body)]
+    targets = set()
+    if _CORRECTION_CUE.search(body):
+        for hit in re.finditer(r"(?:投稿|記録)#([1-9][0-9]{0,18})(?![0-9])", body):
+            if int(hit[1]) < 2**63:
+                targets.add(int(hit[1]))
+    # A direct reference without an exact quote can block a target, never resolve it.
+    unmatched = any(not any(m.start() <= cue.start() < m.end() for m in references)
+                    for cue in _CORRECTION_CUE.finditer(body) if targets or cue.group() == "撤回")
+    stops = set()
+    for clause in re.finditer(r"[^。．！!?？;；\n、，,]+", body):
+        for hit in _ACTION.finditer(body, *clause.span()):
+            if (hit.group() in ("中止", "保留")
+                    and not any(m.start("quote") <= hit.start() < m.end("quote") for m in references)
+                    and not patient_medication_reports.service_actions_only(clause.group(), _ACTION)
+                    and source_polarity(body, clause.start(), clause.end(), target_end=hit.end()) is not True):
+                stops.add(hit.start())
+    return references, targets, unmatched, stops
+
+
+def displaced_scope(body):
+    """Save only the possible target ids. An unbound stop can affect any other post."""
+    refs, targets, unmatched, stops = _displaced_mentions(body)
+    scope = {"review_targets": sorted(targets)} if targets else {}
+    if stops or any(ref.re is _PRIOR_CORRECTION for ref in refs) or (unmatched and not targets):
+        scope["review_unscoped"] = True
+    return scope
+
+
+def _settled_revision_reference(body, ref):
+    """A polarity prefix alone also matches conditions, questions and double negatives."""
+    start, end = ref["span"]
+    if ref["affirmed"]:
+        ending = r"(?:した|しました|しています|している|済み(?:です)?|でした|です)"
+    elif source_polarity(body, start, len(body), target_end=end) is True:
+        ending = r"(?:しません(?:でした)?|しない|(?:し|され)て(?:いない|いません(?:でした)?))"
+    else:
+        return False
+    # A line wrap can precede a condition or a second negation.
+    return re.match(ending + r"\s*(?:[。．！!]|\Z)", body[end:]) is not None
+
+
+def displaced_actions_covered(body, facts, recorded):
+    """Require both the quoted relation and a stored barrier for each affirmative drug stop."""
+    refs, _, unmatched, stops = _displaced_mentions(body)
+    relations = {tuple(ref["span"]) for fact in facts for ref in fact["temporal"].get("corrections", ())
+                 if _settled_revision_reference(body, ref)}
+    if unmatched or any(ref.span() not in relations for ref in refs):
+        return False
+    for fact in facts:
+        t = fact["temporal"]
+        if (fact["id"] not in recorded or fact["category"] != "medications"
+                or t["use_state"] not in ("stopped", "held")):
+            continue
+        name = next(d["value"] for d in fact["details"] if d["key"] == "drug_name")
+        start, end = fact["evidence_span"]
+        # A name earlier in the same quote need not be the object of this stop.
+        if body.count(name, start, end) != 1:
+            continue
+        after = body.index(name, start, end) + len(name)
+        for hit in _ACTION.finditer(body, after, end):
+            if re.fullmatch(r"\s*(?:[をは]|の(?:服用|内服|使用|投与)を)?\s*(?:一時|一旦)?\s*",
+                            body[after:hit.start()]):
+                stops.discard(hit.start())
+    return not stops
+
+
 def _dependency_barriers(losses):
     indexed = {}
+    retracted = {}
     for loss in losses:
         key = (loss.get('entity'), loss.get('axis'))
-        group = indexed.setdefault(key, {})
         origin = loss.get('origin') or {}
+        target = loss.get('target_origin')
+        if origin.get('kind') == chat_revision_receipts.KIND and target:
+            # A signed quote withdraws one assertion, not another stop in the same post.
+            retracted.setdefault((target['message_id'], target['content_hash']), set()).add(
+                (*key, origin['target_assertion']))
+            continue
+        group = indexed.setdefault(key, {})
         origin_key = (origin.get('message_id'), origin.get('source_key', origin.get('message_id')))
         source = group.setdefault(origin_key, {'bindings': set(), 'revision': 0, 'latest': None, 'unknown': False})
         source['bindings'].add(origin.get('binding'))
@@ -406,10 +507,19 @@ def _dependency_barriers(losses):
         source['unknown'] |= day is None
         if day is not None:
             source['latest'] = max(source['latest'] or day, day)
-    return {key: (sources,
+    return retracted, {key: (sources,
         sorted(((source['latest'], origin) for origin, source in sources.items() if source['latest'] is not None),
                key=lambda row: row[0], reverse=True)[:2],
         sum(source['unknown'] for source in sources.values())) for key, sources in indexed.items()}
+
+
+def _withdrawn(fact, retracted):
+    """Only a signed, targeted withdrawal removes a report as a witness for other facts."""
+    axes = retracted.get((fact.get("message_id"), fact.get("content_hash")))
+    if not axes:
+        return False
+    entity, assertion = dependency_entity(fact), dependency_assertion(fact)
+    return any((entity, axis, assertion) in axes for axis in dependency_axes(fact))
 
 
 def _dependency_blocked(fact, barriers):
@@ -528,7 +638,7 @@ def _state_day(temporal):
     return temporal.get("state_day") or temporal.get("event_day") or temporal.get("as_of_day")
 
 
-def _questioned_medications(named, buckets, barriers):
+def _questioned_medications(named, buckets, barriers, originals):
     """Yield current reports still questioned by a later stop or correction."""
     def posted(fact):
         return fact["temporal"]["posted_at_ts"]
@@ -547,7 +657,8 @@ def _questioned_medications(named, buckets, barriers):
                     and not t.get("unknown") and t.get("period") == "current"
                     and t.get("posted_day") and t.get("event_day") in (None, t.get("posted_day"))
                     and (t.get("event_day") or not _WRITTEN_DATE_MARKER.search(later["evidence"]))
-                    and buckets[later["id"]] in ("current", "unknown") and not _dependency_blocked(later, barriers)):
+                    and buckets[later["id"]] in ("current", "unknown")
+                    and not _dependency_blocked(originals[later["id"]], barriers)):
                 restarts[surface[0]] = max(restarts.get(surface[0], since), posted(later))
             # A correction survives a restart. Keep dated and undated stops
             # separate: an old event posted late must not displace either.
@@ -576,6 +687,182 @@ def _questioned_medications(named, buckets, barriers):
                 yield fact, max(found, key=posted)
 
 
+def _clinical(fact):
+    """Clinical rollup categories never enter a stored patient overview."""
+    return fact["category"] in ("medications", "symptoms")
+
+
+def _target_time(fact):
+    """Rank undated reports after every possible backward correction target."""
+    posted = (fact.get("temporal") or {}).get("posted_at_ts")
+    if type(posted) is int or type(posted) is float and math.isfinite(posted):
+        return posted
+    return math.inf
+
+
+def _correction_occurrences(facts):
+    """Count matching clinical extractions of one source assertion only once."""
+    quotes = {ref["quote"].removesuffix("。") for f in facts
+              for ref in (f.get("temporal") or {}).get("corrections", ())}
+    if not quotes:
+        return
+    copies = {}
+    for fact in facts:
+        # A clause extracted by source_assertion_span ends before 。. Group
+        # the same span with or without that mark, but index only real quotes.
+        text = (fact.get("evidence") or "").removesuffix("。")
+        if text not in quotes:
+            continue
+        span = fact.get("evidence_span")
+        subject = (fact.get("temporal") or {}).get("subject")
+        if (not _clinical(fact) or not text or not fact.get("content_hash")
+                or not isinstance(span, (list, tuple)) or len(span) != 2 or not all(type(i) is int for i in span)
+                or span[1] - span[0] != len(fact["evidence"])
+                or fact.get("reported_subject") not in (None, "unspecified", subject)
+                or fact.get("source") not in ("extract_v1", "extract_llm", "canonical_projection", "semantic_facts_v4")):
+            yield (fact,)
+            continue
+        details = tuple(sorted((d["key"], d["value"]) for d in fact.get("details", ())))
+        key = (fact["project_id"], fact["message_id"], fact.get("source_key", fact["message_id"]),
+               fact["content_hash"], span[0], text, _target_time(fact),
+               fact["category"], subject, fact.get("dose_scope"), details)
+        copies.setdefault(key, []).append(fact)
+    for rows in copies.values():
+        # Multiple assertions from the same extractor are not independent
+        # readings of a single assertion. Keep the ambiguity in that case.
+        if len({f["source"] for f in rows}) != len(rows):
+            for fact in rows:
+                yield (fact,)
+        else:
+            yield sorted(rows, key=lambda f: f["id"])
+
+
+def _correction_scope(fact):
+    """Match named targets and any specified attribute keys independently of the candidate count."""
+    entity = _entity(fact)
+    if entity is None:
+        return None
+    attrs = tuple(sorted(d["key"] for d in fact["details"] if d["key"] in _VALUE_KEYS))
+    return (entity, attrs or None)
+
+
+def _use_mention(fact):
+    import extract_schema
+
+    return patient_medication_reports.mention(fact, _ACTION, schema=extract_schema)
+
+
+def _qualified_use_after(body, end):
+    import extract_schema
+
+    predicate, _ = patient_medication_reports.use_predicate(body[end:], extract_schema)
+    return patient_medication_reports.qualified_report(predicate, clinical_scope)
+
+
+def medication_use_questioned(item, body):
+    """Check the named drug's original predicate even if a stored quote ends early."""
+    name = item.get("name")
+    if not isinstance(name, str) or not name.strip() or not isinstance(body, str):
+        return False
+    quote = item.get("evidence")
+    outer = locate_quote_span(body, quote) if isinstance(quote, str) and quote.strip() else None
+    start, end = outer or (0, len(body))
+    inner = locate_quote_span(body[start:end], name, dashes=True)
+    return inner is not None and _qualified_use_after(body, start + inner[1])
+
+
+def _unconfirmed_use(fact, mention=None):
+    """A requested, obligatory or hypothetical use establishes neither use nor a dose."""
+    from extract_med_grounding import use_unconfirmed
+
+    mention = mention or _use_mention(fact)
+    if not mention:
+        return False
+    if fact.get("qualified_medication_quote"):
+        return True
+    # A separate service change does not alter the dose. Keep a genuine
+    # drug action available for comparison even when it follows a request.
+    t = fact["temporal"]
+    has_action = not (mention.service_action or mention.instruction_changed) and (
+        t.get("action") or t.get("unknown") and _ACTION.search(fact["evidence"]))
+    return patient_medication_reports.unconfirmed_predicate(
+        mention.predicate, scope=clinical_scope, use_unconfirmed=use_unconfirmed, has_action=has_action)
+
+
+def _comparison_report(fact):
+    """Keep presentation-only readings separate from the stored dependency witness."""
+    if fact["category"] != "medications":
+        return fact
+    mention = _use_mention(fact)
+    if not mention:
+        return fact
+    record = {**fact, "_mention": mention}
+    t = fact["temporal"]
+    if (mention.service_action or (mention.occasion and not t.get("action"))) and not fact.get("open_medication_quote"):
+        quote = fact["evidence"]
+        polarity = source_polarity(quote, 0, len(quote), target_end=len(quote) - len(mention.predicate), medication=True)
+        if mention.service_action or polarity is not None:
+            record["temporal"] = {**t, "action": None, "negated": polarity,
+                                  "use_state": None if mention.service_action else t.get("use_state")}
+    return record
+
+
+def _comparison_scope(fact, axis):
+    """Only a clinical per-intake dose can have a distinct named occasion."""
+    if axis != "actual_dose":
+        return None
+    scope = fact.get("dose_scope")
+    mention = fact.get("_mention")
+    if scope != "daily" and fact["category"] == "medications" and mention and mention.occasion:
+        return (scope, mention.occasion)
+    return scope
+
+
+def _correction_targets(facts):
+    """Retain at most two source occurrences per exact quote and scope."""
+    targets = {}
+    for occurrence in _correction_occurrences(facts):
+        old = occurrence[0]
+        subject = (old.get("temporal") or {}).get("subject")
+        base = (old["project_id"], old["category"], subject)
+        specific = _correction_scope(old)
+        scopes = {None, specific, (specific[0], None)} if specific else (None,)
+        quotes = {row["evidence"] for row in occurrence}
+        for mid, quote, scope in product({old["message_id"], None}, quotes, scopes):
+            matches = targets.setdefault((*base, mid, quote, scope), [])
+            # Published overviews use the first two in input order.
+            if len(matches) == 2 and not _clinical(old):
+                continue
+            matches.append(occurrence)
+            if len(matches) > 2:
+                # The earliest two suffice for every strict time cutoff.
+                matches.sort(key=lambda row: _target_time(row[0]))
+                matches.pop()
+    return targets
+
+
+def _prior_occurrences(targets, fact, ref):
+    """Resolve only an affirmed, backward reference within the same source scope."""
+    t = fact["temporal"]
+    if ref.get("affirmed") is not True or t.get("subject") not in ("patient", "family", "other"):
+        return []
+    key = (fact["project_id"], fact["category"], t["subject"], ref["message_id"], ref["quote"])
+    scope = _correction_scope(fact)
+    if _clinical(fact):
+        # A future record cannot change which attribute the correction names.
+        posted = _target_time(fact)
+        return [rows for rows in targets.get((*key, scope), ()) if _target_time(rows[0]) < posted < math.inf]
+    # Keep the overview generation's existing attribute and timestamp checks.
+    candidates = targets.get((*key, (scope[0], None) if scope else None), ())
+    if len(candidates) > 1 and scope and scope[1]:
+        candidates = targets.get((*key, scope), ())
+    posted = t.get("posted_at_ts")
+    if type(posted) not in (int, float) or any(rows[0]["id"] == fact["id"] for rows in candidates):
+        return []
+    return [rows for rows in candidates if type((rows[0].get("temporal") or {}).get("posted_at_ts")) in (int, float)
+            and rows[0]["temporal"]["posted_at_ts"] < posted]
+
+
 def project(facts, *, dependency_losses=()):
     """Return all facts with non-destructive buckets and narrowly bound relations.
 
@@ -586,20 +873,16 @@ def project(facts, *, dependency_losses=()):
     """
     by_id = {f["id"]: f for f in facts}
     buckets, relations, replaced, disputed = {}, [], set(), set()
-    targets = {}
-    for old in facts:
-        subject = (old.get("temporal") or {}).get("subject")
-        base = (old["project_id"], old["category"], subject)
-        entity = _entity(old)
-        attrs = tuple(sorted(d["key"] for d in old.get("details", []) if d["key"] in _VALUE_KEYS))
-        for mid in (old["message_id"], None):
-            for scope in (None, (entity, None), (entity, attrs)):
-                key = (*base, mid, old.get("evidence"), scope)
-                # More than two matches are already ambiguous. Keep a capped
-                # index rather than pair-scanning years of repeated reports.
-                matches = targets.setdefault(key, [])
-                if len(matches) < 2 and not any(f["id"] == old["id"] for f in matches):
-                    matches.append(old)
+    retracted, dependency_barriers = _dependency_barriers(dependency_losses)
+    if retracted:
+        for fid, fact in by_id.items():
+            if _withdrawn(fact, retracted):
+                buckets[fid] = "unknown"
+                relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
+        facts = [fact for fact in facts if fact["id"] not in buckets]
+    # Keep the original set for resolving references. Withdrawing one of
+    # two identical quotes cannot prove the other is the intended target.
+    targets = _correction_targets(by_id.values())
     for fact in facts:
         t = fact.get("temporal") or {}
         if fact.get("historical") or t.get("subject") in ("family", "other") or t.get("period") == "past":
@@ -621,37 +904,21 @@ def project(facts, *, dependency_losses=()):
             bucket = "current"
         buckets[fact["id"]] = bucket
         for ref in t.get("corrections", []):
-            entity = _entity(fact)
-            attrs = tuple(sorted(d["key"] for d in fact.get("details", []) if d["key"] in _VALUE_KEYS))
-            scope = (entity, None) if entity is not None else None
-            key = (fact["project_id"], fact["category"], t.get("subject"), ref["message_id"], ref["quote"], scope)
-            candidates = targets.get(key, []) if ref.get("affirmed") is True and t.get("subject") in ("patient", "family", "other") else []
-            if len(candidates) > 1 and entity is not None and attrs:
-                candidates = targets.get((*key[:-1], (entity, attrs)), [])
-            if any(old["id"] == fact["id"] for old in candidates):
-                candidates = []
-            # A correction must refer backwards to an existing report.
-            # This also excludes circular or future-target relations without
-            # discarding either source assertion.
-            posted = t.get("posted_at_ts")
-            candidates = [old for old in candidates if type(posted) in (int, float)
-                          and type((old.get("temporal") or {}).get("posted_at_ts")) in (int, float)
-                          and old["temporal"]["posted_at_ts"] < posted]
+            candidates = _prior_occurrences(targets, fact, ref)
             relation = {"type": ref["kind"], "source_fact_id": fact["id"], "evidence_span": ref["span"]}
             if len(candidates) == 1:
-                old = candidates[0]
-                relation["target_fact_id"] = old["id"]
-                replaced.add(old["id"])
+                for old in candidates[0]:
+                    relations.append({**relation, "target_fact_id": old["id"]})
+                    replaced.add(old["id"])
             else:
-                relation.update(type="unresolved", target_fact_id=None)
+                relations.append({**relation, "type": "unresolved", "target_fact_id": None})
                 buckets[fact["id"]] = "unknown"
-            relations.append(relation)
     # Without a bound entity, two separate reports in the same category may
     # refer to the same state or to unrelated things. Neither reading permits
     # selecting a current state merely from their posting order.
     unbound = {}
     for fact in facts:
-        if (fact["id"] in replaced or fact["category"] in ("medications", "symptoms")
+        if (fact["id"] in replaced or _clinical(fact)
                 or _entity(fact) is not None or buckets[fact["id"]] not in ("current", "unknown")):
             continue
         key = (fact["project_id"], fact["category"], _unbound_target(fact))
@@ -680,56 +947,88 @@ def project(facts, *, dependency_losses=()):
             if (buckets[fact["id"]] == "current" and other_days
                     and (day is None or None in other_days or day in other_days)):
                 buckets[fact["id"]] = "unknown"
-    medication_reports, unbound_actions = _medication_reports(facts, buckets)
-    initial_buckets = dict(buckets)
+    reports = [_comparison_report(fact) for fact in facts]
+    medication_reports, unbound_actions = _medication_reports(reports, buckets)
     groups = {}
-    for fact in facts:
+    for fact in reports:
         entity = _entity(fact)
         if entity is None or fact["id"] in replaced or buckets[fact["id"]] in ("history", "plan"):
             continue
+        if fact["category"] == "medications":
+            # Compare a separate actual report, never the polarity of a request
+            # or an unrelated service action. Keep the stored source untouched.
+            mention = fact.get("_mention")
+            if mention and _unconfirmed_use(fact, mention):
+                import extract_schema
+                polarity = patient_medication_reports.following_dose_report(
+                    fact, _ACTION, scope=clinical_scope, schema=extract_schema)
+                if polarity is None:
+                    buckets[fact["id"]] = "unknown"
+                    continue
+                fact = {**fact, "temporal": {**fact["temporal"], "action": None, "negated": polarity}}
+            t = fact["temporal"]
+            if (buckets[fact["id"]] == "current" and not fact.get("open_medication_quote")
+                    and not t.get("action") and type(t.get("negated")) is bool):
+                polarity_axis = ("negated", _state_day(t), mention.occasion if mention else None)
+                groups.setdefault((entity, polarity_axis), []).append((fact, t["negated"]))
         for key, value in _observed_values(fact):
             if key in ("action", "use_state") and fact["id"] in unbound_actions:
                 continue
             groups.setdefault((entity, key), []).append((fact, value))
+    initial_buckets = dict(buckets)
     for (_, axis), rows in groups.items():
         values = {value for _, value in rows}
         if len(values) < 2:
             continue
         # On one day only amounts of the same scope can disagree. Across
         # different days a newly reported regimen can replace either scope.
-        known, by_day = [], {}
+        known, by_day, uncertain = [], {}, set()
         for fact, value in rows:
+            scope = _comparison_scope(fact, axis)
             if initial_buckets[fact["id"]] == "unknown":
+                uncertain.add(scope)
                 continue
             temporal = fact.get("temporal") or {}
             day = _state_day(temporal)
-            known.append((fact["id"], day))
+            known.append((fact["id"], day, scope))
             if day is not None:
-                scope = fact.get("dose_scope") if axis == "actual_dose" else None
                 by_day.setdefault((day, scope), set()).add(value)
-        if any(len(items) > 1 for items in by_day.values()):
-            disputed.update(fid for fid, _ in known)
+        conflicts = {slot for slot, items in by_day.items() if len(items) > 1}
+        if conflicts:
+            timed = any(isinstance(scope, tuple) for _, _, scope in known)
+            multiple_days = len({day for _, day, _ in known}) > 1
+            for fid, day, scope in known:
+                # An evening report cannot be a witness to a disputed morning dose.
+                if not timed or (day, scope) in conflicts:
+                    disputed.add(fid)
+                elif day is None or multiple_days or scope in uncertain:
+                    buckets[fid] = "unknown"
         elif len(known) < len(rows):
-            for fid, _ in known:
+            for fid, _, _ in known:
                 buckets[fid] = "unknown"
-        elif any(day is None for _, day in known):
-            disputed.update(fid for fid, _ in known)
+        elif any(day is None for _, day, _ in known):
+            disputed.update(fid for fid, _, _ in known)
         else:
-            latest = max(day for _, day in known)
-            for fid, day in known:
+            latest = max(day for _, day, _ in known)
+            for fid, day, _ in known:
                 if day != latest:
                     buckets[fid] = "history"
-    dependency_barriers = _dependency_barriers(dependency_losses)
-    for fact in facts:
+    for fact in reports:
         fid = fact["id"]
         if fid in replaced:
             buckets[fid] = "history"
         elif fid in disputed:
             buckets[fid] = "conflict"
-        elif buckets[fid] == "current" and _dependency_blocked(fact, dependency_barriers):
+        elif buckets[fid] == "current" and _dependency_blocked(by_id[fid], dependency_barriers):
             buckets[fid] = "unknown"
             relations.append({"type": "source_withdrawn", "source_fact_id": fid, "target_fact_id": None})
-    for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers)):
+        elif (buckets[fid] == "current" and fact["category"] == "medications"
+              and fact.get("_mention") and fact["_mention"].service_action
+              and by_id[fid]["temporal"].get("use_state")):
+            # Display reads the original state. Never apply a delivery or
+            # visit's stopped/held/ongoing flag to this medication.
+            buckets[fid] = "unknown"
+    for fact, later in list(_questioned_medications(medication_reports, buckets, dependency_barriers, by_id)):
         buckets[fact["id"]] = "unknown"
         relations.append({"type": "use_questioned", "source_fact_id": later["id"], "target_fact_id": fact["id"]})
     return {"groups": {key: [fid for fid in by_id if buckets[fid] == key]
@@ -797,6 +1096,12 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
         temporal["unknown"] = True
     if dose_issue == "daily_total":
         fact["dose_scope"] = "daily"
+    if category == "medications" and span and name_span and span[0]:
+        # The quote may start at the medicine. Keep the occasion only
+        # for comparison, never append it to the original evidence.
+        before = patient_medication_reports.preceding_time(body, span[0] + name_span[0])
+        if before:
+            fact["preceding_intake"] = before
     # A quote can end immediately before a denial or question in the source.
     # Only close the assertion at a real boundary. Never extend stored evidence.
     if (category == "medications" and span
@@ -804,5 +1109,7 @@ def clinical_state_fact(message, item, category, source="extract_llm"):
                  not re.search(r"[。．！!;；\n]\s*$", quote)
                  and not re.match(r"[ \t　]*(?:$|[。．！!;；\n])", body[span[1]:]))):
         fact["open_medication_quote"] = True
+        if name_span and _qualified_use_after(body, span[0] + name_span[1]):
+            fact["qualified_medication_quote"] = True
     fact["temporal"] = temporal
     return fact

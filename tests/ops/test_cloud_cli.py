@@ -708,7 +708,8 @@ def _complete_context(db, config):
         db.artifact_add_tx(context.QUALITY_PASS, json.dumps(summary_content), project_id=1,
             meta={inference.VERSION_KEY: inference.CURRENT_VERSION, **{key: summary_identity[key] for key in
                 ("input_key", "candidate_key", "audit_key")}})
-        context._replace(db, context.KIND, 1, {"facts": [], "summary": [], "temporal_view": projection},
+        context._replace(db, context.KIND, 1, {"facts": [], "facts_sig": context._facts_sig([]),
+                                              "summary": [], "temporal_view": projection},
             {"source_sig": snapshot["source_sig"], "contract": route["contract"],
              "provider": route["provider"], "model": cloud_policy.MODEL, "provenance": provenance,
              "published": context.options(config)["publication"], "summary_checked": True,
@@ -1582,7 +1583,8 @@ def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch)
     root, path, config = world
     monkeypatch.delenv("MCS_OPENAI_API_KEY", raising=False)
     env = root / ".env"
-    env.write_text("MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_OPENAI_API_KEY=synthetic-b\n")
+    keys = "MCS_ANTHROPIC_API_KEY=synthetic-a\nMCS_ANTHROPIC_ENABLED=on\nMCS_OPENAI_API_KEY=synthetic-b\n"
+    env.write_text(keys + "MCS_OPENAI_ENABLED=on\n")
     env.chmod(0o600)
     assert cli.observe(config, root=str(root))["serving_provider"] is None
     with closing(Ledger(str(path))) as db:
@@ -1591,3 +1593,5 @@ def test_status_names_the_provider_serving_for_a_stopped_one(world, monkeypatch)
             cloud_circuit._write_provider_stop_tx(db, "anthropic", "payment_required")
     report = cli.observe(config, root=str(root))
     assert report["send_decision"] == "payment_required" and report["serving_provider"] == "openai"
+    env.write_text(keys)
+    assert cli.observe(config, root=str(root))["serving_provider"] is None

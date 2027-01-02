@@ -40,6 +40,25 @@ def _bookmark(value):
     return {**value, 'activity_after': None if activity is None else list(activity)}
 
 
+def idle_after_walk(previous, role, candidate, start, cursor, wrapped):
+    """Return one idle candidate only after the ID walk has crossed its start.
+
+    Ordinary claims clear the hint. A walk can span restarts and arbitrary
+    activity-order turns. If the old upper range has disappeared, a second
+    wrap also proves that the remaining IDs have had their turn.
+    """
+    if (isinstance(previous, dict) and previous.get("role") == role
+            and _integer(previous.get("candidate"), minimum=1)
+            and _integer(previous.get("after")) and type(previous.get("wrapped")) is bool):
+        candidate, start = previous["candidate"], previous["after"]
+        if previous["wrapped"] and wrapped:
+            return candidate, None
+        wrapped = wrapped or previous["wrapped"]
+    if candidate is None or wrapped and cursor["fair_after"] >= start:
+        return candidate, None
+    return None, {"role": role, "after": start, "candidate": candidate, "wrapped": wrapped}
+
+
 def advance_turn(patient_scan):
     """Reserve only the next turn before a cancellable candidate query."""
     state = _bookmark(patient_scan)

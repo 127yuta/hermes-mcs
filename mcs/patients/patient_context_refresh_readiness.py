@@ -10,6 +10,8 @@ import patient_context_artifacts as context_artifacts
 from mcs_util import html_to_text, loads_dict, valid_hash
 from inference_version import VERSION_KEY, current_meta_pred
 import patient_context_plan as context_plan
+import patient_context_migration as migration
+import patient_context_revision_review as revision_review
 import patient_context_selection as context_selection
 import patient_context_projection as context_state
 import patient_context_quality_receipts
@@ -24,7 +26,21 @@ def inference_coverage(db, pid, cfg):
     Always computed from the sources: no publish step or derived table carries this proof."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
         snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False)
-        return _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
+        coverage = _inference_coverage(db, pid, cfg, snapshot, read_proof=proof_for(snapshot, cfg), proof_for=proof_for)
+        return _with_edit_wait(db, pid, cfg, coverage)
+
+
+def _with_edit_wait(db, pid, cfg, coverage):
+    """Add scheduling detail only to the live room. Never change historical proof or eligibility."""
+    if coverage["status"] == "summary_pending":
+        import patient_context_refresh_selection as selection
+        try:
+            wait = selection.edit_wait_for_patient(db, pid, cfg, now=patient_context_refresh_state.time.time())
+        except (ValueError, sqlite3.Error, TypeError, KeyError, OverflowError):
+            wait = None
+        if wait:
+            return {**coverage, "edit_wait": wait}
+    return coverage
 
 
 def _summary_repair_publication(db, pid, cfg, doc, meta, captured, assessment, route, *, read_proof=None, cutoff=None):
@@ -121,17 +137,12 @@ def _quality_publication_allowed(db, pid, cfg, doc, meta, *, read_proof=None, cu
                                                            read_proof=read_proof, cutoff=cutoff)):
                     return False
                 if meta.get("quality_audit_status") == "SKIPPED":
-                    return patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, policy["match_threshold"]) is not None
+                    return patient_context_quality_receipts._quality_skip_receipt(
+                        db, pid, identity, selected, policy["match_threshold"],
+                        alternate_input_keys=captured.get("alternate_input_keys")) is not None
                 if not patient_context_quality_receipts._quality_passed(db, pid, identity):
                     return False
-                for start in range(0, len(identity["fact_ids"]), 12):
-                    ids = identity["fact_ids"][start:start + 12]
-                    answers = patient_context_quality_receipts._quality_answers(db, pid, identity["audit_key"], ids)
-                    if set(answers) != set(ids) or any(
-                            answers[fid]["choice"] != ("supports" if fid in selected else "omission_ok")
-                            for fid in ids):
-                        return False
-                return True
+                return patient_context_quality_receipts._quality_answers_pass(db, pid, identity, selected)
             return False
         finally:
             if owns_read:
@@ -215,7 +226,7 @@ def _summary_quality_hold(db, pid, cfg, progress, whole, scans, *, read=None):
         return None
     now = patient_context_refresh_state.time.time()
     overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now), now, cfg):
+    if _ready(_summary_quality_wait(progress, cfg, checked, scans, overview, now, db=db, pid=pid), now, cfg):
         return None
     if len(checked["sources"]) < len(whole["sources"]):
         from types import SimpleNamespace
@@ -252,7 +263,7 @@ def _source_reask_blocked(db, pid, cfg):
         return True
 
 
-def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None):
+def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=None, read=None, saved_progress=None):
     """The patient's analysis state on one snapshot.
 
     ``sources`` puts every source in one bucket; one whose audit failed is ``pending`` there, for
@@ -304,8 +315,10 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                 if waits:
                     quality["failed" if scan.get("quality_state") == "failed" else "held"] += 1
     # The overview the display reads (``_shown_row``): a newer one that waits for its quality check is not it.
-    doc, meta = patient_context_refresh_state._shown(db, pid)
-    progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+    shown_id, doc, meta = patient_context_refresh_state._shown_row(db, pid)
+    progress = saved_progress
+    if progress is None:
+        progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     source_keys = snapshot.get('source_scope')
     publication = None
     snapshots = {patient_context_refresh_sources._source_scope(source_keys): snapshot}
@@ -316,7 +329,7 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             snapshots[patient_context_refresh_sources._source_scope(meta['source_scope'])] = published_snapshot
             publication = _inference_coverage(db, pid, cfg, published_snapshot,
                 read_proof=proof_for(published_snapshot, cfg) if proof_for is not None else None,
-                proof_for=proof_for, read=read)
+                proof_for=proof_for, read=read, saved_progress=saved_progress)
         except (ValueError, TypeError):
             pass
     else:
@@ -324,7 +337,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
             prior = _legacy_publication_snapshot(db, pid, cfg, doc, meta, snapshot, read=read)
             if prior is not None:
                 publication = _inference_coverage(db, pid, cfg, prior,
-                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for, read=read)
+                    read_proof=proof_for(prior, cfg) if proof_for is not None else None, proof_for=proof_for,
+                    read=read, saved_progress=saved_progress)
         except (ValueError, TypeError):
             pass
     progress_current = _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read)
@@ -338,6 +352,9 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
     overview_bound = (_overview_input_matches(db, pid, cfg, meta, snapshot, read=read)
                       or meta.get("source_sig") == snapshot["source_sig"])
     quality_snapshot = _overview_quality_snapshot(cfg, meta, snapshot, overview_bound)
+    # The overview is checked on its own route; a scan proof of the live route does not cover it.
+    quality_proof = (read_proof if quality_snapshot["route"] == snapshot["route"]
+                     else proof_for(quality_snapshot, cfg) if proof_for is not None else None)
     current = (meta.get("summary_checked") is True and overview_bound
                and _publication_route(cfg, meta, prior=prior) is not None
                and (source_keys is None or len(sources) == len(source_keys))
@@ -345,11 +362,12 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
                     [context_plan.source_key(s) for s in sources] if "publication_cutoff" in snapshot else source_keys)
                and patient_context_refresh_sources._summary_valid(db, pid, doc, {context_plan.source_key(s): s for s in sources},
                                   allow_historical=bool(meta.get("quality_audit_key")))
-               and (not patient_context_quality_receipts._summary_quality_required(
-                        db, pid, quality_snapshot, _summary_quality_input_keys(
-                            db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
-                            read_proof=read_proof))
-                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=read_proof,
+               and (not (meta.get("quality_audit_key") or meta.get("quality_audit_status")
+                         or patient_context_quality_receipts._summary_quality_required(
+                             db, pid, quality_snapshot, _summary_quality_input_keys(
+                                 db, pid, cfg, quality_snapshot, meta.get("workday_id") or meta.get("night_id"),
+                                 read_proof=quality_proof)))
+                    or _quality_publication_allowed(db, pid, cfg, doc, meta, read_proof=quality_proof,
                         cutoff=snapshot.get("publication_cutoff"), prior=prior)))
     if publication is not None:
         current = publication['summary']['current']
@@ -418,6 +436,8 @@ def _inference_coverage(db, pid, cfg, snapshot, *, read_proof=None, proof_for=No
               else "summary_pending" if not complete
               else "excluded" if counts["eligible"] == 0 and counts["excluded"] else "empty" if counts["eligible"] == 0 else "complete")
     return {VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, "complete": bool(complete), "publication_eligible": eligible,
+            "migration": migration.phase(doc, meta, progress, now=patient_context_refresh_state.time.time(),
+                                         previous_id=shown_id),
             "status": status, "sources": counts, "quality": quality, "summary": {"current": bool(current),
             "published": bool(meta.get("published") and eligible)},
             "attachments": snapshot["attachment_coverage"],
@@ -572,7 +592,7 @@ def _overview_route_consistent(db, pid, cfg, meta, *, read=None):
         return False
     try:
         pinned = patient_context_refresh_sources._snapshot(
-            db, pid, cfg or {}, hydrate=False, route=route,
+            db, pid, cfg if cfg is not None else {}, hydrate=False, route=route,
             source_keys=meta.get('source_scope'), read=read)
     except (ValueError, TypeError, KeyError, sqlite3.Error, RuntimeError):
         return False
@@ -600,6 +620,17 @@ def context_view_input(db, pid, *, cfg=None):
         return _context_view_input(db, pid, cfg=cfg, proof_for=proof_for)
 
 
+def _migration_visible(db, pid, cfg, doc, meta):
+    """Use exactly the publication reader's evidence and visibility checks for a method transfer."""
+    if patient_context_refresh_state._shown(db, pid) != (doc, meta):
+        return False
+    view = context_view_input(db, pid, cfg=cfg)
+    if view is None or view["coverage"]["partial"]:
+        return False
+    # The reader checks every claimed receipt, including optional local QA.
+    return bool(meta.get("quality_audit_key") or not (meta.get("provider") and doc.get("facts")))
+
+
 def context_view_read(db, pid, *, cfg=None):
     """Read published context and runtime coverage on one borrowed SQLite snapshot."""
     with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
@@ -614,7 +645,7 @@ def context_view_read(db, pid, *, cfg=None):
         current = patient_context_refresh_sources._snapshot(db, pid, settings, hydrate=False, read=read)
         coverage = _inference_coverage(db, pid, settings, current, read=read,
                                        read_proof=proof_for(current, settings), proof_for=proof_for)
-        return context, coverage
+        return context, _with_edit_wait(db, pid, settings, coverage)
 
 
 def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
@@ -635,6 +666,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
         cfg = read["cfg"] if read is not None else {}
     try:
         source_keys = patient_context_refresh_sources._source_scope(meta.get('source_scope'))
+        # Standalone reads can also need the originals again for a prior publication or progress scope.
+        if read is None and getattr(db, "read_witness", None) is None:
+            read = patient_context_refresh_sources._read_sources(db, pid, cfg)
         current = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=pinned,
                                                            source_keys=source_keys, read=read)
     except (ValueError, TypeError):
@@ -655,26 +689,9 @@ def _context_view_input(db, pid, *, cfg, proof_for, shown=None, read=None):
     if patient_context_refresh_state._out_of_scope(current) or current["scope"].get("is_archived"):
         return None
     sources = {context_plan.source_key(s): s for s in current["sources"]}
-    facts = doc.get("facts")
-    if not isinstance(facts, list) or len(facts) > context_selection.MAX_FACTS:
-        return None
-    for fact in facts:
-        source = sources.get(fact.get("source_key")) if isinstance(fact, dict) else None
-        if source and "body_text" not in source:
-            source["body_text"] = patient_context_refresh_sources._hydrate_source_body(db, pid, source)
-        if not source or not context_plan.validated_source_facts(source, [fact]):
-            return None
-    by_id = {f["id"]: f for f in facts}
-    summary = doc.get("summary")
-    if not isinstance(summary, list) or len(summary) > context_selection.MAX_SUMMARY:
-        return None
-    for sentence in summary:
-        if not isinstance(sentence, dict):
-            return None
-        ids = sentence.get("fact_ids", [])
-        if (not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
-                or ids[0] not in by_id or sentence.get("text") != context_selection.summary_text(by_id[ids[0]])):
-            return None
+    # Publication eligibility already proved this shown row's structure and
+    # quotations on the same read snapshot, including historical source rules.
+    by_id = {fact["id"]: fact for fact in doc["facts"]}
     # Selection limits do not limit stored source structure. Every completed
     # current chunk remains available, while older original karte records are
     # returned explicitly as history, never substituted for the latest one.
@@ -743,11 +760,47 @@ def _reopened(row, cfg):
     return cleared
 
 
+def _daily_local_scan_retry(scan, cfg):
+    """Recognize a daily retry of a verified ordinary local scan, including old automatic holds."""
+    import cloud_policy
+    if (not cfg or type(scan.get("attempts")) is not int or scan["attempts"] < 5
+            or not scan.get("failure") or type(scan.get("held")) is not bool
+            or "next_try" not in scan or "failure_at" not in scan
+            or scan.get("complete", False) is not False or scan.get("audited", False) is not False
+            or "rescan_state" in scan or scan.get("_quality_block") or scan.get("_quality_held")
+            or scan.get("quality_state") or scan.get("source_quality_state")
+            or scan.get("quality_hold_key") or scan.get("quality_refused_sig") or scan.get("accepted_candidate_ref")):
+        return False
+    # Only the old aggregate reason proves an automatic hold. Never infer the
+    # individual causes or reopen five consecutive failures of a classified kind.
+    code = "patient_context_incomplete_response"
+    if scan["held"] and (scan["failure"] != code or scan.get("same_reason") != code
+                         or type(scan.get("same_reason_streak")) is not int or scan["same_reason_streak"] != 5):
+        return False
+    # _current_scans has checked the occurrence, including its patient scope,
+    # against the live source. A global cloud mode does not identify its patients.
+    meta = scan.get("_source_meta")
+    occurrence = scan.get("source_occurrence")
+    scope = occurrence.get("scope") if isinstance(occurrence, dict) else None
+    pid = scope.get("project_id") if isinstance(scope, dict) else None
+    if type(pid) is not int or pid <= 0:
+        return False
+    settings, errors = cloud_policy.resolve_settings(cfg)
+    return (context_artifacts.provenance(meta) is not None
+            and {"provider", "sent_provider", "route_provider", "local_fallback", "rescan_signal_key"}.isdisjoint(meta)
+            and meta["model"] == scan.get("retry_model") and "source_key" in meta
+            and scan.get("source_occurrence_version") == meta.get("source_occurrence_version") == 1
+            and occurrence == meta.get("source_occurrence")
+            and valid_hash(meta.get("source_binding")) and meta["source_binding"] == occurrence.get("source_binding")
+            and not errors and not cloud_policy.in_scope(settings, "patient_context", pid))
+
+
 def _ready(progress, now, cfg=None):
     stale_hold = bool(progress.get("held") and "checks" in progress)
     if (progress.get("failure") or stale_hold) and _retry_signal_changed(progress, cfg):
         return True                         # a held failure may be fixed by the new code/model
-    if progress.get("held") or progress.get("_quality_held"):
+    if progress.get("_quality_held") or (
+            progress.get("held") and (now is None or not _daily_local_scan_retry(progress, cfg))):
         return False
     if now is None:
         return True
@@ -845,7 +898,7 @@ def _bound_signature_matches(db, pid, cfg, record, snapshot, snapshots, *, read=
     return other_sources == keys and record.get('source_sig') == other['source_sig']
 
 
-def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
+def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now, *, db=None, pid=None):
     """Lane A's progress with the wait of an unsettled overview check applied while its input is unchanged.
 
     While the input is the one the verdict was given on (``quality_hold_key``), a failure is held
@@ -855,7 +908,8 @@ def _summary_quality_wait(progress, cfg, snapshot, scans, overview, now):
     state, key = progress.get("quality_state"), progress.get("quality_hold_key")
     if (now is None or key is None or not patient_context_refresh_state.quality_unsettled(state)
             or key != patient_context_refresh_sources._summary_quality_state_key(
-                cfg, snapshot, scans, overview, state, patient_context_refresh_state.workday_window(now)[0])):
+                cfg, snapshot, scans, overview, state, patient_context_refresh_state.workday_window(now)[0],
+                db=db, pid=pid)):
         return progress
     if state == "failed":
         return {**progress, "_quality_held": True}
@@ -875,17 +929,25 @@ def _rescan_due(db, pid, cfg, source, scan, route, now=None):
     if hidden is None or _retry_signal_changed(hidden, cfg):
         return {"lane": "B", "hidden": hidden, "restart": True}
     state = hidden.get("rescan_state")
-    if state in ("not_promoted", "held", "promoted"):
+    if hidden.get("quality_state") in ("unknown", "deferred"):
+        patient_context_refresh_sources._restore_source_quality_hold(db, pid, cfg, source, hidden)
+    if state not in ("scanning", "complete", "failed") or not _ready(hidden, now, cfg):
         return None
     if state == "failed":
         attempts = hidden.get("attempts", 0)
-        if type(attempts) is not int or attempts < 0 or attempts >= 5:
+        signal = patient_context_refresh_sources._rescan_signal(hidden.get("_source_meta", {}))
+        if (type(attempts) is not int or not 0 <= attempts < 5
+                or patient_context_refresh_state.quality_refused(hidden.get("quality_state"))
+                or signal != patient_context_refresh_state._rescan_signal(cfg)):
             return None
-        return {"lane": "B", "hidden": hidden, "restart": False} if _ready(hidden, now, cfg) else None
-    if state == "scanning" and _ready(hidden, now, cfg):
-        return {"lane": "B", "hidden": hidden, "restart": False}
-    if state == "complete" and not hidden.get("failure") and _ready(hidden, now, cfg):
+    elif hidden.get("failure"):
+        return None
+    # A failed audit keeps its completed checkpoint. _current_rescan has
+    # checked its base and chunk ranges. B would reset the end cursor to zero.
+    if state in ("complete", "failed") and hidden.get("complete") is True:
         return {"lane": "C", "hidden": hidden, "restart": False}
+    if state in ("scanning", "failed") and hidden.get("complete", False) is False:
+        return {"lane": "B", "hidden": hidden, "restart": False}
     return None
 
 
@@ -916,9 +978,16 @@ def _scan_wait_unit(source, *, rescan):
     return ["B", rescan, context_plan.source_key(source), context_plan.source_signature(source)]
 
 
-def _cloud_waits(cfg, snapshot, progress, now):
-    """The sources whose scan and whose rescan wait after their request was refused before it was
-    sent (``patient_context_cloud_not_sent``), and the running waits that belong to neither."""
+def _legacy_scan_wait_key(scan):
+    """Bind the retry of one old hold to its source occurrence, input and local producer."""
+    meta = scan["_source_meta"]
+    return patient_context_refresh_state._cloud_wait_key("legacy-local-scan", [
+        meta["source_key"], meta["source_sig"], meta["source_occurrence"], meta["contract"],
+        scan["retry_model"], scan["checks"], scan["retry_generation"], scan["failure_at"], scan["attempts"]])
+
+
+def _cloud_waits(cfg, snapshot, progress, now, *, scans=None):
+    """Sources awaiting a cloud send or a legacy local retry, and the remaining waits."""
     waits = patient_context_refresh_state._valid_cloud_waits(progress.get("cloud_waits"))
     left = {key for key in waits if now is not None and patient_context_refresh_state._cloud_waiting(waits, key, now)}
     if not left:
@@ -926,6 +995,14 @@ def _cloud_waits(cfg, snapshot, progress, now):
     scope = patient_context_refresh_state._cloud_wait_scope(cfg, snapshot)
     waiting = {False: set(), True: set()}
     for source in filter(context_plan.source_usable, snapshot["sources"]):
+        source_key = context_plan.source_key(source)
+        scan = (scans or {}).get(source_key)
+        if (scan and scan.get("held") and not _retry_signal_changed(scan, cfg)
+                and _daily_local_scan_retry(scan, cfg)):
+            key = _legacy_scan_wait_key(scan)
+            if key in left:
+                left.remove(key)
+                waiting[False].add(source_key)
         for rescan, sources in waiting.items():
             key = patient_context_refresh_state._cloud_wait_key(scope, _scan_wait_unit(source, rescan=rescan))
             if key in left:
@@ -944,30 +1021,59 @@ def _overview_waits(db, pid, cfg, snapshot, left):
         patient_context_refresh_state._cloud_wait_scope(cfg, snapshot), _overview_wait_unit(snapshot, scan_sig)) in left
 
 
+def _audit_due(snapshot, key, scan, now, cfg):
+    """Lane C uses the pass's judge availability and the latest scan's holds and receipts."""
+    if not scan.get("complete") or not _ready(scan, now, cfg):
+        return False
+    recheck = snapshot["_source_recheck"]
+    if patient_context_refresh_sources._scan_ready(scan):
+        return recheck and bool(scan.get("_audit_skipped"))
+    return recheck or key not in snapshot["_source_reasks"]
+
+
+def _mode_only_schedule(cfg, policies, recorded):
+    """Recognize only an on/off transition, under an otherwise identical quality contract."""
+    cloud = cfg.get("cloud_llm")
+    if not isinstance(cloud, dict) or cloud.get("mode") not in ("off", "on"):
+        return None
+    prior = {**cfg, "cloud_llm": {**cloud, "mode": "off" if cloud["mode"] == "on" else "on"}}
+    for policy in policies:
+        assessment = patient_context_refresh_state._quality_assessment(policy)
+        if recorded == patient_context_refresh_state._quality_schedule_key(prior, assessment):
+            return patient_context_refresh_state._quality_schedule_key(cfg, assessment)
+    return None
+
+
 def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=None, cloud_scan=False, source_keys=None,
-             observed_out=None, read=None):
+             observed_out=None, read=None, progress=None, overview=None):
     """The patient's snapshot for ``source_keys``, its progress and which lanes are due.
 
     ``read`` is the caller's source read of this observation (``_read_sources``), reused by
-    every snapshot made here."""
+    every snapshot made here. A status count can also supply the progress and latest
+    overview read in the same transaction."""
+    pending_parents = set() if observed_out is not None else None
     snapshot = patient_context_refresh_sources._snapshot(db, pid, cfg, hydrate=False, route=route,
-                                                         source_keys=source_keys, read=read)
+                                                         source_keys=source_keys, read=read,
+                                                         pending_parents=pending_parents)
     snapshots = {patient_context_refresh_sources._source_scope(snapshot.get('source_scope')): snapshot}
-    progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+    if progress is None:
+        progress, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
     if not _bound_signature_matches(db, pid, cfg, progress, snapshot, snapshots, read=read,
                                     keyless_alternate=estimate):
         progress = {**progress, "attempts": 0, "next_try": 0, "failure": None, "held": False,
                     "quality_state": None}
-    old, meta = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+    old, meta = overview if overview is not None else patient_context_refresh_state._latest(
+        db, patient_context_refresh_state.KIND, pid)
     snapshot["initial"] = not old
     block = cfg.get("semantic", {}) if isinstance(cfg, dict) else {}
     estimate_cfg = (None if estimate and (not isinstance(block, dict)
                     or block.get("fact_source", "legacy") != "legacy") else cfg)
     proof = proof_for(snapshot, estimate_cfg) if proof_for is not None else None
     stored = patient_context_refresh_sources._scans_from_read(db, pid, snapshot["sources"], snapshot["route"], estimate_cfg, proof)
-    summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now)
+    summary_wait = _summary_quality_wait(progress, cfg, snapshot, stored, (old, meta), now, db=db, pid=pid)
     if observed_out is not None:
         observed_out["scans"] = stored
+        observed_out["pending_parents"] = pending_parents
     scans, required_scans, required_keys = [], [], []
     for source in snapshot["sources"]:
         patient_context_refresh_sources._scan_check(db)
@@ -983,7 +1089,10 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
     scans_unchanged = _scans_unchanged(db, pid, meta, snapshot["sources"], stored, source_keys)
     reusable_input = bool(old and overview_bound and meta.get("summary_checked") is True
                           and meta.get("publication_requested", meta.get("published")) == patient_context_refresh_state.options(cfg)["publication"]
-                          and scans_unchanged and not progress.get("summary_pending", False))
+                          and scans_unchanged and not progress.get("summary_pending", False)
+                          and patient_context_refresh_sources._summary_structure_valid(
+                              old, {context_plan.source_key(s): s for s in snapshot["sources"]},
+                              allow_historical=bool(meta.get("quality_audit_key"))))
     route_consistent = reusable_input and _overview_route_consistent(db, pid, cfg, meta, read=read)
     reuse_route = _snapshot_reuse_route(cfg, meta, snapshot, keyless=estimate) if route_consistent else None
     reuse_candidate = bool(reusable_input and route_consistent and reuse_route is not None)
@@ -1007,17 +1116,40 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             prior_source_failure = patient_context_quality_receipts._has_prior_quality_failure(
                 db, pid, purpose='source')
         return prior_source_failure
-    reask_due = any(_needs_source_reask(scan) for scan in scans)
+    # An estimate reads no key and counts a due question as work. Carry only scheduling
+    # evidence to the worker; every actual send still checks its live scope and budget.
+    reasks, rescan_reasks = set(), set()
+    reask_due = False
+    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
+    if not estimate:
+        # A unit the cloud refused before sending waits: its source stays unfinished, and
+        # its lane goes on with the next source.
+        snapshot["_cloud_scan"] = cloud_scan
+        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now, scans=stored)
+        snapshot["_cloud_waiting"] = waiting_scans
+        snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
+            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
+        for key, scan in zip(required_keys, scans):
+            if _needs_source_reask(scan):
+                reasks.add(key)
+                reask_due = True
+            elif scan.get("_quality_held") and scan.get("quality_reask_at") is not None:
+                # The hold can expire before selection. Do not displace another
+                # source until a pass has actually checked the judge's availability.
+                reasks.add(key)
+        rescan_reasks = {key for key, target in snapshot["_rescan_targets"].items()
+                         if target["lane"] == "C" and _needs_source_reask(target["hidden"])}
+    snapshot["_source_reasks"] = frozenset(reasks)
     recheck = {"summary": False, "source": False}
-    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due):
+    if not estimate and (quality_required and (summary_skipped or source_skipped) or reask_due or rescan_reasks):
         try:
             from types import SimpleNamespace
+            import cloud_policy
             import semantic_jev
             import semantic_policy
             import semantic_runtime
             from semantic_store import jev_usage_today
-            key = semantic_jev.api_key()
-            scfg, errs = semantic_policy.semantic_config(cfg, key_present=bool(key))
+            scfg, errs, key = semantic_policy.patient_quality_config(cfg)
             local = semantic_policy.local_judge(scfg)
             if not local:
                 semantic_runtime._jev_window_check()
@@ -1026,13 +1158,19 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
             available = bool(not errs and semantic_policy.judge_available(scfg, key)
                              and not semantic_policy.jev_scope_excludes(
                                  semantic_policy.jev_scope_policy(cfg)[0], pid)
-                             and (local or not semantic_runtime.circuit_open(view)))
+                             and (local or not (cloud_policy.stopped(view) or semantic_runtime.circuit_open(view))))
             used = jev_usage_today(view) if available and not local else None
             # Each external check is retried against its own share of the day; the local
             # judge has no external-request budget to compare.
             recheck = {purpose: bool(available and _jev_share_left(scfg, purpose, used)) for purpose in recheck}
         except (ValueError, TypeError, sqlite3.Error, semantic_jev.JevError):
             recheck = {"summary": False, "source": False}
+    snapshot["_source_recheck"] = recheck["source"]
+    if rescan_reasks and not recheck["source"]:
+        targets = snapshot["_rescan_targets"]
+        for key in rescan_reasks:
+            del targets[key]
+        snapshot["_rescan_pending"]["C"] = any(t["lane"] == "C" for t in targets.values())
     snapshot["source_failures"] = sum(bool(scan.get("failure")) for scan in scans)
     quality_changed = False
     if quality_required and meta.get("quality_audit_key"):
@@ -1048,6 +1186,20 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                 for policy in policies
             }
         quality_changed = meta.get("quality_schedule_key") not in valid_schedule_keys
+        if (quality_changed and reuse_candidate and not policy_errors and meta.get("published") is True
+                and not estimate):
+            # A change of sending mode alone must not reopen a settled, independently
+            # verified assessment. Missing answers and a newly available judge still matter.
+            schedule = _mode_only_schedule(cfg, policies, meta.get("quality_schedule_key"))
+            if schedule and _quality_publication_allowed(db, pid, cfg, old, meta):
+                snapshot["_verified_schedule"] = schedule
+                quality_changed = False
+        # Probe the PASS and its answer count only for a settled overview.
+        # The claimed step re-proves every answer before restoring anything.
+        if (reuse_candidate and not quality_changed and not summary_skipped
+                and valid_hash(meta["quality_audit_key"])
+                and not patient_context_quality_receipts._summary_pass_recorded(db, pid, meta["quality_audit_key"])):
+            snapshot["_restore_summary_pass"] = meta["quality_audit_key"]
     summary_needed = (not old or not overview_bound
                     # Same route test as the display (`current` above): A->B->A must rebuild, not stay hidden.
                     or reuse_route is None or not route_consistent
@@ -1056,6 +1208,7 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
                     or bool(quality_required and not meta.get("quality_audit_key"))
                     or bool(recheck["summary"] and summary_skipped)
                     or quality_changed
+                    or "_restore_summary_pass" in snapshot
                     # The display shows an overview only while it reads the stored scans it was
                     # made from (`current` above), so a change to those scans makes it due here.
                     or not scans_unchanged
@@ -1070,26 +1223,17 @@ def _pending(db, pid, cfg, *, now=None, route=None, estimate=False, proof_for=No
         or snapshot.get('source_coverage', {}).get('unreflected')
         or not snapshot["dependencies"]["complete"] or not patient_context_refresh_state._sources_intact(snapshot["sources"])
         or not snapshot["attachment_coverage"]["complete"] or any(not patient_context_refresh_sources._scan_ready(scan) for scan in required_scans))
-    waiting_scans, waiting_rescans, other_waits = frozenset(), frozenset(), frozenset()
-    if not estimate:
-        # A unit the cloud refused before sending waits: its source stays unfinished above, and
-        # its lane goes on with the next source.
-        snapshot["_cloud_scan"] = cloud_scan
-        waiting_scans, waiting_rescans, other_waits = _cloud_waits(cfg, snapshot, progress, now)
-        snapshot["_cloud_waiting"] = waiting_scans
     pending = {"A": summary_needed and local_ready and _ready(summary_wait, now, cfg)
                and not _overview_waits(db, pid, cfg, snapshot, other_waits),
                "B": any(not scan.get("complete") and _ready(scan, now, cfg) and key not in waiting_scans
                         for key, scan in zip(required_keys, required_scans)),
-               "C": any(scan.get("complete") and _ready(scan, now, cfg)
-                        and (not patient_context_refresh_sources._scan_ready(scan)
-                             # An estimate reads no key and asks nothing: a due question counts as work.
-                             and (recheck["source"] or estimate or not _needs_source_reask(scan))
-                             or recheck["source"] and scan.get("_audit_skipped"))
-                        for scan in scans)}
+               "C": any(_audit_due(snapshot, key, scan, now, cfg) for key, scan in zip(required_keys, scans))}
+    if snapshot["dependencies"].get("chat_reviews"):
+        review = revision_review.due(db, pid, cfg, snapshot["dependencies"], now)
+        if review:
+            snapshot["_chat_review"] = review
+            pending.update(A=False, B=True)
     if not estimate:
-        snapshot["_rescan_pending"], snapshot["_rescan_targets"] = _rescan_pending(
-            db, pid, cfg, snapshot, stored, now=now, waiting=waiting_rescans)
         snapshot["unfinished"] = snapshot["unfinished"] or bool(waiting_rescans)
     return snapshot, progress, pending
 
@@ -1226,19 +1370,31 @@ def _status_increments(db, pid, cfg, cloud_scan):
     """One patient's work-state increments; None when run_due never works on the patient."""
     try:
         with patient_context_refresh_sources._scan_read_owner(db, pid) as proof_for:
-            snapshot, progress, pending = _pending(db, pid, cfg, proof_for=proof_for,
-                                                  cloud_scan=cloud_scan(pid))
+            cloud = cloud_scan(pid)
+            saved, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.PROGRESS, pid)
+            overview = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
+            # Only stored work can require another scope or route on this patient's snapshot.
+            read = None
+            if (saved or any(overview)) and getattr(db, "read_witness", None) is None:
+                read = patient_context_refresh_sources._read_sources(db, pid, cfg)
+            snapshot, progress, pending = _pending(db, pid, cfg, proof_for=proof_for, cloud_scan=cloud,
+                                                  read=read, progress=saved, overview=overview)
             if patient_context_refresh_state._out_of_scope(snapshot):
                 return None
-            old, _ = patient_context_refresh_state._latest(db, patient_context_refresh_state.KIND, pid)
-            done = _inference_coverage(db, pid, cfg, snapshot,
-                read_proof=proof_for(snapshot, cfg), proof_for=proof_for)["complete"]
+            # _pending resets stale retries. Coverage checks the stored progress and the shown
+            # overview, which may be older than the latest one used to decide initial work.
+            old, _ = overview
+            coverage = _inference_coverage(db, pid, cfg, snapshot,
+                read_proof=proof_for(snapshot, cfg), proof_for=proof_for, read=read, saved_progress=saved)
     except (ValueError, TypeError, KeyError):
         return {"invalid": int(_unreadable_in_scope(db, pid, cfg))}
+    stage = coverage["migration"]
+    if not coverage["publication_eligible"] and stage["state"] != "unpublished":
+        stage = {"state": "unverified"}
     return {"initial_pending": int(not old), "delta_pending": int(bool(old) and pending["A"]),
             "history_pending": int(pending["B"]), "audit_pending": int(pending["C"]),
             "failed": int(bool(progress.get("failure") or snapshot["source_failures"])),
-            "complete": int(done)}
+            "complete": int(coverage["complete"]), "migration": stage}
 
 
 STATUS_COUNTS = ("initial_pending", "delta_pending", "history_pending", "audit_pending",
@@ -1256,7 +1412,7 @@ def status_keys(db):
         "SELECT COALESCE(is_archived,0)!=0,project_id FROM patients ORDER BY 1,2")]
 
 
-def count_status(db, cfg, patients, counts, archived, *, deadline=None, interruptible=True):
+def count_status(db, cfg, patients, counts, archived, *, deadline=None, interruptible=True, migration_counts=None):
     """Add the work-state increments of ``patients`` (``status_keys`` items) in order; returns how many were counted.
 
     The counted patients are always a prefix of ``patients``, so a caller can resume
@@ -1290,7 +1446,12 @@ def count_status(db, cfg, patients, counts, archived, *, deadline=None, interrup
         target = archived if is_archived else counts
         archived["patients"] += int(is_archived)
         for key, n in (increments or {}).items():
-            target[key] += n
+            if key != "migration":
+                target[key] += n
+            elif not is_archived and migration_counts is not None:
+                migration_counts[n["state"]] += 1
+                if "operation" in n:
+                    migration_counts[n["operation"]] += 1
         checked += 1
     return checked
 
@@ -1310,7 +1471,9 @@ def status(db, cfg, *, deadline=None):
     partial result; any other error is raised."""
     counts, archived = empty_status_counts()
     patients = status_keys(db)
-    checked = count_status(db, cfg, patients, counts, archived, deadline=deadline)
+    migrations = migration.empty_counts()
+    checked = count_status(db, cfg, patients, counts, archived, deadline=deadline, migration_counts=migrations)
+    counts["migration"] = migrations
     complete = checked == len(patients)
     counts["archived"] = archived
     # a bounded caller (doctor) reads lanes under its own budget
@@ -1320,14 +1483,18 @@ def status(db, cfg, *, deadline=None):
 
 
 def _required_cloud_extraction_contract(cfg, pid):
-    """Resolve the configured extraction requirement independently of key availability."""
+    """An extraction the patient route cannot send must not hold a verified local final."""
     import cloud_policy
     import cloud_profile_contract
     import extract_llm
-    settings = cloud_inference.resolve_cloud_settings(cfg)
-    if settings["mode"] != "on" or not cloud_policy.eligible(settings, "reextract", pid):
+    if not cloud_policy.route_open("reextract", cfg):
         return None
-    selection, errors = cloud_profile_contract.resolve_profile(cfg, route="reextract", purpose="backlog", root=extract_llm.HOME)
+    settings = cloud_inference.resolve_cloud_settings(cfg, route="reextract", root=extract_llm.HOME)
+    if (settings["mode"] != "on" or not cloud_policy.in_scope(settings, "reextract", pid)
+            or not cloud_policy.provider_key(settings["provider"], extract_llm.HOME, "reextract")):
+        return None
+    selection, errors = cloud_profile_contract.resolve_profile(
+        cfg, route="reextract", purpose="backlog", root=extract_llm.HOME, ordered=True)
     if errors or selection is None:
         raise ValueError("patient_cloud_extraction_contract_unverified")
     return cloud_inference.cloud_provider_contract(selection=selection)
@@ -1414,7 +1581,7 @@ def _extraction_qc_ready(db, pid, policy, *, deadline=None, message_id=None, mes
           AND CASE WHEN json_valid(a.meta) AND json_type(a.meta)='object'
               THEN json_extract(a.meta,'$.prefilter') IS NULL END
           AND NOT EXISTS (SELECT 1 FROM artifacts q WHERE q.kind=?
-              AND q.message_id=m.message_id {current_qc_pred('q', version=version)})
+              AND q.message_id=m.message_id {current_qc_pred('q', version=version, pinned_source='a')})
         """, (pid, *params, *target_params, semantic_policy.QC_ARTIFACT))
     for missing in missing_qc:
         if (deadline is not None and patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= deadline
@@ -1441,6 +1608,34 @@ def _intake_check(db):
     return check
 
 
+def _candidate_intake_check(db, pid, rows):
+    """Prove absence of intake holds once on the candidate's read-only snapshot.
+
+    A recorded observation performs its own probes so a new hold invalidates
+    its witness. Writers and callers without a fixed snapshot keep live checks.
+    """
+    import semantic_intake_unstored
+
+    check = _intake_check(db)
+    if (not isinstance(db, patient_context_refresh_sources._ScanConnection)
+            or not db.in_transaction or len(rows) < 2):
+        return check
+    roots = {row['parent_id'] or row['message_id'] for row in rows}
+    if any(type(root) is not int for root in roots):
+        return check
+    if (semantic_intake_unstored.has_unstored_roots(db, pid, sorted(roots))
+            or db.execute("SELECT 1 FROM main.artifacts INDEXED BY idx_semantic_intake_hold_root "
+                          "WHERE kind='semantic_intake_hold_v1' AND project_id=? LIMIT 1", (pid,)).fetchone()):
+        return check
+
+    def held(project_id, root):
+        if project_id == pid and root in roots:
+            return False
+        return check(project_id, root)
+
+    return held
+
+
 def _message_ready(ledger, row, cfg, policy, *, deadline, attachment_mode, material=False,
                    intake_check=None):
     # locally produced summaries are judged by the supplied config's local
@@ -1462,7 +1657,7 @@ def _message_ready_scoped(ledger, row, cfg, policy, *, deadline, attachment_mode
     root = row['parent_id'] or mid
     if (intake_check or _intake_check(db))(pid, root):
         return False
-    empty = row['body_state'] == 'deleted' or row['body_state'] == 'full' and row['body_text'] == ''
+    empty = row['body_state'] == 'deleted' or row['body_state'] in (None, 'full') and row['body_text'] == ''
     # Nonempty summary-enabled members carry their own bound audit proof below;
     # without a reader of the job results no semantic job is waited on.
     consumed = semantic_policy.primary_verdicts_consumed(policy)
@@ -1553,13 +1748,14 @@ def _eligible_source_keys(ledger, pid, cfg, snapshot, *, deadline):
             or snapshot['dependencies'].get('unscoped_gap', not snapshot['dependencies']['complete'])):
         return ()
     blocked = set(snapshot['dependencies'].get('blocked_sources', ()))
+    blocked.update(revision_review.held_sources(db, pid, cfg, snapshot["dependencies"]))
     rows = {row['message_id']: row for row in db.execute(
         'SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m '
         'JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?', (pid,))}
     pending = {row[0] for row in db.execute(f'SELECT m.message_id FROM messages m WHERE m.project_id=? '
         f'AND (({extract_llm.pending_pred(db, include_thin=False)}) OR EXISTS ({extract_llm._hold_sql()}))', (pid,))}
     ocr_invalid = attachment_ocr.config_error(cfg)
-    intake_check = _intake_check(db)
+    intake_check = _candidate_intake_check(db, pid, rows.values())
     checked, ocr_parents, keys = {}, {}, []
     for source in snapshot['sources']:
         patient_context_refresh_sources._scan_check(db)
@@ -1614,7 +1810,8 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
         coverage = snapshot["dependencies"].get("coverage", {})
         repairable = (allow_dependency_repair and coverage.get("terminal") == 0
                       and coverage.get("repairable", 0) > 0
-                      and set(coverage.get("reasons", {})).issubset({"retained_karte_requires_audit", "retained_attachment_requires_audit"}))
+                      and set(coverage.get("reasons", {})).issubset({"retained_karte_requires_audit",
+                          "retained_attachment_requires_audit", "retained_chat_requires_audit"}))
         material = source_keys is not None
         # OCR pages are judged by their own clinical extraction readiness;
         # their parent chat's pending/material state must not gate them.
@@ -1642,7 +1839,7 @@ def _inference_ready(ledger, pid, cfg, *, deadline, complete=None, allow_depende
             "SELECT m.*,p.project_id AS patient_id,p.fetch_reason FROM messages m "
             "LEFT JOIN patients p ON p.project_id=m.project_id WHERE m.project_id=?" + selected_sql,
             params).fetchall()
-        intake_check = _intake_check(db)
+        intake_check = _candidate_intake_check(db, pid, rows)
         for row in rows:
             if not _message_ready(ledger, row, cfg, policy, deadline=deadline,
                                   attachment_mode=snapshot['attachment_coverage']['mode'],
@@ -1688,7 +1885,7 @@ def _readiness_environment(cfg, pid, *, dictionary=False, db=None):
              patient_context_refresh_state._route(cfg, pid), patient_context_refresh_state._summary_contract(),
              patient_context_refresh_state.CURRENT_VERSION]
     if policy['mode'] != 'off' and not semantic_policy.local_judge(policy):
-        state.append(bool(semantic_jev.api_key()))
+        state.append(bool(semantic_jev.quality_api_key()))
     if dictionary:
         import drug_map
         active, status = drug_map.active_dictionary(db, cfg)

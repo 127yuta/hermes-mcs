@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "カルテとの対応を確認できない連携サマリーの表示を修正",
+  "summary": "保存記録にカルテIDの項目が重複している場合は、通知カードや患者情報に連携サマリーを表示しません。取得状況にも、対応を確認できないサマリーの取得時刻を使いません。",
+  "upgrade": "追加操作は不要です。保存した記録や通知の送信条件は変わりません。",
+  "details": ["最新の記録と現在のカルテを照合できない場合は、過去のサマリーも代わりに表示しません。"],
+  "refs": ["mcs/notify/notify_patient_summary.py", "mcs/views/read_model.py", "mcs/views/view_status.py"]
+}

@@ -463,3 +463,189 @@ class InferenceContinuity(unittest.TestCase):
         self.check_copy(original, baseline.SCAN)
         self.check_copy(chunk, baseline.CHUNK)
         self.assertTrue(json.loads(self.rows(state.SCAN)[0]["meta"])["invalidated"])
+
+    def test_displaced_publication_survives_first_comparison_draft_and_other_patient(self):
+        self.overview("first")
+        first, = self.rows(state.KIND)
+        with self.db:
+            second = state._replace(self.ledger, state.KIND, 1, {"summary": "second", "facts": [{"id": "f1"}]},
+                {"published": True, "model": "synthetic", "contract": {"generation": 2}, "source_sig": "s",
+                 "source_scope": [1], "quality": {"assessment": "ok"}, "input_sig": "i"})
+            other = state._replace(self.ledger, state.KIND, 2, {"summary": "other"}, {"published": True})
+        prior, untouched = self.rows(state.KIND)
+        self.overview("pending", False, keep=second)
+        self.assertEqual(state._shown_row(self.db, 1)[0], second)
+        self.assertFalse(self.rows(baseline.HISTORY_OVERVIEW))
+        current = self.overview("new")
+        self.check_copy(first, baseline.OVERVIEW)
+        self.check_copy(prior, baseline.HISTORY_OVERVIEW)
+        self.assertEqual(state._shown_row(self.db, 1)[0], current)
+        self.assertEqual(state._shown_row(self.db, 2)[0], other)
+        self.assertEqual(self.rows(state.KIND)[0], untouched)
+
+    def test_drop_kept_retains_exactly_one_copy_and_rejects_conflicting_history(self):
+        self.overview("first")
+        second = self.overview("second")
+        prior, = self.rows(state.KIND)
+        draft = self.overview("pending", False, keep=second)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            for _ in range(2):
+                baseline.retain_context_tx(self.db, baseline.OVERVIEW, 1, [prior])
+        self.check_copy(prior, baseline.HISTORY_OVERVIEW)
+        with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"), self.db:
+            self.db.execute("UPDATE artifacts SET model='conflict' WHERE kind=?", (baseline.HISTORY_OVERVIEW,))
+            state._drop_kept_tx(self.db, 1)
+        self.assertEqual(state._shown_row(self.db, 1)[0], second)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.assertTrue(state._drop_kept_tx(self.db, 1))
+        self.check_copy(prior, baseline.HISTORY_OVERVIEW)
+        self.assertEqual(state._shown_row(self.db, 1)[0], draft)
+
+    def test_history_loss_rolls_back_publication_and_all_replaced_parts(self):
+        self.overview("first")
+        self.overview("second")
+        self._save_parts(1)
+        self._save_parts(state.context_plan.MAX_SOURCE_FACTS + 1)
+        for kind, history, write in ((state.KIND, baseline.HISTORY_OVERVIEW, lambda: self.overview("new")),
+                                     (state.CHUNK, baseline.HISTORY_CHUNK, lambda: self._save_parts(0))):
+            with self.subTest(kind=kind):
+                original = self.rows(kind)
+                self.db.execute(f"""CREATE TEMP TRIGGER lose_history AFTER INSERT ON artifacts
+                    WHEN NEW.kind='{kind}' BEGIN DELETE FROM artifacts
+                    WHERE artifact_id=(SELECT MIN(artifact_id) FROM artifacts WHERE kind='{history}'); END""")
+                with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"):
+                    write()
+                self.db.execute("DROP TRIGGER lose_history")
+                self.assertEqual(self.rows(kind), original)
+                self.assertFalse(self.rows(history))
+
+    def test_completed_scan_and_all_parts_survive_replacement_and_reset_with_publication(self):
+        import cloud_policy
+
+        self.overview("first")
+        self.overview("second")
+        self.overview("new")
+        self.scan({"complete": True, "facts": ["first"]})
+        self.scan({"complete": True, "facts": ["second"]})
+        self.scan({"complete": True, "facts": ["second"], "audited": True})
+        prior, = self.rows(state.SCAN)
+        self.scan({"complete": True, "facts": ["new"]})
+        self.check_copy(prior, baseline.HISTORY_SCAN)
+        self._save_parts(1)
+        self._save_parts(2 * state.context_plan.MAX_SOURCE_FACTS + 1)
+        parts = self.rows(state.CHUNK)
+        self._save_parts(0)
+        copies = self.rows(baseline.HISTORY_CHUNK)
+        self.assertCountEqual([(json.loads(row["meta"])["artifact_id"], json.loads(row["meta"])["meta"], row["content"])
+                               for row in copies], [(row["artifact_id"], row["meta"], row["content"]) for row in parts])
+        self.assertTrue(self.replace("first"))
+        self.assertTrue(self.replace("second"))
+        previous, = self.rows(contract.KIND)
+        self.assertTrue(self.replace("new"))
+        self.check_copy(previous, baseline.HISTORY_EXTRACTION)
+        cloud_policy.stop(self.ledger)
+        cfg = {"extract": {"patient_context": {"enabled": False}}}
+        with TemporaryDirectory() as folder:
+            backup = Path(folder) / "patient-context-reset-synthetic.db"
+            backup.write_bytes(b"synthetic")
+            now = backup.stat().st_mtime
+            preview = patient_context_reset.preview(self.db, cfg=cfg, now=now)
+            self.assertIsNone(preview["refusal"])
+            req = {"command_id": "synthetic", "reason": "rebuild", "preview_hash": preview["preview_hash"],
+                   "backup": {"name": backup.name, "bytes": backup.stat().st_size}}
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                error, result = patient_context_reset.apply_tx(self.db, req, now, cfg=cfg, backup_dir=folder)
+            self.assertIsNone(error)
+        for kind in (baseline.HISTORY_OVERVIEW, baseline.HISTORY_SCAN, baseline.HISTORY_CHUNK):
+            self.assertGreater(result["erased"]["kinds"][kind], 0)
+            self.assertFalse(self.rows(kind))
+        self.check_copy(previous, baseline.HISTORY_EXTRACTION)
+
+    def test_rewriting_the_same_result_or_progress_does_not_add_displaced_history(self):
+        for value in ("first", "second", "second"):
+            self.overview(value)
+            self.assertTrue(self.replace(value))
+            self._save_parts(len(value))
+            with self.db:
+                state._replace(self.ledger, state.PROGRESS, 1, {"cursor": value}, {})
+        for kind in (baseline.HISTORY_OVERVIEW, baseline.HISTORY_EXTRACTION, baseline.HISTORY_CHUNK):
+            self.assertFalse(self.rows(kind))
+
+    def test_source_change_is_not_an_audit_only_rewrite_even_with_identical_facts(self):
+        for source_sig in ("first", "second", "new"):
+            with self.db:
+                state._replace(self.ledger, state.SCAN, 1, {"complete": True, "facts": []},
+                               {"source_sig": source_sig, "model": "synthetic"}, 1)
+            if source_sig == "second":
+                prior, = self.rows(state.SCAN)
+        self.check_copy(prior, baseline.HISTORY_SCAN)
+
+    def test_edit_captures_second_generation_before_invalidation_and_never_archives_it_twice(self):
+        for n in (1, 2):
+            self.assertTrue(self.replace(str(n)))
+            self.scan({"complete": True, "facts": [str(n)]})
+            self._save_parts(n)
+        current = [(self.rows(kind)[0], history) for kind, history in (
+            (contract.KIND, baseline.HISTORY_EXTRACTION), (state.SCAN, baseline.HISTORY_SCAN),
+            (state.CHUNK, baseline.HISTORY_CHUNK))]
+        self._edit_original()
+        for row, history in current:
+            self.assertTrue(json.loads(self.rows(row["kind"])[0]["meta"])["invalidated"])
+            self.check_copy(row, history)
+        self.scan({"complete": False})
+        self._save_parts(0)
+        for row, history in current:
+            self.check_copy(row, history)
+
+    def test_legacy_part_without_unit_key_survives_chunk_key_replacement(self):
+        self._save_parts(1)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.unit_key') WHERE kind=?", (state.CHUNK,))
+        first, = self.rows(state.CHUNK)
+        self._save_parts(2)
+        self.check_copy(first, baseline.CHUNK)
+        with self.db:
+            self.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.unit_key') WHERE kind=?", (state.CHUNK,))
+        second, = self.rows(state.CHUNK)
+        self._save_parts(3)
+        self.check_copy(second, baseline.HISTORY_CHUNK)
+
+    def test_same_generation_rewrite_still_keeps_the_first_comparison(self):
+        self.assertTrue(self.replace("identical"))
+        self.overview("identical")
+        self._save_parts(1)
+        first = [(self.rows(kind)[0], comparison) for kind, comparison in (
+            (contract.KIND, baseline.EXTRACTION), (state.KIND, baseline.OVERVIEW), (state.CHUNK, baseline.CHUNK))]
+        for _ in range(2):
+            self.assertTrue(self.replace("identical"))
+            self.overview("identical")
+            self._save_parts(1)
+            for row, comparison in first:
+                self.check_copy(row, comparison)
+            for history in (baseline.HISTORY_EXTRACTION, baseline.HISTORY_OVERVIEW, baseline.HISTORY_CHUNK):
+                self.assertFalse(self.rows(history))
+
+    def test_last_write_cannot_erase_history_after_a_successful_replacement(self):
+        self.overview("first")
+        self.overview("second")
+        original = self.rows(state.KIND)
+        self.db.execute(f"""CREATE TEMP TRIGGER lose_history AFTER INSERT ON artifacts
+            WHEN NEW.kind='{state.PROGRESS}' BEGIN
+            DELETE FROM artifacts WHERE kind='{baseline.HISTORY_OVERVIEW}'; END""")
+        with self.assertRaisesRegex(RuntimeError, "inference_baseline_unverified"), self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            with baseline.verify_displacements(self.db):
+                state._replace(self.ledger, state.KIND, 1, {"summary": "new"}, {"published": True})
+                self.assertEqual(len(self.rows(baseline.HISTORY_OVERVIEW)), 1)
+                state._replace(self.ledger, state.PROGRESS, 1, {"cursor": 2}, {})
+        self.assertEqual(self.rows(state.KIND), original)
+        self.assertFalse(self.rows(baseline.HISTORY_OVERVIEW))
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            with baseline.verify_displacements(self.db):
+                state._replace(self.ledger, state.KIND, 1, {"summary": "unused"}, {"published": True})
+                self.db.rollback()
+        self.assertEqual(self.rows(state.KIND), original)

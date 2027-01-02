@@ -1,4 +1,5 @@
 """Patient context quality claims, original answers and publication receipts."""
+from itertools import groupby
 import json
 import math
 import os
@@ -52,7 +53,7 @@ def _strict_meta(raw):
     return meta if isinstance(meta, dict) else None
 
 
-def _summary_prior_quality_failure(db, pid, input_key):
+def _summary_prior_quality_failure(db, pid, input_key, *, candidate_key=None):
     """Whether an unresolved summary failure belongs to this exact quality input.
 
     ``input_key`` may be the key recomputable for the publication scope together with
@@ -60,7 +61,8 @@ def _summary_prior_quality_failure(db, pid, input_key):
     representations of the same quality input; failure rows outside all of them belong
     to a changed input. A failure row whose metadata cannot prove its input is adverse
     evidence for every later overview: ignoring it would let a corrupted receipt erase
-    the fail-closed gate.
+    the fail-closed gate. A fully answered restoration checks the actual selection
+    (including reorders); an unjudged skip must still consider every selection.
     """
     failures = db.execute("SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind=?",
                           (pid, patient_context_refresh_state.QUALITY_FAIL)).fetchall()
@@ -83,6 +85,8 @@ def _summary_prior_quality_failure(db, pid, input_key):
             continue
         if not valid_hash(meta.get("candidate_key")):
             return True
+        if candidate_key is not None and meta["candidate_key"] != candidate_key:
+            continue
         relevant.append((artifact_id, meta["input_key"], meta["candidate_key"]))
     if not relevant:
         return False
@@ -100,11 +104,38 @@ def _summary_prior_quality_failure(db, pid, input_key):
 
 def _summary_quality_required(db, pid, snapshot, input_key=None):
     """Keep substantive zero-fact sources and unresolved same-input failures subject to summary quality checks."""
-    prior = (_summary_prior_quality_failure(db, pid, input_key) if input_key is not None
-             else _summary_quality_failure_recorded(db, pid))
-    return bool(snapshot['route']['provider']
-        and any(context_plan.source_usable(source) for source in snapshot['sources'])
-        or prior)
+    if snapshot['route']['provider'] and any(context_plan.source_usable(source) for source in snapshot['sources']):
+        return True
+    return (_summary_prior_quality_failure(db, pid, input_key) if input_key is not None
+            else _summary_quality_failure_recorded(db, pid))
+
+
+def _summary_restore_policy(cfg, schedule_key):
+    """Match the overview to a still accepted judge, independent of today's automatic choice."""
+    policies, errors = patient_context_refresh_state._receipt_policies(cfg)
+    if not errors:
+        for policy in policies:
+            assessment = patient_context_refresh_state._quality_assessment(policy)
+            if patient_context_refresh_state._quality_schedule_key(cfg, assessment) == schedule_key:
+                return policy
+    return None
+
+
+def _summary_restore_evidence(db, pid, audit_key, verdict):
+    """Only a blocked restoration needs a wake-up signal from its stored evidence."""
+    if verdict == "failed":
+        # A failure can be resolved by a later PASS under another assessment
+        # or scope. The next claim still proves which input it belongs to.
+        rows = db.execute("SELECT artifact_id,kind,hex(meta) FROM artifacts WHERE project_id=? "
+                          "AND kind IN (?,?) ORDER BY +artifact_id",
+                          (pid, patient_context_refresh_state.QUALITY_FAIL, patient_context_refresh_state.QUALITY_PASS))
+    else:
+        rows = db.execute("SELECT artifact_id,hex(meta),hex(content) FROM artifacts WHERE project_id=? "
+            "AND kind IN (?, ?, 'semantic_usage') AND CASE WHEN json_valid(meta) THEN "
+            "json_extract(meta,'$.audit_key')=? OR json_extract(meta,'$.quality_request.audit_key')=? END "
+            "ORDER BY +artifact_id", (pid, patient_context_refresh_state.QUALITY,
+                                      patient_context_refresh_state.QUALITY_PASS, audit_key, audit_key))
+    return patient_context_refresh_state._digest_iter(tuple(row) for row in rows)
 
 
 def _profiled_summary_repair_exists(db, pid, input_key):
@@ -453,25 +484,38 @@ def _stored_quality_answers(db, pid, audit_key, fact_ids, *, purpose="summary"):
     """Read at most one immutable judgement for each requested fact."""
     if len(fact_ids) > 12 or len(set(fact_ids)) != len(fact_ids):
         raise ValueError("patient_summary_quality_answers_invalid")
+    if not fact_ids:
+        return {}
+    kind = patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY, {"purpose": purpose})
+    fact = "CASE WHEN json_valid(meta) THEN json_extract(meta,'$.fact_id') END"
+    # Keep the first error in question order, even if a later question has
+    # thousands of copies. At page size + 1 a duplicate is guaranteed.
+    slots = ",".join("?" for _ in fact_ids)
+    order = " ".join(f"WHEN ? THEN {i}" for i in range(len(fact_ids)))
+    rows = db.execute(
+        f"SELECT {fact},content FROM artifacts WHERE kind=? AND project_id=? AND "
+        + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=? "
+        + f"AND {fact} IN ({slots}) ORDER BY CASE {fact} {order} END LIMIT ?",
+        (kind, pid, audit_key, *fact_ids, *fact_ids, len(fact_ids) + 1))
     answers = {}
-    for fact_id in fact_ids:
-        rows = db.execute("SELECT content FROM artifacts WHERE kind=? AND project_id=? AND "
-                          + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
-                          + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=? "
-                          "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.fact_id') END=?",
-                          (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY, {"purpose": purpose}), pid, audit_key, fact_id)).fetchall()
-        if len(rows) > 1:
+    for fact_id, matches in groupby(rows, key=lambda row: row[0]):
+        raw = next(matches)[1]
+        if next(matches, None) is not None:
             raise ValueError("patient_summary_quality_answers_ambiguous")
-        if rows:
-            answer = loads_dict(rows[0][0])
-            if (not isinstance(answer, dict) or set(answer) != {"choice", "confidence"}
-                    or answer.get("choice") not in ({"supports", "contradicts", "not_supported", "ambiguous"}
-                          | ({"complete", "missing"} if purpose == "source" else {"omission_ok", "important_missing"}))
-                    or type(answer.get("confidence")) not in (int, float)
-                    or not math.isfinite(answer["confidence"]) or not 0 <= answer["confidence"] <= 1):
-                raise ValueError("patient_summary_quality_answers_invalid")
-            answers[fact_id] = answer
+        answers[fact_id] = _stored_quality_answer(raw, purpose)
     return answers
+
+
+def _stored_quality_answer(raw, purpose):
+    answer = loads_dict(raw)
+    if (not isinstance(answer, dict) or set(answer) != {"choice", "confidence"}
+            or answer.get("choice") not in ({"supports", "contradicts", "not_supported", "ambiguous"}
+                  | ({"complete", "missing"} if purpose == "source" else {"omission_ok", "important_missing"}))
+            or type(answer.get("confidence")) not in (int, float)
+            or not math.isfinite(answer["confidence"]) or not 0 <= answer["confidence"] <= 1):
+        raise ValueError("patient_summary_quality_answers_invalid")
+    return answer
 
 
 def _summary_answer_findings(answers, selected, fact_ids=None):
@@ -496,13 +540,27 @@ def _summary_answer_findings(answers, selected, fact_ids=None):
 _quality_failed = context_artifacts.quality_failed
 
 
-def _quality_skip_evidence(db, pid, identity, selected, threshold):
+def _quality_skip_blocked(db, pid, identity, *, alternate_input_keys):
+    """Compare failures for the captured input. None means its aliases were not checked.
+
+    A failure recorded after that capture blocks skipping until the next read.
+    A direct comparison with no aliases uses only the supplied identity.
+    """
+    if identity.get("purpose") == "source":
+        return _has_prior_quality_failure(db, pid, purpose="source")
+    keys = None if alternate_input_keys is None else (identity.get("input_key"), *alternate_input_keys)
+    return _summary_prior_quality_failure(db, pid, keys)
+
+
+def _quality_skip_evidence(db, pid, identity, selected, threshold, *, alternate_input_keys=()):
     """Reject unresolved or adverse existing answers before accepting a skip."""
     import semantic_runtime
     purpose = identity.get("purpose", "summary")
-    prior = (_has_prior_quality_failure(db, pid, purpose='source') if purpose == 'source'
-             else _summary_prior_quality_failure(db, pid, identity.get('input_key')))
-    if (prior or _quality_failed(db, pid, identity)
+    # A later PASS on another route can settle the historical refusal for that
+    # input. It cannot turn an actual failure of this candidate and assessment
+    # (including a reorder with the same failure_key) into an unjudged result.
+    if (_quality_skip_blocked(db, pid, identity, alternate_input_keys=alternate_input_keys)
+            or _quality_failed(db, pid, identity)
             or semantic_runtime.patient_summary_request_problem(
                 db, pid, identity, identity["fact_ids"], purpose=purpose)):
         return False
@@ -515,13 +573,14 @@ def _quality_skip_evidence(db, pid, identity, selected, threshold):
     return True
 
 
-def _quality_skip_receipt(db, pid, identity, selected, threshold):
+def _quality_skip_receipt(db, pid, identity, selected, threshold, *, alternate_input_keys=None):
     """Read an identity-bound skip without turning it into an audit PASS."""
     rows = db.execute("SELECT content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
                       + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
                       + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=?",
                       (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_SKIP, identity), pid, identity["audit_key"])).fetchall()
-    if len(rows) != 1 or not _quality_skip_evidence(db, pid, identity, selected, threshold):
+    if len(rows) != 1 or not _quality_skip_evidence(
+            db, pid, identity, selected, threshold, alternate_input_keys=alternate_input_keys):
         return None
     try:
         content, meta = strict_json(rows[0][0]), strict_json(rows[0][1])
@@ -539,14 +598,17 @@ def _quality_skip_receipt(db, pid, identity, selected, threshold):
     return content
 
 
-def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, threshold, reason, *, deadline=math.inf):
+def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, threshold, reason, *,
+                          alternate_input_keys, deadline=math.inf):
     """Persist a bounded skip only while the source, scope and owner remain current."""
     if not current():
         raise ValueError("patient_summary_quality_source_changed")
     def read(reader):
-        if not _quality_skip_evidence(reader.db, pid, identity, selected, threshold):
+        if not _quality_skip_evidence(reader.db, pid, identity, selected, threshold,
+                                      alternate_input_keys=alternate_input_keys):
             raise ValueError("patient_summary_quality_unresolved_request")
-        return _quality_skip_receipt(reader.db, pid, identity, selected, threshold)
+        return _quality_skip_receipt(reader.db, pid, identity, selected, threshold,
+                                     alternate_input_keys=alternate_input_keys)
 
     prior, matches = _quality_read(ledger, deadline, read)
     fd = _acquire(current=current, deadline=deadline)
@@ -573,7 +635,8 @@ def _quality_mark_skipped(ledger, pid, identity, claim, selected, current, thres
                     project_id=pid, meta={VERSION_KEY: patient_context_refresh_state.CURRENT_VERSION, **{key: identity[key] for key in
                         ("input_key", "candidate_key", "audit_key")}})
                 writes = 1
-            if not _quality_skip_receipt(ledger.db, pid, identity, selected, threshold) or not current(writes):
+            if not _quality_skip_receipt(ledger.db, pid, identity, selected, threshold,
+                                         alternate_input_keys=alternate_input_keys) or not current(writes):
                 raise ValueError("patient_summary_quality_source_changed")
             ledger.db.commit()
         except BaseException:
@@ -677,9 +740,29 @@ def _quality_store_answers(ledger, pid, identity, claim, answers, current, thres
         os.close(fd)
 
 
+def _summary_pass_content(count):
+    return {"fact_count": count, "zero_questions": count == 0}
+
+
+def _summary_pass_recorded(db, pid, audit_key):
+    """Check the stored PASS against its answer count without hydrating the originals.
+
+    The quality check can include historical facts outside the displayed selection.
+    Only the claimed check and publication reconstruct the actual required fact IDs.
+    """
+    answer, passed = patient_context_refresh_state.QUALITY, patient_context_refresh_state.QUALITY_PASS
+    count, markers, content = db.execute(
+        "SELECT count(*) FILTER (WHERE kind=?), count(*) FILTER (WHERE kind=?), "
+        "max(content) FILTER (WHERE kind=?) FROM artifacts WHERE project_id=? AND kind IN (?,?) AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=?",
+        (answer, passed, passed, pid, answer, passed, audit_key)).fetchone()
+    return markers == 1 and loads_dict(content) == _summary_pass_content(count)
+
+
 def _quality_pass_content(db, pid, identity, *, threshold=None, descriptor=None):
     if identity.get("purpose", "summary") != "source":
-        return {"fact_count": len(identity["fact_ids"]), "zero_questions": not identity["fact_ids"]}
+        return _summary_pass_content(len(identity["fact_ids"]))
     import semantic_runtime
     db.execute("SAVEPOINT source_pass_read")
     try:
@@ -722,7 +805,37 @@ def _quality_pass_present(db, pid, identity):
                       (patient_context_refresh_state._quality_kind(patient_context_refresh_state.QUALITY_PASS, identity), pid, identity["audit_key"])).fetchone() is not None
 
 
-def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, threshold, *, descriptor=None, deadline=math.inf):
+def _quality_answers_pass(db, pid, identity, selected_ids):
+    """Require the same complete answer set when issuing and reading a PASS."""
+    if identity.get("purpose", "summary") == "summary":
+        # Read the entire audit once. A per-page lookup cannot see extra answers
+        # and would issue a PASS that the scheduler immediately rejects.
+        remaining = set(identity["fact_ids"])
+        rows = db.execute("SELECT json_extract(meta,'$.fact_id'),content FROM artifacts "
+                          "WHERE kind=? AND project_id=? AND " + current_meta_pred("meta", target=CURRENT_VERSION)
+                          + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=?",
+                          (patient_context_refresh_state.QUALITY, pid, identity["audit_key"]))
+        for fid, raw in rows:
+            if fid not in remaining:
+                return False
+            remaining.remove(fid)
+            if _stored_quality_answer(raw, "summary")["choice"] != patient_context_refresh_state._quality_expected(
+                    identity, fid, selected_ids):
+                return False
+        return not remaining
+    for start in range(0, len(identity["fact_ids"]), 12):
+        ids = identity["fact_ids"][start:start + 12]
+        answers = _quality_answers(db, pid, identity["audit_key"], ids,
+                                   purpose=identity.get("purpose", "summary"), identity=identity)
+        if set(answers) != set(ids) or any(
+                answers[fid]["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected_ids)
+                for fid in ids):
+            return False
+    return True
+
+
+def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, threshold, *, descriptor=None,
+                       deadline=math.inf, restore=None):
     import semantic_runtime
     if ledger.db.in_transaction:
         raise RuntimeError("patient_summary_transaction_active")
@@ -734,15 +847,16 @@ def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, thre
     purpose = identity.get("purpose", "summary")
 
     def read(reader):
+        if restore is not None:
+            aliases = restore.get("alternate_input_keys")
+            keys = None if aliases is None else (identity["input_key"], *aliases)
+            if (_quality_failed(reader.db, pid, identity) or _summary_prior_quality_failure(
+                    reader.db, pid, keys, candidate_key=identity["candidate_key"])):
+                raise ValueError("patient_summary_quality_failure_unverified")
         if semantic_runtime.patient_summary_request_problem(reader.db, pid, identity, identity["fact_ids"], purpose=purpose):
             raise ValueError("patient_summary_quality_unresolved_request")
-        for start in range(0, len(identity["fact_ids"]), 12):
-            ids = identity["fact_ids"][start:start + 12]
-            answers = _quality_answers(reader.db, pid, identity["audit_key"], ids, purpose=purpose, identity=identity)
-            if set(answers) != set(ids) or any(
-                    answers[fid]["choice"] != patient_context_refresh_state._quality_expected(identity, fid, selected_ids)
-                    for fid in ids):
-                raise ValueError("patient_summary_quality_incomplete")
+        if not _quality_answers_pass(reader.db, pid, identity, selected_ids):
+            raise ValueError("patient_summary_quality_incomplete")
         pass_content = _quality_pass_content(reader.db, pid, identity, threshold=threshold, descriptor=descriptor)
         if pass_content is None:
             raise ValueError("patient_source_quality_receipt_missing")
@@ -761,6 +875,9 @@ def _quality_mark_pass(ledger, pid, identity, claim, selected_ids, current, thre
                 raise ValueError("patient_summary_quality_source_changed")
             writes = 0
             if not _quality_passed(ledger.db, pid, identity, expected=pass_content):
+                if restore is not None and _quality_pass_present(ledger.db, pid, identity):
+                    # Only absence permits reconstruction. Preserve conflicting records.
+                    raise ValueError("patient_summary_quality_incomplete")
                 prior = (ledger.db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
                     + current_meta_pred("meta", target=patient_context_refresh_state.CURRENT_VERSION)
                     + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key') END=? LIMIT 2",

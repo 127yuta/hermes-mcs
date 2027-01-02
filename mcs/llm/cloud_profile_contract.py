@@ -44,10 +44,22 @@ def resolve_profile(cfg, *, route, purpose, root=None, ledger=None, ordered=Fals
     sent under its provider's pinned contract (:func:`route_contract`).
     With ``distribution_key`` the assigned provider (:func:`distributed_provider`)
     leads the same scan, so different keys spread new work across the providers."""
-    settings, errors = cloud_policy.resolve_settings(cfg, root)
+    # A plain contract lookup also serves historical reads. Only the ordered
+    # choice filters by dispatch grant. A plain fallback cannot authorize a send.
+    settings, errors = cloud_policy.resolve_settings(cfg, root, route=route if ordered else None)
     if errors:
         return None, errors
-    selection, errors = profile_for_settings(cfg, settings, route=route, purpose=purpose)
+    # The shared split view can project the model of a registered but
+    # non-consenting provider. Read the selected sender's own profile.
+    view = cfg
+    if ordered and cloud_policy.requires_explicit_send(route):
+        from provider_config_loader import AutomaticCloudView
+        block = cfg.get("cloud_llm") if isinstance(cfg, dict) else None
+        if isinstance(block, AutomaticCloudView) and block.selected_provider != settings["provider"]:
+            view = _contract_config(cfg, settings["provider"], root)
+            if view is None:
+                return None, ["config: cloud_profile_unverified"]
+    selection, errors = profile_for_settings(view, settings, route=route, purpose=purpose)
     if not ordered or errors or selection is None or ledger is None:
         return selection, errors
     assigned = distributed_provider(cfg, distribution_key)
@@ -455,6 +467,10 @@ def resolve_contract(cfg, pin, *, route, purpose, root=None, ledger=None, wait=T
         return judged("waiting", "cost_limit_required", selection)
     if settings["mode"] != "on":
         return judged("waiting", "mode_off", selection)
+    # A registered credential can still verify an earlier receipt. Only its
+    # explicit grant may make the contract usable for a new part or failover.
+    if cloud_policy.requires_explicit_send(route) and cloud_policy.provider_key(provider, root, route) != key:
+        return judged("waiting", "key_unverified", selection)
     if ledger is not None:
         reason = (cloud_policy.setting_block_reason(settings)
                   or cloud_policy.global_block_reason(ledger, model=selection["model"])

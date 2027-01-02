@@ -362,25 +362,32 @@ def selection_max_tokens(selection):
     return selection["max_tokens"] if selection["max_tokens"] is not None else ORIGINAL_MAX_TOKENS
 
 
-def api_key(root=None):
+def requires_explicit_send(route):
+    """Only patient context and the extraction it consumes require an opt-in per sender."""
+    return route in ("patient_context", "reextract")
+
+
+def api_key(root=None, route=None):
     """Read only this MCS installation's dotenv, never process or Hermes keys."""
-    return private_env_value(anthropic_client.KEY_ENV, root)
+    return private_env_value(anthropic_client.KEY_ENV, root, require_explicit=requires_explicit_send(route))
 
 
-def provider_key(provider, root=None):
+def provider_key(provider, root=None, route=None):
     module = provider_registry.provider_module(provider)
     if module is None:
         return None
     # api_key stays the default provider's reader; existing callers and tests replace it.
-    return api_key(root) if provider == provider_registry.DEFAULT_PROVIDER else private_env_value(module.KEY_ENV, root)
+    if provider == provider_registry.DEFAULT_PROVIDER:
+        return api_key(root, route) if requires_explicit_send(route) else api_key(root)
+    return private_env_value(module.KEY_ENV, root, require_explicit=requires_explicit_send(route))
 
 
-def resolve_settings(cfg, root=None, *, available_providers=None):
+def resolve_settings(cfg, root=None, *, available_providers=None, route=None):
     """Choose a configured provider by key availability and facility approval; never retry a paid unit elsewhere."""
-    return resolve_selection(cfg, root, available_providers=available_providers)[:2]
+    return resolve_selection(cfg, root, available_providers=available_providers, route=route)[:2]
 
 
-def resolve_selection(cfg, root=None, *, available_providers=None, pinned=None):
+def resolve_selection(cfg, root=None, *, available_providers=None, pinned=None, route=None):
     """:func:`select_settings` on this installation's keys and review record."""
     if available_providers is not None and (
             type(available_providers) is not tuple
@@ -388,8 +395,11 @@ def resolve_selection(cfg, root=None, *, available_providers=None, pinned=None):
             or len(set(available_providers)) != len(available_providers)):
         raise ValueError("cloud_provider_observation_invalid")
     def key_present(name):
-        return (bool(provider_key(name, root)) if available_providers is None
-                else name in available_providers)
+        if available_providers is not None:
+            return name in available_providers
+        if requires_explicit_send(route):
+            return bool(provider_key(name, root, route))
+        return bool(provider_key(name, root))
     import external_transfer
     return select_settings(cfg, key_present, lambda: external_transfer.status(root), pinned=pinned)
 
@@ -526,33 +536,59 @@ def _profile_map_valid(module, mapping):
                     for role, value in mapping.items()))
 
 
-def selected_credential(root, cfg):
+def selected_credential(root, cfg, *, route=None):
     """Keep the selected provider's key name with the key for in-flight receipts."""
-    settings, _ = resolve_settings(cfg, root)
+    settings, _ = resolve_settings(cfg, root, route=route)
     provider = settings["provider"]
-    return provider_registry.PROVIDER_MODULES[provider].KEY_ENV, provider_key(provider, root)
+    key = provider_key(provider, root, route) if requires_explicit_send(route) else provider_key(provider, root)
+    return provider_registry.PROVIDER_MODULES[provider].KEY_ENV, key
 
 
-def selected_key(root=None, cfg=None):
+def selected_key(root=None, cfg=None, route=None):
     if cfg is None:
         from mcs_util import load_config
         cfg = load_config()
-    return selected_credential(root, cfg)[1]
+    return selected_credential(root, cfg, route=route)[1]
 
 
-def selected_key_problem(root, cfg):
+def unbound_key_problem(cfg, provider, root):
+    """An automatic fallback's missing key cannot prove loss of a different sender."""
+    def problem(name):
+        key = provider_registry.PROVIDER_MODULES[name].KEY_ENV
+        return private_env_problem(key, root, require_explicit=True)
+
+    reason = problem(provider)
+    if reason not in ("key_missing", "provider_disabled"):
+        return reason
+    configured, errors = cloud_config(cfg)
+    if not errors and configured["provider"] == "auto":
+        for other in configured["provider_order"]:
+            if other == provider:
+                continue
+            other_reason = problem(other)
+            if other_reason in (None, "env_file_missing"):
+                return "env_file_unreadable"  # The snapshot changed during the check.
+            if other_reason != "key_missing":
+                reason = other_reason
+    return reason
+
+
+def selected_key_problem(root, cfg, *, route=None):
     """None when the selected provider's key is usable, else the fixed reason it is not."""
-    settings, _ = resolve_settings(cfg, root)
-    return private_env_problem(provider_registry.PROVIDER_MODULES[settings["provider"]].KEY_ENV, root)
+    settings, _ = resolve_settings(cfg, root, route=route)
+    provider = settings["provider"]
+    if requires_explicit_send(route):
+        return unbound_key_problem(cfg, provider, root)
+    return private_env_problem(provider_registry.PROVIDER_MODULES[provider].KEY_ENV, root)
 
 
-def key_stop(cfg, root=None):
+def key_stop(cfg, root=None, *, route=None):
     """None while the selected provider's key is usable, else ``"key:<problem>"``.
 
     A key that the second read finds usable was a temporary read failure: ``env_file_unreadable``."""
-    if selected_key(root, cfg):
+    if selected_key(root, cfg, route):
         return None
-    return "key:" + (selected_key_problem(root, cfg) or "env_file_unreadable")
+    return "key:" + (selected_key_problem(root, cfg, route=route) or "env_file_unreadable")
 
 
 def send_stops(cfg, root=None, *, now=None):
@@ -673,7 +709,8 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
             aged = setting_block_reason(_cfg(cfg) if settings is None else settings) == code
             return "window_history_aged" if aged else "window_history_pruned"
         if code == "scope":
-            resolved, _, held = resolve_selection(cfg, root)
+            dispatch = {"route": route} if requires_explicit_send(route) else {}
+            resolved, _, held = resolve_selection(cfg, root, **dispatch)
             if held is not None:
                 import external_transfer
                 unreadable = external_transfer.status(root).get("state") == "unreadable"
@@ -683,7 +720,7 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
                 return "mode_off"
             if resolved["mode"] == "off":
                 # computed off: a mode left out with no usable key, or a configuration error
-                return selected_key_problem(root, cfg) or "unknown"
+                return selected_key_problem(root, cfg, **dispatch) or "unknown"
             if route is not None and eligible(resolved, route, project_id):
                 return "env_file_unreadable"
     except Exception:
@@ -1050,9 +1087,16 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
                                                         answer_current=answer_current, verify_retry=verify_retry)
             # An orphan result cannot prove this is a fresh request. Validate the
             # existing accounting snapshot even when a circuit would short-circuit caps.
-            if cloud_usage_tally._tally(ledger).invalid:
-                raise cloud_request_guard._classified(AnthropicError("pricing_unverified", "cloud_unit_unresolved"),
-                                  "receipt_inconsistent")
+            try:
+                if cloud_usage_tally._tally(ledger).invalid:
+                    raise cloud_request_guard._classified(
+                        AnthropicError("pricing_unverified", "cloud_unit_unresolved"), "receipt_inconsistent")
+            except (AnthropicError, ValueError) as error:
+                # _decimal raises cost_invalid for a malformed reservation. Leave other
+                # read errors eligible for a fresh check, including transient database faults.
+                if isinstance(error, AnthropicError) or error.args == ("cost_invalid",):
+                    error.shared_accounting = True
+                raise
             return (block_reason(ledger, c, route, project_id, model=candidate['model'], owner=owner)
                     or setting_block_reason(c)
                     or budget_block_reason(ledger, c, max_tokens=candidate['max_tokens'],
@@ -1070,7 +1114,7 @@ def request_send_block_reason(ledger, cfg, body, *, route, project_id, unit_key,
 
 def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None, owner=None,
                    on_reserved_tx=None, selection=None, input_binding=None, answer_current=None, pin=None,
-                   scan_snapshot=None, credential_tag=None, verify_retry=None):
+                   scan_snapshot=None, credential_tag=None, verify_retry=None, verify_sender=None):
     """Bind one unit's accounting; callers supply the same guard before and after this hook."""
     from semantic_runtime import reserve_artifact
     c = _cfg(cfg)
@@ -1121,6 +1165,9 @@ def usage_reserver(ledger, cfg, *, route, project_id, unit_key, message_id=None,
                 import patient_context_scan_snapshot
                 if not patient_context_scan_snapshot.referenced_artifacts_present(ledger.db, scan_snapshot):
                     raise AnthropicError("contract_error", "scan_snapshot_unverified")
+            if verify_sender is not None:
+                # The wait for the accounting writer may have outlived the grant.
+                verify_sender()
             artifact_id = ledger.artifact_add_tx(KINDS[0], "{}", project_id=project_id, message_id=message_id,
                                                   model=model, meta=meta)
             # The ledger timestamps the insert independently. Never charge a

@@ -223,11 +223,15 @@ class TestPatientFreshness(unittest.TestCase):
         receipt = mcs_requests.apply_command(self.store, command["payload"], cfg={})
         assert (receipt["outcome"], receipt["error"]) == ("rejected", "preview_changed")
 
+    def generation_plan(self, pid):
+        return {"publication_fence": state._publication_fence(state._overview_rows(self.db, pid))}
+
     def worker_current(self, snapshot, current):
         work = SimpleNamespace(ledger=self.store, pid=1, cfg={}, lane="A", snapshot=snapshot, source_keys=None,
                                deadline=time.monotonic() + 30, complete=None, selected_source=None, cloud_input=None,
                                frozen_scan_sig=state._scan_sig(self.db, 1), frozen_ver=state._published_version(self.db, 1),
-                               admit=lambda: True, generation_claim=None, answer_stale=lambda latest: True)
+                               generation_plan=self.generation_plan(1), generation_claim=None,
+                               admit=lambda: True, answer_stale=lambda latest: True)
         with patch.object(sources, "_snapshot", return_value=current), patch.object(readiness, "_inference_ready", return_value=True):
             return unit._Unit.current(work)
 
@@ -272,7 +276,8 @@ class TestPatientFreshness(unittest.TestCase):
         def select(pid):
             return SimpleNamespace(ledger=self.store, pid=pid, snapshot=snapshot(pid), source_keys=None,
                                    cfg={}, write_proof=None, deadline=time.monotonic() + 30, complete=None,
-                                   lane="A", fresh=None, scans_now="", selected_source=None, generation_claim=None,
+                                   lane="A", result={}, fresh=None, scans_now="", selected_source=None,
+                                   generation_plan=self.generation_plan(pid), generation_claim=None,
                                    frozen_scan_sig="", frozen_ver=state._published_version(self.db, pid),
                                    rescan=False, provider=None)
 

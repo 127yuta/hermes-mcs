@@ -1231,7 +1231,8 @@ def _key(root, provider="anthropic"):
     import provider_registry
     env = root / ".env"
     lines = env.read_text().splitlines() if env.exists() else []
-    lines.append(f"{provider_registry.PROVIDER_MODULES[provider].KEY_ENV}=synthetic-key")
+    key = provider_registry.PROVIDER_MODULES[provider].KEY_ENV
+    lines.extend([f"{key}=synthetic-key", f"{mcs_util.provider_switches()[key]}=on"])
     env.write_text("\n".join(lines) + "\n")
     env.chmod(0o600)
 
@@ -1261,7 +1262,6 @@ def decide(conf, monkeypatch):
 
 @pytest.mark.parametrize("block, keyed, review", [
     ({"mode": "on", "project_ids": [_PID]}, False, None),
-    ({"mode": "shadow", "project_ids": [_PID]}, False, None),
     ({"mode": "on", "project_ids": [_PID]}, True, None),
     ({"mode": "off"}, True, None),
     ({}, False, None),
@@ -1284,6 +1284,18 @@ def test_list_shows_the_mode_and_stop_the_runtime_decides(conf, capsys, decide, 
     assert cloud["decision"]["mode"] == mode
     shown = [stop.removeprefix("key:") for stop in cloud["decision"]["stops"]]
     assert (off in shown) if off else shown == []
+
+
+def test_list_reports_global_shadow_while_patient_context_stays_off(conf, capsys, decide):
+    cfg = _with_cloud(conf, {"mode": "shadow", "project_ids": [_PID]})
+    cloud, _ = _listed(capsys)
+    assert cloud["decision"] == {"mode": "off", "stops": ["key:env_file_missing"]}
+    assert decide(cfg) == ("off", "provider_disabled")
+
+    _key(conf.parent)
+    cloud, _ = _listed(capsys)
+    assert cloud["decision"] == {"mode": "shadow", "stops": []}
+    assert decide(cfg) == ("off", "provider_disabled")
 
 
 def test_explicit_on_without_a_key_is_off_with_the_key_problem(conf, capsys, decide):

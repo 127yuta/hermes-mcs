@@ -5,9 +5,11 @@ import fcntl
 from contextlib import contextmanager
 import getpass
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import sys
 import warnings
@@ -24,7 +26,7 @@ KNOWN_PREFIXES = {"MCS_ANTHROPIC_API_KEY": "sk-ant-", "MCS_OPENAI_API_KEY": "sk-
 
 def malformed_key(value: str) -> bool:
     """Whether an API key carries whitespace or a control character, which the env file cannot hold."""
-    return any(c.isspace() or ord(c) < 33 or ord(c) == 127 for c in value)
+    return not value.isprintable() or any(c.isspace() for c in value)
 
 
 def _identity(info):
@@ -49,10 +51,39 @@ def _snapshot(path):
     return raw, (_identity(info), hashlib.sha256(raw).digest())
 
 
+def _provider_updates(root, updates):
+    """A key repair cannot inherit an otherwise dormant permission to send."""
+    updates = dict(updates)
+    for key, switch in mcs_util.provider_switches().items():
+        if key not in updates:
+            continue
+        enabled = mcs_util.provider_enabled(key, root, require_explicit=True)
+        if enabled is None or not updates[key] or malformed_key(updates[key]):
+            raise EnvChangedBeforeReplace('env_unreadable')
+        if enabled and mcs_util.stored_provider_key_problem(key, root) is not None:
+            updates[switch] = 'off'
+    return updates
+
+
 def _merge(raw, updates):
-    lines = raw.decode('utf-8').splitlines(keepends=True)
-    kept = [line for line in lines
-            if line.split('=', 1)[0].removeprefix('export ') not in updates]
+    text = raw.decode('utf-8')
+    providers = mcs_util.provider_switches()
+    names = updates.keys() & (providers.keys() | set(providers.values()))
+    # Only LF and CRLF delimit provider assignments. Never discard a
+    # neighbouring credential hidden behind a damaged line separator.
+    lines = io.StringIO(text).readlines() if names else text.splitlines(keepends=True)
+    remove = set()
+    for name in names:
+        assignment = re.compile(r'^[ \t\ufeff]*(?:export[ \t]+)?' + re.escape(name) + r'[ \t]*=')
+        for line in mcs_util._private_assignments(lines, name, strict=True):
+            if not assignment.match(line) or len(line.splitlines()) != 1:
+                raise EnvChangedBeforeReplace('env_unreadable')
+            remove.add(line)
+    other = updates.keys() - names
+    kept = [line for line in lines if line not in remove
+            and line.split('=', 1)[0].removeprefix('export ') not in other]
+    if names and kept and kept[-1].endswith('\r'):
+        raise EnvChangedBeforeReplace('env_unreadable')
     if kept and not kept[-1].endswith(('\n', '\r')):
         kept[-1] += '\n'
     for key, value in updates.items():
@@ -138,6 +169,7 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
         raw, base = _snapshot(path)
         if base != expected:
             raise EnvChangedBeforeReplace('env_changed')
+        updates = _provider_updates(path.parent, updates)
         body = _merge(raw, updates)
         def write_checked(stream):
             check()
@@ -152,7 +184,8 @@ def _save(path, updates, expected, *, parent_identity=None, admission=None):
                              tmp_prefix='.env.stage-', makedirs=False)
         check(replaced=True)
         saved, _ = _snapshot(path)
-        if saved != body or any(not mcs_util.saved_provider_key_matches(key, path.parent, value)
+        if saved != body or any(mcs_util.stored_provider_key_problem(key, path.parent) is not None
+                                or not mcs_util.saved_provider_key_matches(key, path.parent, value)
                                 for key, value in updates.items() if key in dict(KEYS)):
             raise ValueError('env_save_unverified')
 
@@ -200,9 +233,11 @@ def run(root=None, *, admission=None):
         print('送信範囲や費用上限などの条件を満たすと、未処理のまま残っている過去の投稿や要約もAnthropicまたはOpenAIに送られることがあります。')
         updates = {}
         for key, label in KEYS:
-            problem = mcs_util.private_env_problem(key, root, stored=True)
+            problem = mcs_util.stored_provider_key_problem(key, root)
             status = '登録済み' if problem is None else '未登録' if problem in ('env_file_missing', 'key_missing') else '確認が必要'
-            if mcs_util.provider_enabled(key, root) is False:
+            if problem and mcs_util.provider_enabled(key, root, require_explicit=True) is True:
+                status += '（登録後は送信オフ）'
+            elif mcs_util.provider_enabled(key, root) is False:
                 status += '（送信オフ。キーを変更しても再開しません）'
             print(f'{label}: {status}\n  1) 入力・変更する\n  2) 現在のまま（推奨）\n  0) 中止する')
             choice = _choose('選択 [2]: ')
@@ -245,6 +280,8 @@ def run(root=None, *, admission=None):
     except (OSError, ValueError, UnicodeError, getpass.GetPassWarning) as error:
         if str(error) == 'configuration_changed' and (not saving or isinstance(error, EnvChangedBeforeReplace)):
             print('APIキーは保存していません。この操作を始めた後に設定が変更されました。現在の設定を確認して再実行してください。')
+        elif isinstance(error, EnvChangedBeforeReplace) and str(error) == 'env_unreadable':
+            print('APIキーは保存していません。既存の.envのキーと送信設定の行を確認してください。')
         elif saving:
             print('APIキーの保存結果を確認できません。本人専用の保存先と現在の設定を確認してください。')
         elif isinstance(error, getpass.GetPassWarning):

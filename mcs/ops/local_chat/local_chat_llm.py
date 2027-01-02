@@ -20,18 +20,22 @@ KEYS["jev"] = "TYPESAFE_API_KEY"
 def key_states(root):
     states = {}
     for name, key in KEYS.items():
-        problem = mcs_util.private_env_problem(key, root, stored=True)
+        problem = mcs_util.stored_provider_key_problem(key, root)
         states[name] = ("saved" if problem is None else
                         "missing" if problem in ("env_file_missing", "key_missing") else "invalid")
     return states
 
 
 def switches(root, keys):
-    """The first Jev registration in this screen is always private until a separate confirmation."""
-    values = {name: mcs_util.provider_enabled(key, root) for name, key in KEYS.items()}
-    if keys["jev"] != "saved" and values["jev"] is not None:
-        values["jev"] = False
-    return values
+    """Separate explicit opt-in from keys still available to other uses, such as semantic checks."""
+    values, other_uses = {}, {}
+    for name, key in KEYS.items():
+        enabled = mcs_util.provider_enabled(key, root, require_explicit=True)
+        values[name] = enabled if keys[name] == "saved" or enabled is None else False
+        if (values[name] is False and keys[name] != "missing"
+                and mcs_util.private_env_problem(key, root) is None):
+            other_uses[name] = "unspecified" if keys[name] == "saved" else "invalid_key"
+    return values, other_uses
 
 
 def active_cloud_keys(keys, enabled):
@@ -66,8 +70,10 @@ def _jev_plan(cfg, present, review, now):
 
 def destinations(root, cfg, present, review, now, *, jev_override=None):
     """Use the proposed Jev setting for a change, and the live one for other providers."""
-    jev_key_present = (cfg is not None and semantic_policy.runtime_key_present(cfg, root)
-                       if jev_override is None else jev_override)
+    jev_key_present = jev_override
+    if jev_key_present is None:
+        # This plan describes ordinary semantic checks. Patient quality checks require explicit opt-in.
+        jev_key_present = cfg is not None and semantic_policy.runtime_key_present(cfg, root)
     plan = cloud_llm_status.destinations(cfg, present, review, now, jev_key_present=jev_key_present)
     if plan is not None:
         plan["jev"] = _jev_plan(cfg, jev_key_present, review, now)
@@ -85,7 +91,7 @@ def status(handler, query):
     now = time.time()
     health = operational_status.stored_status(root, {}, now=now, include_local_llm=True)
     keys = key_states(root)
-    enabled = switches(root, keys)
+    enabled, other_uses = switches(root, keys)
     present = active_cloud_keys(keys, enabled)
     cfg = mcs_util.load_config_checked(root / "config.json")
     try:
@@ -94,7 +100,7 @@ def status(handler, query):
         policy = None
     endpoint = llm_availability.recorded_health(llm_availability.health_path(root / "data"))
     report = {"at": now, "local": health.get("local_activity"), "endpoint": endpoint, "keys": keys, "policy": policy,
-              "enabled": enabled, "cloud": None, "stops": None}
+              "enabled": enabled, "other_uses": other_uses, "cloud": None, "stops": None}
     try:
         with handler._view() as view:
             report["cloud"] = read_metric(view.db, 2, lambda: cloud_llm_status.activity(view, now))

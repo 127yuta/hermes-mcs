@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "meaning_contract": "unchanged",
+  "title": "訂正待ちの間も直近の公開時刻を確認できるように修正",
+  "summary": "患者概況の未公開の候補が続いても、直近の公開時刻を確認できます。公開したかどうかが不明な記録を越えて古い版を探すことはありません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "連続訂正のために確定を待った巡回と、別の患者へ順番を譲った巡回を記録します。直前の公開時刻を確認できる場合は、待機中の最も古い公開版の経過秒数も記録します。患者の識別子や投稿の内容は含めません。"
+  ],
+  "refs": [
+    "mcs/patients/patient_context_status.py",
+    "mcs/patients/patient_context_refresh_state.py",
+    "mcs/patients/patient_context_refresh.py",
+    "mcs/patients/patient_context_refresh_selection.py",
+    "mcs/llm/cloud_backlog_codes.py"
+  ]
+}

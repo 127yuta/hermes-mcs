@@ -153,3 +153,34 @@ def test_qc_uses_local_judge_and_never_records_it_as_external_jev_spend(tmp_path
         assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind='semantic_usage'").fetchone()[0] == 0
     finally:
         db.close()
+
+
+def test_local_jev_rejects_ambiguous_inner_json_before_reporting_success():
+    questions = {"p": jev.choice_question("判定", {"yes": "肯定", "no": "否定"})}
+    good = ('{"answers":{"p":{"type":"choice","choice":"yes","confidence":1,'
+            '"probabilities":{"yes":1,"no":0}}}}')
+    invalid = [
+        '{"answers":{},' + good[1:], good[:-1] + ',"answers":{}}',
+        '{' + good[1:-1] + ',' + good[1:],
+        r'{"\u0061nswers":{},' + good[1:],
+        good.replace('"choice":"yes"', '"choice":"no","choice":"yes"'),
+        good.replace('"choice":"yes"', '"choice":"yes","choice":"no"'),
+        good.replace('"yes":1', '"yes":1,"yes":1'),
+        '[]', 'null', '"string"', '0',
+    ]
+    # Extra fields are ignored by the question validator. The reader must
+    # still reject an invalid number or excessive nesting anywhere inside.
+    for value in ("NaN", "Infinity", "-Infinity", "1e400", "[" * 10000 + "0" + "]" * 10000):
+        invalid.append(good.replace('"confidence":1', '"confidence":1,"extra":' + value))
+    for raw in invalid:
+        client = semantic_local_jev.LocalJevClient(llm_fn=lambda *a, **kw: raw, model="synthetic", max_attempts=1)
+        with pytest.raises(jev.JevError) as caught:
+            client.evaluate({}, questions, time.monotonic() + 5, after_result=lambda: pytest.fail("accepted"))
+        assert caught.value.kind == "protocol_error"
+        assert client.usage_totals["reported_requests"] == 0
+
+    replies = iter((invalid[0], good))
+    client = semantic_local_jev.LocalJevClient(llm_fn=lambda *a, **kw: next(replies), model="synthetic", max_attempts=2)
+    result = client.evaluate({}, questions, time.monotonic() + 5)
+    assert result["answers"]["p"]["choice"] == "yes"
+    assert client.requests_made == 2 and client.usage_totals["reported_requests"] == 1

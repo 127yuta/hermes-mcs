@@ -907,6 +907,8 @@ def _summary(comment="合成サマリー"):
 
 
 def test_rollup_carries_karte_summary_or_none(db):
+    with db.db:
+        db.db.execute("UPDATE patients SET karte_id=10 WHERE project_id=1")
     db.save_messages([_message(mid=1, body="合成本文",
                                posted_at="2026-09-01T09:00:00+09:00")])
     assert rollup.build_rollup(db.db, 1)["karte_summary"] is None

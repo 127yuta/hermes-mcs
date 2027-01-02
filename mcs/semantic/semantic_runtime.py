@@ -667,7 +667,7 @@ def _check_reservation_day(ledger, artifact_id, day):
 
 def usage_reserver(ledger, token: JobToken, *, kind: str,
                    model: str, project_id: int, message_id: int,
-                   daily_request_budget: int | None = None, config_path=None):
+                   daily_request_budget: int | None = None, config_path=None, authorized=None):
     """Build a durable one-request reservation written before POST; config_path
     names the config whose semantic.until gates it (default: this MCS root)."""
     if daily_request_budget is not None and (
@@ -687,6 +687,10 @@ def usage_reserver(ledger, token: JobToken, *, kind: str,
                 raise RuntimeStale('jev_reserve')
             day = int(_jst_day_start(time.time()))
             _daily_cap_check(ledger, daily_request_budget, retryable=True, config_path=config_path)
+            # BEGIN IMMEDIATE can wait past a withdrawal of consent. Check
+            # under the writer before any durable usage row is inserted.
+            if authorized is not None and authorized() is not True:
+                raise RuntimeOff("jev_reserve")
             if int(_jst_day_start(time.time())) != day:
                 from semantic_jev import JevError
                 raise JevError("budget_exceeded", "reservation_day_changed", retryable=True)

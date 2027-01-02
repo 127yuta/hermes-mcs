@@ -2,12 +2,15 @@
 import copy
 import json
 import os
+import sqlite3
 import semantic_policy
 import cloud_backlog_codes
 import inference_baseline
 import inference_dependency_loss as dependency_loss
 from inference_version import VERSION_KEY
 import patient_context_plan as context_plan
+import patient_context_migration as migration
+import patient_context_revision_review as revision_review
 import patient_context_artifacts as context_artifacts
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
@@ -17,7 +20,10 @@ import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
 import writer_lock
-from patient_context_refresh_unit import _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot
+from patient_context_refresh_selection import _empty_partial_overview
+from patient_context_refresh_unit import (
+    _VALIDATION_FAILURES, _completed_cloud_receipts, _elapsed_ms, _observed_snapshot, _selected_occurrence_matches,
+)
 
 
 # failure breakdown beside the attempt count: the scan row is where lane B
@@ -29,13 +35,14 @@ _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
 
 
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
-                          *, expected=None):
+                          *, expected=None, alternate_input_keys=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
             or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)
             or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy)):
         return "save_policy_changed"
-    if ((not patient_context_quality_receipts._quality_skip_receipt(db, pid, identity, selected, live_policy["match_threshold"])
+    if ((not patient_context_quality_receipts._quality_skip_receipt(
+            db, pid, identity, selected, live_policy["match_threshold"], alternate_input_keys=alternate_input_keys)
          if skipped else not patient_context_quality_receipts._quality_passed(db, pid, identity, expected=expected))
             or patient_context_quality_receipts._quality_failed(db, pid, identity)):
         return "save_receipt_invalid"
@@ -71,10 +78,15 @@ def _quality_proofs(u, reader):
 
 
 def _read_save_proofs(u):
-    """Before the run lock, read what the save checks again under it: the quality proofs and the write readiness.
+    """Before the run lock, commit any daily retry extension and read the proofs for saving.
 
     Returns the pass's result when a quality proof changed or could not be read, else None."""
     ledger, cfg, pid, source_keys = u.ledger, u.cfg, u.pid, u.source_keys
+    # Commit a slow response's wait before the ordinary save can be interrupted.
+    if getattr(u, "daily_scan_retry", None) is not None and u.deferred_reason is not None:
+        stopped = _save_daily_scan_wait(u, deferred_reason=u.deferred_reason)
+        if stopped is not None:
+            return stopped
     if u.quality_identity is not None or u.source_quality_identity is not None:
         with patient_context_refresh_state.capture_quality_detail() as detail:
             try:
@@ -85,14 +97,19 @@ def _read_save_proofs(u):
         if proofs is None:
             return _quality_source_changed("save_proof_changed")
         u.source_pass_content, u.refreshed_quality = proofs
-    u.data_version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
     _, u.write_proof, ready_snapshot = patient_context_refresh_readiness._capture_readiness(ledger, pid, cfg, deadline=u.deadline,
         complete=u.complete, allow_dependency_repair=u.lane != "A", source_keys=source_keys,
         write_scope={'source_key': context_plan.source_key(u.selected_source) if u.selected_source is not None else None,
                      'cloud': u.cloud_input is not None})
-    u.fresh = ready_snapshot or patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-    u.scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
+    if u.quality_identity is not None or u.source_quality_identity is not None:
+        u.fresh = ready_snapshot or patient_context_refresh_sources._snapshot(
+            ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
     return None
+
+
+def _completed_expired():
+    """A completed unit ran out of save time. Its paid receipts remain usable for recovery."""
+    return {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
 
 
 def _wait_run_lock(u):
@@ -145,7 +162,7 @@ def _wait_run_lock(u):
             # receipt remains and cannot authorize another POST.
             u.deadline = min(u.deadline, resume_deadline)
             if patient_context_refresh_state.time.monotonic() + patient_context_refresh_state.COMMIT_MARGIN >= u.deadline:
-                return None, {"status": "deferred", "done": 0, "reason": "patient_context_completed_expired"}
+                return None, _completed_expired()
             import notify_spool
             if (not u.admit() or not extract_llm._writer_current(full=True)
                     or not extract_llm._same_but_operating_limits(resume_cfg, completed_cfg)
@@ -163,9 +180,8 @@ def _wait_run_lock(u):
                     return None, {"status": "source_changed", "done": 0}
                 except ValueError:
                     return None, {"status": "source_changed", "done": 0}
-            u.data_version = ledger.db.execute("PRAGMA data_version").fetchone()[0]
-            u.fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
-            u.scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
+            if u.fresh is not None:
+                u.fresh = patient_context_refresh_sources._snapshot(ledger.db, pid, cfg, hydrate=False, source_keys=source_keys)
             u.waited = 0
             continue
         u.discard_if_changed()
@@ -190,11 +206,12 @@ def _save_unit(u, fd):
         # runs under the DB or run lock, but the rechecks read the patient's sources again.
         ledger.db.execute("BEGIN IMMEDIATE")
         try:
-            for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
-                         _save_records, _save_accounting):
-                stopped = step(u)
-                if stopped is not None:
-                    return stopped
+            with inference_baseline.verify_displacements(ledger.db):
+                for step in (_recheck_guards, _recheck_provider, _recheck_inputs, _record_replacements,
+                             _save_records, _save_accounting, _verify_migration):
+                    stopped = step(u)
+                    if stopped is not None:
+                        return stopped
             # The writer's ledger lock cannot protect the independent home-care DB.
             # Re-read just the chart's decision heads before making this result visible.
             try:
@@ -255,6 +272,12 @@ def _recheck_guards(u):
     if u.quality_identity is not None:
         live_cfg = u.live_cfg = extract_llm.load_config()
         live_policy, problems = semantic_policy.runtime_config(live_cfg)
+        if (u.generation_plan or {}).get("restore_pass") is not None:
+            live_policy = patient_context_quality_receipts._summary_restore_policy(
+                live_cfg, u.meta.get("quality_schedule_key"))
+            if live_policy is None:
+                ledger.db.rollback()
+                return _quality_source_changed("save_policy_changed")
         try:
             repair_verified = patient_context_refresh_readiness._summary_repair_publication(
                 ledger.db, pid, cfg, result, u.meta, u.refreshed_quality,
@@ -263,7 +286,8 @@ def _recheck_guards(u):
             repair_verified = False
         refusal = (_quality_save_refusal(ledger.db, pid, live_cfg, live_policy, problems, u.fresh["sources"],
                                          u.quality_identity, u.quality_keys, u.quality_skipped,
-                                         {row["fact_ids"][0] for row in result["summary"]})
+                                         {row["fact_ids"][0] for row in result["summary"]},
+                                         alternate_input_keys=u.refreshed_quality.get("alternate_input_keys"))
                    or (None if repair_verified else "save_repair_unverified"))
         if refusal is not None:
             ledger.db.rollback()
@@ -323,44 +347,40 @@ def _recheck_inputs(u):
     ledger, pid, snapshot, source_keys = u.ledger, u.pid, u.snapshot, u.source_keys
     ready, actual, write_state = patient_context_refresh_readiness._readiness_for_write(ledger, pid, u.cfg, u.write_proof, deadline=u.deadline,
         complete=u.complete, allow_dependency_repair=u.lane != "A", source_keys=source_keys)
-    actual = _observed_snapshot(u, actual)
-    fresh, scans_now = u.fresh, u.scans_now
-    if actual is not None:
-        fresh = actual
-    if write_state is not None:
-        scans_now = write_state['scan_sig']
-    elif ledger.db.execute("PRAGMA data_version").fetchone()[0] != u.data_version:
-        scans_now = patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys)
-    selected_now = next((row for row in fresh["sources"] if u.selected_source is not None
-                         and context_plan.source_key(row) == context_plan.source_key(u.selected_source)), None)
-    if ready != 'verified':
+    fresh = _observed_snapshot(u, actual)
+    if ready != 'verified' or fresh is None:
         ledger.db.rollback()
-        changed = actual is not None and actual['source_sig'] != snapshot['source_sig']
-        if changed and u.provider is not None and u.answer_stale(actual):
+        changed = fresh is not None and fresh['source_sig'] != snapshot['source_sig']
+        if changed and u.provider is not None and u.answer_stale(fresh):
             u.provider.discard()
         return {"status": "source_changed" if changed else "deferred", "done": 0,
                 **({"reason": "patient_context_readiness_unverified"} if not changed else {})}
-    moved = (u.generation_claim is not None and not context_quota.owns(
+    # Only a replayed write proof covers the pre-lock scan rows. SQLite data_version
+    # misses commits made on this same connection while the completed unit waited.
+    scans_now = (write_state['scan_sig'] if write_state is not None else
+                 patient_context_refresh_state._scan_sig(ledger.db, pid, source_keys=source_keys))
+    # Scoped signatures deliberately ignore new sources and acquisition progress.
+    # Both still determine whether an empty overview may be saved.
+    fence = (u.generation_plan or {}).get("publication_fence") if u.lane == "A" else None
+    moved = (fence is not None and fence != patient_context_refresh_state._publication_fence(
+                 patient_context_refresh_state._overview_rows(ledger.db, pid))
+             or u.generation_claim is not None and not context_quota.owns(
                  ledger.db, pid, u.generation_claim, now=patient_context_refresh_state.time.time())
              or fresh["source_sig"] != snapshot["source_sig"] or scans_now != u.frozen_scan_sig
+             or (u.lane == "A" and u.result is not None and _empty_partial_overview(fresh))
              or patient_context_refresh_state._published_version(ledger.db, pid) != u.frozen_ver
              or (u.rescan and patient_context_refresh_sources._rescan_sig(
                  ledger.db, pid, context_plan.source_key(u.selected_source)) != u.frozen_rescan_sig)
              or snapshot["contract"].get(VERSION_KEY) != patient_context_refresh_state.CURRENT_VERSION
-             or u.selected_source is not None and (selected_now is None
-                 or (write_state['occurrence'] if write_state is not None
-                     and write_state['source_key'] == context_plan.source_key(u.selected_source)
-                     else patient_context_refresh_state._digest(
-                         patient_context_refresh_sources._source_occurrence(ledger.db, pid, selected_now)))
-                 != patient_context_refresh_state._digest(u.selected_occurrence)))
-    if moved or patient_context_refresh_state.time.monotonic() >= u.deadline:
-        # another publisher (a second lane-3 process) wrote this
-        # patient's context or progress since selection: our
-        # inputs are stale, the next unit re-selects
+             or not _selected_occurrence_matches(u, fresh, write_state))
+    if moved:
         ledger.db.rollback()
-        if u.provider is not None and moved and u.answer_stale(fresh):
+        if u.provider is not None and u.answer_stale(fresh):
             u.provider.discard()
         return {"status": "source_changed", "done": 0}
+    if patient_context_refresh_state.time.monotonic() >= u.deadline:
+        ledger.db.rollback()
+        return _completed_expired()
     return None
 
 
@@ -392,6 +412,140 @@ def _record_replacements(u):
     return None
 
 
+def _legacy_scan_wait(progress, key, now, reason):
+    """Reserve without charge, then count only confirmed endpoint unavailability.
+
+    The existing waits expire stale counts and bound the number of sources.
+    Their first entry has count zero, so a claim seeds the first 60-second
+    backoff without changing the scan header or counting an unanswered call.
+    """
+    waits = patient_context_refresh_state._next_cloud_waits(progress.get("cloud_waits"), key, now, refused=True)
+    if reason != "patient_context_endpoint_unavailable":
+        # Undo the increment for a claim or an unsent call, retaining the normal flat delay.
+        waits[key] = [max(0, waits[key][0] - 1), now + cloud_backlog_codes.deferral_delay(reason)]
+    return {**progress, "cloud_waits": waits}
+
+
+def _save_daily_scan_wait(u, *, deferred_reason=None):
+    """Claim a due local scan or extend that exact claim after a deferral.
+
+    The patient lock covers inference. Each deadline commits independently of
+    result saving, guarded by the input, scan signature and current writer.
+    """
+    import extract_llm
+    db = u.ledger.db
+    meta = u.saved["_source_meta"]
+    legacy = u.saved["held"]
+    mid = None if legacy else u.source["message_id"]
+    kind = patient_context_refresh_state.PROGRESS if legacy else patient_context_refresh_state.SCAN
+    row_meta = {} if legacy else meta
+    now = patient_context_refresh_state.time.time()
+    stamp = max(u.now, now)
+    claim = None
+    if deferred_reason is not None:
+        claim, content = u.daily_scan_retry
+    elif legacy:
+        content = u.progress
+    else:
+        content = {key: value for key, value in u.saved.items() if not key.startswith("_")}
+    if legacy:
+        key = patient_context_refresh_readiness._legacy_scan_wait_key(u.saved)
+        updated = _legacy_scan_wait(content, key, stamp, deferred_reason)
+    else:
+        updated = {**content, "next_try": stamp + cloud_backlog_codes.deferral_delay(deferred_reason)}
+    if claim is not None and content == updated:
+        return None
+    if db.in_transaction:
+        return {"status": "deferred", "done": 0, "reason": "transaction_active"}
+    try:
+        with patient_context_refresh_sources._scan_writer_wait(db, u.deadline), db:
+            db.execute("BEGIN IMMEDIATE")
+            if claim is None:
+                valid = patient_context_refresh_readiness._ready(u.saved, now, u.cfg)
+                if legacy:
+                    valid = (valid and patient_context_refresh_state._adoption_artifact_matches(
+                        db, u.frozen_ver, kind, u.pid, mid, content, row_meta)
+                        and not patient_context_refresh_state._cloud_waiting(
+                            patient_context_refresh_state._valid_cloud_waits(content.get("cloud_waits")), key, now))
+            else:
+                valid = patient_context_refresh_state._adoption_artifact_matches(
+                    db, claim, kind, u.pid, mid, content, row_meta)
+            if (not valid or not extract_llm._writer_current(full=True) or not u.current()
+                    or any(meta.get(key) != u.meta[key] for key in
+                           ("source_key", "source_sig", "source_occurrence", "contract", "model"))
+                    or patient_context_refresh_readiness._retry_signal_changed(u.saved, u.cfg)):
+                db.rollback()
+                return {"status": "source_changed", "done": 0}
+            claim = patient_context_refresh_state._replace(u.ledger, kind, u.pid, updated, row_meta, mid)
+            if not legacy:
+                frozen = patient_context_refresh_state._scan_sig(db, u.pid, source_keys=u.source_keys)
+            if not extract_llm._writer_current(full=True):
+                db.rollback()
+                return {"status": "source_changed", "done": 0}
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
+    if legacy:
+        u.progress, u.frozen_ver = updated, claim
+    else:
+        u.frozen_scan_sig = frozen
+        u.saved["next_try"] = updated["next_try"]
+    u.daily_scan_retry = claim, updated
+    return None
+
+
+def _migration_current(u, doc, meta):
+    db, pid = u.ledger.db, u.pid
+    key = meta.get("generation_input_key")
+    return (patient_context_refresh_readiness._migration_visible(db, pid, u.cfg, doc, meta)
+            and (key is None or context_quota.completed_input(
+                db, pid, key, now=patient_context_refresh_state.time.time())))
+
+
+def _save_migration(u):
+    """Discard a refused candidate without recording an ordinary publication failure."""
+    ledger, pid, plan = u.ledger, u.pid, u.generation_plan
+    stamp = max(u.now, patient_context_refresh_state.time.time())
+    progress = dict(u.progress)
+    if u.failure or u.deferred_reason:
+        attempts = progress[migration.RETRY]["attempts"] + 1
+        delay = min(10800, 60 * 2 ** min(8, attempts - 1))
+        reason = (u.failure or u.deferred_reason).removeprefix("patient_context_")
+        progress[migration.RETRY] = migration.retry(plan, reason, stamp + delay, attempts=attempts)
+    else:
+        previous, doc, meta = patient_context_refresh_state._shown_row(ledger.db, pid)
+        if previous != plan["previous_id"] or not _migration_current(u, doc, meta):
+            ledger.db.rollback()
+            return {"status": "source_changed", "done": 0}
+        progress.pop(migration.RETRY, None)
+        u.meta[migration.BINDING] = {**migration.binding(pid, u.snapshot, previous, stamp),
+                                     "operation": u.migration}
+        u.migrated_id = patient_context_refresh_state._replace(
+            ledger, patient_context_refresh_state.KIND, pid, u.result, u.meta)
+        ledger.bump_inference_analysis_epoch_tx()
+    u.migrated_progress = patient_context_refresh_state._replace(
+        ledger, patient_context_refresh_state.PROGRESS, pid, progress, {})
+    u.progress = progress
+
+
+def _verify_migration(u):
+    """Verify the publication, accounting and progress after the last write, before commit."""
+    if not getattr(u, "migration", None):
+        return None
+    db, pid = u.ledger.db, u.pid
+    verified = patient_context_refresh_state._adoption_artifact_matches(
+        db, u.migrated_progress, patient_context_refresh_state.PROGRESS, pid, None, u.progress, {})
+    if not u.failure and not u.deferred_reason:
+        current, doc, meta = patient_context_refresh_state._shown_row(db, pid)
+        verified = (verified and current == u.migrated_id
+                    and patient_context_refresh_state._adoption_artifact_matches(
+                        db, current, patient_context_refresh_state.KIND, pid, None, u.result, u.meta)
+                    and _migration_current(u, doc, meta))
+    if not verified:
+        db.rollback()
+        return {"status": "source_changed", "done": 0}
+    return None
+
+
 def _save_records(u):
     """In the save transaction, write the unit's outcome, its retry state and the patient's progress; an audit that
     adopts a source (lane C) may make only its counted writes.
@@ -400,6 +554,10 @@ def _save_records(u):
     import extract_llm
     ledger, cfg, pid, lane, snapshot, meta, now = u.ledger, u.cfg, u.pid, u.lane, u.snapshot, u.meta, u.now
     failure, deferred_reason, result, saved, source = u.failure, u.deferred_reason, u.result, u.saved, u.source
+    if getattr(u, "migration", None):
+        return _save_migration(u)
+    if lane == "B" and snapshot.get("_chat_review"):
+        return revision_review.save_tx(u)
     adoption_writes = ([0] if lane == "C" and u.source_quality_identity is not None else None)
     adoption_before = ledger.db.total_changes
     adoption_epoch = None
@@ -418,9 +576,10 @@ def _save_records(u):
         key = _BREAKDOWN_KEYS[failure]
         breakdown[key] = breakdown.get(key, 0) + 1
     import local_llm
-    same_reason = failure if lane == "B" and failure else None
+    same_reason = getattr(u, "scan_failure_reason", failure) if lane == "B" and failure else None
+    repeated = same_reason and prior.get("failure") == failure and prior.get("same_reason", failure) == same_reason
     same_streak = ((prior.get("same_reason_streak") if type(prior.get("same_reason_streak")) is int else 0) + 1
-                   if same_reason and prior.get("failure") == failure else 1 if same_reason else 0)
+                   if repeated else 1 if same_reason else 0)
     retry = {"failure": failure,
              "failure_breakdown": breakdown,
              "held": (failure in ("patient_context_unsplittable_assertion", "patient_context_original_unit_unverified")
@@ -449,9 +608,9 @@ def _save_records(u):
         progress["wait_reason"] = deferred_reason.partition(":")[0]
         _save_summary_quality_wait(u, quality, wait)
         if (patient_context_refresh_state.quality_refused(quality)
+                and not _independent_publication(ledger.db, pid, cfg, snapshot)
                 and patient_context_refresh_state._drop_kept_tx(ledger.db, pid)):
-            # The quality check refused the newer overview: the published one kept beside it is no
-            # longer shown either, as when the newer one replaced it.
+            # A refusal of the same evidence cannot be bypassed through the kept row.
             ledger.bump_inference_analysis_epoch_tx()
     elif lane == "A":
         progress.pop("quality_state", None)
@@ -479,7 +638,7 @@ def _save_records(u):
                 content, meta, source["message_id"])
     if lane == "C" and chosen and patient_context_refresh_state.quality_state(
             deferred_reason, patient_context_refresh_state.SOURCE_QUALITY) is not None:
-        _save_audit_hold(u)
+        _save_audit_hold(u, clock=patient_context_refresh_state.time.time)
     if not failure and result is not None:
         if lane == "A":
             proof_changed = _save_overview(u)
@@ -539,6 +698,8 @@ def _save_cloud_wait(u):
     waits = patient_context_refresh_state._next_cloud_waits(
         u.progress.get("cloud_waits"), patient_context_refresh_state._cloud_wait_key(scope, u.cloud_wait_unit),
         max(u.now, patient_context_refresh_state.time.time()), refused=refused)
+    if u.deferred_reason is None and getattr(u, "daily_scan_retry", None) and u.saved.get("held"):
+        waits.pop(patient_context_refresh_readiness._legacy_scan_wait_key(u.saved), None)
     if waits:
         u.progress["cloud_waits"] = waits
     else:
@@ -580,12 +741,31 @@ def _save_summary_quality_wait(u, quality, wait):
 _AUDIT_HOLD_DROPPED = ("failure", "held", "attempts", "failure_at")
 
 
-def _save_audit_hold(u):
+def _save_audit_hold(u, *, clock=None):
     """Lane C: keep a held or refused audit with the source's row, with when it may run again."""
     ledger, cfg, pid, saved, source = u.ledger, u.cfg, u.pid, u.saved, u.source
     quality = patient_context_refresh_state.quality_state(
         u.deferred_reason, patient_context_refresh_state.SOURCE_QUALITY)
-    if quality == "unknown" and getattr(u, "_source_quality_transient_unknown", False):
+    if (quality == "deferred" and not u.source_quality_unknown_held
+            and saved.get("quality_state") == "unknown" and patient_context_refresh_sources._reask_due(saved)):
+        # The judge can stop after selection. A peer may already have reasked the
+        # question: an in-flight reask stays unknown but has no further reask time.
+        import semantic_runtime
+        try:
+            identity = patient_context_refresh_sources._source_quality_capture(
+                ledger.db, pid, cfg, context_plan.source_key(source),
+                patient_context_refresh_state._quality_assessment_for_config(cfg), route=u.snapshot["route"],
+                rescan_signal_key=u.rescan_signal_key if u.rescan else None)["identity"]
+            due = semantic_runtime.patient_source_reask_at(ledger.db, pid, identity, identity["fact_ids"])
+            unresolved = due is not None or semantic_runtime.patient_summary_request_problem(
+                ledger.db, pid, identity, identity["fact_ids"], purpose="source") is not None
+        except (ValueError, KeyError, TypeError):
+            return  # An unverifiable deferral cannot release the existing hold.
+        if unresolved:
+            quality = "unknown"
+            u.source_quality_unknown_held = due is not None
+            u.source_quality_reask_at = due
+    elif quality == "unknown" and getattr(u, "_source_quality_transient_unknown", False):
         quality = "deferred"
     # A hold, a failure and a negative receipt of this attempt stay with the row's chunks
     # until an audit of them passes; releasing the hold only lets that audit run.
@@ -607,8 +787,10 @@ def _save_audit_hold(u):
                                  or patient_context_refresh_state.quality_refused(quality) else None),
          "quality_hold_key": key,
          "quality_repeats": repeats,
-         "quality_reask_at": u.source_quality_reask_at if waits else None,
-         "next_try": u.now + (0 if quality == "pending" else wait)}
+         "quality_reask_at": u.source_quality_reask_at if waits else None}
+    # Read the clock after the save-time rechecks so they cannot consume the wait.
+    retry_from = max(u.now, clock()) if clock is not None else u.now
+    content["next_try"] = u.now if quality == "pending" else retry_from + wait
     if u.rescan:
         content["rescan_state"] = "held" if patient_context_refresh_state.quality_refused(quality) else "complete"
         patient_context_refresh_state._write_rescan_scan_tx(
@@ -616,6 +798,15 @@ def _save_audit_hold(u):
     else:
         patient_context_refresh_state._replace(ledger, patient_context_refresh_state.SCAN, pid,
             content, u.meta, source["message_id"])
+
+
+def _independent_publication(db, pid, cfg, snapshot):
+    """A refused candidate cannot revoke a still-valid publication on different originals."""
+    _, meta = patient_context_refresh_state._shown(db, pid)
+    if (meta.get("published") is not True
+            or patient_context_refresh_readiness._overview_input_matches(db, pid, cfg, meta, snapshot)):
+        return False
+    return patient_context_refresh_readiness.context_view_input(db, pid, cfg=cfg) is not None
 
 
 def _save_overview(u):
@@ -634,9 +825,16 @@ def _save_overview(u):
     usable = (not scan_rows or any(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows)) \
         and all(patient_context_refresh_sources._scan_publishable(scan) for scan in scan_rows)
     intact = patient_context_refresh_state._sources_intact(snapshot["sources"]) and snapshot["attachment_coverage"]["complete"]
-    quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
-    prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
-        ledger.db, pid, quality_input_key)
+    if u.quality_skipped and u.quality_identity is not None:
+        # Use the same fenced inputs as the receipt check. A later PASS can
+        # resolve an earlier failure under a different route or scope.
+        refreshed = getattr(u, "refreshed_quality", None) or {}
+        prior_failure = patient_context_quality_receipts._quality_skip_blocked(
+            ledger.db, pid, u.quality_identity, alternate_input_keys=refreshed.get("alternate_input_keys"))
+    else:
+        quality_input_key = (u.quality_identity or {}).get("input_key", u.summary_input_key)
+        prior_failure = patient_context_quality_receipts._summary_prior_quality_failure(
+            ledger.db, pid, quality_input_key)
     quality_ok = (not (u.quality_required or prior_failure) or u.quality_identity is not None
                   and (not u.quality_skipped or not prior_failure))
     ready = bool(patient_context_refresh_state.options(cfg)["publication"] and usable and intact
@@ -647,25 +845,30 @@ def _save_overview(u):
     # it private: waiting for its quality check, an earlier scan generation still being
     # rescanned one by one (``_publication_route(prior=True)``), or a failed or incomplete
     # scan. The display keeps reading the published row, under its own checks, until this
-    # one is published or refused (``_save_records``). Two exceptions replace it as before:
-    # publication is switched off, so the newer overview will never be published and nothing
-    # may sit behind a kept one; and a quality refusal of this input, where a recorded quality
-    # failure of the same input keeps the newer overview out of publication — the quality
-    # path is unchanged. That refusal does not condemn an already published row of an earlier
-    # scan generation, so ``prior_generation`` below still keeps that row.
+    # one is published. A refusal applies to the same evidence, not an independently
+    # verified earlier cohort. Publication off still forbids the kept row.
     shown_id, _, shown_meta = patient_context_refresh_state._shown_row(ledger.db, pid)
     waits_for_quality = ready and u.quality_required and u.quality_identity is None
     prior_generation = (not published and shown_meta.get("published") is True
                         and patient_context_refresh_state._prior_scan_contract(shown_meta.get("contract")))
     quality_refused_input = not published and bool(prior_failure) and not quality_ok and not waits_for_quality
+    if published:
+        progress.pop(migration.RETRY, None)
+        u.meta[migration.BINDING] = migration.binding(pid, snapshot, shown_id, patient_context_refresh_state.time.time())
     patient_context_refresh_state._replace(ledger, patient_context_refresh_state.KIND, pid, result, {**u.meta, "summary_checked": True,
         "scan_sig": u.frozen_scan_sig,
+        # Scoped coverage counts omitted sources only. A failed scan can be inside the published scope.
+        "all_scans_usable": all(patient_context_refresh_sources._scan_usable(scan) for scan in scan_rows),
+        # Carry the earlier publication forward even when this overview is itself partial or private.
+        "prior_full_publication": bool(prior_meta.get("prior_full_publication")
+            or prior_meta.get("published") is True and not patient_context_refresh_sources._partial_overview(prior_meta)),
         "scan_facts_sig": patient_context_refresh_sources._scan_facts_sig(snapshot["sources"], saved_scans),
         "publication_requested": patient_context_refresh_state.options(cfg)["publication"],
         "published": published},
         keep=shown_id if (shown_meta.get("published") is True and not published
                           and patient_context_refresh_state.options(cfg)["publication"]
-                          and (prior_generation or not quality_refused_input)) else None)
+                          and (prior_generation or not quality_refused_input
+                               or _independent_publication(ledger.db, pid, cfg, snapshot))) else None)
     progress["summary_pending"] = bool(u.quality_required and u.quality_identity is None)
     if u.generation_plan.get("rebuilt"):
         progress.pop("rebuild_summary", None)   # the rebuilt sources have their overview
@@ -954,7 +1157,7 @@ def _save_accounting(u):
             ledger, reservation, failure_reason=failure_reason)
     if u.generation_claim is not None:
         outcome = ('complete' if not failure and u.deferred_reason is None else
-            'failed' if (failure in _VALIDATION_FAILURES
+            'failed' if (failure in _VALIDATION_FAILURES or failure == 'patient_context_migration_evidence_lost'
             or u.deferred_reason == 'summary_quality_failed') and not u.generation_uncertain else 'unknown')
         if not context_quota.finish_tx(ledger.db, pid, u.generation_claim,
                 now=patient_context_refresh_state.time.time(), outcome=outcome):
