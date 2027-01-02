@@ -143,6 +143,12 @@ def test_other_amounts_of_a_drug_follow_the_same_rule(key, name, one, other):
     assert (current["text"], current["refs"], previous) == (one, ["fact-1", "fact-2"], None) and now["attention"] == []
 
 
+def test_how_often_it_is_taken_is_not_ordered_by_the_clock():
+    now = _now(_amount(1, "本日8時、合成薬Aを1日2回服用しました。", "1日2回", key="actual_frequency"),
+               _amount(2, "本日8時30分、合成薬Aを1日3回服用しました。", "1日3回", key="actual_frequency"))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
 def test_every_report_of_a_disputed_amount_is_listed_and_stays_so_the_next_day():
     day = [_amount(1, ONE + "。", "1錠"), _amount(2, "本日8時30分、合成薬Aを2錠服用。", "2錠"), _amount(3, "本日9時、合成薬Aを1錠服用。", "1錠")]
     now = _now(*day, _amount(4, ONE + "。", "1錠", day=1))
@@ -164,6 +170,17 @@ def test_amounts_of_two_named_doses_are_ordered():
     now = _now(_amount(1, "本日8時、朝食後の合成薬Aを1錠服用。", "1錠"), _amount(2, "本日12時、昼食後の合成薬Aを2錠服用。", "2錠", hours=13))
     (current, previous), = _rows_of(now, "実際の服用量")
     assert (current["text"], previous["text"], now["attention"]) == ("2錠", "1錠", [])
+
+
+def test_amounts_taken_as_needed_are_ordered_only_where_both_uses_are_stated():
+    """「2錠服用。」 does not say that it was taken, so its day is not told apart and stays to be checked."""
+    def now(end):
+        return _now(_amount(1, "本日8時、頓服の合成薬Aを1錠服用しました。", "1錠"),
+                    _amount(2, "本日14時、頓服の合成薬Aを2錠服用" + end, "2錠", hours=14))
+
+    (current, previous), = _rows_of(now("しました。"), "実際の服用量")
+    assert (current["text"], previous["text"], now("しました。")["attention"]) == ("2錠", "1錠", [])
+    assert now("。")["rows"] == [] and _reasons(now("。")) == [("conflicting", ["fact-1", "fact-2"])]
 
 
 def test_an_amount_of_a_day_and_one_of_a_dose_are_never_compared():
