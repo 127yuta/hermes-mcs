@@ -410,6 +410,22 @@ async function checkStaleSnapshotBand() {
     for (const band of listBands()) band.remove();
   }
 }
+// A case lists its imported posts newest first by posting time, whatever order they were imported in.
+async function checkCoopCaseEventOrder() {
+  const holder = document.createElement("div");
+  document.body.append(holder);
+  try {
+    const event = (id, at) => ({event_id: id, template_no: 1, event_kind: "report", sender_name: `合成${id}`,
+      posted_at: at && new Date(at * 1000).toISOString(), posted_at_ts: at});
+    // Imported 10:00, then an older 09:00 post, then one with no time, then another 10:00 post.
+    const events = [event(1, 1796000000), event(2, 1795996400), event(3, null), event(4, 1796000000)];
+    vm.runInContext("coopEventList", sandbox)(7, holder, async () => ({events}));
+    await settle();
+    assert.deepEqual([...holder.querySelectorAll("li")].map(item => /合成(\d)/.exec(content(item))[1]), ["4", "1", "2", "3"]);
+  } finally {
+    holder.remove();
+  }
+}
 async function checkCoopCopySafety() {
   const run = code => vm.runInContext(code, sandbox);
   const hc = run("hc"), saved = {actor: hc.actor, patient: hc.patient, view: hc.view};
@@ -2025,6 +2041,7 @@ async function checkCoopPanels(run, main) {
   assert.equal(main.querySelector("pre"), null, "no empty draft box without a draft text");
   run('hc.officeWide = true');
   sandbox.setScreen = savedSetScreen;
+  await checkCoopCaseEventOrder();
   await checkCoopCopySafety();
   // A refused clipboard write leaves the fetched text selectable by hand.
   const savedNavigator = sandbox.navigator, savedApi = sandbox.api;
