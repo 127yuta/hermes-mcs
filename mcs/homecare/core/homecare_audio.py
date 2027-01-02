@@ -919,10 +919,20 @@ def piece_meeting_tx(db, meeting_id, audio_id, seq, pcm_b64, *, actor, actor_con
     return _commit_piece_tx(db, row, audio_id, seq, data, refusal, {"meeting_id": meeting_id}, actor=actor, now=now)
 
 
-def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_context, now, received_at):
+def _started_here(row, actor, actor_context):
+    """この区間を始めた職員の、同じサインインからの停止か。``actor_context`` の無い内部の呼出しは職員だけを見る。"""
+    if row["actor"] != actor:
+        return False
+    return actor_context is None or (actor_context.get("auth_method") == "session"
+                                     and actor_context.get("staff_id") == actor
+                                     and actor_context.get("session_tag") == row["session_tag"])
+
+
+def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, actor_context, reason, audit_context, now, received_at):
     if row["state"] == "recording":
-        whole = (reason != "interrupted" and last_seq == row["next_seq"] - 1
-                 and _live(row, now, received_at=received_at))
+        # 別の職員・端末の停止も受け付けるが、始めた端末の残りの片が届かなくなるので欠けを残す。
+        whole = (_started_here(row, actor, actor_context) and reason != "interrupted"
+                 and last_seq == row["next_seq"] - 1 and _live(row, now, received_at=received_at))
         _close(db, "audio_id=?", (audio_id,), whole=whole, now=now)
         audit(db, actor, "audio.stop", audio_id, None, {
             **audit_context, "state": "sealed" if whole else "interrupted",
@@ -930,9 +940,9 @@ def _stop_segment_tx(db, row, audio_id, last_seq, *, actor, reason, audit_contex
         })
 
 
-def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None, received_at=None):
-    """Close a segment. It is whole only when a person stopped it or closed its screen (``reason``) and the device's
-    last piece is the last one received; anything else keeps a gap. Stopping is always allowed."""
+def stop_tx(db, visit_id, audio_id, last_seq, *, actor, actor_context=None, reason, now=None, received_at=None):
+    """Close a segment. It is whole only when the sign-in that started it stopped it or closed its screen (``reason``)
+    and the device's last piece is the last one received; anything else keeps a gap. Stopping is always allowed."""
     if not db.in_transaction:
         raise RuntimeError("audio write outside transaction")
     now = time.time() if now is None else now
@@ -942,7 +952,7 @@ def stop_tx(db, visit_id, audio_id, last_seq, *, actor, reason, now=None, receiv
     if reason not in STOP_REASONS:
         raise InvalidFields(["reason"])
     row = _row(db, visit_id, audio_id)
-    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
+    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, actor_context=actor_context, reason=reason,
                      audit_context={"visit_id": visit_id}, now=now, received_at=received_at)
     return public(_row(db, visit_id, audio_id))
 
@@ -961,7 +971,7 @@ def stop_meeting_tx(db, meeting_id, audio_id, last_seq, *, actor, actor_context=
     if reason not in STOP_REASONS:
         raise InvalidFields(["reason"])
     row = _meeting_row(db, meeting_id, audio_id)
-    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, reason=reason,
+    _stop_segment_tx(db, row, audio_id, last_seq, actor=actor, actor_context=actor_context, reason=reason,
                      audit_context={"meeting_id": meeting_id}, now=now, received_at=received_at)
     return public(_meeting_row(db, meeting_id, audio_id))
 

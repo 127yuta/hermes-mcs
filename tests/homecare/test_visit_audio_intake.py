@@ -483,3 +483,14 @@ def test_a_restricted_launch_cannot_reach_a_visit_outside_it(ready):
     with pytest.raises(ValueError, match="project_not_allowed"):
         status(db, visit, {12})
     assert db.execute("SELECT count(*) FROM visit_audio").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("by_other_staff", [False, True])
+def test_a_stop_from_another_sign_in_keeps_a_gap(ready, by_other_staff):
+    db, actor, other, _patient, visit = ready
+    stopper = other if by_other_staff else actor
+    segment = start(db, actor, visit)
+    piece(db, actor, visit, segment["audio_id"], 0, pcm(100))
+    answer = write(db, stopper, "audio.stop", {"visit": visit, "audio": segment["audio_id"], "last_seq": 0,
+                                               "reason": "stopped"}, context=session(stopper, tag="b" * 32))
+    assert (answer["segment"]["state"], answer["segment"]["has_gap"]) == ("interrupted", True)
