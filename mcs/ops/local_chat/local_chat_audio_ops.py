@@ -728,11 +728,11 @@ def _compute_window_aggregate(db, *, now_ts: float, window_seconds: int, install
         else "NULL AS j_attempt, NULL AS j_failure_count, NULL AS j_defer_count, "
              "NULL AS j_diar_state, NULL AS j_has_gap, NULL AS j_updated_at"
     )
-    # 話者分離は版ごとに行が増えるので、最新の1行だけを結合して録音の重複を防ぐ。
+    # 話者分離は版ごとに行が増えるので、現行の文字版の最新1行だけを結合する。
     diar_join = (
         "LEFT JOIN visit_transcript_diarizations d ON d.diarization_id = "
         "(SELECT x.diarization_id FROM visit_transcript_diarizations x WHERE x.audio_id = a.audio_id "
-        "ORDER BY x.transcript_version DESC, x.diarization_version DESC LIMIT 1) "
+        "AND x.transcript_version = t.version ORDER BY x.diarization_version DESC LIMIT 1) "
         if has_diar
         else ""
     )
