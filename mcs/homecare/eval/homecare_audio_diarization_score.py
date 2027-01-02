@@ -768,12 +768,13 @@ def _compute_critical_terms(
     }
 
 
+# 英字の単位は後ろに英字が続かないときだけ読む（``label`` の ``l`` などを単位にしない）。
 _UNIT = (
-    r"(?:ミリグラム|ミリリットル|マイクログラム|ミリ|グラム|リットル|mcg|mg|ml|μg|ug|kg|g|l|"
+    r"(?:ミリグラム|ミリリットル|マイクログラム|ミリ|グラム|リットル|(?:mcg|mg|ml|μg|ug|kg|g|l)(?![A-Za-z])|"
     r"錠|包|回|個|枚|本|滴|単位|カプセル|%|時間|分|秒|日|週|か月|ヶ月|カ月|月|年|時|度)"
 )
-_PER = r"(?:ミリリットル|リットル|ml|min|hr|day|kg|l|h|d|時間|時|分|秒|日|週|回)"
-_QUANTITY = re.compile(rf"(?<![0-9.])(\d+(?:\.\d+)?)({_UNIT})?(?:/({_PER}))?", re.IGNORECASE)
+_PER = r"(?:ミリリットル|リットル|(?:ml|min|hr|day|dl|kg|l|h|d)(?![A-Za-z])|時間|時|分|秒|日|週|回)"
+_QUANTITY = re.compile(rf"(?<![0-9.])(\d+(?:\.\d+)?)({_UNIT})?((?:/{_PER}){{0,2}})", re.IGNORECASE)
 # 単位が続く漢数字だけを数量にする。数を表さない語は除く。
 _KANJI_QUANTITY = re.compile(
     r"(?<![〇零一二三四五六七八九十百千])(?!一緒|一包化|一時[中的停帰保休退預]|十分(?![間後前]))"
@@ -784,11 +785,14 @@ _UNIT_ALIASES = {
     "ミリグラム": "mg", "ミリリットル": "mL", "マイクログラム": "μg", "グラム": "g", "リットル": "L",
     "mcg": "μg", "ug": "μg", "ml": "mL", "l": "L",
 }
-_PER_ALIASES = {**_UNIT_ALIASES, "min": "分", "h": "時間", "hr": "時間", "時": "時間", "d": "日", "day": "日"}
+_PER_ALIASES = {**_UNIT_ALIASES, "dl": "dL", "min": "分", "h": "時間", "hr": "時間", "時": "時間", "d": "日", "day": "日"}
 _NEGATION = re.compile(
     r"ではありません|じゃありません|ありません|ではない|じゃない|ではなく|じゃなく|でなく|ません|なかった|ない|なく|なし|"
     r"中止|不要|禁止|^いいえ|^いえ(?![にでのをはがと])|"
-    r"(?<=[まわかがばらえけべめれ])ん(?=$|かった|です|と|し|よ|ね|けど)"
+    # 「ん」の否定は動詞の語彙だけを読む（「がまん」「じかん」などの名詞を巻き込まない）。
+    r"(?:飲ま|のま|効か|変わら|かわら|わから|分から|しら|知ら|なら|おら|いら|要ら|食べ|たべ|眠れ|ねむれ|寝れ|"
+    r"でき|出来|足り|たり|痛ま|使え|使わ|かまわ|動け|歩け|出|見|(?:(?<=[はもを])|^)せ)"
+    r"ん(?=$|かった|です|ので|と|し|よ|ね|けど|が)"
 )
 _NOT_NEGATION = re.compile(r"(?:間違い|まちがい|仕方|しかた|危|あぶ)な[くい]|(?:少|すく)な[くいめ]?")
 _FILLER = re.compile(r"[はがをもにでてい]")
@@ -811,9 +815,9 @@ def _parse_speech(text: str) -> tuple[list[tuple[Decimal, str]], list[bool], Cou
         found = list(_QUANTITY.finditer(norm))
         offset = len(quantities)
         for match in found:
-            number, unit, per = match.group(1), (match.group(2) or "").lower(), (match.group(3) or "").lower()
+            number, unit = match.group(1), (match.group(2) or "").lower()
             unit = _UNIT_ALIASES.get(unit, unit)
-            if per:
+            for per in match.group(3).lower().split("/")[1:]:
                 unit += "/" + _PER_ALIASES.get(per, per)
             quantities.append((Decimal(number), unit))
             negated.append(False)
@@ -902,7 +906,7 @@ def _compute_independent_checks(
         unspoken += sum((Counter(hyp_q) - Counter(ref_q)).values())
         negation += int(ref_neg != hyp_neg)
 
-    mapping = find_optimal_speaker_mapping(refs, hyps)
+    mapping = find_optimal_speaker_mapping(refs, hyps, excluded)
     order = final_mismatch = 0
     for speaker in {_segment_speaker(s, ref=True) for s in refs}:
         if is_unassigned_speaker(speaker):
@@ -929,8 +933,9 @@ def score_utterance_recognition(ref_text: str, hyp_text: str, *, drug_terms) -> 
     """1発話の CER・薬名の欠落と偽挿入・数値単位の誤り・否定の脱落と挿入を数える。
 
     ``drug_terms`` は評価前に固定した薬名の一覧で、長い名前から重ならないように照合する。欠落の分母は
-    正解にある薬名、偽挿入の分母は正解に無い薬名。否定の脱落（対象の入れ替わりを含む）の分母は正解の
-    否定の数、挿入の分母は否定の無い節の数。正解が空（全無音）の CER は ``None``。
+    正解にある薬名、偽挿入の分母は正解に無い薬名。否定の脱落は正解にだけある否定（分母は正解の否定の数）、
+    挿入は認識にだけある否定（分母は否定の無い節の数）で、対象の入れ替わりは両方に数える。
+    正解が空（全無音）の CER は ``None``。
     """
     ref_norm, hyp_norm = normalize_text(ref_text), normalize_text(hyp_text)
     edits, _, _, insertions = edit_distance(ref_norm, hyp_norm)
@@ -939,7 +944,6 @@ def score_utterance_recognition(ref_text: str, hyp_text: str, *, drug_terms) -> 
     spoken, heard = set(pattern.findall(ref_norm)), set(pattern.findall(hyp_norm))
     ref_q, _, ref_neg, affirmative = _parse_speech(ref_text)
     hyp_q, _, hyp_neg, _ = _parse_speech(hyp_text)
-    ref_negations, hyp_negations = sum(ref_neg.values()), sum(hyp_neg.values())
     return {
         "ref_chars": len(ref_norm),
         "edits": edits,
@@ -953,10 +957,10 @@ def score_utterance_recognition(ref_text: str, hyp_text: str, *, drug_terms) -> 
         "number_unit_total": len(ref_q),
         "number_unit_missing": sum((Counter(ref_q) - Counter(hyp_q)).values()),
         "number_unit_inserted": sum((Counter(hyp_q) - Counter(ref_q)).values()),
-        "negation_total": ref_negations,
+        "negation_total": sum(ref_neg.values()),
         "negation_dropped": sum((ref_neg - hyp_neg).values()),
         "negation_insertion_opportunities": affirmative,
-        "negation_inserted": min(max(0, hyp_negations - ref_negations), affirmative),
+        "negation_inserted": sum((hyp_neg - ref_neg).values()),
     }
 
 
@@ -981,7 +985,7 @@ def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
 def score_live_speaker(ref_segments: list[dict], events: list[dict]) -> dict:
     """録音中の話者表示 ``[{"utterance_id", "shown_at_sec", "speaker"}]`` を表示時点の割当で採点する。"""
     speakers = {
-        s["utterance_id"]: _segment_speaker(s, ref=True) for s in ref_segments
+        s["utterance_id"]: str(_segment_speaker(s, ref=True)) for s in ref_segments
         if s.get("scorable") is not False and not is_unassigned_speaker(_segment_speaker(s, ref=True))
     }
     shown: dict[str, str] = {}  # 発話ごとの、その時点の表示ラベル
@@ -1002,10 +1006,18 @@ def score_live_speaker(ref_segments: list[dict], events: list[dict]) -> dict:
             name: speaker for name, speaker in bound.items()
             if any(current == name and speakers[other] == speaker for other, current in shown.items())
         }
-        if not unassigned and label not in bound and speakers[uid] not in bound.values():
-            bound[label] = speakers[uid]
+        # 今回の表示を先に結び、解けて空いた分はほかの表示中の発話で結び直す。
+        for other in ([] if unassigned else [uid]) + list(shown):
+            if shown[other] not in bound and speakers[other] not in bound.values():
+                bound[shown[other]] = speakers[other]
+        at = float(event["shown_at_sec"])
         correct = not unassigned and bound.get(label) == speakers[uid]
-        history.setdefault(uid, []).append((float(event["shown_at_sec"]), correct, unassigned))
+        history.setdefault(uid, []).append((at, correct, unassigned))
+        # 対応が変わると、書き換えていない表示中の発話の正誤も変わる。
+        for other, current in shown.items():
+            now_correct = bound.get(current) == speakers[other]
+            if other != uid and history[other][-1][1] != now_correct:
+                history[other].append((at, now_correct, False))
 
     delays: list[float] = []
     initial_wrong = initial_unassigned = final_wrong = switches = 0

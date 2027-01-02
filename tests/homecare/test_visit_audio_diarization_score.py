@@ -484,7 +484,7 @@ def test_negation_target_swaps_are_held(spoken, heard):
     ("間違いなく0.5錠です。", "確かに0.5錠です。"),
     ("2.5mgのままです。25mgに増えてはいません。", "2.5mgのままです。25mgに増えていません。"),
     ("5mlではない", "5mLではない"),
-    ("残数は1。5mgではない", "残数は1。5mgではない"),
+    ("残数は1。5mgではない", "残数は1です。5mgではない"),
     ("0.5mgです", "0.50mgです"),
 ])
 def test_equivalent_wording_is_not_held_by_independent_checks(spoken, heard):
@@ -565,3 +565,55 @@ def test_drug_names_sharing_a_prefix_use_the_longest_match():
     res = score.score_utterance_recognition("合成薬ABが0.5錠です", "合成薬AAが0.5錠です", drug_terms=terms)
     assert (res["drug_total"], res["drug_omitted"]) == (1, 1)
     assert (res["drug_insertion_opportunities"], res["drug_inserted"]) == (2, 1)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("100mg/dL", [("100", "mg/dL")]),
+    ("10g/dl", [("10", "g/dL")]),
+    ("5mg/kg/day", [("5", "mg/kg/日")]),
+    ("5mg/kg/h", [("5", "mg/kg/時間")]),
+    ("5label、5grams", [("5", ""), ("5", "")]),
+])
+def test_latin_units_need_a_boundary_and_keep_both_denominators(text, expected):
+    assert score._parse_speech(text)[0] == [(Decimal(value), unit) for value, unit in expected]
+
+
+@pytest.mark.parametrize("text", ["がまんです", "じかんです", "ごめん", "みかんです", "じゅんばんです"])
+def test_hiragana_nouns_ending_in_n_are_not_negations(text):
+    assert not score._parse_speech(text)[2]
+
+
+@pytest.mark.parametrize("text", ["5mgは飲まん", "5mgはできん", "5mgはせん", "5mgでは足りん", "5mgは見ん"])
+def test_verb_negations_ending_in_n_are_read(text):
+    assert sum(score._parse_speech(text)[2].values()) == 1
+
+
+def test_independent_mapping_ignores_unscored_time():
+    ref = [_seg("r1", "A", 0.0, 10.0, "5mg"), _seg("r2", "B", 10.0, 15.0, "10mg")]
+    hyp = [
+        _seg("h1", "S1", 0.0, 9.0, "10mg"), _seg("h2", "S2", 8.0, 10.0, "5mg"),
+        _seg("h3", "S1", 10.0, 15.0, "10mg"),
+    ]
+    res = score.score_diarization_recording(ref, hyp, unscored_regions=[(0.0, 8.0)])
+    assert res["critical_terms"]["independent_checks"]["speaker_final_value_mismatch"] == 0
+
+
+@pytest.mark.parametrize(("spoken", "heard", "opportunities"), [
+    ("合成薬Aは5mgです。眠気はありません。", "合成薬Aは5mgではありません。眠気はあります。", 1),
+    ("", "5mgではありません。", 0),
+])
+def test_inserted_negations_are_not_cancelled_by_dropped_ones(spoken, heard, opportunities):
+    res = score.score_utterance_recognition(spoken, heard, drug_terms=[])
+    assert (res["negation_inserted"], res["negation_insertion_opportunities"]) == (1, opportunities)
+
+
+def test_live_speaker_updates_other_shown_utterances_when_a_binding_changes():
+    ref = [_seg("r0", "A", 0.0, 1.0), _seg("r1", "B", 1.0, 2.0)]
+    events = [
+        {"utterance_id": "r0", "shown_at_sec": 0.5, "speaker": "S2"},
+        {"utterance_id": "r1", "shown_at_sec": 1.0, "speaker": "S2"},
+        {"utterance_id": "r0", "shown_at_sec": 1.5, "speaker": "S1"},
+    ]
+    res = score.score_live_speaker(ref, events)
+    assert res["final_wrong_count"] == 0
+    assert res["correction_delays_sec"] == [0.5]
