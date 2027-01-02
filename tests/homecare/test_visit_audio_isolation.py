@@ -15,6 +15,7 @@ import time
 import pytest
 
 import homecare_audio_isolation as iso
+import homecare_audio_probe as probe
 import homecare_transcription_engine as engine
 
 ASR_ROW = {"n": 0, "start_sample": 100, "end_sample": 1000, "text": "合成の発言です。"}
@@ -233,6 +234,40 @@ def test_verify_stage_artifact_and_command_refuse_tampering(tmp_path):
     with pytest.raises(iso.AudioIsolationError) as exc_info:
         iso.verify_stage_artifact(folder, "asr", manifest)
     assert exc_info.value.code == "audio_entity_changed"
+
+
+def test_every_audio_profile_reads_the_root_directory_itself_and_nothing_below_it(tmp_path, monkeypatch):
+    """"/" は literal の1行だけで許し、配下や全体の読取りは文面に入れない。"""
+    root = tmp_path.resolve()
+    sandbox = root / "sandbox-exec"
+    sandbox.write_text("#!/bin/sh\n", encoding="utf-8")
+    sandbox.chmod(0o755)
+    monkeypatch.setattr(engine, "SANDBOX", str(sandbox))
+    monkeypatch.setattr(engine.sys, "platform", "darwin")
+    folder = root / "data/homecare_transcription"
+    folder.mkdir(parents=True)
+    folder.chmod(0o700)
+    for name in ("engine", "model", "asr_engine", "asr_model"):
+        (folder / name).write_bytes(b"synthetic")
+        (folder / name).chmod(0o600)
+    manifest = dict.fromkeys(("engine", "model"), hashlib.sha256(b"synthetic").hexdigest())
+    executable = root / "probe-engine"
+    executable.write_bytes(b"synthetic")
+    executable.chmod(0o700)
+    workdir = root / "work"
+    workdir.mkdir(mode=0o700)
+
+    profiles = (
+        probe.build_sandbox_profile(str(executable), (str(folder / "model"),), workdir),
+        engine.command(root, manifest)[2],
+        iso.stage_command(root, "asr", manifest, sandbox=str(sandbox), platform="darwin")[2],
+    )
+
+    for profile in profiles:
+        assert profile.count('(allow file-read* (literal "/"))') == 1
+        assert '(subpath "/")' not in profile
+        assert "(allow file-read*)" not in profile and "(allow file*" not in profile
+        assert "(allow default)" not in profile and "(deny network*)" in profile
 
 
 # ---- 隔離子プロセスの異常系・境界・中断・解放確認 ----
