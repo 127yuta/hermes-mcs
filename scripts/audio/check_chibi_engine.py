@@ -2,7 +2,9 @@
 """認識の実行物を、録音の隔離の下で本番と同じ経路を通して確かめる。
 
 本番の経路（構成台帳 → run_candidate_stage）と、より厳しい旧来の文面（stage_command）の両方が通ることを
-合格にする。自明な実行物では、隔離の外を読めず書けず、ネットワークに出られないことも確かめる。
+合格にする。自明な実行物では、隔離の外を読めず書けず、ほかのプログラムを実行できず、ネットワークに出られないことも
+確かめる。本番の経路は synthetic_probe=True で呼ぶので本番の分割（run_asr）を通らず、current と launch_guard を
+渡さないので同意の再確認と排他も通らない。peak_child_rss_bytes は、このスクリプトが起動した全部の子の最大値。
 GitHub の macOS ランナー用で、合成の音声と公開されたモデルだけを使う。
 失敗したときは、原因を分けるための再実行で stderr と終了コードを出す。
 """
@@ -258,9 +260,9 @@ def check(engine: Path, model: Path, pcm: bytes, options: argparse.Namespace) ->
 
         if options.stage == "trivial":
             workdir = Path(tempfile.mkdtemp(prefix="boundary_", dir=production_root))
-            command = audio_pipeline._generation_stage_command(production_root, STAGE, candidate)
-            production["isolation"] = boundary(lambda: command(workdir), audio_probe.sandbox_env(workdir), base,
-                                               workdir)
+            production["isolation"] = boundary(
+                lambda: audio_pipeline._generation_stage_command(production_root, STAGE, candidate)(workdir),
+                audio_probe.sandbox_env(workdir), base, workdir)
             # 厳しい文面には作業領域が無い。起動コマンドが組めなければ、上の実行も失敗している。
             strict["isolation"] = boundary(lambda: strict_argv, {}, base) if strict_argv else {"ok": False}
     ok = all(result["ok"] and result.get("isolation", {"ok": True})["ok"] for result in (production, strict))

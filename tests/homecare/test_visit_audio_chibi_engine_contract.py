@@ -79,7 +79,7 @@ def test_boundary_counts_only_a_refusal_as_denied(tmp_path, monkeypatch, inside,
                ("list", "/", "again", True)]
 
     @contextlib.contextmanager
-    def fixed(base, workdir):
+    def fixed(base, workdir, readonly):
         yield targets
 
     answers = iter(([0, 0, 0], inside))

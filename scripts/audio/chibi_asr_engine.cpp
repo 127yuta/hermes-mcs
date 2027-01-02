@@ -245,6 +245,8 @@ private:
                         if (low < 0xDC00 || low > 0xDFFF) fail("header: a lone surrogate");
                         code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                     }
+                    // The options are passed on as C strings, which would end here without a word.
+                    if (code == 0) fail("header: a NUL character in a string");
                     append_utf8(out, code);
                     break;
                 }
@@ -381,13 +383,18 @@ std::vector<Row> rows_of(const speech_result * result, long long total) {
     std::string pending;
     long long previous = 0;
     const size_t count = speech_result_segment_count(result);
+    // Clamped as a double: llround of a value outside long long is unspecified.
+    const auto sample = [total](double seconds) {
+        return std::llround(std::clamp(seconds * kSampleRate, 0.0, (double) total));
+    };
     for (size_t i = 0; i < count; i++) {
         double from = 0, to = 0;
         const char * text = nullptr;
         check(speech_result_segment(result, i, &from, &to, &text), "speech_result_segment");
         if (!std::isfinite(from) || !std::isfinite(to)) fail("a segment time is not finite");
-        const long long start = std::max(std::clamp(std::llround(from * kSampleRate), 0LL, total), previous);
-        const long long end = std::clamp(std::llround(to * kSampleRate), 0LL, total);
+        if (!text) fail("a segment has no text");
+        const long long start = std::max(sample(from), previous);
+        const long long end = sample(to);
         pending += text;
         if (!visible(pending)) continue;
         if (end > start) {

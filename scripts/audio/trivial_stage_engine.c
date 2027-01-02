@@ -5,18 +5,33 @@
 //
 // instead tries each operation and prints the JSON array of their errno values (0 for success), which shows what the
 // sandbox it runs under lets an engine reach. Operations: read <file>, list <folder>, write <file>,
-// connect <port> and send <port> (TCP and UDP to 127.0.0.1).
+// connect <port> and send <port> (TCP and UDP to 127.0.0.1), modify <file> (open an existing file for writing and
+// change nothing) and exec <program> (spawn it and wait for a clean exit).
 
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+// posix_spawn returns its error number. A program that starts and then fails is -1, which is not a refusal.
+static int spawn(const char *program) {
+    char *const arguments[] = {(char *)program, NULL};
+    char *const environment[] = {NULL};
+    pid_t child;
+    int status = 0;
+    const int error = posix_spawn(&child, program, NULL, NULL, arguments, environment);
+    if (error) return error;
+    if (waitpid(child, &status, 0) != child) return errno ? errno : -1;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
 
 static int attempt(const char *operation, const char *target) {
     int result = 0;
@@ -29,6 +44,7 @@ static int attempt(const char *operation, const char *target) {
         closedir(folder);
         return result;
     }
+    if (strcmp(operation, "exec") == 0) return spawn(target);
     int fd = -1;
     char byte = 'x';
     if (strcmp(operation, "read") == 0) {
@@ -37,6 +53,9 @@ static int attempt(const char *operation, const char *target) {
     } else if (strcmp(operation, "write") == 0) {
         fd = open(target, O_WRONLY | O_CREAT, 0600);
         if (fd < 0 || write(fd, &byte, 1) != 1) result = errno ? errno : -1;
+    } else if (strcmp(operation, "modify") == 0) {
+        fd = open(target, O_WRONLY);
+        if (fd < 0) result = errno ? errno : -1;
     } else if (strcmp(operation, "connect") == 0 || strcmp(operation, "send") == 0) {
         struct sockaddr_in address = {0};
         address.sin_family = AF_INET;

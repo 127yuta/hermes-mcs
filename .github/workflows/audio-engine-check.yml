@@ -1,7 +1,7 @@
 name: audio-engine-check
 
 # 訪問録音の認識の実行物（speech.cpp + chibi-asr-v2）が、録音の隔離の下で動くかを段ごとに確かめる。
-# 段1: 隔離の下で自明な実行物が動き、許していないものを読めず、書けず、ネットワークに出られないか。
+# 段1: 隔離の下で自明な実行物が動き、許していないものを読めず、書けず、実行できず、ネットワークに出られないか。
 # 段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
 # 段1・段3は本番の経路の文面と、より厳しい旧来の文面（stage_command）の両方が通れば合格にする。
 # 段3の後に、録音中の認識がどれだけ遅れるかを測る（合否に使わない）。
@@ -38,7 +38,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 45
     env:
-      MODEL_URL: https://huggingface.co/simulacra-inc/chibi-asr-v2-GGUF/resolve/main/chibi-asr-25M-v2-F16.gguf
+      MODEL_URL: https://huggingface.co/simulacra-inc/chibi-asr-v2-GGUF/resolve/b63e348abc401d058a39f805735603cd6d707ade/chibi-asr-25M-v2-F16.gguf
       MODEL_BYTES: "51408960"
       MODEL_SHA256: 929b544f5363f36f5ae59a2c7e607d289e9fd22a84cc178619b578a47c16c615
       SPOKEN_TEXT: 今日は血圧の薬を朝に一錠飲みました。痛みはありません。
@@ -170,7 +170,7 @@ jobs:
             echo "- ステップ: 段1 $STAGE1 / 段2 $STAGE2 / 段3 $STAGE3"
             echo "- 本番の文面（合否）: 段1 $(verdict "$out/stage1.json" production) / 段3 $(verdict "$out/stage3.json" production)"
             echo "- 厳しい文面（合否）: 段1 $(verdict "$out/stage1.json" strict) / 段3 $(verdict "$out/stage3.json" strict)"
-            echo "- 隔離の外を読めない・書けない・ネットワークに出られない（合否）:"
+            echo "- 隔離の外を読めない・書けない・実行できない・ネットワークに出られない（合否）:"
             boundary "$out/stage1.json"
             echo "- 作業領域に残ったもの（本番の文面）: 段1 $(leftovers "$out/stage1.json") / 段3 $(leftovers "$out/stage3.json")"
             echo "- macOS: $(sw_vers -productVersion) / $(sysctl -n hw.model) / $(sysctl -n machdep.cpu.brand_string)"
