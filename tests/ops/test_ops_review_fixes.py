@@ -822,6 +822,18 @@ def test_a_page_that_cannot_be_recorded_offers_no_preview(tmp_path):
         assert (record["project_id"], record["shown"], record["channel"]) == (None, 2, "scope=all")
         assert "grant=" in both["items"][0]["attachment_files"][0]["preview"]
         assert "grant=" in both["replies"][0]["attachment_files"][0]["preview"]
+        # The same screen with an image in one room only still names no room.
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        one = {"items": page()["items"]}
+        local_chat_previews.offer_previews(obj, "chats", "", one)
+        record = obj.audits[0][1]
+        assert "grant=" in one["items"][0]["attachment_files"][0]["preview"] and "patients" not in record
+        assert (record["project_id"], record["shown"], record["channel"]) == (None, 1, "scope=all")
+        # One patient's page names its room, and a searched page says so without the search term.
+        obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=True)
+        local_chat_previews.offer_previews(obj, "senders", "project=1&q=x", {"items": page()["items"]})
+        record = obj.audits[0][1]
+        assert (record["project_id"], record["patients"], record["query"]) == (1, [1], True)
         # A normal launch has no staff member and no access log: the loopback page gets plain links.
         obj, _sent, _jsoned, _errors = _preview_handler(store.db, tmp_path, resident=False)
         local_page = page()

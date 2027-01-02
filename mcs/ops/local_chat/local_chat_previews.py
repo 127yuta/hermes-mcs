@@ -46,14 +46,18 @@ def preview_actor(handler):
     return handler.user["staff_id"], getattr(handler, "login", None)
 
 
+def _named_room(query):
+    """The room a request names, or None: plain ASCII digits only, as the read itself requires."""
+    asked = parse_qs(query or "", max_num_fields=10).get("project", [])
+    return int(asked[0]) if len(asked) == 1 and asked[0].isascii() and asked[0].isdigit() else None
+
+
 def _page_files(kind, query, page):
     """(attachment row, its room) for every attachment a page of posts, or one post's attachment list, carries."""
     if kind == "attachments":
-        asked = parse_qs(query or "", max_num_fields=10).get("project", [])
-        if len(asked) != 1 or not (asked[0].isascii() and asked[0].isdigit()):
-            return
-        for file in page.get("items") or ():
-            yield file, int(asked[0])
+        room = _named_room(query)
+        for file in () if room is None else page.get("items") or ():
+            yield file, room
         return
     for key in ("items", "replies"):
         for post in page.get(key) or ():
@@ -90,11 +94,14 @@ def offer_previews(handler, route, query, result):
 
     A normal launch offers them to its own loopback page. A resident server records the page once as
     ``mcs_attachment_list`` and grants exactly these images to this staff member for a short time; a page
-    that cannot be recorded offers none. A screen of many patients is recorded by its range and count, as
-    its own read is. Opening an original stays with ``api/mcs-attachment``."""
+    that cannot be recorded offers none. The record follows the page's own read: it names the room only
+    when the request does, so a screen of many patients keeps its range and count however many of them
+    have an image, and it says whether the page was searched. Opening an original stays with
+    ``api/mcs-attachment``."""
     if route in PREVIEW_ROUTES:
-        _offer(handler, _page_files(route, query, result), lambda rooms: local_chat_access.fields(
-            route, query, rooms[0] if len(rooms) == 1 else None, rooms))
+        searched = bool(parse_qs(query or "", max_num_fields=10).get("q"))
+        _offer(handler, _page_files(route, query, result), lambda rooms: {
+            "query": searched, **local_chat_access.fields(route, query, _named_room(query), rooms)})
 
 
 def offer_sheet_previews(handler, route, query, result):
