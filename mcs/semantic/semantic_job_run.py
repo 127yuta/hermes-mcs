@@ -322,6 +322,26 @@ def _local_progress(db, row, meta, bundle, owner, *, returning=False):
     return pages
 
 
+def _summary_answer_recorded(db, pid, item, proof, reserved):
+    """A repair can persist PENDING after a cutoff, without a verdict for its new text."""
+    summary_id = proof.get("summary_artifact_id")
+    if type(summary_id) is not int or not reserved < summary_id < item["artifact_id"]:
+        return False
+    summary = db.execute(
+        "SELECT meta FROM artifacts WHERE artifact_id=? AND project_id=? AND message_id=? AND kind=?",
+        (summary_id, pid, item["message_id"], semantic_policy.KIND_SUMMARY)).fetchone()
+    meta = strict_json(summary["meta"]) if summary else None
+    if not isinstance(meta, dict) or not is_current(meta) or meta.get("invalidated") or meta.get("stale"):
+        return False
+    origin = meta.get("provider_provenance")
+    return (isinstance(origin, dict) and origin.get("stage") == "summary" and origin.get("jev") == "done"
+            and semantic_store.valid_fingerprint(proof.get("summary_hash"))
+            and origin.get("result_hash") == proof.get("summary_hash")
+            and origin.get("source_fingerprint") == meta.get("fingerprint") == proof["fingerprint"]
+            and origin.get("policy_fingerprint") == meta.get("policy_fingerprint") == proof["policy_fingerprint"]
+            and origin.get("target_revision") == meta.get("target_revision") == proof.get("target_revision"))
+
+
 def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
     """A delayed write for a sibling or earlier stage cannot settle this request."""
     reserved = _judge_usage_id(db, token, payload, after_bundle=row["artifact_id"], reservations_only=True)
@@ -351,14 +371,29 @@ def _external_progress_recorded(db, token, payload, row, fp, policy, targets):
         if len(targets) == 1:
             kinds += progress_kinds["summary"]
     for item in db.execute(
-            "SELECT meta FROM artifacts WHERE artifact_id>? AND project_id=? AND model=? "
+            "SELECT artifact_id,kind,message_id,meta,content FROM artifacts WHERE artifact_id>? AND project_id=? AND model=? "
             f"AND kind IN ({','.join('?' * len(kinds))}) AND message_id IN ({','.join('?' * len(targets))}) "
             "ORDER BY artifact_id DESC",
             (reserved, token.project_id, row["model"], *kinds, *targets)):
         proof = strict_json(item["meta"])
-        if (isinstance(proof, dict) and proof.get("fingerprint") == fp and proof.get("policy_fingerprint") == policy
-                and is_current(proof) and not proof.get("invalidated") and not proof.get("stale")):
-            return True  # The stage validates its own answer before reuse or continuation.
+        if (not isinstance(proof, dict) or proof.get("fingerprint") != fp or proof.get("policy_fingerprint") != policy
+                or proof.get("invalidated") or proof.get("stale")):
+            continue
+        if item["kind"] == semantic_policy.KIND_ASSESS and proof.get("fact_id") is not None:
+            # Per-medication answers have their own schema, not the primary assessment's version.
+            content = strict_json(item["content"])
+            if (isinstance(content, dict) and proof.get("source_fingerprint") == fp
+                    and (VERSION_KEY not in proof or is_current(proof))
+                    and semantic_store._valid_detail_assessment(content, proof, item["message_id"])
+                    and proof["dimension"] in jev.MED_DETAIL_QUESTIONS
+                    and content["choice"] in jev.MED_DETAIL_QUESTIONS[proof["dimension"]][1]):
+                return True
+            continue
+        if not is_current(proof):
+            continue
+        if item["kind"] == KIND_AUDIT and not _summary_answer_recorded(db, token.project_id, item, proof, reserved):
+            continue
+        return True  # The stage validates its own answer before reuse or continuation.
     return False
 
 
