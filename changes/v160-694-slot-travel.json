@@ -13,6 +13,7 @@
     "mcs/homecare/core/homecare_schedule.py",
     "mcs/homecare/core/homecare_slot_travel.py",
     "mcs/views/local_chat/schedule_slots.js",
-    "docs/guides/LOCAL_CHAT.md"
+    "docs/guides/LOCAL_CHAT.md",
+    "docs/guides/manual/visits.md"
   ]
 }
