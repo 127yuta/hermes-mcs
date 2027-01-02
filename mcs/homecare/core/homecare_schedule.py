@@ -269,6 +269,8 @@ def travel_warning(db, registry, visit, *, position_patient_ids=None):
     end_min = start_min + separate_minutes(db, visit, day).value
     if end_min > 1440:
         return []
+    if visit.get("kind") in registry.manual_destinations or visit.get("kind") in registry.remote_visit_kinds:
+        return []
     positions = _positions_on(db, day, patient_ids=position_patient_ids)
     patient_point = positions.get(visit.get("patient_id"))
     if patient_point is None:
