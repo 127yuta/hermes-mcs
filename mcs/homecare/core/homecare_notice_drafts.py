@@ -38,7 +38,8 @@ def active_rooms(db, patient_id):
     return [r["project_id"] for r in rows]
 
 
-def generate(db, patient_id, day, *, notified, current, office_name, schedule_version, now=None):
+def generate(db, patient_id, day, *, notified, current, office_name, schedule_version, now=None,
+             link_generation=None):
     """予定の変化から下書きを作る。同じ患者・日の未送信があれば束ねて更新する。
 
     notified: 相手へ伝えた時刻（{"time_slot", "day"} または {"basis_unknown": True} または None）
@@ -82,9 +83,9 @@ def generate(db, patient_id, day, *, notified, current, office_name, schedule_ve
         return {"drafted": True, "updated": existing["draft_id"], "bundled": True}
     cur = db.execute(
         "INSERT INTO notice_drafts(patient_id, day, project_id, time_before, time_after, body,"
-        " schedule_version, state, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        " schedule_version, state, created_at, updated_at, link_generation) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (patient_id, day, project_id, diff["before"], diff["after"], body,
-         schedule_version, "unsent", now, now))
+         schedule_version, "unsent", now, now, link_generation))
     db.commit()
     return {"drafted": True, "draft_id": cur.lastrowid, "bundled": False}
 

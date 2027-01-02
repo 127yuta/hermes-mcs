@@ -135,3 +135,43 @@ def reconcile(db, inquiry, witness_dir, *, now=None):
                 review.append({"receipt_id": row["receipt_id"], "state": outbound.UNKNOWN,
                                "note": "確定できません。人が確かめてください。"})
     return {"resolved": out, "review": review}
+
+
+def _draft_of(db, kind, receipt):
+    if kind == "notice":
+        return db.execute("SELECT * FROM notice_drafts WHERE receipt_id=?",
+                          (receipt["receipt_id"],)).fetchone()
+    return db.execute("SELECT * FROM reply_drafts WHERE receipt_id=?",
+                      (receipt["receipt_id"],)).fetchone()
+
+
+def sendable_checker(db, rooms):
+    """#726 の読取りに結んだ事前検査を作る。送信直前に結びつきの世代と部屋を再検査する。
+
+    rooms: その時点の MCS の観測（sendable_rooms へ渡す witness）。
+    送れないときは理由の文字列を返す。解除や再参加で世代が進んでいれば拒否する
+    （古い下書きを送出しない）。
+    """
+    import homecare_sendable
+
+    def check(receipt, kind):
+        draft = _draft_of(db, kind, receipt)
+        if draft is None:
+            return "下書きが見つかりません。"
+        generation = draft["link_generation"] if "link_generation" in draft.keys() else None
+        if generation is None:
+            return "結びつきの世代が記録されていません。確認し直してください。"
+        try:
+            homecare_sendable.require_fresh(db, draft["patient_id"], generation)
+        except Exception:
+            return "部屋との結びつきが変わりました。古い下書きは送出しません。"
+        answer = homecare_sendable.sendable_rooms(db, draft["patient_id"], rooms=rooms)
+        for room in answer["rooms"]:
+            if room["project_id"] == draft["project_id"]:
+                if room["sendable"]:
+                    return None
+                return "宛先の部屋は今は送れません（{}）。".format("・".join(room["reasons"]))
+        return "宛先の部屋が結ばれていません。"
+
+    return {"notice": lambda receipt: check(receipt, "notice"),
+            "reply": lambda receipt: check(receipt, "reply")}

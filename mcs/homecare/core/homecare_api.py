@@ -290,7 +290,8 @@ def _write_notice_generate(db, body, ctx):
     return homecare_notice_drafts.generate(
         db, body["patient_id"], body["day"], notified=body.get("notified"),
         current=body["current"], office_name=body["office_name"],
-        schedule_version=body["schedule_version"], now=ctx.now)
+        schedule_version=body["schedule_version"], now=ctx.now,
+        link_generation=body.get("link_generation"))
 
 
 def _write_notice_draft_edit(db, body, ctx):
@@ -318,7 +319,8 @@ def _write_reply_create(db, body, ctx):
     return homecare_reply_drafts.create_tx(
         db, body["patient_id"], body["project_id"], body["parent_post"],
         body["parent_version"], body["text"],
-        machine_generated=bool(body.get("machine_generated")), now=ctx.now)
+        machine_generated=bool(body.get("machine_generated")), now=ctx.now,
+        link_generation=body.get("link_generation"))
 
 
 def _write_reply_edit(db, body, ctx):
