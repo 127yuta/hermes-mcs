@@ -14,6 +14,7 @@ CRON_JOBS = [
     ("llamacpp daily restart", "0 4 * * *", "llamacpp_restart_if_idle.sh"),
     ("MCS update check", "10 5 * * *", "mcs_update.sh"),
     ("MCS v3 release owner tick", "*/10 * * * *", "mcs_release_auto.sh"),
+    ("MCS outbound send tick", "7,37 * * * *", "mcs_outbound.sh"),
 ]
 
 
