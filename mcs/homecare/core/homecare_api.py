@@ -2127,7 +2127,9 @@ def _write_meeting_transfer_first_visit(db, body, op, ctx):
         result = meetings.transfer_first_visit_tx(db, ctx.registry, _id(body.get("id")), body.get("values") or {},
                                                   expected_version=body.get("expected_version"), actor=actor,
                                                   expected_visits=body.get("expected_visits"))
-        return {**result, "warnings": homecare_schedule.planned_visit_warnings(db, ctx.registry, result["visit"])}
+        warnings = homecare_schedule.planned_visit_warnings(
+            db, ctx.registry, result["visit"], position_patient_ids=links.in_scope_patient_ids(db, ctx.allowed))
+        return {**result, "warnings": warnings}
 
 
 def _write_meeting_answer_document(db, body, op, ctx):
