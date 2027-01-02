@@ -189,14 +189,19 @@ def test_lp6_keyless_default_is_local_and_external_is_never_a_fallback(monkeypat
         context_state.quality_credential_tag({"semantic": {"judge": "local"}})
     )
 
-    # Read-side receipt verification covers both Jev and local-default receipts when semantic
-    # block omits judge/mode, and stays pinned to the configured judge otherwise.
+    # Automatic legacy judgments can use either judge, including in assist
+    # mode. Explicit selection and Jev-only candidate approvals stay pinned.
     policies_omitted, errs_omitted = context_state._receipt_policies(cfg)
     assert not errs_omitted and [p["judge"] for p in policies_omitted] == ["jev", "local"]
     policies_mode, errs_mode = context_state._receipt_policies(
         {**cfg, "semantic": {"mode": "assist", "project_ids": [1]}},
     )
-    assert not errs_mode and [p["judge"] for p in policies_mode] == ["jev"]
+    assert not errs_mode and [p["judge"] for p in policies_mode] == ["jev", "local"]
+    for setting in ({"judge": "jev"}, {"fact_source": "shadow"}):
+        fixed, errs = context_state._receipt_policies(
+            {**cfg, "semantic": {"mode": "assist", "project_ids": [1], **setting}},
+        )
+        assert not errs and [p["judge"] for p in fixed] == ["jev"]
     policies_local, errs_local = context_state._receipt_policies({**cfg, "semantic": {"judge": "local"}})
     assert not errs_local and [p["judge"] for p in policies_local] == ["local"]
 

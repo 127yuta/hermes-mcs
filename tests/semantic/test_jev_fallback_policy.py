@@ -1,11 +1,27 @@
 """判定先の一時切替では、設定と元の判定を同一視しない。"""
 import unittest
+from unittest.mock import patch
 
+import semantic_candidate
 import semantic_jev
 import semantic_policy as policy
 
 
 class AutomaticJudge(unittest.TestCase):
+    def test_dispatch_metadata_preserves_approvals_but_actual_model_and_judge_are_bound(self):
+        cfg = {"semantic": {"fact_source": "canonical"}, "local_llm": {"model": "synthetic-local"}}
+        defaults, errors = policy.semantic_config({})
+        self.assertFalse(errors)
+        defaults.pop("_fallback_model")
+        for fingerprint in (semantic_candidate.evaluation_fingerprint, semantic_candidate.runtime_meaning_fingerprint):
+            with self.subTest(contract=fingerprint.__name__):
+                with patch.object(policy, "semantic_config", return_value=(defaults.copy(), [])):
+                    approved = fingerprint(cfg)
+                self.assertEqual(fingerprint(cfg), approved)
+                self.assertNotEqual(fingerprint({**cfg, "local_llm": {"model": "other-local"}}), approved)
+                pinned = {**cfg, "semantic": {**cfg["semantic"], "judge": "jev"}}
+                self.assertNotEqual(fingerprint(pinned), approved)
+
     def resolve(self, **overrides):
         cfg = {"semantic": {"mode": "assist", "project_ids": [1], **overrides},
                "local_llm": {"model": "synthetic-local"}}
