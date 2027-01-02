@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -301,6 +302,13 @@ def test_runs_inspect_plan_start_idempotent_concurrency_and_rechecks(tmp_path, m
         launcher=_stub_launch,
     )
     assert handler.responses[-1][0] == 409 and handler.responses[-1][1]["error"] == "settings_changed"
+
+
+def test_finished_child_is_reaped_without_another_request():
+    reaped = threading.Event()
+    runs._reap_in_background(SimpleNamespace(wait=reaped.set))
+    assert reaped.wait(5)
+    runs._reap_in_background(SimpleNamespace())  # wait を持たない代替は何もしない
 
 
 def test_runs_cancel_ownership_states_and_safe_history(tmp_path, monkeypatch):
