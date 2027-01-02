@@ -132,9 +132,11 @@ class LocalJevClient:
         return fn(prompt, **model_kwargs(fn, timeout=timeout, max_tokens=self.max_tokens))
 
     def _send(self, prompt: str, timeout: float, transport):
-        if transport is None:
-            return self._generate(prompt, timeout)
-        return transport(self._generate, prompt, timeout)
+        import semantic_transport
+        with semantic_transport.local_judgment():
+            if transport is None:
+                return self._generate(prompt, timeout)
+            return transport(self._generate, prompt, timeout)
 
     @staticmethod
     def _runtime_guard(error) -> bool:

@@ -27,6 +27,17 @@ _job_providers = ContextVar("semantic_job_providers", default=None)
 _member_dispatch = ContextVar("semantic_member_dispatch", default=None)
 _local_model_scope = ContextVar("semantic_local_model_scope", default=None)
 _summary_request = ContextVar("semantic_summary_request", default=None)
+_judging = ContextVar("semantic_local_judging", default=False)
+
+
+@contextmanager
+def local_judgment():
+    """Keep the local judge's fixed call budget through direct and scheduled transports."""
+    token = _judging.set(True)
+    try:
+        yield
+    finally:
+        _judging.reset(token)
 
 
 @contextmanager
@@ -1246,6 +1257,13 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             return _failed("long_ceiling")
     if level >= 2:
         return _failed("long_ceiling")   # even the long ceiling stopped on length
+    # A judge gets at most 60 s. It can never meet the 620 s requirement
+    # for a long fact extraction. Leave its single retry at its own ceiling,
+    # with the usual turn, deadline, reservation and admission checks.
+    judging = _judging.get()
+    judge_retry = judging and level == 1
+    if judge_retry:
+        level = 0
     remaining = call_deadline - time.monotonic()
     # reserve the body floor for the real call: the probe's deadline
     # stops short of it; one physical turn covers probe+first body so
@@ -1377,7 +1395,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
             raise _not_sent(f"llm_admission:{response['admission']}")
 
         if response is not None and response.get("finish_reason") == "length":
-            if summary_target:
+            if summary_target or judge_retry:
                 level = 2
                 _long_mark(key, level)
             else:
@@ -1392,7 +1410,7 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
                     # buying the same first length stop.
                     level = 2
                 _long_mark(key, level)
-                if level == 1 and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
+                if level == 1 and not judging and call_deadline - time.monotonic() >= LONG_MIN_CALL_S:
                     prior_send = True
                     continue  # one long-ceiling retry in what is left
         break

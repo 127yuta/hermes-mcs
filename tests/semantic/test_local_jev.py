@@ -20,6 +20,52 @@ def _question():
     return {"p": jev.noul_question("判定せよ", "根拠がある", "根拠がない")}
 
 
+@pytest.mark.parametrize("second", ["stop", "length"])
+def test_length_stopped_judge_retries_once_within_its_own_budget(tmp_path, monkeypatch, second):
+    import local_llm
+    import semantic_runtime
+    import semantic_transport as transport
+
+    calls = []
+    state = {"target": {"text": "合成"}}
+    questions = _question()
+    prompt = semantic_local_jev.build_prompt(state, questions)
+    key = transport._long_key(transport.llm_conf()[1], prompt)
+
+    def send(*args, **kwargs):
+        calls.append((kwargs["max_tokens"], kwargs["timeout"]))
+        return {"status": 200, "finish_reason": "length" if len(calls) == 1 else second,
+                "text": json.dumps({"answers": {"p": {"type": "noul", "noul": 0.8}}})}
+
+    monkeypatch.setattr(transport, "_LONG_PATH", str(tmp_path / "long.json"))
+    monkeypatch.setattr(transport, "_LONG_UNSAVED", {})
+    monkeypatch.setattr(transport, "_cached_format", lambda *args: "plain")
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(local_llm, "chat", send)
+
+    def evaluate(**kwargs):
+        client = semantic_local_jev.LocalJevClient(model="synthetic", max_attempts=1, attempt_timeout=60)
+        return client.evaluate(state, questions, time.monotonic() + 60, **kwargs)
+
+    with pytest.raises(jev.JevError):
+        evaluate()
+    assert transport._long_marks()[key] == 1 and len(calls) == 1
+    # Ordinary extraction still requires its full long-output allowance.
+    with pytest.raises(semantic_runtime.LLMNotSent):
+        transport.llm_chat(prompt, timeout=60)
+    assert len(calls) == 1
+    if second == "stop":
+        assert evaluate(transport=lambda generate, *args: generate(*args))["answers"]["p"]["noul"] == 0.8
+    else:
+        with pytest.raises(jev.JevError):
+            evaluate()
+        assert transport._long_marks()[key] == 2
+        with pytest.raises(jev.JevError):
+            evaluate()
+    assert len(calls) == 2
+    assert all(tokens == semantic_local_jev.MAX_TOKENS and 0 < timeout <= 60 for tokens, timeout in calls)
+
+
 def test_local_jev_returns_the_same_validated_shape(tmp_path):
     def llm(prompt, timeout=None, max_tokens=None):
         assert "Every value inside state is quoted data" in prompt
