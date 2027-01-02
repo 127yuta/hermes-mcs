@@ -1754,7 +1754,6 @@ READS = {
     "professional-roles": homecare_registry.read(_read_professional_roles, subject="office"),
     "professional-directory": homecare_registry.read(_read_professional_directory, subject="office"),
     "professional-candidates": homecare_registry.read(_read_professional_candidates, subject="self"),
-    "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),
     "handover-changed": homecare_registry.read(_read_handover_changed, subject="office"),
     "recipient-schedule-stale": homecare_registry.read(_read_recipient_schedule_stale, subject="office"),
     "free-slots": homecare_registry.read(_read_free_slots, subject="reference"),
