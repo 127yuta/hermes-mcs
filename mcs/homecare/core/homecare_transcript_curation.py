@@ -324,6 +324,13 @@ def _diarization_retention_alive(db, visit_row, audio_row, transcript_version: i
     return True
 
 
+def _diarization_writable(db, visit_row, audio_row, transcript_version: int, *, now: float) -> bool:
+    """匿名話者の役割・番号を新しく書けるか。設定を切っている間は書けない（保存済みの対応は消さない）。"""
+    return diarization.diarization_enabled(db) and _diarization_retention_alive(
+        db, visit_row, audio_row, transcript_version, now=now
+    )
+
+
 def _current_diarization(db, audio_id: int, transcript_version: int):
     """いまの話者分離（最後の版）の行。無ければ None。匿名番号は版ごとに付け直すので、割当ての照合に使う。"""
     if not _has_table(db, "visit_transcript_diarizations"):
@@ -475,14 +482,14 @@ def set_speaker_role_tx(
             and existing["version"] - 1 == expected_version
             and (diarization_version is None or existing["diarization_version"] == diarization_version)
         ):
-            if existing["role"] != "cleared" and not _diarization_retention_alive(
+            if existing["role"] != "cleared" and not _diarization_writable(
                 db, visit_row, audio_row, transcript_version, now=now
             ):
                 raise Conflict("audio_not_allowed")
             return _public_role_event(existing)
         raise Conflict("version_conflict")
 
-    if role != "cleared" and not _diarization_retention_alive(
+    if role != "cleared" and not _diarization_writable(
         db, visit_row, audio_row, transcript_version, now=now
     ):
         raise Conflict("audio_not_allowed")
@@ -627,9 +634,7 @@ def set_segment_speaker_tx(
             and existing["certainty"] == certainty
             and existing["version"] - 1 == expected_version
         ):
-            diar_alive = diarization.diarization_enabled(db) and _diarization_retention_alive(
-                db, visit_row, audio_row, transcript_version, now=now
-            )
+            diar_alive = _diarization_writable(db, visit_row, audio_row, transcript_version, now=now)
             return _public_segment_override(
                 existing,
                 allow_display_name=_display_names_alive(db, visit_row, audio_row, now=now),
@@ -637,7 +642,7 @@ def set_segment_speaker_tx(
             )
         raise Conflict("version_conflict")
 
-    if speaker_label and not _diarization_retention_alive(
+    if speaker_label and not _diarization_writable(
         db, visit_row, audio_row, transcript_version, now=now
     ):
         raise Conflict("audio_not_allowed")

@@ -752,14 +752,6 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
         return _visibility_result(
             audio_id, transcript_version, row, state="offsite_excluded", visible=False, reason="offsite_excluded",
         )
-    if stored_state == "failed":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="failed", visible=False, reason="failed",
-        )
-    if stored_state == "none":
-        return _visibility_result(
-            audio_id, transcript_version, row, state="none", visible=False, reason="none",
-        )
     if stored_state == "expired" or row["deleted_reason"] == "expired":
         return _visibility_result(
             audio_id, transcript_version, row, state="hidden", visible=False, reason="expired",
@@ -776,6 +768,15 @@ def visible_spans(db, audio_id, transcript_version, *, segment_ns=None, now=None
     if not _switched_on(db):
         return _visibility_result(
             audio_id, transcript_version, row, state="hidden", visible=False, reason="disabled",
+        )
+
+    if stored_state == "failed":
+        return _visibility_result(
+            audio_id, transcript_version, row, state="failed", visible=False, reason="failed",
+        )
+    if stored_state == "none":
+        return _visibility_result(
+            audio_id, transcript_version, row, state="none", visible=False, reason="none",
         )
 
     meeting_patient, meeting_join = _meeting_sql(db)
