@@ -6,6 +6,7 @@
 import homecare_audio as audio
 import homecare_audio_consent as consent
 import homecare_audio_diarization_store as diarization
+import homecare_audio_live_policy as live_policy
 import homecare_audio_manager as audio_manager
 import homecare_audio_retention as retention
 import homecare_links as links
@@ -38,9 +39,13 @@ def _is_meeting_request(values) -> bool:
 
 def read_consent(db, params, ctx):
     patient_id = _id(params.get("patient"))
-    return {"patient_id": patient_id, "consent": consent.latest(db, patient_id),
-            "history": consent.history(db, patient_id), "recording_enabled": audio.recording_enabled(db),
-            "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS}}
+    answer = {"patient_id": patient_id, "consent": consent.latest(db, patient_id),
+              "history": consent.history(db, patient_id), "recording_enabled": audio.recording_enabled(db),
+              "choices": {"recipient": consent.RECIPIENTS, "recording": consent.DECISIONS}}
+    # Present only where the office turned the feature on: that is what makes the screen ask and show it (#2093).
+    if live_policy.switched_on(db, live_policy.LIVE_PREVIEW_KEY):
+        answer["live_preview_explained_versions"] = sorted(consent.live_preview_explained_versions(db, patient_id))
+    return answer
 
 
 def _withdrawn(db, row, previous, actor):
@@ -78,7 +83,7 @@ def write_consent_revoke(db, body, op, ctx):
 
 def read_diarization_consent(db, params, ctx):
     patient_id = _id(params.get("patient"))
-    return {
+    answer = {
         "patient_id": patient_id,
         "consent": diarization.latest(db, patient_id),
         "history": diarization.history(db, patient_id),
@@ -90,6 +95,10 @@ def read_diarization_consent(db, params, ctx):
         "choices": {"recipient": diarization.RECIPIENTS, "decision": diarization.DECISIONS},
         "policy_notes": diarization.CONSENT_POLICY_NOTES,
     }
+    if live_policy.switched_on(db, live_policy.LIVE_SPEAKER_KEY):
+        answer["live_speaker_explained_versions"] = sorted(
+            diarization.live_speaker_explained_versions(db, patient_id))
+    return answer
 
 
 def _diarization_consent_result_tx(db, row, previous, actor, registry):

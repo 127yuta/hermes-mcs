@@ -1,7 +1,8 @@
 """訪問の会話を録音することの同意（#1421）。患者ごとに行を足すだけで、最新の行が効く。
 
 録音の同意（``recording``）は人が選び、既定の値は無い。会話は外の事業者へ送らないので、その同意の項目は持たない
-（所有者の決定。要るようになったら列を足す）。取り消しは新しい行で表し、前の行は残す。同意を外す変更（同意→同意しない・取消し）で音声を消すのは
+（所有者の決定。要るようになったら列を足す）。録音中の仮字幕を説明したか（``live_preview_explained``）は同意する行にだけ持ち、
+既定は説明していない（#2093）。取り消しは新しい行で表し、前の行は残す。同意を外す変更（同意→同意しない・取消し）で音声を消すのは
 呼出元（``homecare_audio_routes``）が同じ取引で行う。ここは同意の行だけを扱う。
 """
 from __future__ import annotations
@@ -37,11 +38,32 @@ def recording_consent(db, patient_id):
     return row if row is not None and row["recording"] == "agreed" else None
 
 
+def has_column(db, table, column):
+    """Whether this ledger has the column: an older copy is still read, and written to on a rollback, without it."""
+    return any(row[1] == column for row in db.execute(f"PRAGMA table_info({table})"))
+
+
+def live_preview_explained_versions(db, patient_id):
+    """The consent versions whose explanation included the provisional text (#2093); none on an older ledger."""
+    if not has_column(db, "audio_consents", "live_preview_explained"):
+        return frozenset()
+    return frozenset(row[0] for row in db.execute(
+        "SELECT version FROM audio_consents WHERE patient_id=? AND live_preview_explained=1", (patient_id,)))
+
+
 def explained_live_scope(db, patient_id):
     """The live uses (``live_preview``, ``live_speaker``) the patient's current explanation is known to cover (#2093).
-    A consent row records no such scope, so it is unknown and nothing is covered: an agreement to record, or a refusal
-    of another use, is never read as one."""
-    return frozenset()
+    Only the latest recording consent counts, and only when it says so: an agreement to record, or a refusal of
+    another use, is never read as one. Speakers are shown on the provisional text, so they also need the latest
+    speaker-separation consent to say so."""
+    holder = recording_consent(db, patient_id)
+    if holder is None or holder["version"] not in live_preview_explained_versions(db, patient_id):
+        return frozenset()
+    import homecare_audio_diarization_store as diarization  # it imports this module
+    speaker = diarization.diarization_consent(db, patient_id)
+    if speaker is None or speaker["version"] not in diarization.live_speaker_explained_versions(db, patient_id):
+        return frozenset({"live_preview"})
+    return frozenset({"live_preview", "live_speaker"})
 
 
 def _expected(db, patient_id, expected_version):
@@ -62,14 +84,20 @@ def _patient(db, patient_id, allowed):
 
 def _insert(db, patient_id, current, row, actor):
     version = (current["version"] if current else 0) + 1
+    # The new column is named only when true: its default covers the rest, and an older ledger is written as before.
+    sql = ("INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,created_at,"
+           "live_preview_explained) VALUES(?,?,?,?,?,?,?,?,1)" if row.get("live_preview_explained") else
+           "INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,created_at) "
+           "VALUES(?,?,?,?,?,?,?,?)")
     consent_id = db.execute(
-        "INSERT INTO audio_consents(patient_id,version,explained_on,recipient,recording,revoked_on,actor,created_at) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (patient_id, version, row["explained_on"], row["recipient"], row["recording"], row.get("revoked_on"), actor,
-         time.time())).lastrowid
-    # Codes and dates only: who explained it to whom is a fixed category, never free text.
-    audit(db, actor, "audio_consent.record", consent_id, None,
-          {"patient_id": patient_id, "version": version, "recording": row["recording"], "recipient": row["recipient"]})
+        sql, (patient_id, version, row["explained_on"], row["recipient"], row["recording"], row.get("revoked_on"), actor,
+              time.time())).lastrowid
+    # Codes, dates and a yes/no only: who explained it to whom is a fixed category, never free text.
+    after = {"patient_id": patient_id, "version": version, "recording": row["recording"],
+             "recipient": row["recipient"]}
+    if "live_preview_explained" in row:  # only where the screen asked
+        after["live_preview_explained"] = row["live_preview_explained"]
+    audit(db, actor, "audio_consent.record", consent_id, None, after)
     return dict(db.execute(f"SELECT {_COLUMNS} FROM audio_consents WHERE consent_id=?", (consent_id,)).fetchone())
 
 
@@ -89,12 +117,18 @@ def record_tx(db, patient_id, values, *, expected_version, actor, allowed=None):
     for field, choices in (("recipient", RECIPIENTS), ("recording", DECISIONS)):
         if not isinstance(values.get(field), str) or values[field] not in choices:
             bad.append(field)
-    if set(values) - {"explained_on", "recipient", "recording"}:
+    if "live_preview_explained" in values:
+        explained = values["live_preview_explained"]
+        if type(explained) is not bool or explained and (
+                values.get("recording") != "agreed"
+                or not has_column(db, "audio_consents", "live_preview_explained")):
+            bad.append("live_preview_explained")
+    if set(values) - {"explained_on", "recipient", "recording", "live_preview_explained"}:
         bad.append("values")
     if bad:
         raise InvalidFields(sorted(bad))
     current = _expected(db, patient_id, expected_version)
-    row = {"explained_on": explained_on, "recipient": values["recipient"], "recording": values["recording"]}
+    row = dict(values)  # every key was checked above
     return _insert(db, patient_id, current, row, actor), current
 
 

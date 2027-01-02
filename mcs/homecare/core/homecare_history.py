@@ -37,6 +37,7 @@ FIELD_LABELS = {
     "name": "名前", "confirmed": "確認済み", "deadline": "期限",
     "tag_ids": "タグ番号", "visibility": "表示する場所",
     "care_started_on": "開始日", "care_ended_on": "終了日",
+    "live_preview_explained": "録音中の仮字幕の説明", "live_speaker_explained": "録音中の話者表示の説明",
 }
 # core の監査の種類の表示名。職種の種類はモジュールが audit_kinds・audit_nouns で宣言する。
 KIND_LABELS = {

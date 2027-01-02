@@ -230,6 +230,16 @@ def diarization_consent(db, patient_id):
     return row if row is not None and row["decision"] == "agreed" else None
 
 
+def live_speaker_explained_versions(db, patient_id):
+    """The consent versions whose explanation included the speaker labels while recording (#2093); none on an older
+    ledger."""
+    if not consent.has_column(db, "audio_diarization_consents", "live_speaker_explained"):
+        return frozenset()
+    return frozenset(row[0] for row in db.execute(
+        "SELECT version FROM audio_diarization_consents WHERE patient_id=? AND live_speaker_explained=1",
+        (patient_id,)))
+
+
 def _session_valid(db, actor_context, now):
     if audio.caller_blocker(db, actor_context, now=now) is not None:
         return False
@@ -286,10 +296,18 @@ def _check_patient(db, patient_id, allowed_projects):
 
 def _insert_consent(db, patient_id, current, row, actor):
     version = (current["version"] if current else 0) + 1
-    consent_id = db.execute(
+    # The new column is named only when true: its default covers the rest, and an older ledger is written as before.
+    sql = (
+        "INSERT INTO audio_diarization_consents("
+        "patient_id,version,explained_on,explanation_version,recipient,decision,revoked_on,actor,created_at,"
+        "live_speaker_explained) VALUES(?,?,?,?,?,?,?,?,?,1)"
+        if row.get("live_speaker_explained") else
         "INSERT INTO audio_diarization_consents("
         "patient_id,version,explained_on,explanation_version,recipient,decision,revoked_on,actor,created_at"
-        ") VALUES(?,?,?,?,?,?,?,?,?)",
+        ") VALUES(?,?,?,?,?,?,?,?,?)"
+    )
+    consent_id = db.execute(
+        sql,
         (
             patient_id,
             version,
@@ -302,17 +320,12 @@ def _insert_consent(db, patient_id, current, row, actor):
             time.time(),
         ),
     ).lastrowid
-    # Fixed codes, dates, and explanation version only: never patient names or free text.
-    audit(
-        db, actor, "audio_diarization_consent.record", consent_id, None,
-        {
-            "patient_id": patient_id,
-            "version": version,
-            "decision": row["decision"],
-            "recipient": row["recipient"],
-            "explanation_version": row["explanation_version"],
-        },
-    )
+    # Fixed codes, dates, explanation version and a yes/no only: never patient names or free text.
+    after = {"patient_id": patient_id, "version": version, "decision": row["decision"],
+             "recipient": row["recipient"], "explanation_version": row["explanation_version"]}
+    if "live_speaker_explained" in row:  # only where the screen asked
+        after["live_speaker_explained"] = row["live_speaker_explained"]
+    audit(db, actor, "audio_diarization_consent.record", consent_id, None, after)
     return dict(
         db.execute(
             f"SELECT {_CONSENT_COLUMNS} FROM audio_diarization_consents WHERE diarization_consent_id=?",
@@ -342,17 +355,18 @@ def record_tx(db, patient_id, values, *, expected_version, actor, allowed=None):
     for field, choices in (("recipient", RECIPIENTS), ("decision", DECISIONS)):
         if not isinstance(values.get(field), str) or values[field] not in choices:
             bad.append(field)
-    if set(values) - {"explained_on", "explanation_version", "recipient", "decision"}:
+    if "live_speaker_explained" in values:
+        explained = values["live_speaker_explained"]
+        if type(explained) is not bool or explained and (
+                values.get("decision") != "agreed"
+                or not consent.has_column(db, "audio_diarization_consents", "live_speaker_explained")):
+            bad.append("live_speaker_explained")
+    if set(values) - {"explained_on", "explanation_version", "recipient", "decision", "live_speaker_explained"}:
         bad.append("values")
     if bad:
         raise InvalidFields(sorted(bad))
     current = _expected_consent(db, patient_id, expected_version)
-    row = {
-        "explained_on": explained_on,
-        "explanation_version": explanation_version,
-        "recipient": values["recipient"],
-        "decision": values["decision"],
-    }
+    row = dict(values)  # every key was checked above
     inserted = _insert_consent(db, patient_id, current, row, actor)
     if current is not None and current["decision"] == "agreed" and inserted["decision"] != "agreed":
         if _has_table(db, "visit_transcript_diarizations"):

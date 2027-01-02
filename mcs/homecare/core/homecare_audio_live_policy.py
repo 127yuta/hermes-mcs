@@ -69,7 +69,8 @@ def _denied(code):
     return Decision(recording=code, **dict.fromkeys(FEATURES, code))
 
 
-def _switch(db, key):
+def switched_on(db, key):
+    """Whether the office turned on one of the live features; none of them is offered on the settings screen yet."""
     return homecare_settings.stored_value(db, SETTINGS, key) is True
 
 
@@ -187,7 +188,7 @@ def _decide(db, *, starting, demo, actor_context, visit_id, audio_id, generation
         if demo:
             live[feature] = "demo"
             continue
-        if not _switch(db, key):
+        if not switched_on(db, key):
             live[feature] = "off"
             continue
         if feature == "live_speaker":
