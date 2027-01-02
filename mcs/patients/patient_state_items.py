@@ -33,6 +33,8 @@ EXPECTED = tuple(key for key in ITEMS if key != "unknown_wish")
 STATES = ("conflicting", "ongoing", "latest", "ended", "unconfirmed", "time_unknown", "plan", "history")
 _DATE_KEYS = frozenset({"measured_on", "observed_on", "onset", "last_confirmed_on", "valid_period", "due_text"})
 
+# One character to one, so a position in the folded text is the same position in the source.
+FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
 _NUM = r"[0-9０-９]"
 # 「N前」 by its parts: an amount, a unit, any rounding words, 前 (「半月前」「10日程前」「1年半以上前」「何日か前」).
 # Without an amount, only these words of distance are one (「だいぶ前」).
@@ -51,12 +53,14 @@ _NOT_A_TIME = re.compile(
     rf"|(?<![0-9０-９/／.．])(?:[1１][/／][2-5２-５]|[2２][/／][3３5５]|[3３][/／][4４5５]|[4４][/／][5５])"
     r"(?=の?(?:量|程度|ほど|くらい|以上|以下|摂取|錠|包))")
 # 「NRS 3/10」 is a score out of ten. It is one only right after the name of a scale or the condition it was
-# measured under, and where the words go on as after a score: 「NRS 3/10（水）5点」 and 「3/10に受診」 stay days.
-_TENTHS = r"(?:[0-9０-９]{1,2}[~〜～\-])?(?:[1１][0０]|[0-9０-９](?:[.．][0-9０-９])?)[ 　]?[/／][ 　]?[1１][0０](?![0-9０-９/／日])"
+# measured under, and where the words go on as after a score: 「NRS 3/10（水）5点」 and 「3/10に受診」 stay days, and
+# so does 「安静時3/10で受診」, which without a scale's name may be either. It is matched against the folded text.
+_TENTHS = r"(?:[0-9]{1,2}[~\-])?(?:10|[0-9](?:\.[0-9])?)[ 　]?/[ 　]?10(?![0-9/日])"
 _SCORE = re.compile(
-    rf"(?P<label>(?:NRS|VAS|FPS|ペインスケール|(?:安静|体動|労作|動作|歩行)時)[はがも:：で 　]*)"
+    rf"(?P<label>(?:(?P<scale>NRS|VAS|FPS|ペインスケール)|(?:安静|体動|労作|動作|歩行)時)[はがも:で 　]*)"
     rf"{_TENTHS}(?:[ 　]*(?:→|⇒|から)[ 　]*{_TENTHS})*"
-    r"(?=[ 　]*(?:$|[、，,](?![ 　]*[0-9０-９]+点)|[。．)）」』;；\n]|点|です|でした|だ|と(?![ 　]*[0-9０-９])|程度|くらい|ぐらい|ほど|で|あり"
+    r"(?=[ 　]*(?:$|[、,](?![ 　]*[0-9]+点)|[。.)」』;\n]|点|です|でした|だ|と(?![ 　]*[0-9])|程度|くらい|ぐらい|ほど|あり"
+    r"|で(?(scale)|(?![^、,。\n]*(?:受診|訪問|往診|来局|入院|退院|診察|検査|測定|処置|連絡|電話|報告|相談)))"
     r"|に(?:低下|減少|軽減|改善|増|悪化|上昇|上が|下が|なっ|変化|訂正)|の[^、。\n]{0,3}痛|(?:安静|体動|労作|動作|歩行)時))", re.I)
 # 「昨日から続いている」 is no earlier time either, but it does say since when; the shared reading takes that day.
 _SINCE = re.compile(rf"(?:{_EARLIER}|昨日)(?:から|より)(?=[^、。\n]{{0,15}}(?:{_CONTINUES}))")
@@ -96,9 +100,13 @@ def _sentence(fact, body):
 
 
 def _masked(text, *patterns):
-    """The text with what the patterns match, but for its ``label``, blanked out at the same positions."""
+    """The text with what the patterns match, but for its ``label``, blanked out at the same positions.
+
+    Full-width letters, digits and signs match as their half-width ones."""
     for pattern in patterns:
-        text = pattern.sub(lambda m: (label := m.groupdict().get("label") or "") + "＊" * (len(m.group()) - len(label)), text)
+        for hit in pattern.finditer(text.translate(FOLD)):
+            start = hit.end("label") if "label" in pattern.groupindex else hit.start()
+            text = text[:start] + "＊" * (hit.end() - start) + text[hit.end():]
     return text
 
 
@@ -221,7 +229,7 @@ def _values(details):
 
 
 def _item_keys(fact, subject, *, symptoms):
-    text = fact.get("evidence") or fact.get("quote") or fact.get("text") or ""
+    text = (fact.get("evidence") or fact.get("quote") or fact.get("text") or "").translate(FOLD)
     keys = []
     for key, categories in ITEMS.items():
         if fact.get("category") in categories and subject in _WISH_OWNER.get(key, (subject,)):

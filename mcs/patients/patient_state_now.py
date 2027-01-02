@@ -5,8 +5,8 @@ never made current here, whatever the words say. Nothing is stored, generated or
 from datetime import datetime
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import FOLD, different_doses, sites
-from patient_state_items import _CORRECTING, ITEMS, names, same_matter
+from patient_state_events import different_doses, sites
+from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
 

@@ -10,10 +10,8 @@ from clinical_values import written_day
 from mcs_values import payload_hash
 import patient_context_projection
 from patient_medication_reports import _occasion
-from patient_state_items import _SCORE, ITEMS, _masked, names
+from patient_state_items import _SCORE, FOLD, ITEMS, _masked, names
 
-# One character to one, so a position in the folded text is the same position in the source.
-FOLD = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, ord("〜"): "~"}
 _BREAK = re.compile(r"[、。；;\n！!？?]|(?<!\d),|,(?!\d)")
 _CLOCK = re.compile(r"(?P<part>午前|午後|早朝|朝|昼|夕方?|夜|深夜|晩)?(?<!\d)(?P<hour>\d{1,2})"
                     r"(?:時(?![間点期刻分])(?:半|\d{1,2}分)?|:\d{2}(?!\d))")
