@@ -994,6 +994,19 @@ def sync_notifications(db, snapshot, allowed, *, homecare_path=None, server=None
         _SYNC_LOCK.release()
 
 
+def _tick_woken_transcription(server):
+    """Between the periodic passes, only a woken or due transcription queue is looked at; nothing else speeds up."""
+    worker = getattr(server, "transcription", None)
+    if worker is None or worker.busy() or not worker.due():
+        return
+    try:
+        with closing(homecare_store.connect(server.homecare, server.homecare_registry.modules, migrate=False)) as db:
+            db.execute("PRAGMA busy_timeout=250")
+            worker.tick(db)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        pass
+
+
 def background_sync(server, *, force=False):
     """Run periodic notification, urgent re-alert, system alert, and pruning sync without any browser open.
 
@@ -1003,6 +1016,7 @@ def background_sync(server, *, force=False):
     key = str(Path(server.homecare).resolve())
     now_mono = time.monotonic()
     if not force and now_mono < _BG_SYNC_NEXT.get(key, 0.0):
+        _tick_woken_transcription(server)
         return False
     _BG_SYNC_NEXT[key] = now_mono + _BG_SYNC_INTERVAL_S
     if len(_BG_SYNC_NEXT) > 32:
@@ -1332,6 +1346,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                 or route == "patient.create" and "linked_project" in result) and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
             server.patient_import.recheck.set()
+        if route in ("audio.stop", "audio.transcribe") and getattr(server, "transcription", None):
+            # The write has committed. The next service pass starts recognition; this request never waits for it.
+            server.transcription.wake()
         return result
     finally:
         db.close()

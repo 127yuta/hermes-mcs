@@ -65,6 +65,11 @@ _JOB_COLUMNS = (
     "stage,diarization_state,has_gap,updated_at"
 )
 _JOB_COLUMNS_ALIASED = ",".join(f"j.{col}" for col in _JOB_COLUMNS.split(","))
+# いま引き取れる待ち行列の条件。保留は再試行の期限が来るまで引かない（引数は現在時刻）。
+_DUE_JOB = (
+    "t.state='queued' AND (j.stage='queued' "
+    "OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)))"
+)
 
 
 @dataclass(frozen=True)
@@ -965,13 +970,34 @@ def has_runnable_v2(db, *, now: float | None = None) -> bool:
     row = db.execute(
         "SELECT 1 FROM visit_transcript_jobs j "
         "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-        "WHERE t.state='running' "
-        "OR (t.state='queued' AND (j.stage='queued' "
-        "OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)))) "
-        "LIMIT 1",
+        f"WHERE t.state='running' OR ({_DUE_JOB}) LIMIT 1",
         (now_ts,),
     ).fetchone()
     return row is not None
+
+
+def next_retry_at_v2(db, *, now: float | None = None) -> float | None:
+    """期限がまだ来ていない保留のうち、いちばん早い再試行時刻。無ければ None。"""
+    if not _has_jobs_table(db):
+        return None
+    return db.execute(
+        "SELECT min(j.next_attempt_at) FROM visit_transcript_jobs j "
+        "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
+        "WHERE t.state='queued' AND j.stage='deferred' AND j.next_attempt_at>?",
+        (time.time() if now is None else float(now),),
+    ).fetchone()[0]
+
+
+def _due_jobs(db, now_ts: float, *, limit: int = -1) -> list[Any]:
+    """通常の引取りと資源不足の保留で共用する順序。初回受付が古い（待ち時間が長い）順。"""
+    return db.execute(
+        f"SELECT {_JOB_COLUMNS_ALIASED}, t.version AS transcript_version, "
+        "t.state AS transcript_state, t.model_digest "
+        "FROM visit_transcript_jobs j "
+        "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
+        f"WHERE {_DUE_JOB} ORDER BY t.created_at, j.audio_id LIMIT ?",
+        (now_ts, limit),
+    ).fetchall()
 
 
 def claim_next_v2(
@@ -990,21 +1016,10 @@ def claim_next_v2(
     clock = now_fn if now is None else lambda: float(now)
     now_ts = float(clock())
 
+    _remove_abandoned_temp_dirs(db)
     with locks.short_db_tx(db):
         _recover_orphans_tx(db, now_ts)
-
-        candidates = db.execute(
-            f"SELECT {_JOB_COLUMNS_ALIASED}, t.version AS transcript_version, "
-            "t.state AS transcript_state, t.model_digest "
-            "FROM visit_transcript_jobs j "
-            "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-            "WHERE t.state='queued' AND ("
-            "  j.stage='queued' "
-            "  OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?))"
-            ") "
-            "ORDER BY coalesce(j.next_attempt_at, 0.0), j.updated_at, j.audio_id",
-            (now_ts,),
-        ).fetchall()
+        candidates = _due_jobs(db, now_ts)
 
     for row in candidates:
         job = dict(row)
@@ -1492,6 +1507,19 @@ def _cleanup_attempt_temp_dir(temp_dir: Path | None) -> None:
     if temp_dir is not None and os.path.lexists(temp_dir):
         with suppress(OSError):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _remove_abandoned_temp_dirs(db) -> None:
+    """異常終了で残った工程の一時領域を消す。台帳ロックの保持者以外は何もしない（実行中の領域かもしれない）。"""
+    if "ledger" not in locks.held_lock_levels():
+        return
+    base = audio.root_for(db).parent / V2_TMP_DIR_NAME
+    if base.is_symlink():
+        return
+    with suppress(OSError):
+        for entry in base.glob("job_*"):
+            if not entry.is_symlink():
+                _cleanup_attempt_temp_dir(entry)
 
 
 def run_job_v2(
@@ -1985,6 +2013,9 @@ def run_job_v2(
                             "align_failed",
                             diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
                         )
+                    # 例外で終わった工程は解放確認を通っていないので、確認できるまで区間表示へ進まない。
+                    if not isolation.clear_unreleased_handles().released:
+                        return _defer("audio_release_pending")
                     use_fallback_none = True
                     diar_outcome = "failed"
                     effective_config_digest = fb[0].config_digest
@@ -2388,18 +2419,14 @@ def run_one_v2(
                 ledger_lock_path, operation="audio_job", require_host=False, db=db,
             ):
                 now_ts = float(now_fn())
+                _remove_abandoned_temp_dirs(db)
                 with locks.short_db_tx(db):
-                    row = db.execute(
-                        "SELECT j.audio_id,j.attempt,t.version AS transcript_version "
-                        "FROM visit_transcript_jobs j JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-                        "WHERE t.state='queued' AND ("
-                        "  j.stage='queued' "
-                        "  OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?))"
-                        ") ORDER BY coalesce(j.next_attempt_at, 0.0), j.updated_at, j.audio_id LIMIT 1",
-                        (now_ts,),
-                    ).fetchone()
-                    if row is None:
+                    # 資源待ちの間も、実行者を失った処理は通常の引取りと同じ経路で回収する。
+                    _recover_orphans_tx(db, now_ts)
+                    due = _due_jobs(db, now_ts, limit=1)
+                    if not due:
                         return None
+                    row = due[0]
                     return _defer_job_tx(
                         db,
                         audio_id=int(row["audio_id"]),

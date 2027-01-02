@@ -22,6 +22,10 @@ from typing import Any, Callable
 from mcs_values import canonical, strict_json
 
 SANDBOX = "/usr/bin/sandbox-exec"
+# macOS 26 の dyld（libignition）は openat の起点として "/" を開く。開けないと子は main の前に停止する
+# （Apple の dyld-support.sb も同じ許可を持つ）。subpath ではなく literal なので、許すのは "/" そのものの
+# 読取りだけで、配下のファイルの中身は読めない。録音の子を起動する文面はすべてこの定数を使う。
+ROOT_DIRECTORY_READ_RULE = '(allow file-read* (literal "/"))'
 STAGES = ("launch", "deps", "device", "compile", "workdir", "cleanup")
 
 STATUS_UNVERIFIED = "unverified"
@@ -363,6 +367,7 @@ def build_sandbox_profile(executable: str, readonly_paths: tuple[str, ...], work
         "(version 1)"
         "(deny default)"
         "(deny network*)"
+        f"{ROOT_DIRECTORY_READ_RULE}"
         "(allow file-read*"
         ' (subpath "/System/Library")'
         ' (subpath "/usr/lib")'
