@@ -731,3 +731,43 @@ def test_another_speakers_denial_is_not_attached_to_the_dose():
         [_seg("h1", "A", 0.0, 1.0, "5mg"), _seg("h2", "B", 1.0, 2.0, _NOT)],
     )
     assert checks["negation_mismatch"] >= 1
+
+
+@pytest.mark.parametrize("spoken", ["-5度", "マイナス5度", "−5度"])
+def test_a_minus_sign_is_part_of_the_value(spoken):
+    checks, _ = _checks([_seg("r1", "A", 0.0, 1.0, spoken)], [_seg("h1", "A", 0.0, 1.0, "5度")])
+    assert checks["speaker_final_value_mismatch"] == 1
+    assert checks["unspoken_quantity"] == 1
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("37度-38度", [("37", "度"), ("38", "度")]),
+    ("1錠-2錠", [("1", "錠"), ("2", "錠")]),
+    ("5-10mg", [("5", ""), ("10", "mg")]),
+    ("2024-5-3", [("2024", ""), ("5", ""), ("3", "")]),
+    ("ビタミンB-12", [("12", "")]),
+    ("今日-5度", [("-5", "度")]),
+    ("37度 -5度", [("37", "度"), ("-5", "度")]),
+    ("37度 - 38度", [("37", "度"), ("38", "度")]),
+])
+def test_a_range_dash_is_not_a_sign(text, expected):
+    assert score._parse_speech(text)[0] == [(Decimal(value), unit) for value, unit in expected]
+
+
+@pytest.mark.parametrize("span", [(1.0, 2.0), (0.0, 3.0)])
+def test_speech_overlapping_an_unscorable_turn_is_kept_on_both_sides(span):
+    ref = [_seg("r1", "A", *span, "5mg"), _seg("r2", "B", 0.0, 3.0, "10mg", scorable=False)]
+    checks, _ = _checks(ref, [_seg("h1", "A", *span, "5mg"), _seg("h2", "B", 0.0, 3.0, "10mg")])
+    assert set(checks.values()) == {0}
+
+
+def test_a_rewrite_of_the_notation_counts_as_a_correction():
+    events = [{"shown_at_sec": 1.0, "text": "五錠"}, {"shown_at_sec": 2.0, "text": "5錠"}]
+    result = score.score_partial_stream(0.0, events)
+    assert (result["stable_latency_sec"], result["correction_count"]) == (2.0, 1)
+
+
+def test_a_wrong_value_in_a_turn_overlapping_unscorable_speech_is_held():
+    ref = [_seg("r1", "A", 1.0, 2.0, "5mg"), _seg("r2", "B", 0.0, 3.0, "10mg", scorable=False)]
+    checks, _ = _checks(ref, [_seg("h1", "A", 1.0, 2.0, "50mg"), _seg("h2", "B", 0.0, 3.0, "10mg")])
+    assert checks["speaker_final_value_mismatch"] == 1

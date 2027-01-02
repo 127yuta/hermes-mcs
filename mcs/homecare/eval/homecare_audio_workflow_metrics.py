@@ -401,6 +401,8 @@ def aggregate_recognition_conditions(rows: list[dict]) -> list[dict]:
         for field in _COUNT_FIELDS:
             known = [m[field] for m in metrics if m.get(field) is not None]
             counts[field] = sum(known) if known else None
+        no_recognition = [m["no_recognition"] for m in metrics if m.get("no_recognition") is not None]
+        ref_chars = [m["ref_chars"] for m in metrics if m.get("ref_chars") is not None]
         result.append({
             "measurement_source": source,
             "condition_key": condition_key,
@@ -408,8 +410,10 @@ def aggregate_recognition_conditions(rows: list[dict]) -> list[dict]:
             "attempted_count": len(members),
             "completed_count": len(completed),
             "failed_count": len(members) - len(completed),
-            "no_recognition_count": sum(bool(m.get("no_recognition")) for m in metrics),
-            "silence_count": sum(m.get("ref_chars") == 0 for m in metrics),
+            "no_recognition_count": sum(map(bool, no_recognition)) if no_recognition else None,
+            "no_recognition_unmeasured_count": len(members) - len(no_recognition),
+            "silence_count": sum(chars == 0 for chars in ref_chars) if ref_chars else None,
+            "silence_unmeasured_count": len(members) - len(ref_chars),
             **counts,
             "rates": rates,
             "distributions": {field: _distribution(members, field) for field in _DISTRIBUTION_FIELDS},

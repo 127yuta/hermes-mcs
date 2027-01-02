@@ -42,8 +42,10 @@
 6. 重要発言の独立採点（``critical_terms.independent_checks``）:
    重要語の ``matched`` は存在の確認だけなので、正解と予測へ同じ抽出を掛けた差を別に数える。
    採点対象外（``scorable=False``・``unscored_regions``）は両側から除く。
+   採点対象外の時間に重なる認識区間は、時間と本文が採点対象の正解区間に最も近ければ残す。
    数量は節（句読点・括弧で区切る）ごとに読み、値は数として、単位は表記を揃えて比べる。
-   改行・ピリオドと数字の間・数字どうし・文末の後・「いいえ」の前の空白だけを区切りとし、ほかは詰める。
+   「マイナス」は符号とする。「-」「−」は、直前が数量（単位を含む）や英字でないときだけ符号とする。
+   改行・「-」と数字の並びの前・ピリオドと数字の間・数字どうし・文末の後・「いいえ」の前の空白だけを区切りとし、ほかは詰める。
    否定は節内で直前の数量と、その間の語（助詞を除く末尾3文字）に結び付け、正解の重要語
    （``kind="drug"``）にある直近の薬名にもひも付ける。数量の後に別の薬名があれば、その薬の否定とする。
    認識の区切りは文の区切りとは限らないので、同じ話者の続く区間が正解の同じ1発話に重なれば空白で
@@ -56,6 +58,7 @@
    1件でもあれば判定を保留する。
 7. 仮表示・区間末・後処理（``score_partial_stream``）とライブの話者（``score_live_speaker``）は
    停止後の採点と別に集計する。
+   - 表示の文字列はそのまま比べ、表記だけの書換えも訂正に数える。
    - 最初の文字までの時間: 発話開始から、空でない表示が最初に出るまで。
    - 安定までの時間: 発話開始から、以後の表示が最後の文字列と変わらなくなるまで。
    - 訂正回数: 直前の表示の末尾への追記ではない書換えの回数。
@@ -779,7 +782,9 @@ _UNIT = (
     r"錠|包|回|個|枚|本|滴|単位|カプセル|%|時間|分|秒|日|週|か月|ヶ月|カ月|月|年|時|度)"
 )
 _PER = r"(?:ミリリットル|リットル|(?:ml|min|hr|day|dl|kg|l|h|d)(?![A-Za-z])|時間|時|分|秒|日|週|回)"
-_QUANTITY = re.compile(rf"(?<![0-9.])(\d+(?:\.\d+)?)({_UNIT})?((?:/{_PER}){{0,2}})", re.IGNORECASE)
+_QUANTITY = re.compile(rf"(マイナス|[-−])?(?<![0-9.])(\d+(?:\.\d+)?)({_UNIT})?((?:/{_PER}){{0,2}})", re.IGNORECASE)
+# 直前がこの形の「-」は範囲や型番で、符号ではない。
+_BEFORE_DASH = re.compile(rf"(?:[A-Za-z]|\d(?:{_UNIT})?(?:/{_PER}){{0,2}})$", re.IGNORECASE)
 # 単位が続く漢数字だけを数量にする。数を表さない語は除く。
 _KANJI_QUANTITY = re.compile(
     r"(?<![〇零一二三四五六七八九十百千])(?!一緒|一包化|一時[中的停帰保休退預]|十分(?![間後前]))"
@@ -804,10 +809,10 @@ _NEGATION = re.compile(
 _NOT_NEGATION = re.compile(r"(?:間違い|まちがい|仕方|しかた|危|あぶ)な[くい]|(?:少|すく)な[くいめ]?")
 _FILLER = re.compile(r"[はがをもにでてい]")
 _DIGIT = r"[\d〇零一二三四五六七八九十百千]"
-# 区切りとして残す空白。改行・ピリオドと数字の間・数字どうし（連結させない）・英字どうし・
+# 区切りとして残す空白。改行・符号の前・ピリオドと数字の間・数字どうし（連結させない）・英字どうし・
 # 文末の後・「いいえ」の前。文末の「ん」は否定の語彙だけを読む（「お母さん」などを区切らない）。
 _SPACE_BOUNDARY = re.compile(
-    rf"[^\S\r\n]*[\r\n]\s*|(?<=\.)\s+(?=\d)|(?<={_DIGIT})\s+(?={_DIGIT})|(?<=[A-Za-z])\s+(?=[A-Za-z])|"
+    rf"[^\S\r\n]*[\r\n]\s*|\s+(?=[-−]\d)|(?<=\.)\s+(?=\d)|(?<={_DIGIT})\s+(?={_DIGIT})|(?<=[A-Za-z])\s+(?=[A-Za-z])|"
     rf"(?:(?<=です)|(?<=ます)|(?<=ません))\s+|(?P<verb>{_N_STEMS}ん)\s+|\s+(?=いいえ|いえ(?![にでのをはがと]))"
 )
 
@@ -848,9 +853,11 @@ def _parse_speech(text: str, drugs=()) -> tuple[list[tuple[Decimal, str]], list[
         offset = len(quantities)
         mentions = list(drug_pattern.finditer(norm))
         for match in found:
-            number, unit = match.group(1), (match.group(2) or "").lower()
+            sign, number, unit = match.group(1), match.group(2), (match.group(3) or "").lower()
+            if sign and (sign == "マイナス" or not _BEFORE_DASH.search(norm[:match.start()])):
+                number = "-" + number
             unit = _UNIT_ALIASES.get(unit, unit)
-            for per in match.group(3).lower().split("/")[1:]:
+            for per in match.group(4).lower().split("/")[1:]:
                 unit += "/" + _PER_ALIASES.get(per, per)
             quantities.append((Decimal(number), unit))
             negated.append(False)
@@ -976,7 +983,30 @@ def _compute_independent_checks(
         return seg.get("scorable") is not False and (end <= start or bool(_subtract_intervals(start, end, regions)))
 
     refs = _canonical_speakers([s for s in ref_segments if scored(s, excluded)], ref=True)
-    hyps = _canonical_speakers([s for s in hyp_segments if scored(s, skipped)], ref=False)
+    unscorable = [s for s in ref_segments if s.get("scorable") is False]
+
+    def closeness(hyp: dict, turns: list[dict]) -> tuple[float, int]:
+        """時間の重なりの割合、次に本文の近さで、最も近い発話との近さを返す。重ならなければ (0, 0)。"""
+        start, end = float(hyp["start_sec"]), float(hyp["end_sec"])
+        found = [(0.0, 0)]
+        for turn in turns:
+            overlap = _overlap_duration(start, end, float(turn["start_sec"]), float(turn["end_sec"]))
+            if overlap > 0:
+                union = max(end, float(turn["end_sec"])) - min(start, float(turn["start_sec"]))
+                edits = edit_distance(normalize_text(turn.get("text", "")), normalize_text(hyp.get("text", "")))[0]
+                found.append((overlap / union, -edits))
+        return max(found, key=lambda item: (item[0] > 0, item))
+
+    def heard_from_scored_turn(hyp: dict) -> bool:
+        # 採点対象外の時間に重なっても、採点対象の発話に対応する認識は残す（正解側にもその発話が残る）。
+        near = closeness(hyp, refs)
+        other = closeness(hyp, unscorable)
+        return near[0] > 0 and (other[0] == 0 or near >= other)
+
+    hyps = _canonical_speakers(
+        [s for s in hyp_segments if scored(s, excluded) and (scored(s, skipped) or heard_from_scored_turn(s))],
+        ref=False,
+    )
 
     drugs = {
         str(kw["term"]) for seg in ref_segments for kw in seg.get("keywords", []) if kw.get("kind") == "drug"
@@ -1052,8 +1082,9 @@ def score_utterance_recognition(ref_text: str, hyp_text: str, *, drug_terms) -> 
 def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
     """1発話の表示列 ``[{"shown_at_sec", "text"}]`` から最初の文字・安定までの時間と訂正回数を返す。"""
     shown = sorted(events, key=lambda e: float(e["shown_at_sec"]))
-    texts = [normalize_text(e.get("text", "")) for e in shown]
-    first = next((i for i, text in enumerate(texts) if text), None)
+    # 画面の書換えを数えるので、認識の等価判定の正規化は掛けない。
+    texts = [str(e.get("text") or "") for e in shown]
+    first = next((i for i, text in enumerate(texts) if text.strip()), None)
     if first is None:
         return {"first_char_latency_sec": None, "stable_latency_sec": None, "correction_count": 0}
     stable = len(texts) - 1
@@ -1062,7 +1093,7 @@ def score_partial_stream(speech_start_sec: float, events: list[dict]) -> dict:
     return {
         "first_char_latency_sec": float(shown[first]["shown_at_sec"]) - speech_start_sec,
         # 最後に消えた表示は安定とみなさない。
-        "stable_latency_sec": (float(shown[stable]["shown_at_sec"]) - speech_start_sec) if texts[-1] else None,
+        "stable_latency_sec": (float(shown[stable]["shown_at_sec"]) - speech_start_sec) if texts[-1].strip() else None,
         "correction_count": sum(not after.startswith(before) for before, after in zip(texts, texts[1:])),
     }
 

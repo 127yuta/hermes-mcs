@@ -573,3 +573,9 @@ def test_non_finite_tolerances_and_observations_hold(bad):
         {**limits, "correction_seconds_max": bad}, critical_error_count=0, correction_seconds=1,
     )
     assert limit["hold_reasons"] == ["correction_seconds_tolerance_unset"]
+
+
+def test_recognition_counts_without_measurements_are_not_zero():
+    group = wf.aggregate_recognition_conditions([_recognition_row("u")])[0]
+    assert (group["no_recognition_count"], group["silence_count"]) == (None, None)
+    assert (group["no_recognition_unmeasured_count"], group["silence_unmeasured_count"]) == (1, 1)
