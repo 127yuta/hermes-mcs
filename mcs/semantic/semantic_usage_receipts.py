@@ -185,7 +185,6 @@ SUPERSEDED_UNRESOLVED = "unresolved_before_upgrade"
 SUPERSEDED_UNANSWERED = "unanswered_after_wait"
 UNANSWERED_REASK_S = 6 * 3600
 _UNASKED_RESULTS = {"not_sent": _NOT_SENT_REASONS,
-                    "local_failure": frozenset({"call_ended"}),
                     "superseded": frozenset({SUPERSEDED_UNRESOLVED, SUPERSEDED_UNANSWERED})}
 # fetch_jobs (kind, project_id, message_id) of the record that the disposition ran
 _SUPERSEDE_MARKER = ("patient_source_quality_supersede", 0, 0)
@@ -204,15 +203,21 @@ def _payment_refused(meta):
             meta.get("quality_result") == {"answers": {}, "invalid": [], "refused": "http_402"})
 
 
+def _ended_without_vote(meta):
+    """The call ran and ended without an answer. It is neither unsent nor superseded."""
+    return _payment_refused(meta) or (
+        meta.get("judge_provider") == "local" and
+        meta.get("quality_result") == {"answers": {}, "invalid": [], "local_failure": "call_ended"})
+
+
 def _quality_result_parts(meta, request):
     result = meta.get("quality_result")
-    if _payment_refused(meta):
+    if _ended_without_vote(meta):
         return {}, []
     unasked = _unasked_key(result)
     if unasked is not None:
         if (result["answers"] == {} and result["invalid"] == [] and isinstance(result[unasked], str)
                 and result[unasked] in _UNASKED_RESULTS[unasked]
-                and (unasked != "local_failure" or meta.get("judge_provider") == "local")
                 and (unasked != "superseded" or request["v"] == 2)):
             return {}, []
         return None
@@ -476,7 +481,7 @@ def patient_source_question_evidence(db, pid, identity, fact_ids):
         if parts is None:
             result["problems"].update(dict.fromkeys(matching, "unknown"))
             continue
-        if _unasked_key(meta["quality_result"]) is not None or _payment_refused(meta):
+        if _unasked_key(meta["quality_result"]) is not None or _ended_without_vote(meta):
             continue
         answers, invalid = parts
         checked = {fid: _source_answer_record(db, pid, usage_id, meta, request, fid, ref)
