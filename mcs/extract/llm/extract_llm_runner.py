@@ -74,7 +74,7 @@ from extract_llm_pass_guards import (
 from extract_llm_prepare import (
     _backlog_report,
     _ensure_v1,
-    _karte_relink_unowned,
+    _local_relink_unowned,
     _plan_units,
     _prefilter_enabled,
     _prepare_jobs,
@@ -1001,11 +1001,11 @@ class _ExtractPass:
                 except (ValueError, TypeError, KeyError, sqlite3.Error, OSError, RuntimeError):
                     return local_rebuild.UNVERIFIED
             r["_superseded_guard"] = permitted   # runs inside the adoption transaction
-        elif r.get("_karte_relinked"):
+        elif r.get("_karte_relinked") or r.get("_dictionary_relinked"):
             # A reservation can land between preparation and the local claim.
             def unowned():
                 try:
-                    return _karte_relink_unowned(self.ledger.db, r)
+                    return _local_relink_unowned(self.ledger.db, r)
                 except sqlite3.Error:
                     return False
 

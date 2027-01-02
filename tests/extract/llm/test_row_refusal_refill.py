@@ -100,9 +100,8 @@ def _pass(ledger, limit=1):
 
 
 def check_replaced_dictionary_frame_yields_the_pass(ledger, tmp_path, patch):
-    """An interrupted post keeps its frame of the earlier drug dictionary. While the dictionary in
-    use is another generation the post is refused each pass; the rows behind it are extracted, and
-    nothing of the post is claimed, rewritten or sent. Its own dictionary lets it resume."""
+    """An interrupted post keeps its earlier frame when the new dictionary cannot be verified.
+    The rows behind it still advance. Restoring its dictionary resumes the saved piece."""
     config = {}
     _local_backend(patch, config)
     _activate(ledger, tmp_path, config, DOCUMENT)
@@ -126,6 +125,8 @@ def check_replaced_dictionary_frame_yields_the_pass(ledger, tmp_path, patch):
     interrupt[0] = False
     _followers(ledger, TAIL)
     _activate(ledger, tmp_path, config, {**DOCUMENT, "dict_id": "fictional-v2"})
+    config["drug_map"]["sha256"] = "0" * 64
+    assert drug_map.active_dictionary(ledger.db, config)[1] != "active"
     assert _head(ledger)["message_id"] == HEAD
     kept, sent = _stored(ledger, HEAD), len(calls)
     for done in range(1, len(TAIL) + 1):
