@@ -37,12 +37,13 @@ _BREAKDOWN_KEYS = {"patient_context_invalid_items": "invalid_items",
 def _quality_save_refusal(db, pid, live_cfg, live_policy, problems, sources, identity, keys, skipped, selected,
                           *, expected=None, alternate_input_keys=None):
     """The save-time gate that refuses one audited identity, or None while its policy and receipts hold."""
-    import semantic_policy
     if (problems or not patient_context_quality_receipts._quality_scope_allowed(db, pid, live_cfg, sources)
             or keys != patient_context_refresh_state.quality_credential_tag(live_cfg)):
         return "save_policy_changed"
     if identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy):
-        live_policy = semantic_policy.local_fallback_candidate(live_policy)
+        live_policy = (semantic_policy.implicit_jev_policy(live_policy)
+                       if not skipped and semantic_policy.local_judge(live_policy)
+                       else semantic_policy.local_fallback_candidate(live_policy))
         if live_policy is None or identity["assessment"] != patient_context_refresh_state._quality_assessment(live_policy):
             return "save_policy_changed"
     if ((not patient_context_quality_receipts._quality_skip_receipt(

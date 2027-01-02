@@ -1087,8 +1087,17 @@ class _QualityStep:
         settling = receiving and self.reservation is not None and not self.judge_local
         live_semantic, problems, live_key = semantic_policy.patient_quality_config(
             live, settling_key=self.key if settling else None)
-        if self.automatic and self.judge_local and not semantic_policy.local_judge(live_semantic):
-            live_semantic = semantic_policy.local_fallback_candidate(live_semantic)
+        if self.automatic:
+            # Key availability may change. An edit to the selection rule itself
+            # must start a fresh claim even if it currently resolves to the same model.
+            block = live.get("semantic", {})
+            if (not isinstance(block, dict) or "judge" in block
+                    or block.get("mode") != self.cfg.get("semantic", {}).get("mode")):
+                return self.refused("assessment_changed")
+            if self.judge_local and not semantic_policy.local_judge(live_semantic):
+                live_semantic = semantic_policy.local_fallback_candidate(live_semantic)
+            elif self.started_judge == "jev" and self.skip_reason and semantic_policy.local_judge(live_semantic):
+                live_semantic = semantic_policy.implicit_jev_policy(live_semantic)
             if live_semantic is None:
                 return self.refused("assessment_changed")
         if self.no_send is not None:
@@ -1504,8 +1513,14 @@ def _capture_for_judge(st):
     if st.started_judge == "local":
         st.scfg, st.key, st.skip_reason, st.judge_local = local, None, None, True
     elif semantic_policy.local_judge(external[0]):
-        _note("jev_unavailable")
-        return "deferred", None
+        # With both settings omitted, losing the key selects local directly.
+        # Keep an existing Jev claim on its own pages. Only a complete set of
+        # saved answers may finish, never a new send or a skip.
+        prior = semantic_policy.implicit_jev_policy(external[0])
+        if prior is None:
+            _note("jev_unavailable")
+            return "deferred", None
+        st.scfg, st.key, st.skip_reason, st.judge_local = prior, None, "not_configured", False
     else:
         st.scfg, st.key, st.skip_reason = external
         st.judge_local = False

@@ -203,7 +203,7 @@ def test_auto_second_provider_failure_survives_local_rebuild_without_credentials
     led, _, calls = runtime
     # Only the second provider has a synthetic credential during generation.
     settings = dict(provider="auto", provider_order=["openai", "anthropic"], project_ids=[1])
-    with patch.dict(CFG, cloud_llm=settings):
+    with patch.dict(CFG, cloud_llm=settings, semantic={**CFG["semantic"], "judge": "jev"}):
         seed(led, body="完全合成の居住記録です。")
         assert state._route(CFG, 1)["provider"]["backend"] == "anthropic"
         failure = _failed_cloud_draft(runtime, cloud)

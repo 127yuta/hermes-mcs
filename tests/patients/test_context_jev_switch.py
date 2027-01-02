@@ -204,12 +204,19 @@ class ContextJevSwitch(unittest.TestCase):
         self.assertTrue(refresh.context_view_input(self.ledger.db, 1, cfg=self.cfg))
 
     def test_jev_answers_can_finish_without_sending_again_after_switch_off(self):
+        self.check_finished_answers(keep_key=True)
+
+    def test_implicit_judge_finishes_saved_jev_answers_after_key_removal(self):
+        self.cfg["semantic"].pop("mode")
+        self.check_finished_answers(keep_key=False)
+
+    def check_finished_answers(self, *, keep_key):
         self.automatic()
         self.switch("MCS_JEV_ENABLED=on\n")
         self.run_context(2, admit_local=True)
         self.assertEqual((self.posts, self.local_calls), (1, 0))
         self.assertFalse(self.ledger.artifacts(state.QUALITY_PASS))
-        self.switch()
+        self.switch(key=keep_key)
         self.run_context(admit_local=True)
         self.assertTrue(self.ledger.artifacts(state.QUALITY_PASS))
         self.assertFalse(self.ledger.artifacts(state.QUALITY_SKIP))
@@ -229,11 +236,18 @@ class ContextJevSwitch(unittest.TestCase):
         self.assert_local_checks()
 
     def test_automatic_external_partial_keeps_its_original_questions(self):
+        self.check_partial_answers(keep_key=True)
+
+    def test_implicit_judge_never_reassigns_a_partial_request_on_key_removal(self):
+        self.cfg["semantic"].pop("mode")
+        self.check_partial_answers(keep_key=False)
+
+    def check_partial_answers(self, *, keep_key):
         self.automatic()
         self.switch("MCS_JEV_ENABLED=on\n")
         self.run_context(4, admit_local=True)
         self.assertEqual((self.posts, self.local_calls), (2, 0))
-        self.switch()
+        self.switch(key=keep_key)
         self.run_context(3, admit_local=True)
         self.assertEqual((self.posts, self.local_calls), (2, 0))
         self.assertFalse(self.ledger.artifacts("patient_context_source_quality_skipped_v1"))
