@@ -149,23 +149,6 @@ def _purged(db, registry, row, now):
                  {**_row_context(row), "reason": row["deleted_reason"], "deleted_at": row["deleted_at"]})
 
 
-def _trim(db, row):
-    """Cut a tail no piece was counted for (a write cut short before its transaction rolled back), so the file
-    holds exactly the samples the ledger confirmed. Only a file the intake itself would write to (its name, not a
-    link, one name, this user's, 0600) is touched; anything else is left as it is."""
-    try:
-        fd, info = audio._open_private(db, row["storage_key"], os.O_WRONLY, "file_missing")
-    except ValueError:
-        return
-    try:
-        size = row["samples"] * audio.SAMPLE_BYTES
-        if info.st_size > size:
-            os.ftruncate(fd, size)
-            os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def purge(db, *, registry=None, now=None):
     """Expire what passed its period, close recordings left silent, remove the files of deleted segments, trim
     tails no piece was counted for, and sweep files no row names. Turns recording off when the ledger was put back.
@@ -231,7 +214,7 @@ def _sweep(db, registry, dir_fd, pending, counts, now):
         counts["removed"] += 1
     for row in db.execute("SELECT storage_key,samples FROM visit_audio WHERE state IN ('sealed','interrupted')"):
         try:
-            _trim(db, row)
+            audio.trim_tail(db, row)
         except OSError:
             counts["failed"] += 1
     known = {row[0] for row in db.execute("SELECT storage_key FROM visit_audio WHERE purged_at IS NULL")}

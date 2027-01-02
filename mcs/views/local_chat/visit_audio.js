@@ -56,6 +56,11 @@ function audioConsentSummary(data) {
   const pairs = [["録音の同意", AUDIO_STATE[row.recording] || row.recording],
     ["説明した日", longDay(row.explained_on)], ["説明した相手", data.choices.recipient[row.recipient] || row.recipient]];
   if (row.revoked_on) pairs.push(["取り消した日", longDay(row.revoked_on)]);
+  // The server sends the versions only where the office uses the feature (#2093).
+  if (data.live_preview_explained_versions && row.recording === "agreed") {
+    pairs.push(["録音中の仮の文字表示",
+      data.live_preview_explained_versions.includes(row.version) ? "説明した" : "説明していない"]);
+  }
   return pairs;
 }
 // Radios without a default: a consent is what the person chose, never what the form preselected.
@@ -68,6 +73,16 @@ function audioChoices(legend, name, options, {required = true, checked = ""} = {
     return radio;
   });
   return {node: group, value: () => radios.find(radio => radio.checked)?.value || ""};
+}
+// Never preselected: only what was explained this time counts. A refusal carries none: the box closes, nothing is sent.
+function audioExplained(key, label, decision) {
+  const box = el("input", null, "", {type: "checkbox"});
+  decision.node.onchange = () => {
+    box.disabled = decision.value() === "declined";
+    if (box.disabled) box.checked = false;
+  };
+  return {node: el("label", null, "hc-field hc-check audio-explained", box, el("span", label)),
+    fields: () => decision.value() === "declined" ? {} : {[key]: box.checked}};
 }
 // A read that fails in any way (offline, refused, or before it is sent) is drawn as not read.
 async function audioRead(path, params, signal) {
@@ -131,6 +146,10 @@ function audioDiarizationConsent(patient, current) {
     if (row) pairs.push(["説明した日", longDay(row.explained_on)], ["説明文の版", row.explanation_version],
       ["説明した相手", data.choices.recipient[row.recipient]]);
     if (row?.revoked_on) pairs.push(["取り消した日", longDay(row.revoked_on)]);
+    const explainedVersions = data.live_speaker_explained_versions;
+    if (explainedVersions && row?.decision === "agreed") {
+      pairs.push(["録音中の話者表示", explainedVersions.includes(row.version) ? "説明した" : "説明していない"]);
+    }
     const actions = recordActions("話者分離の同意の操作", async () => {
       audioChanged();
       await reload();
@@ -155,14 +174,17 @@ function audioDiarizationConsent(patient, current) {
         pattern: "v[1-9][0-9]{0,2}(?:[.][0-9]{1,2})?", maxLength: 7});
       const recipient = audioChoices("説明した相手", "diarization-recipient", data.choices.recipient);
       const decision = audioChoices("話者分離について", "diarization-decision", data.choices.decision);
+      const live = explainedVersions &&
+        audioExplained("live_speaker_explained",
+          "録音中に、話者の区分（仮の番号）が職員の画面へ仮に表示されることも説明した", decision);
       return submit({op: "audio-diarization-consent.record", body: values => ({...target, values}),
         review: {title: "話者分離の同意を記録しますか", fields: [patientRef(patient), ["いまの記録", state]],
           description: "録音の同意とは別に、承認済みの説明文を使って確認した内容を記録します。"
             + (row?.decision === "agreed" ? "「同意しない」を選ぶと" + withdraw : ""),
           controls: [date.node, reviewField("説明文の版（必須）", version, "説明に使った版を入力してください（例 v2.1）。"),
-            recipient.node, decision.node], accept: "話者分離の同意を保存",
+            recipient.node, decision.node, ...(live ? [live.node] : [])], accept: "話者分離の同意を保存",
           collect: () => ({explained_on: date.input.value, explanation_version: version.value,
-            recipient: recipient.value(), decision: decision.value()})},
+            recipient: recipient.value(), decision: decision.value(), ...live?.fields()})},
         saved: "話者分離の同意を記録しました。"});
     };
     actions.controls.append(add);
@@ -200,14 +222,18 @@ function audioConsentCard(patient, current) {
     const date = reviewDate("説明した日", siteToday(), {max: siteToday()});
     const recipient = audioChoices("説明した相手", "audio-recipient", data.choices.recipient);
     const decision = audioChoices("録音について", "audio-recording", data.choices.recording);
+    const live = data.live_preview_explained_versions &&
+      audioExplained("live_preview_explained",
+        "録音中に、会話の文字が職員の画面へ仮に表示されることも説明した", decision);
     actions.submit({
       op: "audio-consent.record",
       body: values => ({patient: patient.patient_id, expected_version: version, values}),
       review: {title: "録音の同意を記録しますか", fields: [patientRef(patient), ["いまの記録", audioConsentSummary(data)[0][1]]],
         description: "説明した内容と、ご本人・ご家族が選んだことだけを記録してください。録音を断っても訪問は受けられます。"
           + (data.consent?.recording === "agreed" ? "「同意しない」を記録すると、この患者の録音の音声をすぐに消します。" : ""),
-        controls: [date.node, recipient.node, decision.node], accept: "同意の記録を保存",
-        collect: () => ({explained_on: date.input.value, recipient: recipient.value(), recording: decision.value()})},
+        controls: [date.node, recipient.node, decision.node, ...(live ? [live.node] : [])], accept: "同意の記録を保存",
+        collect: () => ({explained_on: date.input.value, recipient: recipient.value(), recording: decision.value(),
+          ...live?.fields()})},
       saved: "録音の同意を記録しました。", warning: audioSavedConsent,
     });
   }
@@ -231,7 +257,9 @@ function audioConsentCard(patient, current) {
     if (data.history.length > 1) {
       const older = el("details", null, "hc-expand", el("summary", `前の記録を確認（${data.history.length - 1}件）`));
       for (const row of data.history.slice(1)) {
-        older.append(el("p", `${fmt(row.created_at)}　${AUDIO_STATE[row.recording] || row.recording}`, "hc-quiet"));
+        const explained = data.live_preview_explained_versions?.includes(row.version) ? "　仮の文字表示も説明" : "";
+        older.append(el("p", `${fmt(row.created_at)}　${AUDIO_STATE[row.recording] || row.recording}${explained}`,
+          "hc-quiet"));
       }
       nodes.push(older);
     }
@@ -712,7 +740,9 @@ function createAudioRecorder(target, patient, isMeeting) {
       text = error.message; tone = "warn";
     }
     if (box.isConnected) await draw();
-    audioBand().say(text);
+    // 別の録音が続く間は停止ボタンを残す。それ以外は帯を閉じられる形で結果を伝える。
+    if (audioOwner && audioOwner.state !== "starting") audioBand().say(text);
+    else audioBand().ended(text, {contextLabel: ctxInfo.contextLabel, subjectSummary: ctxInfo.subjectSummary});
     audioTell(text, tone, box, message);
   }
   async function start() {

@@ -30,6 +30,8 @@ SPAN_KINDS = frozenset({"single", "overlap", "unknown"})
 
 _STORE_SPEAKER_RE = re.compile(r"^S[1-9][0-9]{0,2}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+# 時刻補正の語に含まれなくても、話者の判定に影響しない区切り記号。
+_SEPARATORS = frozenset("、。，．,.!?！？「」『』（）()・…")
 
 
 @dataclass(frozen=True)
@@ -565,21 +567,23 @@ def merge_by_rule(
     diarize_rows: list[dict[str, Any]],
     total_samples: int,
     merge_rule: dict[str, Any],
+    *,
+    aligner_used: bool = False,
 ) -> MergeResult:
-    """承認済み構成の統合の規則で、発言と話者分離の結果を統合する。評価と本番が同じ処理を通る。"""
-    # 時刻補正の無い構成では、発言全体を 1 語とみなす。
-    merge_words = words or [
-        {
-            "word_index": idx,
-            "segment_n": seg["n"],
-            "char_start": 0,
-            "char_end": len(seg["text"]),
-            "start_sample": seg["start_sample"],
-            "end_sample": seg["end_sample"],
-            "status": "aligned",
-        }
-        for idx, seg in enumerate(segments)
-    ]
+    """承認済み構成の統合の規則で、発言と話者分離の結果を統合する。評価と本番が同じ処理を通る。
+
+    時刻補正のある構成（``aligner_used`` か、語が渡された場合）では、語が覆わない文字の話者を推定で埋めず、
+    時刻なし（不明）にする。時刻補正の無い構成は、これまでどおり発言全体を1語とみなす。
+    """
+    if words:
+        iso.validate_align(list(words), total_samples, asr_rows=list(segments), allow_empty=True)
+    if words or aligner_used:
+        merge_words = _cover_uncorrected_text(segments, words or [])
+    else:
+        merge_words = [
+            {**_word_row(seg["n"], 0, len(seg["text"]), seg["start_sample"], seg["end_sample"]), "word_index": idx}
+            for idx, seg in enumerate(segments)
+        ]
     return merge_words_with_diarization(
         segments,
         merge_words,
@@ -587,6 +591,39 @@ def merge_by_rule(
         total_samples,
         config=config_from_rule(merge_rule),
     )
+
+
+def _word_row(segment_n: int, char_start: int, char_end: int,
+              start_sample: int | None = None, end_sample: int | None = None) -> dict[str, Any]:
+    return {
+        "segment_n": segment_n,
+        "char_start": char_start,
+        "char_end": char_end,
+        "start_sample": start_sample,
+        "end_sample": end_sample,
+        "status": "unaligned" if start_sample is None else "aligned",
+    }
+
+
+def _cover_uncorrected_text(
+    segments: Sequence[dict[str, Any]], words: Sequence[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """時刻補正の語が覆わない文字を、時刻なしの語として加える。発言の文字と番号は変えない。"""
+    by_segment: dict[int, list[dict[str, Any]]] = {}
+    for word in words:
+        by_segment.setdefault(word["segment_n"], []).append(word)
+    rows: list[dict[str, Any]] = []
+    for seg in segments:
+        text = seg["text"]
+        position = 0
+        for word in [*by_segment.get(seg["n"], []), None]:
+            end = len(text) if word is None else word["char_start"]
+            if any(not (ch.isspace() or ch in _SEPARATORS) for ch in text[position:end]):
+                rows.append(_word_row(seg["n"], position, end))
+            if word is not None:
+                rows.append(dict(word))
+                position = word["char_end"]
+    return [{**row, "word_index": index} for index, row in enumerate(rows)]
 
 
 def merge_words_with_diarization(

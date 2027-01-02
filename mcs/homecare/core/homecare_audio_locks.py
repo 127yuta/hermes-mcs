@@ -603,6 +603,11 @@ def check_llm_protection(operation: str, *,
         return DEFER_UNVERIFIABLE
     if not isinstance(probed, dict):
         return DEFER_UNVERIFIABLE
+    if "rt_waiting" in probed:
+        if type(probed["rt_waiting"]) is not bool:
+            return DEFER_UNVERIFIABLE
+        if probed["rt_waiting"]:
+            return DEFER_LLM_BUSY
     if "busy" in probed:
         if type(probed["busy"]) is not bool:
             return DEFER_UNVERIFIABLE

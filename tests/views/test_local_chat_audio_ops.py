@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import homecare_audio as audio
 import homecare_audio_approval as audio_approval
 import homecare_audio_locks as audio_locks
@@ -399,6 +401,13 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
                 "VALUES(?, 1, ?, ?, 'none', 3, 2, 4, 'done', 'failed', 1, ?)",
                 (a1, cid, "c" * 64, now_ts - 200),
             )
+            # 話者分離の版が複数あっても、録音と試行は1件ずつ数える。
+            for diar_version in (1, 2):
+                db.execute(
+                    "INSERT INTO visit_transcript_diarizations(audio_id, transcript_version, diarization_version, "
+                    "config_digest, state, created_at, updated_at) VALUES(?, 1, ?, ?, 'failed', ?, ?)",
+                    (a1, diar_version, "c" * 64, now_ts - 200, now_ts - 200),
+                )
 
             # Recording 2 (3 days ago -> 7d only, not 24h): silent.
             a2 = db.execute(
@@ -467,3 +476,57 @@ def test_status_aggregates_separate_recordings_vs_attempts_and_isolate_cache(tmp
     assert code2 == 200
     assert body2["aggregates"]["24h"]["recordings"]["total"] == 0
     assert body2["aggregates"]["7d"]["recordings"]["total"] == 0
+
+
+@pytest.mark.parametrize("rows", [
+    ((1, 1, "failed"),),
+    ((2, 1, "ready"), (1, 2, "failed")),
+    ((2, 1, "failed"), (2, 2, "ready")),
+])
+def test_status_ignores_diarization_of_an_older_transcript(tmp_path, monkeypatch, rows):
+    env = _make_office(tmp_path, monkeypatch)
+    now_ts = 1_700_000_000.0
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        with homecare_store.transaction(db):
+            pid = db.execute(
+                "INSERT INTO patients(name, created_at, updated_at) VALUES('合成 患者', ?, ?)", (now_ts, now_ts),
+            ).lastrowid
+            cid = db.execute(
+                "INSERT INTO audio_consents(patient_id, version, explained_on, recipient, recording, actor, created_at) "
+                "VALUES(?, 1, '2026-12-01', 'self', 'agreed', ?, ?)",
+                (pid, env.admin_id, now_ts),
+            ).lastrowid
+            vid = db.execute(
+                "INSERT INTO visits(patient_id, visit_date, status, kind, created_at, updated_at) "
+                "VALUES(?, '2026-12-28', 'planned', 'pharmacy.home', ?, ?)",
+                (pid, now_ts, now_ts),
+            ).lastrowid
+            audio_id = db.execute(
+                "INSERT INTO visit_audio(visit_id, patient_id, consent_id, actor, visit_date, session_tag, state, "
+                "version, next_seq, samples, has_gap, storage_key, created_at, updated_at, delete_after) "
+                "VALUES(?, ?, ?, ?, '2026-12-28', ?, 'sealed', 1, 2, 32000, 0, ?, ?, ?, ?)",
+                (vid, pid, cid, env.admin_id, "1" * 32, "a" * 32, now_ts - 300, now_ts - 300, now_ts + 86400),
+            ).lastrowid
+            db.execute(
+                "INSERT INTO visit_transcripts(audio_id, version, audio_version, model_digest, state, segment_count, "
+                "created_at, updated_at) VALUES(?, 2, 1, ?, 'ready', 1, ?, ?)",
+                (audio_id, "c" * 64, now_ts - 200, now_ts - 200),
+            )
+            for transcript_version, diarization_version, state in rows:
+                db.execute(
+                    "INSERT INTO visit_transcript_diarizations(audio_id, transcript_version, diarization_version, "
+                    "config_digest, state, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (audio_id, transcript_version, diarization_version, "c" * 64, state, now_ts - 100, now_ts - 100),
+                )
+    finally:
+        db.close()
+
+    handler = _make_handler(env.server, user={"staff_id": env.admin_id, "name": "合成 管理者", "admin": True},
+                            cookie=env.admin_cookie)
+    ops.status(handler, "", now=now_ts,
+               resource_observer=lambda: audio_locks.ResourceSnapshot(1, 4 * 1024**3, 0, 100.0))
+    code, body = handler.responses[-1]
+    assert code == 200
+    assert body["aggregates"]["24h"]["recordings"]["total"] == 1
+    assert body["aggregates"]["24h"]["recordings"]["diarization_failed"] == 0

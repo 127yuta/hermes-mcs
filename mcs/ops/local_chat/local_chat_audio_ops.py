@@ -18,6 +18,7 @@ from typing import Any
 import homecare_audio as audio
 import homecare_audio_approval as audio_approval
 import homecare_audio_locks as audio_locks
+import homecare_audio_pipeline as audio_pipeline
 import homecare_audio_registry as audio_registry
 import homecare_settings as settings
 import homecare_store as store
@@ -41,7 +42,8 @@ AUDIO_SETTING_KEYS = (
 
 READ_ACTIONS = frozenset({"status", "runs_read"})
 BENCHMARK_WRITE_ACTIONS = frozenset({"runs_inspect", "runs_plan", "runs_start", "runs_cancel"})
-SWITCH_WRITE_ACTIONS = frozenset({"switch_plan", "switch_reserve", "switch_cancel", "switch_restore"})
+# switch_candidates は状態を変えないが、管理者だけに返すので書込みと同じ照合を通す。
+SWITCH_WRITE_ACTIONS = frozenset({"switch_candidates", "switch_plan", "switch_reserve", "switch_cancel", "switch_restore"})
 WRITE_ACTIONS = BENCHMARK_WRITE_ACTIONS | SWITCH_WRITE_ACTIONS
 VALID_ACTIONS = READ_ACTIONS | WRITE_ACTIONS
 
@@ -449,13 +451,13 @@ def authorize(
                     ok=False, status=409, error_code="audio_restored_hold",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
                 )
-        elif action in ("switch_plan", "switch_reserve"):
+        elif action in ("switch_candidates", "switch_plan", "switch_reserve"):
             if not flags["switch_enabled"]:
                 return AuthResult(
                     ok=False, status=403, error_code="switch_disabled",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
                 )
-            if flags["restored_hold"]:
+            if flags["restored_hold"] and action != "switch_candidates":
                 return AuthResult(
                     ok=False, status=409, error_code="audio_restored_hold",
                     root=root, actor_staff_id=actor_staff_id, resident=resident, is_admin=is_admin, flags=flags,
@@ -726,8 +728,11 @@ def _compute_window_aggregate(db, *, now_ts: float, window_seconds: int, install
         else "NULL AS j_attempt, NULL AS j_failure_count, NULL AS j_defer_count, "
              "NULL AS j_diar_state, NULL AS j_has_gap, NULL AS j_updated_at"
     )
+    # 話者分離は版ごとに行が増えるので、現行の文字版の最新1行だけを結合する。
     diar_join = (
-        "LEFT JOIN visit_transcript_diarizations d ON d.audio_id = a.audio_id "
+        "LEFT JOIN visit_transcript_diarizations d ON d.diarization_id = "
+        "(SELECT x.diarization_id FROM visit_transcript_diarizations x WHERE x.audio_id = a.audio_id "
+        "AND x.transcript_version = t.version ORDER BY x.diarization_version DESC LIMIT 1) "
         if has_diar
         else ""
     )
@@ -950,6 +955,54 @@ def _next_action_code(
     if resources_state == "unmeasured":
         return "verify_host_state"
     return "none"
+
+
+def latest_approval(
+    root: Path,
+    *,
+    config_digest: str,
+    diarizer_mode: str,
+    criteria_path: Path | None = None,
+    now: float | None = None,
+) -> audio_approval.ApprovalCheck | None:
+    """受領済み承認を新しい順に照合し、有効な結果を返す。無ければ最初の不合格、受領記録が無ければ None。"""
+    failure: audio_approval.ApprovalCheck | None = None
+    for rec in audio_pipeline._iter_receipts(root):
+        if rec["config_digest"] != config_digest or rec["diarizer_mode"] != diarizer_mode:
+            continue
+        checked = audio_approval.check_v2_readiness(
+            root,
+            config_digest=config_digest,
+            diarizer_mode=diarizer_mode,
+            report_digest=rec["report"],
+            criteria_path=criteria_path,
+            now=now,
+        )
+        if checked.ready:
+            return checked
+        failure = failure or checked
+    return failure
+
+
+def switch_candidates(root: Path, *, now_ts: float, criteria_path: Path | None = None) -> list[dict[str, Any]]:
+    """構成切替で選ぶ登録候補と承認状態を返す。比較は起動せず、モデル本体も照合し直さない。"""
+    out = []
+    for cand in audio_registry.discover(root).candidates:
+        checked = latest_approval(
+            root,
+            config_digest=cand.config_digest,
+            diarizer_mode=str(cand.diarizer.get("method")),
+            criteria_path=criteria_path,
+            now=now_ts,
+        )
+        if checked is not None and checked.ready:
+            state = "approved"
+        elif checked is not None and checked.state == "expired":
+            state = "expired"
+        else:
+            state = "unapproved"
+        out.append({**cand.public(), "approval_state": state})
+    return out
 
 
 def build_status_payload(

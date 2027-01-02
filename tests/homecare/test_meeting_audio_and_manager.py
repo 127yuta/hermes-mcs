@@ -43,6 +43,7 @@ import homecare_store as store  # noqa: E402
 import homecare_team as team  # noqa: E402
 import local_chat_homecare as http  # noqa: E402
 import homecare_transcript_curation as curation  # noqa: E402
+import homecare_transcript_projections as projections  # noqa: E402
 import homecare_transcription as transcription  # noqa: E402
 import homecare_transcription_engine as engine  # noqa: E402
 import homecare_visits as visits  # noqa: E402
@@ -481,7 +482,7 @@ def test_meeting_recording_lifecycle_refusal_revoke_and_transcription(tmp_path):
                 )
                 audio.piece_tx(db, v1["visit_id"], v_seg["audio_id"], 0, _pcm(16000, 5),
                                actor=admin, actor_context=_session(admin), now=t0 + 6)
-                audio.stop_tx(db, v1["visit_id"], v_seg["audio_id"], 0, actor=admin, reason="stopped", now=t0 + 6.5)
+                audio.stop_tx(db, v1["visit_id"], v_seg["audio_id"], 0, actor=admin, actor_context=_session(admin, TAG_A), reason="stopped", now=t0 + 6.5)
         finally:
             transcription.ready = orig_ready2
 
@@ -670,7 +671,7 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 )
                 audio.piece_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, _pcm(16000, 1),
                                actor=admin, actor_context=_session(admin, TAG_A), now=t0 + 1)
-                audio.stop_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, actor=admin, reason="stopped", now=t0 + 1.5)
+                audio.stop_tx(db, v1["visit_id"], seg_v1["audio_id"], 0, actor=admin, actor_context=_session(admin, TAG_A), reason="stopped", now=t0 + 1.5)
 
                 seg_v2 = audio.start_tx(
                     db, v2["visit_id"], actor=staff2, actor_context=_session(staff2, TAG_B),
@@ -678,7 +679,7 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 )
                 audio.piece_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, _pcm(16000, 2),
                                actor=staff2, actor_context=_session(staff2, TAG_B), now=t0 + 3)
-                audio.stop_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, actor=staff2, reason="stopped", now=t0 + 3.5)
+                audio.stop_tx(db, v2["visit_id"], seg_v2["audio_id"], 0, actor=staff2, actor_context=_session(staff2, TAG_B), reason="stopped", now=t0 + 3.5)
 
                 seg_m1 = audio.start_meeting_tx(
                     db, reg, m1["meeting_id"], m1["version"], c1,
@@ -722,6 +723,13 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 ),
             },
         )
+
+        # 担当者本人の確認状態を1件保存する
+        with transaction(db):
+            projections.set_review_state_tx(
+                db, staff_id=admin, patient_id=p1, visit_id=v1["visit_id"], audio_id=seg_v1["audio_id"],
+                transcript_version=1, state="reviewed", expected_version=0, actor_context=_session(admin, TAG_A),
+            )
 
         team.assign(db, reg, p1, admin, "pharmacy.primary_pharmacist", expected_assignments=[], actor=admin)
         audit_count_before_manager = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
@@ -769,6 +777,14 @@ def test_audio_manager_list_detail_scope_restored_and_offsite(tmp_path):
                 recordings(query, headers=headers)
 
         # context / query 絞り込み
+        # サインインの無い一覧には、職員個人の確認状態を混ぜない。
+        def review_states(result):
+            return {item["audio_id"]: item["review_state"] for item in result["items"]}
+
+        assert review_states(all_res)[seg_v1["audio_id"]] == "reviewed"
+        unsigned = manager.list_recordings(db, registry=reg, allowed=None, actor=admin, inference_runs=live_runs)
+        assert {item["review_state"] for item in unsigned["items"]} == {"unreviewed"}
+
         only_meetings = manager.list_recordings(
             db, registry=reg, allowed={101}, actor=admin, actor_context=_session(admin),
             context="meeting", query="退院前", inference_runs=live_runs,
@@ -950,5 +966,50 @@ def test_meeting_checks_the_patients_usable_configuration_before_recording(tmp_p
             started = audio.start_meeting_tx(db, reg, mid, meeting["version"], c1,
                                              actor=admin, actor_context=_session(admin))
         assert started["state"] == "recording"
+    finally:
+        db.close()
+
+
+def test_a_meeting_stop_from_another_sign_in_keeps_a_gap(tmp_path):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        with transaction(db):
+            seg = audio.start_meeting_tx(db, reg, meeting["meeting_id"], meeting["version"], c1, actor=admin,
+                                         actor_context=_session(admin), now=1000.0, transcription_ready=True)
+            audio.piece_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, _pcm(), actor=admin,
+                                   actor_context=_session(admin), now=1001.0)
+        with transaction(db):
+            stopped = audio.stop_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, actor=admin,
+                                            actor_context=_session(admin, TAG_B), reason="stopped", now=1001.5)
+        assert (stopped["state"], stopped["has_gap"]) == ("interrupted", True)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("text_state", ["ready", "failed"])
+def test_the_list_and_the_meeting_text_show_the_same_speaker_state(tmp_path, text_state):
+    db, reg, admin, _staff2, p1, _p2, c1, _c2 = _seed_world(tmp_path)
+    try:
+        meeting = _create_meeting(db, reg, p1, admin, staff_ids=[admin])
+        now = time.time() - 60.0
+        with transaction(db):
+            seg = audio.start_meeting_tx(db, reg, meeting["meeting_id"], meeting["version"], c1, actor=admin,
+                                         actor_context=_session(admin), now=now, transcription_ready=True)
+            audio.piece_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, _pcm(), actor=admin,
+                                   actor_context=_session(admin), now=now + 1)
+            audio.stop_meeting_tx(db, meeting["meeting_id"], seg["audio_id"], 0, actor=admin,
+                                  actor_context=_session(admin), reason="stopped", now=now + 1.5)
+        _insert_transcript(db, seg["audio_id"], ["合成の発言です"], state=text_state)
+        db.execute(
+            "INSERT INTO visit_transcript_jobs(audio_id,audio_version,recording_consent_id,config_digest,"
+            "diarizer_mode,stage,diarization_state,updated_at) VALUES(?,1,?,?,'none','done','failed',?)",
+            (seg["audio_id"], c1, DIGEST64, now + 2))
+        listed = manager.list_recordings(db, registry=reg, allowed=None, actor=admin,
+                                         actor_context=_session(admin))["items"]
+        shown = transcription.meeting_transcript(db, meeting["meeting_id"], actor=admin,
+                                                 actor_context=_session(admin))["recordings"]
+        assert [item["diarization_state"] for item in listed] == ["failed"]
+        assert [item["diarization_state"] for item in shown] == ["failed"]
     finally:
         db.close()

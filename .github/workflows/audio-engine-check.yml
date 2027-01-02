@@ -1,0 +1,212 @@
+name: audio-engine-check
+
+# 訪問録音の認識の実行物（speech.cpp + chibi-asr-v2）が、録音の隔離の下で動くかを段ごとに確かめる。
+# 段1: 隔離の下で自明な実行物が動き、許していないものを読めず、書けず、実行できず、ネットワークに出られないか。
+# 段2: 1ファイルの実行物を作れるか。段3: モデルを読んで認識できるか。
+# 段1・段3は本番の経路の文面と、より厳しい旧来の文面（stage_command）の両方が通れば合格にする。
+# 段3の後に、録音中の認識がどれだけ遅れるかを測る（合否に使わない）。
+# 合成の音声と公開モデルだけを使う。秘密値は使わない。
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - scripts/audio/**
+      - .github/workflows/audio-engine-check.yml
+      - mcs/homecare/core/homecare_audio_isolation.py
+      - mcs/homecare/core/homecare_audio_probe.py
+      - mcs/homecare/core/homecare_transcription_engine.py
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash   # -eo pipefail: a failed check is not hidden by tee
+
+concurrency:
+  group: audio-engine-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audio-engine:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      MODEL_URL: https://huggingface.co/simulacra-inc/chibi-asr-v2-GGUF/resolve/b63e348abc401d058a39f805735603cd6d707ade/chibi-asr-25M-v2-F16.gguf
+      MODEL_BYTES: "51408960"
+      MODEL_SHA256: 929b544f5363f36f5ae59a2c7e607d289e9fd22a84cc178619b578a47c16c615
+      SPOKEN_TEXT: 今日は血圧の薬を朝に一錠飲みました。痛みはありません。
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: runner
+        run: |
+          test "$(uname -m)" = arm64
+          sw_vers
+          sysctl -n hw.model machdep.cpu.brand_string hw.logicalcpu hw.memsize
+          cc --version
+          cmake --version
+          python3 --version
+          mkdir -p "$RUNNER_TEMP/audio-engine"
+      - name: "stage 1: trivial executable under the stage sandbox"
+        id: trivial
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          cc -std=c11 -O2 -Wall -Wextra -Werror -o "$out/trivial_stage_engine" scripts/audio/trivial_stage_engine.c
+          otool -L "$out/trivial_stage_engine"
+          python3 scripts/audio/check_chibi_engine.py --stage trivial --engine "$out/trivial_stage_engine" \
+            | tee "$out/stage1.json"
+      - name: "stage 2: build the single-file engine"
+        id: build
+        if: ${{ !cancelled() }}
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          bash scripts/audio/build_chibi_engine.sh "$out" "$out/work" 2>&1 | tee "$out/build.log"
+      - name: fetch the published F16 model
+        id: model
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          model="$RUNNER_TEMP/audio-engine/chibi.gguf"
+          curl -fL --retry 3 --silent --show-error -o "$model" "$MODEL_URL"
+          size="$(stat -f %z "$model")"
+          if [ "$size" != "$MODEL_BYTES" ]; then echo "unexpected model size: $size"; exit 1; fi
+          echo "$MODEL_SHA256  $model" | shasum -a 256 -c -
+      - name: synthetic Japanese speech
+        id: speech
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          say -v '?' | grep -E 'ja_JP' || true
+          voices="$(say -v '?' | sed -n 's/^\(.*[^ ]\)  *ja_JP  *#.*/\1/p')"
+          voice="$(printf '%s\n' "$voices" | grep -x Kyoko || printf '%s\n' "$voices" | sed -n 1p)"
+          if [ -n "$voice" ]; then
+            echo "voice: $voice"
+            say -v "$voice" -o "$out/speech.aiff" "$SPOKEN_TEXT"
+            echo "japanese=true" >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::日本語の声が無いため、文字の一致の検査を飛ばします'
+            say -o "$out/speech.aiff" "This is a synthetic test sentence."
+            echo "japanese=false" >> "$GITHUB_OUTPUT"
+          fi
+          afconvert -f WAVE -d LEI16@16000 -c 1 "$out/speech.aiff" "$out/speech.wav"
+          afinfo "$out/speech.wav"
+      - name: "stage 3: recognize under the stage sandbox"
+        id: recognize
+        if: ${{ !cancelled() && steps.speech.outcome == 'success' }}
+        env:
+          JAPANESE: ${{ steps.speech.outputs.japanese }}
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          args=(--stage chibi --engine "$out/chibi_asr_engine" --model "$out/chibi.gguf" --wav "$out/speech.wav")
+          if [ "$JAPANESE" = true ]; then
+            args+=(--expect-text "$SPOKEN_TEXT")
+          else
+            args+=(--allow-empty)
+          fi
+          python3 scripts/audio/check_chibi_engine.py "${args[@]}" | tee "$out/stage3.json"
+      - name: "measurement: streaming recognition (not judged)"
+        id: stream
+        if: ${{ !cancelled() && steps.speech.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          python3 scripts/audio/check_chibi_engine.py --stage stream --engine "$out/chibi_stream_probe" \
+            --model "$out/chibi.gguf" --wav "$out/speech.wav" | tee "$out/stream.json"
+      - name: sandbox denials and crash reports
+        # 失敗の原因を追うための記録。成否にかかわらず出す。
+        if: ${{ !cancelled() }}
+        run: |
+          sleep 10   # クラッシュレポートの書き出しを待つ
+          # 段の実行物（asr_engine）の拒否だけを、重複をまとめて全部出す。
+          echo '--- sandbox denials of asr_engine'
+          log show --last 30m --style compact --predicate 'eventMessage CONTAINS "Sandbox: asr_engine"' \
+            | sed -n 's/^.*Sandbox: asr_engine([0-9]*) /asr_engine /p' | sort | uniq -c || true
+          echo '--- crash reports'
+          ls -l "$HOME/Library/Logs/DiagnosticReports" || true
+          for report in "$HOME"/Library/Logs/DiagnosticReports/asr_engine*; do
+            if [ -e "$report" ]; then head -n 80 "$report"; fi
+          done
+      - name: summary
+        if: ${{ always() }}
+        env:
+          STAGE1: ${{ steps.trivial.outcome }}
+          STAGE2: ${{ steps.build.outcome }}
+          STAGE3: ${{ steps.recognize.outcome }}
+        run: |
+          out="$RUNNER_TEMP/audio-engine"
+          verdict() {
+            if [ -s "$1" ]; then
+              jq -r --arg k "$2" '.[$k] | if .ok then "成功" else "失敗（\(.problem)）" end' "$1" || echo 読めません
+            else
+              echo 未実行
+            fi
+          }
+          boundary() {
+            if [ -s "$1" ]; then
+              jq -r 'def errno: if . == 0 then "成功" else "errno \(.)" end;
+                (["production", "本番の文面"], ["strict", "厳しい文面"]) as [$key, $label] | .[$key].isolation
+                | "  - \($label): \(if .ok then "成功" else "失敗 \(.error // "")" end)",
+                  (.operations[]? | "    - \(.operation): 隔離あり \(.errno | errno) / 隔離なし \(.errno_without_sandbox | errno)"
+                    + (if .ok then "" else " ← 期待と違う" end))' "$1" || echo '  - 読めません'
+            else
+              echo '  - 未実行'
+            fi
+          }
+          leftovers() {
+            if [ -s "$1" ]; then jq -c '.production.workdir_leftovers' "$1" || echo 読めません; else echo 未実行; fi
+          }
+          {
+            echo '### audio-engine-check'
+            echo "- ステップ: 段1 $STAGE1 / 段2 $STAGE2 / 段3 $STAGE3"
+            echo "- 本番の文面（合否）: 段1 $(verdict "$out/stage1.json" production) / 段3 $(verdict "$out/stage3.json" production)"
+            echo "- 厳しい文面（合否）: 段1 $(verdict "$out/stage1.json" strict) / 段3 $(verdict "$out/stage3.json" strict)"
+            echo "- 隔離の外を読めない・書けない・実行できない・ネットワークに出られない（合否）:"
+            boundary "$out/stage1.json"
+            echo "- 作業領域に残ったもの（本番の文面）: 段1 $(leftovers "$out/stage1.json") / 段3 $(leftovers "$out/stage3.json")"
+            echo "- macOS: $(sw_vers -productVersion) / $(sysctl -n hw.model) / $(sysctl -n machdep.cpu.brand_string)"
+            if [ -f "$out/chibi_asr_engine" ]; then
+              echo "- speech.cpp: $(git -C "$out/work/speech.cpp" rev-parse HEAD)"
+              echo "- 実行物: $(stat -f %z "$out/chibi_asr_engine") bytes, sha256 $(shasum -a 256 "$out/chibi_asr_engine" | cut -d' ' -f1)"
+              echo '```'
+              otool -L "$out/chibi_asr_engine"
+              grep -E '^GGML_(METAL|BLAS|OPENMP|NATIVE|ACCELERATE):' "$out/work/build/CMakeCache.txt" || true
+              echo '```'
+            fi
+            if [ -f "$out/chibi.gguf" ]; then
+              echo "- GGUF: sha256 $(shasum -a 256 "$out/chibi.gguf" | cut -d' ' -f1)"
+            fi
+            for result in "$out/stage1.json" "$out/stage3.json"; do
+              if [ -f "$result" ]; then
+                echo "#### $(basename "$result")"
+                echo '```json'
+                cat "$result"
+                echo '```'
+              fi
+            done
+            echo "#### 録音中の認識の遅れ（合否に使わない）"
+            if [ -s "$out/stream.json" ]; then
+              echo '```json'
+              jq 'del(.probe.configs[]?.speech.timeline, .probe.configs[]?.silence.timeline)' "$out/stream.json" || true
+              echo '```'
+              echo '<details><summary>推移を含む全体</summary>'
+              echo
+              echo '```json'
+              cat "$out/stream.json"
+              echo '```'
+              echo '</details>'
+            else
+              echo 未実行
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: upload the engine
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: chibi-asr-engine-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/audio-engine/chibi_asr_engine
+          retention-days: 3
+          if-no-files-found: error

@@ -39,6 +39,7 @@ _OP_ID_RE = re.compile(r"^sw-[0-9a-f]{20}$")
 _RUN_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 
 _ALLOWED_ACTION_KEYS: dict[str, frozenset[str]] = {
+    "candidates": frozenset({"action", "actor", "actor_staff_id"}),
     "plan": frozenset({
         "action", "target_config_digest", "target_diarizer_mode",
         "target_report_digest", "expected_version", "ttl_seconds",
@@ -305,24 +306,12 @@ def _lookup_approved_target(
         return checked, cand
 
     # report_digest 未指定時は受領済み承認から最新の有効報告を照合する。
-    latest_failure: audio_approval.ApprovalCheck | None = None
-    for rec in audio_pipeline._iter_receipts(root):
-        if rec["config_digest"] != config_digest or rec["diarizer_mode"] != diarizer_mode:
-            continue
-        checked = audio_approval.check_v2_readiness(
-            root,
-            config_digest=config_digest,
-            diarizer_mode=diarizer_mode,
-            report_digest=rec["report"],
-            criteria_path=criteria_path,
-            now=now,
-        )
-        if checked.ready:
-            return checked, cand
-        if latest_failure is None:
-            latest_failure = checked
-
-    if latest_failure is not None and latest_failure.state == "expired":
+    latest = ops.latest_approval(
+        root, config_digest=config_digest, diarizer_mode=diarizer_mode, criteria_path=criteria_path, now=now,
+    )
+    if latest is not None and latest.ready:
+        return latest, cand
+    if latest is not None and latest.state == "expired":
         raise AudioSwitchError("approval_expired", status=409)
     raise AudioSwitchError("target_not_approved", status=409)
 
@@ -1170,7 +1159,7 @@ def change(
     criteria_path: Path | None = None,
     release_verifier: Callable[[Path], tuple[bool, str | None]] | None = None,
 ) -> None:
-    """POST api/ops/audio.switch ハンドラ（plan / reserve / cancel / restore）。"""
+    """POST api/ops/audio.switch ハンドラ（candidates / plan / reserve / cancel / restore）。"""
     raw_action = body.get("action") if isinstance(body, dict) else None
     auth_action = (
         f"switch_{raw_action}"
@@ -1185,6 +1174,20 @@ def change(
     ok_shape, action = _well_formed_body(body)
     if not ok_shape or action is None:
         handler._error(400, "bad_request")
+        return
+
+    if action == "candidates":
+        if handler.server.tailnet_host and not handler._audit("view", "audio_switch", outcome="ok"):
+            handler._error(503, "access_log_unavailable")
+            return
+        try:
+            candidates = ops.switch_candidates(
+                auth.root, now_ts=time.time() if now is None else float(now), criteria_path=criteria_path,
+            )
+        except (OSError, ValueError):
+            handler._error(503, "storage_unavailable")
+            return
+        handler._json(200, {"ok": True, "candidates": candidates})
         return
 
     # 操作を記録できないときは、状態を変える前に止める。

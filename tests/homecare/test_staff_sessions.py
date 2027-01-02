@@ -1,5 +1,7 @@
 """Staff-session and enrollment lifecycle for the resident screen, fully synthetic."""
+import sqlite3
 import time
+from pathlib import Path
 
 from types import SimpleNamespace
 
@@ -20,6 +22,19 @@ def db(tmp_path):
     conn.execute("PRAGMA foreign_keys=ON")
     yield conn, registry
     conn.close()
+
+
+def test_a_sign_in_is_checked_on_a_ledger_without_device_columns():
+    old = sqlite3.connect(":memory:")
+    old.executescript((Path(homecare_sessions.__file__).parent / "migrations" / "0004_sessions.sql").read_text())
+    old.execute("INSERT INTO staff_sessions(session_hash,staff_id,tailscale_login,created_at,expires_at) "
+                "VALUES(?,1,'synthetic@example.invalid',1,2000)", ("f" * 64,))
+    session_id = old.execute("SELECT rowid FROM staff_sessions").fetchone()[0]
+    assert homecare_sessions.live(old, session_id, 1, 1999) is True
+    assert homecare_sessions.live(old, session_id, 1, 2000) is False
+    old.execute("UPDATE staff_sessions SET revoked_at=1")
+    assert homecare_sessions.live(old, session_id, 1, 1999) is False
+    old.close()
 
 
 def test_tables_exist(db):
@@ -339,4 +354,10 @@ def test_a_recording_tag_belongs_to_one_sign_in_and_stays_out_of_the_member(db):
     assert all(tag not in row["session_hash"] for row in stored)
     assert homecare_sessions.recording_tag(None) is None and homecare_sessions.recording_tag("") is None
     # Who is signed in answers as before; the tag is asked for only where a recording needs it.
-    assert set(homecare_sessions.resolve(conn, first, "admin@example.invalid")) == {"staff_id", "name", "admin"}
+    # session_id は一覧にも出る行番号で、ハッシュや tag ではない。取引の中の有効性の確かめ直しに使う。
+    answer = homecare_sessions.resolve(conn, first, "admin@example.invalid")
+    assert set(answer) == {"staff_id", "name", "admin", "session_id"}
+    assert homecare_sessions.live(conn, answer["session_id"], staff["staff_id"])
+    assert not homecare_sessions.live(conn, answer["session_id"], staff["staff_id"] + 1)
+    homecare_sessions.revoke_session(conn, first)
+    assert not homecare_sessions.live(conn, answer["session_id"], staff["staff_id"])

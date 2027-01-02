@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import homecare_audio as audio
 import homecare_audio_approval as audio_approval
 import homecare_audio_isolation as audio_isolation
 import homecare_audio_probe as audio_probe
@@ -694,3 +695,57 @@ def test_switch_rejects_changes_between_hashing_and_the_write_transaction(tmp_pa
     assert result["committed"] is False and result["status"] == "failed"
     assert result["error_code"] == "switch_commit_failed"
     assert not (env.root / audio_approval.ACTIVE_POINTER_REL).exists()
+
+
+def test_candidates_need_verified_admin_and_report_approval_without_benchmark(tmp_path, monkeypatch):
+    criteria_path, level = _make_criteria(tmp_path)
+    env = _setup_office(tmp_path / "list", monkeypatch, switch_enabled=True, benchmark_enabled=False)
+    cand_a, _, cand_b, _, _ = _install_two_candidates_and_approve(env.root, criteria_path, level)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(handler, {"action": "candidates"}, now=10100.0, criteria_path=criteria_path)
+    code, body = handler.responses[-1]
+    assert code == 200
+    assert [(row["config_digest"], row["approval_state"]) for row in body["candidates"]] == [
+        (cand_a.config_digest, "approved"), (cand_b.config_digest, "approved"),
+    ]
+
+    # CSRF が無い・一般職員は返さない。
+    forged = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie, csrf_ok=False)
+    switch.change(forged, {"action": "candidates"}, now=10100.0)
+    assert forged.responses[-1] == (403, {"error": "csrf_invalid"})
+    general = _make_handler(env.server, user={"staff_id": env.admin_id, "admin": False}, cookie=env.admin_cookie)
+    switch.change(general, {"action": "candidates"}, now=10100.0)
+    assert general.responses[-1] == (403, {"error": "admin_required"})
+
+    # 承認期限を過ぎた構成と、受領記録の無い構成を区別する。
+    switch.change(handler, {"action": "candidates"}, now=10000.0 + 366 * 86400, criteria_path=criteria_path)
+    assert {row["approval_state"] for row in handler.responses[-1][1]["candidates"]} == {"expired"}
+    for receipt in (env.root / audio_approval.RECEIPTS_DIR_REL).glob("*.json"):
+        receipt.unlink()
+    switch.change(handler, {"action": "candidates"}, now=10100.0, criteria_path=criteria_path)
+    assert {row["approval_state"] for row in handler.responses[-1][1]["candidates"]} == {"unapproved"}
+
+    # 復元保留中も一覧は読めるが、計画は作れない。
+    db = homecare_store.connect(env.homecare, env.registry.modules)
+    try:
+        assert audio.hold_mark(db) is True
+    finally:
+        db.close()
+    switch.change(handler, {"action": "candidates"}, now=10100.0, criteria_path=criteria_path)
+    assert handler.responses[-1][0] == 200
+    switch.change(handler, {"action": "plan", "target_config_digest": cand_a.config_digest,
+                            "target_diarizer_mode": "none"}, now=10100.0, criteria_path=criteria_path)
+    assert handler.responses[-1] == (409, {"error": "audio_restored_hold"})
+
+    # サインインの無いローカル起動でも、本文の操作者を管理者と照合できなければ返さない。
+    env.server.tailnet_host = None
+    anonymous = _make_handler(env.server, user=None, cookie=None)
+    switch.change(anonymous, {"action": "candidates"}, now=10100.0)
+    assert anonymous.responses[-1] == (403, {"error": "admin_required"})
+
+
+def test_candidates_are_refused_while_switching_is_disabled(tmp_path, monkeypatch):
+    env = _setup_office(tmp_path / "disabled", monkeypatch, switch_enabled=False, benchmark_enabled=True)
+    handler = _make_handler(env.server, user=env.admin_user, cookie=env.admin_cookie)
+    switch.change(handler, {"action": "candidates"}, now=10100.0)
+    assert handler.responses[-1] == (403, {"error": "switch_disabled"})

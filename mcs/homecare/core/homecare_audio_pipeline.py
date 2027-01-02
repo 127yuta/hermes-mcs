@@ -65,6 +65,11 @@ _JOB_COLUMNS = (
     "stage,diarization_state,has_gap,updated_at"
 )
 _JOB_COLUMNS_ALIASED = ",".join(f"j.{col}" for col in _JOB_COLUMNS.split(","))
+# いま引き取れる待ち行列の条件。保留は再試行の期限が来るまで引かない（引数は現在時刻）。
+_DUE_JOB = (
+    "t.state='queued' AND (j.stage='queued' "
+    "OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)))"
+)
 
 
 @dataclass(frozen=True)
@@ -965,13 +970,34 @@ def has_runnable_v2(db, *, now: float | None = None) -> bool:
     row = db.execute(
         "SELECT 1 FROM visit_transcript_jobs j "
         "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-        "WHERE t.state='running' "
-        "OR (t.state='queued' AND (j.stage='queued' "
-        "OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)))) "
-        "LIMIT 1",
+        f"WHERE t.state='running' OR ({_DUE_JOB}) LIMIT 1",
         (now_ts,),
     ).fetchone()
     return row is not None
+
+
+def next_retry_at_v2(db, *, now: float | None = None) -> float | None:
+    """期限がまだ来ていない保留のうち、いちばん早い再試行時刻。無ければ None。"""
+    if not _has_jobs_table(db):
+        return None
+    return db.execute(
+        "SELECT min(j.next_attempt_at) FROM visit_transcript_jobs j "
+        "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
+        "WHERE t.state='queued' AND j.stage='deferred' AND j.next_attempt_at>?",
+        (time.time() if now is None else float(now),),
+    ).fetchone()[0]
+
+
+def _due_jobs(db, now_ts: float, *, limit: int = -1) -> list[Any]:
+    """通常の引取りと資源不足の保留で共用する順序。初回受付が古い（待ち時間が長い）順。"""
+    return db.execute(
+        f"SELECT {_JOB_COLUMNS_ALIASED}, t.version AS transcript_version, "
+        "t.state AS transcript_state, t.model_digest "
+        "FROM visit_transcript_jobs j "
+        "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
+        f"WHERE {_DUE_JOB} ORDER BY t.created_at, j.audio_id LIMIT ?",
+        (now_ts, limit),
+    ).fetchall()
 
 
 def claim_next_v2(
@@ -990,21 +1016,10 @@ def claim_next_v2(
     clock = now_fn if now is None else lambda: float(now)
     now_ts = float(clock())
 
+    _remove_abandoned_temp_dirs(db)
     with locks.short_db_tx(db):
         _recover_orphans_tx(db, now_ts)
-
-        candidates = db.execute(
-            f"SELECT {_JOB_COLUMNS_ALIASED}, t.version AS transcript_version, "
-            "t.state AS transcript_state, t.model_digest "
-            "FROM visit_transcript_jobs j "
-            "JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-            "WHERE t.state='queued' AND ("
-            "  j.stage='queued' "
-            "  OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?))"
-            ") "
-            "ORDER BY coalesce(j.next_attempt_at, 0.0), j.updated_at, j.audio_id",
-            (now_ts,),
-        ).fetchall()
+        candidates = _due_jobs(db, now_ts)
 
     for row in candidates:
         job = dict(row)
@@ -1125,17 +1140,30 @@ def _asr_aligner_compatible(
         return False
     if cand_a.device_policy != cand_b.device_policy:
         return False
+    return _artifacts_without(cand_a, ("diarizer_",)) == _artifacts_without(cand_b, ("diarizer_",))
 
-    def _asr_align_artifacts(cand: audio_registry.AudioCandidate) -> tuple[tuple[str, str, str, int, bool], ...]:
-        items = [
-            (a.role, a.relpath, a.sha256, a.size, a.executable)
-            for a in cand.artifacts
-            if not a.role.startswith("diarizer_")
-        ]
-        items.sort()
-        return tuple(items)
 
-    return _asr_align_artifacts(cand_a) == _asr_align_artifacts(cand_b)
+def _artifacts_without(
+    cand: audio_registry.AudioCandidate, role_prefixes: tuple[str, ...],
+) -> list[tuple[str, str, str, int, bool]]:
+    return sorted(
+        (a.role, a.relpath, a.sha256, a.size, a.executable)
+        for a in cand.artifacts
+        if not a.role.startswith(role_prefixes)
+    )
+
+
+def _can_show_by_segment(
+    current: audio_registry.AudioCandidate,
+    fallback: audio_registry.AudioCandidate,
+) -> bool:
+    """時刻補正に失敗した認識結果を、時刻補正の無い構成の区間表示として保存できるか判定する。"""
+    if fallback.aligner.get("method", "none") != "none":
+        return False
+    if current.asr != fallback.asr or current.device_policy != fallback.device_policy:
+        return False
+    prefixes = ("diarizer_", "aligner_")
+    return _artifacts_without(current, prefixes) == _artifacts_without(fallback, prefixes)
 
 
 def _merge_stages(
@@ -1144,6 +1172,8 @@ def _merge_stages(
     diarize_rows: list[dict[str, Any]] | None,
     total_samples: int,
     merge_rule: dict[str, Any],
+    *,
+    aligner_used: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """asr・align・diarize を承認済み構成の規則で統合し、発言番号 n と文字を不変保持する。"""
     segments = [
@@ -1158,7 +1188,8 @@ def _merge_stages(
     if diarize_rows is None:
         return segments, [], "none"
 
-    merged = audio_merge.merge_by_rule(segments, align_rows, diarize_rows, total_samples, merge_rule)
+    merged = audio_merge.merge_by_rule(
+        segments, align_rows, diarize_rows, total_samples, merge_rule, aligner_used=aligner_used)
     if not audio_merge.verify_text_invariance(segments, merged):
         raise ValueError("invalid_fields")
     spans = [sp.to_store_dict() for sp in merged.spans]
@@ -1476,6 +1507,19 @@ def _cleanup_attempt_temp_dir(temp_dir: Path | None) -> None:
     if temp_dir is not None and os.path.lexists(temp_dir):
         with suppress(OSError):
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _remove_abandoned_temp_dirs(db) -> None:
+    """異常終了で残った工程の一時領域を消す。台帳ロックの保持者以外は何もしない（実行中の領域かもしれない）。"""
+    if "ledger" not in locks.held_lock_levels():
+        return
+    base = audio.root_for(db).parent / V2_TMP_DIR_NAME
+    if base.is_symlink():
+        return
+    with suppress(OSError):
+        for entry in base.glob("job_*"):
+            if not entry.is_symlink():
+                _cleanup_attempt_temp_dir(entry)
 
 
 def run_job_v2(
@@ -1952,11 +1996,32 @@ def run_job_v2(
                     return _defer(exc.code)
                 except isolation.AudioReleasePending:
                     return _defer("audio_release_pending")
-                except Exception:
-                    return _fail(
-                        "align_failed",
-                        diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
-                    )
+                except Exception as exc:
+                    # 時刻補正の実行失敗・工程の時間切れだけは、時刻補正の無い承認構成があれば区間の文字を残す。
+                    # 全体の期限切れ・成果物の破損・取消し・承認の失効は失敗のままにする。
+                    fb = None
+                    if (diar_outcome == "ready" and not stopped() and time.monotonic() < budget.deadline
+                            and getattr(exc, "code", "") in ("audio_stage_failed", "audio_deadline_exceeded")):
+                        now_ts = float(now_fn())
+                        if _check_job_preconditions(
+                            db, job, root=root_path, now_ts=now_ts, expected_t_state="running",
+                            criteria_path=criteria_path, macos_version=macos_version, arch=arch,
+                        )[0]:
+                            fb = _resolve_fallback_none(now_ts)
+                    if fb is None or not _can_show_by_segment(effective_candidate, fb[1]):
+                        return _fail(
+                            "align_failed",
+                            diar_state=(diar_outcome if diar_outcome in ("failed", "withdrawn") else None),
+                        )
+                    # 例外で終わった工程は解放確認を通っていないので、確認できるまで区間表示へ進まない。
+                    if not isolation.clear_unreleased_handles().released:
+                        return _defer("audio_release_pending")
+                    use_fallback_none = True
+                    diar_outcome = "failed"
+                    effective_config_digest = fb[0].config_digest
+                    effective_diarizer_mode = "none"
+                    effective_candidate = fb[1]
+                    diarize_rows = None
 
             # ---- 工程 4: merge ----
             if stopped():
@@ -1971,6 +2036,7 @@ def run_job_v2(
                 diarize_rows if diar_outcome == "ready" else None,
                 total_samples,
                 effective_candidate.merge_rule,
+                aligner_used=effective_candidate.aligner.get("method", "none") != "none",
             )
             if diar_outcome == "ready":
                 final_diar_state = merged_diar_state
@@ -2159,105 +2225,56 @@ def _resolve_host_admission_config(runtime_home: Path) -> tuple[bool, Path | Non
 
 
 def _probe_llm_slot_locks(data_dir: Path, runtime_home: Path) -> dict[str, Any] | None:
-    """admission 無効時に llm_slot_*.lock / llm_turn.lock を非破壊・O_NOFOLLOW で観測する。
+    """admission 無効時に通常 LLM のロックを非破壊で観測する。
 
-    ディレクトリやロックファイルに symlink・権限不備・読取不能があれば None を返してフェイルクローズする。
+    現行処理の共有保持、旧版の専有、物理枠、リアルタイム待ちを区別して理由と占有数だけを返す。
+    ディレクトリやロックファイルの不備と観測の不整合は None を返してフェイルクローズする。
+    ``reason`` は idle / slots_occupied / slots_full / rt_waiting / legacy_exclusive。
+    rt_waiting は新着の待ちあり、または新着の実行中で待ちの有無が分からない状態。
     """
-    import fcntl
     import llm_slot_schedule
 
     total_slots = len(llm_slot_schedule.SLOTS)
-    if total_slots < 1:
-        return None
-
-    candidate_dirs: list[Path] = []
-    seen: set[str] = set()
-    for d in (runtime_home / "data", data_dir):
-        if d.is_symlink():
-            return None
-        key = os.path.abspath(str(d))
-        if key not in seen:
-            seen.add(key)
-            candidate_dirs.append(d)
-
-    occupied_slots: set[int] = set()
-    legacy_turn_busy = False
-
-    for d in candidate_dirs:
-        if not d.exists():
-            continue
+    occupied = 0
+    legacy = rt_waiting = False
+    seen: set[tuple[int, int]] = set()
+    for directory in (runtime_home / "data", data_dir):
         try:
-            dir_info = os.lstat(d)
-        except OSError:
-            return None
-        if not stat.S_ISDIR(dir_info.st_mode) or dir_info.st_uid != os.getuid() or dir_info.st_mode & 0o022:
-            return None
-
-        for slot in llm_slot_schedule.SLOTS:
-            lock_path = d / f"llm_slot_{slot}.lock"
-            if lock_path.is_symlink():
-                return None
-            try:
-                fd = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except FileNotFoundError:
-                continue
-            except OSError:
-                return None
-            try:
-                info = os.fstat(fd)
-                if (
-                    not stat.S_ISREG(info.st_mode)
-                    or info.st_nlink != 1
-                    or info.st_uid != os.getuid()
-                    or info.st_mode & 0o077
-                ):
-                    return None
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    occupied_slots.add(slot)
-                else:
-                    with suppress(OSError):
-                        fcntl.flock(fd, fcntl.LOCK_UN)
-            except OSError:
-                return None
-            finally:
-                with suppress(OSError):
-                    os.close(fd)
-
-        turn_path = d / "llm_turn.lock"
-        if turn_path.is_symlink():
-            return None
-        try:
-            tfd = os.open(turn_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            info = os.lstat(directory)
         except FileNotFoundError:
-            tfd = None
+            continue
         except OSError:
             return None
-        if tfd is not None:
-            try:
-                info = os.fstat(tfd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
-                    return None
-                try:
-                    fcntl.flock(tfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    legacy_turn_busy = True
-                else:
-                    with suppress(OSError):
-                        fcntl.flock(tfd, fcntl.LOCK_UN)
-            except OSError:
-                return None
-            finally:
-                with suppress(OSError):
-                    os.close(tfd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            return None
+        if (info.st_dev, info.st_ino) in seen:
+            continue
+        seen.add((info.st_dev, info.st_ino))
+        try:
+            state = llm_slot_schedule.observe(directory)
+        except OSError:
+            return None
+        legacy = legacy or state["legacy_exclusive"]
+        rt_waiting = rt_waiting or state["rt_waiting"]
+        # 別のディレクトリの同じ枠番号は別の要求として数える。
+        occupied += len(state["occupied"])
 
-    occupied = total_slots if legacy_turn_busy else len(occupied_slots)
+    occupied = total_slots if legacy else min(total_slots, occupied)
+    if legacy:
+        reason = "legacy_exclusive"
+    elif rt_waiting:
+        reason = "rt_waiting"
+    elif occupied >= total_slots:
+        reason = "slots_full"
+    else:
+        reason = "slots_occupied" if occupied else "idle"
     return {
-        "idle": occupied == 0,
-        "busy": legacy_turn_busy or occupied >= total_slots,
+        "idle": reason == "idle",
+        "busy": reason in ("legacy_exclusive", "rt_waiting", "slots_full"),
         "total_slots": total_slots,
         "occupied_slots": occupied,
+        "rt_waiting": rt_waiting,
+        "reason": reason,
     }
 
 
@@ -2271,7 +2288,8 @@ def default_host_lock_context(
     """本番 Worker・構成切替の既定ホスト排他コンテキストを返す。
 
     - admission 有効時: llm_admission.db を読み取り専用で検証し、未読取・閉鎖・待機ありは保留する。
-    - admission 無効時: llm_slot_*.lock / llm_turn.lock を非破壊観測し、空き枠保護とフェイルクローズを両立する。
+    - admission 無効時: llm_slot_schedule.observe でロックを作成・変更せずに観測し、旧版の専有・空き枠・
+      新着の待ち（実行中を含む）を確認できないときは保留する。
     """
     home_path = Path(runtime_home)
     data_path = Path(data_dir)
@@ -2401,18 +2419,14 @@ def run_one_v2(
                 ledger_lock_path, operation="audio_job", require_host=False, db=db,
             ):
                 now_ts = float(now_fn())
+                _remove_abandoned_temp_dirs(db)
                 with locks.short_db_tx(db):
-                    row = db.execute(
-                        "SELECT j.audio_id,j.attempt,t.version AS transcript_version "
-                        "FROM visit_transcript_jobs j JOIN visit_transcripts t ON t.audio_id=j.audio_id "
-                        "WHERE t.state='queued' AND ("
-                        "  j.stage='queued' "
-                        "  OR (j.stage='deferred' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?))"
-                        ") ORDER BY coalesce(j.next_attempt_at, 0.0), j.updated_at, j.audio_id LIMIT 1",
-                        (now_ts,),
-                    ).fetchone()
-                    if row is None:
+                    # 資源待ちの間も、実行者を失った処理は通常の引取りと同じ経路で回収する。
+                    _recover_orphans_tx(db, now_ts)
+                    due = _due_jobs(db, now_ts, limit=1)
+                    if not due:
                         return None
+                    row = due[0]
                     return _defer_job_tx(
                         db,
                         audio_id=int(row["audio_id"]),

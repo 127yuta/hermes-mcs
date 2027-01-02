@@ -941,6 +941,19 @@ def _launch_series_process(root: Path, run_id: str, plan_path: Path):
     )
 
 
+def _reap_in_background(proc: Any) -> None:
+    """終了した比較プロセスを、次の操作を待たずに回収する。"""
+    wait = getattr(proc, "wait", None)
+    if not callable(wait):
+        return
+
+    def _wait() -> None:
+        with suppress(OSError):
+            wait()
+
+    threading.Thread(target=_wait, name="audio-run-reaper", daemon=True).start()
+
+
 def _run_cancel_cli(root: Path, run_id: str) -> subprocess.CompletedProcess:
     """compare_audio_backends.py cancel を安全に呼び出す（PID 単独 kill を行わない）。"""
     if not _SCRIPT.is_file():
@@ -1073,6 +1086,7 @@ def _do_start(
 
         launch_fn = _launch_series_process if launcher is None else launcher
         proc = launch_fn(root, run_id, run_dir / PLAN_FILENAME)
+        _reap_in_background(proc)
         with _CHILDREN_LOCK:
             _ACTIVE_CHILDREN[root_key] = {
                 "run_id": run_id,

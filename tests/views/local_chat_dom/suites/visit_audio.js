@@ -1229,6 +1229,26 @@ async function checkBandRevokeStopsTheRecordingFirst() {
   });
 }
 
+async function checkRevokeWithoutRecordingKeepsTheBandClosable() {
+  await withAudio(async saved => {
+    const posts = [];
+    fakeBoard(saved, posts);
+    const board = sandbox.api;
+    // 取り消す同意がある画面にする。
+    sandbox.api = async (path, query) => path === "hc/audio-consent"
+      ? {consent: {version: 2, recording: "agreed", explained_on: "2026-12-01"}, choices: {}}
+      : {...await board(path, query), consent_agreed: true};
+    const box = saved.recorder();
+    await settle();
+    sandbox.reviewAction = async () => "2026-12-24";
+    await button(box, "同意を取り消す").onclick();
+    await settle();
+    assert.match(content(band()), /録音の同意を取り消しました。/);
+    await button(band(), "閉じる").onclick();
+    assert.equal(band().hidden, true);
+  });
+}
+
 async function checkConsentFormPreselectsNothing() {
   await withAudio(async saved => {
     const posts = [];
@@ -1271,6 +1291,91 @@ async function checkConsentFormPreselectsNothing() {
       values: {explained_on: run("siteToday()"), recipient: "family", recording: "agreed"}}}]);
     assert.deepEqual(reads, [["hc/audio-consent", {patient: 7}]], "read the saved consent once");
     assert.ok(button(box, "同意を記録し直す"));
+  });
+}
+
+// What was explained about the live uses (#2093) is asked and shown only where the office uses them.
+async function checkConsentFormsAskAboutLiveUses() {
+  await checkConsentLiveUses(false);
+  await checkConsentLiveUses(true);
+}
+
+async function checkConsentLiveUses(offered) {
+  await withAudio(async saved => {
+    const hc = run("hc"), prior = {actor: hc.actor, patient: hc.patient, scope: hc.scope};
+    Object.assign(hc, {actor: 1, patient: 7, scope: "all"});
+    saved.cleanup = () => Object.assign(hc, prior);
+    const today = run("siteToday()"), posts = [], recipient = {self: "本人"};
+    const recording = {version: 2, recording: "agreed", recipient: "self", explained_on: today, created_at: 1};
+    const speaker = {patient_id: 7, version: 1, decision: "agreed", recipient: "self", explained_on: today,
+      explanation_version: "v1"};
+    sandbox.api = async path => path === "hc/audio-consent"
+      ? {patient_id: 7, recording_enabled: true, consent: recording, history: [recording, {...recording, version: 1}],
+        choices: {recipient, recording: {agreed: "同意する", declined: "同意しない"}},
+        ...(offered && {live_preview_explained_versions: [1]})}
+      : {patient_id: 7, consent: speaker, diarization_enabled: true, pending_diarizations: 0,
+        choices: {recipient, decision: {agreed: "同意する", declined: "同意しない"}},
+        ...(offered && {live_speaker_explained_versions: [1]})};
+    sandbox.hcPost = async (op, body) => {
+      posts.push([op, JSON.parse(JSON.stringify(body)).values]);
+      return {record: {}, pending_diarizations: 0};
+    };
+    let answer = "agreed", tick = false;
+    sandbox.reviewAction = async ({controls, collect}) => {
+      const nodes = Array.from(controls);
+      const inputs = nodes.flatMap(node => Array.from(findAll(node, el => el.tagName === "input")));
+      const boxes = inputs.filter(el => el.type === "checkbox");
+      assert.equal(boxes.length, offered ? 1 : 0);
+      // A person's choice, then the change the group hears from its radios.
+      const pick = value => {
+        const chosen = inputs.find(el => el.type === "radio" && el.value === value);
+        for (const radio of inputs.filter(el => el.type === "radio" && el.name === chosen.name)) {
+          radio.checked = radio === chosen;
+        }
+        for (const node of nodes) node.onchange?.();
+      };
+      pick("self");
+      if (offered) {
+        assert.equal(boxes[0].checked, false, "nothing starts ticked");
+        boxes[0].checked = true;
+        pick("declined");
+        assert.deepEqual([boxes[0].checked, boxes[0].disabled], [false, true], "a refusal carries no scope");
+        pick("agreed");
+        assert.equal(boxes[0].disabled, false);
+        boxes[0].checked = tick;
+      }
+      pick(answer);
+      const version = inputs.find(el => el.type === "text");
+      if (version) version.value = "v2.1";
+      return collect();
+    };
+    const card = run("audioConsentCard")(PATIENT, () => true);
+    await settle();
+    const panel = find(card, node => node.tagName === "details" && content(node).includes("話者分離の同意"));
+    panel.open = true;
+    await panel.ontoggle();
+    await settle();
+    if (offered) {
+      assert.match(content(card), /録音中の仮の文字表示\s+説明していない/);
+      assert.match(content(card), /同意する　仮の文字表示も説明/);
+      assert.match(content(panel), /録音中の話者表示\s+説明した/);
+    } else assert.doesNotMatch(content(card), /仮の文字表示|録音中の話者表示/);
+    // What is sent: the person's tick with an agreement, and nothing at all with a refusal or where nothing was asked.
+    const rounds = offered ? [["agreed", false, false], ["agreed", true, true], ["declined", true, undefined]]
+      : [["agreed", false, undefined]];
+    for (const [choice, ticked, sent] of rounds) {
+      answer = choice;
+      tick = ticked;
+      posts.length = 0;
+      await button(card, "同意を記録し直す").onclick();
+      await settle();
+      await button(panel, "話者分離の同意を記録し直す").onclick();
+      await settle();
+      assert.deepEqual(posts.map(([op, values]) => [op, values.live_preview_explained, values.live_speaker_explained]),
+        [["audio-consent.record", sent, undefined], ["audio-diarization-consent.record", undefined, sent]]);
+      assert.equal(posts.some(([, values]) => Object.keys(values).some(key => key.endsWith("_explained"))),
+        sent !== undefined);
+    }
   });
 }
 
@@ -1729,7 +1834,9 @@ module.exports = [
   collected("V4-5 checkRecorderRefusal", checkRecorderRefusal),
   collected("V4-5b checkRecorderCallerAndConsentLine", checkRecorderCallerAndConsentLine),
   collected("V4-5c checkBandRevokeStopsTheRecordingFirst", checkBandRevokeStopsTheRecordingFirst),
+  collected("V4-5d checkRevokeWithoutRecordingKeepsTheBandClosable", checkRevokeWithoutRecordingKeepsTheBandClosable),
   collected("V4-6 checkConsentFormPreselectsNothing", checkConsentFormPreselectsNothing),
+  collected("V4-6b checkConsentFormsAskAboutLiveUses", checkConsentFormsAskAboutLiveUses),
   collected("S9-8 checkConsentWithdrawalStopsListeningFirst", checkConsentWithdrawalStopsListeningFirst),
   collected("VA12 checkIndependentDiarizationConsent", checkIndependentDiarizationConsent),
   collected("S9-10 checkARefusalIsSaidWhereItStaysReadable", checkARefusalIsSaidWhereItStaysReadable),

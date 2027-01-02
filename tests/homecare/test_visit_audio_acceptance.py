@@ -13,6 +13,26 @@ import homecare_audio_acceptance as acc
 NOW_TS = 1_760_000_000.0
 SYNTH_PCM_SHA = hashlib.sha256(b"synthetic-tts-30m-pcm-fixture").hexdigest()
 OTHER_PCM_SHA = hashlib.sha256(b"different-synthetic-pcm-fixture").hexdigest()
+GIB = 1024**3
+CONDITIONS = {
+    "terminals": 2,
+    "concurrent_speech_ratio": 0.5,
+    "speaker_count": 3,
+    "engine_version": "synthetic-engine-1",
+    "send_interval_ms": 500,
+    "speculative": False,
+    "separation": "none",
+    "admission": "admission_off",
+    "llm_model": "synthetic-llm",
+    "llm_quantization": "q4",
+    "llm_context_tokens": 8192,
+    "llm_occupied_slots": 1,
+}
+
+
+def _terminal() -> dict:
+    return {"completed": True, "degraded": False, "deadline_exceeded": 0,
+            "critical_misattributions": 0, "source_audio_gaps": 0}
 
 
 def _make_measurement(
@@ -26,8 +46,8 @@ def _make_measurement(
     warm_seconds: list[float] | None = None,
     max_seconds: float | None = None,
     peak_memory_gb: float = 4.2,
-    memory_pressure_level: str = "normal",
-    swap_delta_mb: float = 12.0,
+    max_pressure_level: int = 1,
+    max_swap_delta_bytes: int = 12 * 1024**2,
     oldest_queue_wait_seconds: float = 1.5,
     recovered_at: float | None = NOW_TS - 120.0,
     recovery_verified: bool = True,
@@ -55,8 +75,14 @@ def _make_measurement(
         "warm_seconds": warm,
         "max_seconds": computed_max,
         "peak_memory_gb": peak_memory_gb,
-        "memory_pressure_level": memory_pressure_level,
-        "swap_delta_mb": swap_delta_mb,
+        "max_pressure_level": max_pressure_level,
+        "min_headroom_bytes": 4 * GIB,
+        "max_swap_delta_bytes": max_swap_delta_bytes,
+        "resource_observation_failures": 0,
+        "test_kind": "normal",
+        "conditions": dict(CONDITIONS),
+        "llm_generation_overlap_seconds": 40.0 if load_condition == "coexistence" else 0.0,
+        "terminal_results": [_terminal(), _terminal()],
         "oldest_queue_wait_seconds": oldest_queue_wait_seconds,
         "recovered_at": recovered_at,
         "recovery_verified": recovery_verified,
@@ -104,6 +130,10 @@ def _make_complete_synthetic_record(**overrides) -> dict:
                 )
             )
 
+    for row in measurements[1:]:
+        # 構成ごとの分離方式の事前定義。baseline は現行基準（ここでは分離なし）。
+        row["conditions"]["separation"] = acc.PROFILE_SEPARATIONS.get(row["candidate_profile"], "none")
+
     record = {
         "schema_version": acc.SCHEMA_VERSION,
         "tracking_issue": acc.TRACKING_ISSUE,
@@ -119,6 +149,8 @@ def _make_complete_synthetic_record(**overrides) -> dict:
         "measured": True,
         "measured_at": NOW_TS - 3600.0,
         "max_age_days": 30,
+        "criteria": {"max_oldest_queue_wait_seconds": 60.0, "defined_at": NOW_TS - 86400.0},
+        "target_conditions": {**CONDITIONS, "separation": "fluidaudio_standard", "actual_device": "coreml_ane"},
         "environment": {
             "hardware_model": "Mac M4 16GB",
             "memory_gb": 16,
@@ -349,6 +381,8 @@ def test_provisional_targets_critical_examples_recovery_and_midrun_failure_trigg
 @pytest.mark.parametrize("field, value", [("max_seconds", 451.0), ("peak_memory_gb", 6.1)])
 def test_without_a_selection_one_candidate_must_meet_targets_under_coexistence_too(field, value):
     record = _make_complete_synthetic_record(selected_candidate=None)
+    # 目標デバイスと分離方式は、合格させる baseline の実測に合わせる。
+    record["target_conditions"].update({"actual_device": "cpu", "separation": "none"})
     together = [row for row in record["measurements"] if row["load_condition"] == "coexistence"]
     # 1候補でも音声単独・同居の両方で目標内なら、保留にしない。
     for row in together[1:]:
@@ -420,7 +454,7 @@ def test_missing_measurement_status_is_not_completion():
     assert result["candidate_matrix"][1]["status"] == "unknown"
 
 
-@pytest.mark.parametrize("field", ["actual_device", "memory_pressure_level"])
+@pytest.mark.parametrize("field", ["actual_device", "max_pressure_level"])
 @pytest.mark.parametrize("value", [[], {}, ["normal"]])
 def test_a_field_of_the_wrong_type_is_treated_as_missing(field, value):
     def _evaluate(field_value):
@@ -431,3 +465,181 @@ def test_a_field_of_the_wrong_type_is_treated_as_missing(field, value):
     result, missing = _evaluate(value), _evaluate(None)
     assert result["decision"] == missing["decision"] != "review_ready"
     assert result["reasons"] == missing["reasons"]
+
+
+def _selected_row(record: dict, load_condition: str = "coexistence") -> dict:
+    return next(row for row in record["measurements"]
+                if row["candidate_profile"] == "fluidaudio_standard"
+                and row["load_condition"] == load_condition)
+
+
+def _decide(patch) -> dict:
+    record = _make_complete_synthetic_record()
+    patch(record, _selected_row(record))
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["approval_granted"] is False and result["auto_deploy_allowed"] is False
+    return result
+
+
+@pytest.mark.parametrize("field, value, reason", [
+    ("max_pressure_level", 4, "memory_hold"),
+    ("min_headroom_bytes", 2 * GIB - 1, "memory_hold"),
+    ("max_swap_delta_bytes", 2048 * 1024**2, "swap_growth_exceeded"),
+    ("oldest_queue_wait_seconds", 9000.0, "queue_wait_exceeded"),
+    ("peak_memory_gb", 6.1, "provisional_peak_memory_exceeded"),
+    ("max_pressure_level", None, "resource_unobserved"),
+    ("resource_observation_failures", 1, "resource_unobserved"),
+    ("swap_delta_mb", 12.0, "unit_mixed"),
+    ("test_kind", None, "test_kind_missing"),
+    ("llm_generation_overlap_seconds", 0, "llm_generation_not_overlapped"),
+    ("terminal_results", [_terminal()], "terminal_results_missing"),
+    ("terminal_results", None, "terminal_results_missing"),
+    ("actual_device", "cpu", "actual_device_mismatch"),
+])
+def test_runtime_hold_conditions_of_the_selected_candidate(field, value, reason):
+    def patch(_record, row):
+        row[field] = value
+        if field == "actual_device":
+            row["requested_device"] = value
+
+    result = _decide(patch)
+    assert result["decision"] == "hold"
+    assert reason in result["reasons"]
+
+
+@pytest.mark.parametrize("field, value, reason", [
+    ("completed", False, "terminal_failed"),
+    ("degraded", True, "degraded_run"),
+    ("deadline_exceeded", 1, "deadline_exceeded"),
+    ("critical_misattributions", 1, "critical_misattribution"),
+    ("source_audio_gaps", 1, "source_audio_gap"),
+])
+def test_one_failing_terminal_holds_and_is_counted(field, value, reason):
+    result = _decide(lambda _record, row: row["terminal_results"][1].update({field: value}))
+    assert result["decision"] == "hold"
+    assert reason in result["reasons"]
+    assert result["denominators"]["failed_terminals"] == 1
+
+
+@pytest.mark.parametrize("name, value", [
+    ("terminals", 1), ("llm_model", "other-llm"), ("llm_context_tokens", 4096),
+    ("llm_occupied_slots", 2), ("admission", "admission_on"), ("separation", "live"),
+])
+def test_another_condition_cannot_stand_in_for_the_target(name, value):
+    result = _decide(lambda _record, row: row["conditions"].update({name: value}))
+    assert result["decision"] == "hold"
+    assert "condition_mismatch" in result["reasons"]
+
+
+@pytest.mark.parametrize("patch, reason", [
+    (lambda record, _row: record.pop("criteria"), "criteria_undefined"),
+    (lambda record, _row: record["criteria"].update({"defined_at": NOW_TS}), "criteria_undefined"),
+    (lambda record, _row: record.pop("target_conditions"), "target_conditions_undefined"),
+    (lambda _record, row: row["conditions"].pop("llm_quantization"), "conditions_missing"),
+    (lambda record, _row: record.update({"schema_version": 1}), "legacy_schema_comparison_only"),
+    (lambda record, _row: record.update({"schema_version": 3}), "unsupported_schema_version"),
+])
+def test_undefined_criteria_and_old_records_are_never_review_ready(patch, reason):
+    result = _decide(patch)
+    assert result["decision"] == "hold"
+    assert reason in result["reasons"]
+
+
+def test_safe_degradation_under_overload_is_not_normal_performance():
+    def only_overload(_record, row):
+        row["test_kind"] = "overload"
+        row["terminal_results"][0]["degraded"] = True
+
+    result = _decide(only_overload)
+    assert result["decision"] != "review_ready"
+    assert "missing_comparison:fluidaudio_standard:coexistence" in result["reasons"]
+
+    def extra_overload(record, row):
+        extra = copy.deepcopy(row)
+        extra["test_kind"] = "overload"
+        extra["terminal_results"][0]["degraded"] = True
+        record["measurements"].append(extra)
+
+    assert _decide(extra_overload)["decision"] == "review_ready"
+
+
+def test_without_a_selection_a_candidate_must_run_on_the_target_device():
+    record = _make_complete_synthetic_record(selected_candidate=None)
+    record["target_conditions"]["actual_device"] = "coreml_gpu"
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert result["decision"] == "hold"
+    assert "provisional_targets_unmet" in result["reasons"]
+
+
+@pytest.mark.parametrize("patch, reason", [
+    ({"terminal_results": [_terminal()]}, "terminal_results_missing"),
+    ({"measured": False}, "unmeasured"),
+    ({"swap_delta_mb": 12.0}, "unit_mixed"),
+    ({"recovery_verified": False}, "recovery_unknown"),
+])
+def test_an_overload_row_is_still_checked(patch, reason):
+    def extra_overload(record, row):
+        extra = copy.deepcopy(row)
+        extra.update({"test_kind": "overload", **patch})
+        record["measurements"].append(extra)
+
+    result = _decide(extra_overload)
+    assert result["decision"] != "review_ready"
+    assert reason in result["reasons"]
+
+
+@pytest.mark.parametrize("value", ["60", -1.0, float("nan")])
+def test_an_invalid_wait_limit_is_not_reported_as_a_threshold(value):
+    result = _decide(lambda record, _row: record["criteria"].update(
+        {"max_oldest_queue_wait_seconds": value}))
+    assert result["thresholds"]["max_oldest_queue_wait_seconds"] is None
+
+
+def test_a_true_schema_1_record_only_compares():
+    record = _make_complete_synthetic_record(schema_version=acc.LEGACY_SCHEMA_VERSION)
+    del record["criteria"], record["target_conditions"]
+    for row in record["measurements"]:
+        for name in ("max_pressure_level", "min_headroom_bytes", "max_swap_delta_bytes",
+                     "resource_observation_failures", "test_kind", "conditions",
+                     "llm_generation_overlap_seconds", "terminal_results"):
+            del row[name]
+        row.update({"memory_pressure_level": "normal", "swap_delta_mb": 12.0})
+    result = acc.evaluate_acceptance_record(record, now=NOW_TS)
+    assert (result["decision"], result["reasons"]) == ("hold", ["legacy_schema_comparison_only"])
+    assert len(result["candidate_matrix"]) == len(record["measurements"])
+    assert all(row["condition_key"] and row["swap_delta_mb"] == 12.0
+               for row in result["candidate_matrix"])
+
+
+def test_a_boolean_is_not_a_schema_version():
+    result = _decide(lambda record, _row: record.update({"schema_version": True}))
+    assert "unsupported_schema_version" in result["reasons"]
+    assert "legacy_schema_comparison_only" not in result["reasons"]
+
+
+def test_normal_operations_must_use_the_same_llm():
+    result = _decide(lambda record, _row: record["measurements"][0]["conditions"].update(
+        {"llm_model": "other-llm"}))
+    assert result["decision"] == "hold"
+    assert "condition_mismatch" in result["reasons"]
+
+
+def test_required_comparisons_may_use_their_own_separation():
+    record = _make_complete_synthetic_record()
+    assert {row["conditions"]["separation"] for row in record["measurements"][1:]} == set(
+        acc.PROFILE_SEPARATIONS.values())
+    assert acc.evaluate_acceptance_record(record, now=NOW_TS)["decision"] == "review_ready"
+
+
+@pytest.mark.parametrize("profile, value", [
+    ("diarization_none", "fluidaudio_standard"),  # 構成の事前定義と違う
+    ("baseline", "fluidaudio_standard"),  # 音声単独と同居で違う
+])
+def test_a_comparison_row_must_keep_its_own_separation(profile, value):
+    def patch(record, _row):
+        next(r for r in record["measurements"] if r["candidate_profile"] == profile)["conditions"].update(
+            {"separation": value})
+
+    result = _decide(patch)
+    assert result["decision"] == "hold"
+    assert "condition_mismatch" in result["reasons"]

@@ -65,6 +65,16 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 4. `fluidaudio_standard`: FluidAudio 設定 1（標準設定）
 5. `fluidaudio_short_turn`: FluidAudio 設定 2（短発話向け設定）
 
+各構成の測定には、`conditions.separation`（分離方式）を次の値で記録します。違う値は条件不一致です。
+
+| 構成 | `separation` |
+| --- | --- |
+| `diarization_none` | `none` |
+| `pyannote_mps` | `pyannote_community_1` |
+| `fluidaudio_standard` | `fluidaudio_standard` |
+| `fluidaudio_short_turn` | `fluidaudio_short_turn` |
+| `baseline` | 現行基準の分離方式。音声単独と同居で同じ値 |
+
 ### 分離する 3 負荷条件
 
 1. `normal_ops_only`: 通常業務単独（音声処理を動かさない基準負荷）
@@ -77,7 +87,7 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 ## 判定表と暫定目標
 
-各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリ圧（`memory_pressure_level`）、swap 差（`swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
+各測定条件では初回（`cold_seconds`）、反復 3 回（`warm_seconds`）、最大（`max_seconds`）、全音声工程のピークメモリ（`peak_memory_gb`）、メモリと swap の状態（下の「採用判定に使う記録書式」の項目。旧版との比較用の記録では `memory_pressure_level` と `swap_delta_mb`）、最古待ち時間（`oldest_queue_wait_seconds`）、復帰時刻（`recovered_at` および `recovery_verified`）を記録します。未実測値（`None`）は 0 に丸めません。
 
 | 判定項目 | 暫定目標・条件 | 実測値 | 判定 |
 | --- | --- | --- | --- |
@@ -91,13 +101,43 @@ node tests/views/local_chat_dom_checks.js --suite=audio_ops,audio_manager,visit_
 
 重要発言の 3 区分では分母定義（`denominator_definition`）を明記し、途中中断や未完了の例も分母に含めます。
 
+合成音声の採点器の独立採点（`critical_terms.independent_checks`）は、迷う場合を保留にします。採点対象外の話者の声が採点対象の発話と重なって認識された場合や、認識が句読点なしで2つの節を分けて出した場合は、誤りがなくても保留になることがあります。
+
+## 採用判定に使う記録書式（schema 2、#2117）
+
+採用判定（`review_ready`）は `schema_version: 2` の記録だけが対象です。`schema_version: 1` は旧版との比較表を作るための書式で、必ず保留になります。
+
+記録の全体で、測定前に次を決めます。決まっていない記録は保留します。
+
+- `criteria`: 最古待ち時間の上限 `max_oldest_queue_wait_seconds` と、決めた時刻 `defined_at`（`measured_at` 以前）。上限の値はまだ決まっていません。
+- `target_conditions`: 採用する条件。`terminals`、`concurrent_speech_ratio`、`speaker_count`、`engine_version`、`send_interval_ms`、`speculative`（先行処理）、`separation`（分離方式）、`admission`（`admission_on` / `admission_off`）、`llm_model`、`llm_quantization`、`llm_context_tokens`、`llm_occupied_slots`、`actual_device`
+
+各測定には次を記録します。
+
+- `test_kind`: `normal` か `overload`。過負荷試験は通常性能の合格に数えません。過負荷でも、重大な誤帰属と原音の欠けは保留します。
+- `conditions`: 実際の条件。同居は全項目、音声単独は LLM 以外の項目、通常業務単独は `llm_model`・`llm_quantization`・`llm_context_tokens`・`admission` が `target_conditions` と完全に一致する必要があります。`separation` だけは例外で、`target_conditions` との一致は選んだ候補に求め、ほかの候補は上の表の値で記録します。候補を選んでいない場合、`separation` が一致しない候補は合格に数えません。
+- `actual_device` は、選んだ候補では `target_conditions` と一致する必要があります。候補を選んでいない場合、一致しない候補は合格に数えません。
+- `llm_generation_overlap_seconds`: 音声処理と通常 LLM の生成が実際に重なった秒数。同居で0なら保留します（モデルの常駐だけの測定は数えません）。
+- `min_headroom_bytes`、`max_pressure_level`（1・2・4）、`max_swap_delta_bytes`（開始時との差の最大）、`resource_observation_failures`。空きが2GiB未満、圧迫度が1を超える、swap 増が256MiBを超える場合は超過です。最古待ち時間が上限を超えた場合も超過として扱います。値の欠測と観測の失敗は、どの通常試験でも保留します。schema 1 の `memory_pressure_level`・`swap_delta_mb` を混ぜると保留します。
+- `terminal_results`: 端末ごとの `completed`、`degraded`、`deadline_exceeded`、`critical_misattributions`、`source_audio_gaps`。音声単独と同居では台数分が必要で、欠けると保留します。未完了、縮退、期限超過、重大な誤帰属、原音の欠けは、1台でもあればその測定の失敗です。
+
+通常試験の超過と端末の失敗は、次のように扱います。
+
+- 通常業務単独の超過と、選んだ候補の超過・失敗は、記録全体を保留します。
+- 選んでいない候補の超過・失敗は、その候補を合格に数えません。候補を選んでおらず、測った候補がすべて、どれかの負荷で超過か失敗があれば保留します。
+- 通常業務単独の通常試験では端末の結果を検査しません。
+
+過負荷試験では、資源の値と実行条件の一致を検査しません。端末の結果は台数分が必要で、保留の理由にするのは結果の欠け、重大な誤帰属、原音の欠けです。復帰の確認と完了の状態は、通常試験と同じように求めます。
+
+結果には、使った閾値 `thresholds`、分母 `denominators`（測定数・端末数・不合格の端末数）、保留理由 `reasons` を返します。
+
 ## 採用保留・本番見送り条件
 
 次のいずれかに該当する場合は、検証器が `decision = "hold"` を返し、本番への採用を見送ります。
 
 - 必須例（重要発言の誤帰属・薬剤量・否定）に重大誤りまたは欠測が 1 件以上ある
 - 負荷終了後の復帰時刻が不明、または復帰確認が取れていない
-- 30 分音声の処理時間が 450 秒を超える、または全音声工程ピークメモリが 6.0 GB を超える
+- 30 分音声の処理時間が 450 秒を超える、または全音声工程ピークメモリが 6.0 GB を超える（選んだ候補。候補を選んでいない場合は、測った候補がすべて目標を超えたとき）
 - 比較対象の間で `pcm_sha256`、`actual_device`、OS、メモリ容量などの条件が食い違っている
 - 必須試験項目の途中失敗、完了していない測定（中止・実行中など）、または反復 3 回未満の欠測がある
 - 実測日時から有効期限（既定 30 日）を過ぎている、または未来時刻になっている

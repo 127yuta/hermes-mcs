@@ -12,6 +12,7 @@ import base64
 import time
 
 import homecare_audio as audio
+import homecare_audio_diarization_store as diarization
 import homecare_links as links
 import homecare_registry
 import homecare_transcript_curation as curation
@@ -72,6 +73,13 @@ def _count(value, field, *, default):
     return int(value)
 
 
+def _refuse_unused(params, *names):
+    """受け付けて無視すると効いたように見えるので、使わない引数は断る。"""
+    unused = [name for name in names if name in params]
+    if unused:
+        raise InvalidFields(unused)
+
+
 def _sound_kept(row, now):
     return row["state"] != "deleted" and row["delete_after"] > now
 
@@ -94,16 +102,6 @@ def read_transcript(db, params, ctx):
     _signed_in(db, ctx)
     now = time.time()
     texts = {row["audio_id"]: row for row in transcription.status(db, visit_id)}
-    diar_states = {}
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='visit_transcript_diarizations'"
-    ).fetchone() is not None:
-        for drow in db.execute(
-            "SELECT d.audio_id, d.state FROM visit_transcript_diarizations d "
-            "JOIN visit_audio a USING(audio_id) WHERE a.visit_id=?",
-            (visit_id,),
-        ):
-            diar_states[drow["audio_id"]] = drow["state"]
     recordings = []
     for row in db.execute("SELECT * FROM visit_audio WHERE visit_id=? ORDER BY audio_id", (visit_id,)):
         text = texts.get(row["audio_id"])
@@ -119,9 +117,12 @@ def read_transcript(db, params, ctx):
             "segment_count": text["segment_count"] if text and state in _LISTED else 0,
             "created_at": row["created_at"], "samples": row["samples"], "has_gap": bool(row["has_gap"]),
             "playable": audio.playable(db, row, now=now), "message": text["message"] if text else "",
-            "diarization_state": diar_states.get(row["audio_id"], "none") if state == "ready" else "none",
             "retryable": refusal == "",
             "blocked_reason": refusal if refusal in transcription.EXPLAINED_REFUSALS else ""})
+    states = diarization.listed_states(
+        db, [(item["audio_id"], item["version"], item["state"]) for item in recordings], now=now)
+    for item in recordings:
+        item["diarization_state"] = states[item["audio_id"]]
     return {"visit_id": visit_id, "patient_id": patient_id, "recordings": recordings}
 
 
@@ -165,6 +166,7 @@ def _with_assigned_speakers(db, page, *, patient_id, visit_id, audio_id, version
 def read_segments(db, params, ctx):
     """One page (at most 100) of one recording's statements after ``after``. A version that is no longer the
     current one reads as not found, as every other read of a changed record does."""
+    _refuse_unused(params, "limit")
     if _is_meeting(params):
         meeting_id, _patient = _meeting(db, params, ctx)
         _signed_in(db, ctx)
@@ -313,8 +315,13 @@ def read_mark_resolutions(db, params, ctx):
 
 
 def read_review_summary(db, params, ctx):
-    """閲覧許可内の複数訪問について文字起こしの確認再開状態を一括集約する（#1692）。"""
+    """閲覧許可内の複数訪問について文字起こしの確認再開状態を一括集約する（#1692）。
+
+    確認状態はサインインした職員のもの。画面が送る ``staff`` は同じ職員でなければ断る。"""
     _signed_in(db, ctx)
+    _refuse_unused(params, "visit_ids", "include_all_staff")
+    if params.get("staff") not in (None, "", str(ctx.actor_context["staff_id"])):
+        raise InvalidFields(["staff"])
     raw_ids = [s for s in (params.get("visits") or "").split(",") if s]
     visit_ids = [_id(v) for v in raw_ids]
     return projections.review_summary_for_visits(
@@ -351,6 +358,7 @@ def read_confirmed_segment(db, params, ctx):
     """原文・確認文・位置対応マップ・訂正履歴を返す（#1695）。"""
     visit_id, patient_id = _visit(db, params, ctx)
     _signed_in(db, ctx)
+    _refuse_unused(params, "correction_version", "include_history")
     seg_n = _count(params.get("segment"), "segment", default=None)
     if seg_n is None:
         raise InvalidFields(["segment"])

@@ -87,7 +87,7 @@ def _recorded(db, actor, visit_id, *, statements, seconds=4, now=1000.0):
                 db, visit_id, seg["audio_id"], sec, base64.b64encode(b"\x02" * 32000).decode(),
                 actor=actor, actor_context=ctx, now=now + sec + 1,
             )
-        audio.stop_tx(db, visit_id, seg["audio_id"], seconds - 1, actor=actor, reason="stopped", now=now + seconds)
+        audio.stop_tx(db, visit_id, seg["audio_id"], seconds - 1, actor=actor, actor_context=ctx, reason="stopped", now=now + seconds)
     audio_id = seg["audio_id"]
     db.execute(
         "INSERT INTO visit_transcripts(audio_id,audio_version,model_digest,state,segment_count,created_at,updated_at) "
@@ -480,3 +480,25 @@ def test_corrupted_span_fails_closed_and_old_db_stays_readable(tmp_path):
         assert corrupted["items"][0]["text"] == "旧DBの会話"
     finally:
         upgraded.close()
+
+
+@pytest.mark.parametrize("route,extra", [
+    ("transcript-segments", "limit"),
+    ("transcript-segment-confirmed", "correction_version"),
+    ("transcript-segment-confirmed", "include_history"),
+])
+def test_text_reads_refuse_arguments_they_would_ignore(world, route, extra):
+    db, actor, patient, _other = world
+    visit_id = _new_visit(db, actor, patient)
+    audio_id = _recorded(db, actor, visit_id, statements=((0, 16000, "合成の発言です"),), now=time.time() - 60.0)
+    params = {"patient": str(patient), "visit": str(visit_id), "audio": str(audio_id), "version": "1"}
+    if route == "transcript-segment-confirmed":
+        params["segment"] = "0"
+
+    def read(query):
+        return homecare_api.read(db, route, query, registry=REGISTRY, allowed={11}, actor_context=_session(actor))
+
+    read(params)
+    with pytest.raises(records.InvalidFields) as refused:
+        read({**params, extra: "1"})
+    assert refused.value.fields == [extra]

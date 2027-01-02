@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "古い台帳と話者分離OFFでの表示の抜けを直す",
+  "summary": "端末の記録が入る前の台帳を読むときも、サインインの確認が失敗しなくなりました。話者分離を切っている間は、分離の結果がまだ無い録音でも話者役割を表示しません。",
+  "upgrade": "追加操作は不要です。",
+  "meaning_contract": "unchanged",
+  "details": [
+    "取引中のサインイン確認は、ログイン中の確認と同じ条件（認証に使ったパスキーの取消しを含む）にした",
+    "発言ごとに手で付けた役割はOFFでも表示する"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_sessions.py",
+    "mcs/homecare/core/homecare_transcript_curation.py"
+  ]
+}
