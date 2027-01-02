@@ -1891,6 +1891,7 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .hc-check > .field-problem, .hc-checks > .field-problem { grid-column: 1 / -1; flex-basis: 100%; }
 .hc-field input[type="checkbox"] { width: var(--size-24); height: var(--size-24); }
 .hc-checks label, .hc-check { min-height: var(--control); cursor: pointer; }
+.audio-explained:has(:disabled) { color: var(--muted); cursor: default; }
 :is(.hc-field, .settings-input).invalid :is(input, select, textarea) { border-color: #c4554a; background: #fff6f5; }
 .hc-field.invalid span, .hc-field.invalid legend { color: var(--danger); }
 .hc-form > .button { justify-self: start; grid-column: 1 / -1; padding: 7px 22px; }

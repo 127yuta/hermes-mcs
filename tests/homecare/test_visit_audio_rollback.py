@@ -5,11 +5,13 @@ from unittest.mock import patch
 
 import homecare_audio as audio
 import homecare_audio_consent as consent
+import homecare_audio_diarization_store as diarization
 import homecare_audio_retention as retention
 import homecare_catalog
 import homecare_records as records
 import homecare_store
 import homecare_visits as visits
+from test_visit_audio_live_policy import set_switch
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
 
@@ -38,10 +40,24 @@ class AudioConsentRollback(unittest.TestCase):
                                            "visit_date": visits.site_today(), "start_time": "09:00", "status": "planned"},
                              actor=self.actor)["visit_id"]
 
-    def record(self, db, patient, decision, version=0, actor=None):
+    def record(self, db, patient, decision, version=0, actor=None, explained=None):
         values = {"explained_on": visits.site_today(), "recipient": "family", "recording": decision}
+        if explained is not None:
+            values["live_preview_explained"] = explained
         with homecare_store.transaction(db):
             return consent.record_tx(db, patient, values, expected_version=version, actor=actor or self.actor)[0]
+
+    def offer_live_features(self):
+        for key in (consent.LIVE_PREVIEW_KEY, consent.LIVE_SPEAKER_KEY):
+            set_switch(self.db, self.actor, key)
+
+    def separate(self, db, version, explained=None):
+        values = {"explained_on": visits.site_today(), "explanation_version": "v1", "recipient": "family",
+                  "decision": "agreed"}
+        if explained is not None:
+            values["live_speaker_explained"] = explained
+        with homecare_store.transaction(db):
+            diarization.record_tx(db, self.patient, values, expected_version=version, actor=self.actor)
 
     def carry(self):
         self.newer.row_factory = None  # The updater reads the newer ledger through a plain SQLite connection.
@@ -57,6 +73,44 @@ class AudioConsentRollback(unittest.TestCase):
             hold.assert_called_once()
         self.assertEqual(consent.history(self.db, self.patient), [declined])
         self.assertIsNone(consent.recording_consent(self.db, self.patient))
+
+    def test_rollback_never_widens_the_explained_scope(self):
+        self.offer_live_features()
+        narrowed, kept, ended = self.patient, self.add_patient(self.db), self.add_patient(self.db)
+        for patient in (narrowed, kept, ended):
+            self.record(self.db, patient, "agreed", explained=True)
+        self.db.backup(self.newer)
+        self.record(self.newer, narrowed, "agreed", 1)
+        self.record(self.newer, narrowed, "agreed", 2, explained=True)  # explaining it again is not imported
+        self.record(self.newer, kept, "agreed", 1, explained=True)
+        self.record(self.newer, ended, "agreed", 1)
+        self.record(self.newer, ended, "declined", 2)
+        before = consent.latest(self.db, narrowed)
+        # Only the refusal is returned: who still agrees keeps their sound.
+        self.assertEqual(self.carry(), ([(ended, self.actor)], []))
+        self.assertEqual(self.carry(), ([], []))
+        self.assertEqual([consent.explained_live_scope(self.db, patient) for patient in (narrowed, kept, ended)],
+                         [set(), {"live_preview"}, set()])
+        after = consent.latest(self.db, narrowed)
+        self.assertEqual((after["version"], after["recording"], after["explained_on"], after["recipient"]),
+                         (2, "agreed", before["explained_on"], before["recipient"]))
+        self.assertEqual(len(consent.history(self.db, kept)), 1)
+        self.assertEqual([row["recording"] for row in consent.history(self.db, ended)], ["declined", "agreed"])
+
+    def test_rollback_never_widens_the_speaker_scope(self):
+        self.offer_live_features()
+        self.record(self.db, self.patient, "agreed", explained=True)
+        self.separate(self.db, 0, explained=True)
+        self.db.backup(self.newer)
+        self.separate(self.newer, 1)
+        self.assertEqual(consent.explained_live_scope(self.db, self.patient), {"live_preview", "live_speaker"})
+        self.newer.row_factory = None
+        for _again in range(2):
+            with homecare_store.transaction(self.db):
+                self.assertEqual(diarization.carry_withdrawals(self.db, self.newer), [])
+        self.assertEqual(consent.explained_live_scope(self.db, self.patient), {"live_preview"})
+        self.assertEqual([(row["version"], row["decision"]) for row in diarization.history(self.db, self.patient)],
+                         [(2, "agreed"), (1, "agreed")])
 
     def test_first_decline_survives_a_later_agreement_and_repeated_rollback(self):
         self.db.backup(self.newer)

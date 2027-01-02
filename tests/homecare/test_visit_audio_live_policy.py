@@ -144,7 +144,8 @@ def test_without_approval_or_explained_scope_nothing_live_is_allowed(world):
 
 
 @pytest.mark.parametrize("change, expected", [
-    (lambda w: set_switch(w.db, w.actor, policy.LIVE_PREVIEW_KEY, False), (None, None, "off", None, None)),
+    # 先行処理と仮話者は仮字幕の上で動くので、仮字幕を切ると3つとも不可になる
+    (lambda w: set_switch(w.db, w.actor, policy.LIVE_PREVIEW_KEY, False), (None, "not_checked", "off", "off", "off")),
     (lambda w: set_switch(w.db, w.actor, policy.PRECOMPUTE_KEY, False), (None, "not_checked", None, "off", None)),
     (lambda w: set_switch(w.db, w.actor, diarization.DIARIZATION_ENABLED_KEY, False),
      (None, None, None, None, "no_diarization")),
@@ -431,7 +432,7 @@ def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path, separa
                                  registry=REGISTRY)["patient_id"]
         links.link(db, patient, 11, actor=actor)
         visit = new_visit(db, actor, patient)
-        for key in (audio.ENABLED_KEY, policy.LIVE_SPEAKER_KEY):
+        for key in (audio.ENABLED_KEY, policy.LIVE_PREVIEW_KEY, policy.LIVE_SPEAKER_KEY):
             set_switch(db, actor, key)
         # 有効にした組は、分離の同意表が無い分岐を通る
         set_switch(db, actor, diarization.DIARIZATION_ENABLED_KEY, separation)
@@ -440,10 +441,10 @@ def test_a_ledger_without_diarization_or_meetings_still_decides(tmp_path, separa
             "values": {"explained_on": visits.site_today(), "recipient": "self", "recording": "agreed"}},
         )["record"]["consent_id"]
         values = {"demo": False, "actor_context": session(actor), "visit_id": visit}
-        assert codes(policy.decide(db, phase="start", **values)) == (None, None, "off", "off", "no_diarization")
+        assert codes(policy.decide(db, phase="start", **values)) == (None, None, "scope_unknown", "off", "no_diarization")
         audio_id = write(db, actor, "audio.start", {
             "visit": visit, "expected_visit_version": 1, "consent_id": consent_id})["segment"]["audio_id"]
         decision = policy.decide(db, phase="respond", audio_id=audio_id, **values)
-        assert codes(decision) == (None, "not_checked", "off", "off", "no_diarization") and decision.generation
+        assert codes(decision) == (None, "not_checked", "scope_unknown", "off", "no_diarization") and decision.generation
     finally:
         db.close()
