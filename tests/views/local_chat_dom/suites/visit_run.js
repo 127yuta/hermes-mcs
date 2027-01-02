@@ -1111,6 +1111,23 @@ async function checkResidualJumpPanes() {
     jump.focus = focusJump;
     await press();
     assert.equal(back().length, 1, "only the latest row is offered");
+    // 処方を読み直して元の行もタブも無くなったら、処方の欄そのものへ移る。
+    const rxPart = sheet.parentNode;
+    sheet.remove();
+    jump.isConnected = false; // The stub's remove() marks only the removed root.
+    back()[0].click();
+    assert.equal(split.dataset.visitPane, "rx");
+    assert.ok(document.activeElement === rxPart);
+    assert.deepEqual([rxPart.tabIndex, back().length], [-1, 0]);
+    rxPart.append(sheet);
+    await press();
+    // 処方の欄も無ければ、押しても動かないボタンを残さない。
+    rxPart.remove();
+    jump.isConnected = false;
+    back()[0].click();
+    assert.equal(back().length, 0);
+    main.querySelector(".visit-run-record").prepend(rxPart);
+    await press();
     panes.length = 1;
     // 広い画面は全部の表示が並ぶので、未保存の入力があっても今まで通り直接移動する。
     split.selectPane("rx");

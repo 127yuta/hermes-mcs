@@ -803,10 +803,12 @@ function residualReturn(jump, record, name) {
   const back = el("button", "処方の行へ戻る", "text-button residual-return", {type: "button",
     "aria-label": name + "の処方の行へ戻る"});
   back.onclick = () => {
-    // A prescription read again has new rows. Its selected tab is then the nearest place.
-    const tabs = record.querySelector(".visit-run-rx")?.querySelectorAll(".tab") || [];
-    const target = jump.isConnected ? jump : [...tabs].find(tab => tab.getAttribute("aria-selected") === "true");
-    if (!target) return;
+    // A prescription read again has new rows. Its selected tab is then the nearest place, or the part itself without tabs.
+    const rx = record.querySelector(".visit-run-rx");
+    const target = jump.isConnected ? jump
+      : [...(rx?.querySelectorAll(".tab") || [])].find(tab => tab.getAttribute("aria-selected") === "true") || rx;
+    if (!target) return back.remove();
+    if (target === rx) rx.tabIndex = -1;
     return showInVisitRecord(target, record, () => {
       target.focus({preventScroll: true});
       target.scrollIntoView({block: "nearest", inline: "nearest"});
