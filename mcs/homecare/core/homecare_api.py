@@ -23,6 +23,7 @@ import homecare_route_table
 import homecare_assignment_proposals
 import homecare_monthly_review
 import homecare_office_board
+import homecare_notice_drafts
 import homecare_online_meetings
 import homecare_locations
 import homecare_registry
@@ -277,6 +278,35 @@ def _write_online_meeting_record(db, body, ctx):
 def _write_online_meeting_cancel(db, body, ctx):
     homecare_online_meetings.cancel(db, body["meeting_id"], now=ctx.now)
     return {"cancelled": True}
+
+
+def _read_notice_drafts(db, params, ctx):
+    states = tuple(params.get("states", "").split(",")) if params.get("states") else ("unsent", "hand_edited", "approved")
+    return {"items": homecare_notice_drafts.list_drafts(db, day=params.get("day"), states=states)}
+
+
+def _write_notice_generate(db, body, ctx):
+    return homecare_notice_drafts.generate(
+        db, body["patient_id"], body["day"], notified=body.get("notified"),
+        current=body["current"], office_name=body["office_name"],
+        schedule_version=body["schedule_version"], now=ctx.now)
+
+
+def _write_notice_draft_edit(db, body, ctx):
+    return homecare_notice_drafts.edit_tx(db, body["draft_id"], body["text"],
+                                          actor=body.get("actor"), now=ctx.now)
+
+
+def _write_notice_draft_approve(db, body, ctx):
+    if not body.get("reason"):
+        raise ValueError("bad_request")
+    return homecare_notice_drafts.approve_tx(db, body["draft_id"], approver=body.get("actor") or "unknown",
+                                             reason=body["reason"], expires_at=body.get("expires_at"), now=ctx.now)
+
+
+def _write_notice_draft_cancel(db, body, ctx):
+    return homecare_notice_drafts.cancel_tx(db, body["draft_id"], now=ctx.now)
+
 
 
 def _read_office_board(db, params, ctx):
@@ -1655,6 +1685,7 @@ READS = {
     "meetings": homecare_registry.read(_read_meetings, subject="patient"),
     "office-board": homecare_registry.read(_read_office_board, subject="office"),
     "online-meetings": homecare_registry.read(_read_online_meetings, subject="patient"),
+    "notice-drafts": homecare_registry.read(_read_notice_drafts, subject="patient"),
     "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),
     "assignment-proposals": homecare_registry.read(_read_assignment_proposals, subject="office"),
     "route-table": homecare_registry.read(_read_route_table, subject="office"),
@@ -3325,6 +3356,10 @@ def _write_task_bulk_update(db, body, op, ctx):
 WRITES = {
     "meeting.create": homecare_registry.write(_write_meeting_create, level="nonclinical_write"),
     "online-meeting.record": homecare_registry.write(_write_online_meeting_record, level="nonclinical_write"),
+    "notice.generate": homecare_registry.write(_write_notice_generate, level="nonclinical_write", idempotent=True),
+    "notice-draft.edit": homecare_registry.write(_write_notice_draft_edit, level="nonclinical_write"),
+    "notice-draft.approve": homecare_registry.write(_write_notice_draft_approve, level="nonclinical_write", idempotent=True),
+    "notice-draft.cancel": homecare_registry.write(_write_notice_draft_cancel, level="nonclinical_write"),
     "online-meeting.cancel": homecare_registry.write(_write_online_meeting_cancel, level="nonclinical_write"),
     "meeting.update": homecare_registry.write(_write_meeting_update, level="nonclinical_write", row_refs=_MEETING),
     "meeting.transfer-discharge": homecare_registry.write(_write_meeting_transfer_discharge, level="nonclinical_write",
