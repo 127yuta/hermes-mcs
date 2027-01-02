@@ -104,6 +104,10 @@ _WINDOW = re.compile(r"1日|24時間|終日")
 _UNIT = re.compile(r"(?:ml|cc|l|mm|cm|%)", re.I)
 _DETAIL_VALUES = ("actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "medication_manager",
                   "self_management", "supporter", "storage_place", "swallowing", "food_texture")
+# The amounts a report gives for a drug. Only the first two are of one dose of the day: how often it is taken is a
+# day's, and what is left is counted for all of them.
+_OF_ONE_DOSE = ("actual_dose", "missed_doses")
+DRUG_AMOUNTS = (*_OF_ONE_DOSE, "actual_frequency", "residual_quantity")
 _CONDITION_DETAILS = ("condition", "body_site", "unit")
 _PRESENCE = {"present": "あり", "absent": "なし", "resolved": "消失", "not_resolved": "持続"}
 _USE_STATE = {"using": "使用中", "stopped": "中止", "held": "保留"}
@@ -405,8 +409,10 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     if value and axis in ("score", "fluid", "volume") and conditions.get("scale") != "NRS":
         unit = _UNIT.search(value.translate(FOLD))
         conditions.setdefault("unit", unit.group().lower() if unit else None)
-    if axis == "use":
-        conditions.pop("unit", None)   # whether it was used is one thing, with or without an amount beside it
+    if axis == "use" or axis in DRUG_AMOUNTS:   # with or without a unit beside it, it is one thing
+        unit = conditions.pop("unit", None)
+        if unit and value and axis in ("actual_dose", "residual_quantity") and re.fullmatch(_NUM, value.translate(FOLD)):
+            value += unit
     missing = [kind for kind, (_, open_) in marks.items() if open_]
     window = _WINDOW.search(reading.text)
     missing += [kind for kind in needs if kind not in missing
@@ -428,7 +434,9 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
     part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
-    return {"extent": extent(reading.text), "doses": doses(part, named) if axis == "use" else None, "unclear": [kind for kind, (_, open_) in marks.items() if open_],
+    dosed = axis == "use" or axis in _OF_ONE_DOSE and conditions.get("basis") != "1日量"
+    return {"extent": extent(reading.text),
+            "doses": doses(part, named) if dosed else frozenset() if axis in DRUG_AMOUNTS else None, "unclear": [kind for kind, (_, open_) in marks.items() if open_],
             "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,

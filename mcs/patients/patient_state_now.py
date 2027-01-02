@@ -3,9 +3,10 @@
 It only narrows what ``patient_state_occasions`` settled: a conflicting, undated or unconfirmed record is
 never made current here, whatever the words say. Nothing is stored, generated or sent."""
 from datetime import datetime
+import re
 
 from patient_context import DETAIL_LABELS
-from patient_state_events import _DENIED, different_doses, sites
+from patient_state_events import _DENIED, DRUG_AMOUNTS, different_doses, sites
 from patient_state_items import _CORRECTING, FOLD, ITEMS, names, same_matter
 from patient_state_occasions import settle
 from site_time import JST
@@ -44,31 +45,68 @@ def _newest(rows):
     return [row for row in rows if row["precision"] != "minute" or row["at"] == clock]
 
 
+def _said(row):
+    """The value to compare. An amount of a drug is the same with or without the 「1回」 that its basis tells."""
+    value = (row["value"] or "").translate(FOLD)
+    return re.sub(r"\s|^1[回日](?=\d)", "", value) if row["axis"] in DRUG_AMOUNTS else value
+
+
 def _agree(rows):
-    return len({((row["value"] or "").translate(FOLD), row["assertion"] == "denied") for row in rows}) < 2
+    return len({(_said(row), row["assertion"] == "denied") for row in rows}) < 2
+
+
+def _maybe_one_dose(one, other):
+    """Whether two reports of one day about a drug are not shown to be of two doses. Two clock times do not show it."""
+    return (one["doses"] is not None and one["fact_id"] != other["fact_id"] and one["at"][:10] == other["at"][:10]
+            and not different_doses(one["doses"], other["doses"]))
+
+
+def _with_repeated(found, rows):
+    """``found`` with the other reports of what may be the same dose and say the same: one observation, not two.
+
+    One post that gives two times tells of two. A use that was not read does not differ from one that was;
+    ``_dispute`` took out those that may deny it."""
+    def same(row, one):
+        posts = {r["report"]["fact"].get("message_id") for r in (row, one)}
+        return len(posts) == 2 and _maybe_one_dose(row, one) and (
+            _agree((row, one)) or row["axis"] == "use" and {row["value"], one["value"]} == {"使用あり", None})
+
+    return [*(row for row in rows if row not in found and any(same(row, one) for one in found)), *found]
 
 
 def _dispute(rows):
-    """Mark the reports of one day that say yes and no about using one drug, unless they name different doses.
+    """Mark the reports of one day that differ about one drug, unless they name different doses.
 
-    Two clock times do not settle it: 「8時30分、飲んでいません」 may be about the dose of eight o'clock. A use that
-    was not read counts as a no where its words may deny it (「飲み忘れました」)."""
+    They differ in whether it was used or in an amount of the same basis. Two clock times do not settle it:
+    「8時30分、飲んでいません」 may be about the dose of eight o'clock. A use that was not read counts as a no where
+    its words may deny it (「飲み忘れました」), and as a yes beside an amount that was taken (「1錠服用」)."""
     def no(row):
-        return row["value"] == "使用なし" or row["value"] is None and _DENIED.search(row["report"]["fact"].get("evidence") or "")
+        return row["value"] == "使用なし" or row["value"] is None and bool(_DENIED.search(row["report"]["fact"].get("evidence") or ""))
 
+    def says(row):
+        """What is compared, or None where the row states nothing to compare."""
+        if row["axis"] == "use":
+            return "no" if no(row) else "yes" if row["value"] in ("使用あり", "使用中") or row["fact_id"] in taken else None
+        open_ = row["value"] is None or "basis" in row["unclear"] or _corrects(row["report"]["fact"])
+        return None if open_ or row["axis"] not in DRUG_AMOUNTS else _said(row)
+
+    taken = {row["fact_id"] for row in rows if row["axis"] == "actual_dose" and row["value"] is not None}
     days = {}
     for row in rows:
-        if row["axis"] == "use" and row["at"] and (row["value"] in ("使用あり", "使用中") or no(row)):
-            days.setdefault((row["subject"], tuple(row["names"]), row["at"][:10]), []).append(row)
+        if row["at"] and (said := says(row)):
+            key = (row["axis"], row["conditions"].get("basis"), row["subject"], tuple(row["names"]), row["at"][:10])
+            days.setdefault(key, []).append((row, said))
     found = []
-    for members in days.values():
-        pairs = [(row, other) for row in members if no(row) for other in members
-                 if not no(other) and row["fact_id"] != other["fact_id"] and not different_doses(row["doses"], other["doses"])]
-        disputed = {id(row) for pair in pairs for row in pair}
+    for (axis, *_), members in days.items():
+        disputed = [row for row, said in members
+                    if any(said != word and _maybe_one_dose(row, other) for other, word in members)]
+        if axis == "use":   # an amount cannot stand where the use itself is open
+            uses = {(row["fact_id"], row["at"]) for row in disputed}
+            disputed += [row for row in rows if row["axis"] == "actual_dose" and (row["fact_id"], row["at"]) in uses]
         if disputed:
-            found.append([row for row in members if id(row) in disputed])
-            for row in found[-1]:
-                row["state"] = "conflicting"
+            found.append(disputed)
+    for row in (row for disputed in found for row in disputed):
+        row["state"] = "conflicting"
     return found
 
 
@@ -106,8 +144,9 @@ class _Evidence:
 
 
 def _observation(rows, evidence):
-    exact = all(row["precision"] == "minute" for row in rows)
-    return {"text": rows[0]["value"], "observed_at": rows[0]["at"] if exact else rows[0]["at"][:10],
+    exact = all(row["precision"] == "minute" for row in rows) and len({row["at"] for row in rows}) == 1
+    return {"text": next((row["value"] for row in rows if row["value"] is not None), None),
+            "observed_at": rows[0]["at"] if exact else rows[0]["at"][:10],
             "precision": "minute" if exact else "day", "refs": evidence.cite(*(row["fact_id"] for row in rows)),
             **({"corrected": True, "correction_refs": chain}
                if (chain := evidence.chain(*(row["fact_id"] for row in rows))) else {})}
@@ -140,11 +179,14 @@ def _row(rows, *, withheld, corrections, evidence, item_labels):
     elif last and (withheld or any((row["state"] == "conflicting" or row["state"] == "unconfirmed" and not row["report"].get("doubted"))
                                    and not _before(row, last[0]) for row in dated)):
         earlier, last = earlier + last, []
+    last = _with_repeated(last, earlier)
+    earlier = [row for row in earlier if row not in last]
     bound = last or (unsettled[1] if unsettled else [])
     previous = _newest([row for row in earlier if all(_before(row, other) for other in bound)])
     undecided = not _agree(previous)
     if undecided:
         previous = []
+    previous = _with_repeated(previous, earlier)
     missing = sorted({name for row in (*last, *previous) for name in row["missing"]})
     if last and previous and not {"site", "side"}.isdisjoint(missing):
         previous, undecided = [], True   # a value of what may be another place of the body is not put beside this one

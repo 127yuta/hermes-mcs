@@ -107,6 +107,79 @@ def test_an_amount_beside_one_report_does_not_hide_the_dispute():
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
 
 
+def _amount(mid, text, value, *, key="actual_dose", more=(), **when):
+    return _use(mid, text, details=(*DRUG, (key, value), *more), **when)
+
+
+def _rows_of(now, axis):
+    return [(row["current"], row["previous"]) for row in now["rows"] if row["label"].startswith(f"合成薬Aの{axis}")]
+
+
+ONE = "本日8時、合成薬Aを1錠服用"
+
+
+@pytest.mark.parametrize("end", ["。", "しました。"])
+@pytest.mark.parametrize("first,second,other", [
+    (ONE, "本日8時30分、合成薬Aを2錠服用", "2錠"),
+    (ONE, "本日13時、合成薬Aを2錠服用", "2錠"),                       # only the clock tells them apart
+    (ONE, "本日、合成薬Aを2錠服用", "2錠"),                           # one without a clock time
+    ("本日8時、朝の合成薬Aを1錠服用", "本日13時、合成薬Aを2錠服用", "2錠"),   # only one names its dose
+    ("本日8時、頓服の合成薬Aを1錠服用", "本日8時30分、頓服の合成薬Aを2錠服用", "2錠")])
+@pytest.mark.parametrize("more", [(), (("unit", "錠"),)])
+def test_two_amounts_of_what_may_be_one_dose_are_not_ordered_by_the_clock(first, second, other, end, more):
+    now = _now(_amount(1, first + end, "1錠", more=more), _amount(2, second + end, other, hours=14))
+    assert _rows_of(now, "実際の服用量") == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    assert all(previous is None for _, previous in _rows_of(now, "使用"))
+
+
+@pytest.mark.parametrize("key,name,one,other", [
+    ("residual_quantity", "残薬", "5錠", "8錠"), ("missed_doses", "飲み忘れ", "1回", "2回")])
+def test_other_amounts_of_a_drug_follow_the_same_rule(key, name, one, other):
+    first = _amount(1, f"本日8時、合成薬Aの{name}は{one}。", one, key=key)
+    now = _now(first, _amount(2, f"本日8時30分、合成薬Aの{name}は{other}。", other, key=key))
+    assert _rows_of(now, name) == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    now = _now(first, _amount(2, f"本日8時30分、合成薬Aの{name}は{one}。", one, key=key))
+    (current, previous), = _rows_of(now, name)
+    assert (current["text"], current["refs"], previous) == (one, ["fact-1", "fact-2"], None) and now["attention"] == []
+
+
+def test_every_report_of_a_disputed_amount_is_listed_and_stays_so_the_next_day():
+    day = [_amount(1, ONE + "。", "1錠"), _amount(2, "本日8時30分、合成薬Aを2錠服用。", "2錠"), _amount(3, "本日9時、合成薬Aを1錠服用。", "1錠")]
+    now = _now(*day, _amount(4, ONE + "。", "1錠", day=1))
+    (current, previous), = _rows_of(now, "実際の服用量")
+    assert (current["refs"], previous) == (["fact-4"], None) and _reasons(now) == [("conflicting", ["fact-1", "fact-2", "fact-3"])]
+
+
+@pytest.mark.parametrize("text,value,more", [
+    ("本日8時30分、合成薬Aを1錠服用。", "1錠", ()), ("本日8時30分、合成薬Aを１錠服用しました。", "１錠", ()),
+    ("本日8時30分、合成薬Aを1錠服用。", "1", (("unit", "錠"),))])
+def test_the_same_amount_reported_twice_is_one_dose_at_no_certain_time(text, value, more):
+    now = _now(_amount(1, ONE + "しました。", "1錠"), _amount(2, text, value, more=more))
+    for axis, said in (("実際の服用量", "1錠"), ("使用", "使用あり")):
+        assert _rows_of(now, axis) == [({"text": said, "observed_at": "2026-10-15", "precision": "day", "refs": ["fact-1", "fact-2"]}, None)]
+    assert now["attention"] == []
+
+
+def test_amounts_of_two_named_doses_are_ordered():
+    now = _now(_amount(1, "本日8時、朝食後の合成薬Aを1錠服用。", "1錠"), _amount(2, "本日12時、昼食後の合成薬Aを2錠服用。", "2錠", hours=13))
+    (current, previous), = _rows_of(now, "実際の服用量")
+    assert (current["text"], previous["text"], now["attention"]) == ("2錠", "1錠", [])
+
+
+def test_an_amount_of_a_day_and_one_of_a_dose_are_never_compared():
+    for first in ("本日8時、合成薬Aを1日3錠服用。", "本日8時、合成薬Aを3錠服用。"):   # the second does not say which it is
+        now = _now(_amount(1, first, "3錠"), _amount(2, "本日8時30分、合成薬Aを1回1錠服用。", "1錠"))
+        assert now["attention"] == [] and all(previous is None for _, previous in _rows_of(now, "実際の服用量"))
+    now = _now(_amount(1, "本日8時、朝の合成薬Aを1日3錠服用。", "3錠"), _amount(2, "本日12時、昼の合成薬Aを1日4錠服用。", "4錠", hours=13))
+    assert _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]   # a day's amount is not of one named dose
+
+
+@pytest.mark.parametrize("end", ["。", "しました。"])
+def test_an_amount_is_not_current_where_the_use_itself_is_disputed(end):
+    now = _now(_amount(1, ONE + end, "1錠"), _use(2, "本日8時30分、合成薬Aは飲んでいません。"))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
 @pytest.mark.parametrize("later", [_use(3, "本日、朝の薬を服用しました。", day=1, details=()), _use(3, TOOK, day=1)])
 def test_a_disagreement_stays_to_be_checked_whatever_is_recorded_later(later):
     now = _now(_use(1, TOOK), _use(2, "本日8時、合成薬Aを服用していません。"), later)
