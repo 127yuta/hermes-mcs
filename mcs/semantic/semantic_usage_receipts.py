@@ -568,32 +568,81 @@ def patient_summary_usage_prunable(db, project_id, raw):
     return _quality_answer_evidence(db, project_id, request, dict.fromkeys(invalid), purpose=purpose)
 
 
-def patient_quality_started_judge(db, pid, identity, *, fallback_on_refusal=False):
+def _finished_check(db, pid, identity, request):
+    """Identify a unique, completed older check. This never authorizes publication."""
+    from inference_version import CURRENT_VERSION, current_meta_pred
+    import patient_context_artifacts as artifacts
+
+    if artifacts.quality_refused(db, pid, identity):
+        return 0
+    rows = db.execute(
+        "SELECT artifact_id,content,meta FROM artifacts WHERE kind=? AND project_id=? AND "
+        + current_meta_pred("meta", target=CURRENT_VERSION)
+        + " AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.audit_key')=? ELSE 1 END LIMIT 2",
+        (artifacts.quality_kind(artifacts.QUALITY_PASS, identity), pid, request["audit_key"])).fetchall()
+    if len(rows) != 1:
+        return 0
+    artifact_id, content, meta = rows[0]
+    passed, keys = _quality_json(content), _quality_json(meta)
+    if not passed or not keys or any(keys.get(k) != request[k] for k in ("input_key", "candidate_key", "audit_key")):
+        return 0
+    count = len(identity["fact_ids"])
+    if identity.get("purpose") == "source":
+        descriptor = passed.get("descriptor")
+        assessment = descriptor.get("assessment") if isinstance(descriptor, dict) else None
+        if (request["v"] != 2 or not isinstance(assessment, dict) or set(assessment) != {"code", "policy"}
+                or not all(valid_hash(item) for item in assessment.values())
+                or payload_hash(assessment) != request["assessment_hash"]
+                or payload_hash(["source", request["input_key"], request["candidate_key"], assessment])
+                != request["failure_key"] or request["source_input_key"] != identity["source_input_key"]
+                or not isinstance(passed.get("low_confidence"), list)
+                or type(passed.get("question_count")) is not int or passed["question_count"] != count
+                or type(passed.get("source_fact_count")) is not int or passed["source_fact_count"] != count - 1
+                or not valid_hash(passed.get("answer_refs_sig"))):
+            return 0
+    elif (type(passed.get("fact_count")) is not int or passed.get("zero_questions") is not False
+          or passed != {"fact_count": count, "zero_questions": False}):
+        return 0
+    return artifact_id
+
+
+def patient_quality_started_judge(db, pid, identity, *, fallback_on_refusal=False, checks=None):
     """Pin subsequent pages to the original judge, including an unanswered reservation.
 
     The audit key includes the judge. Compare the input and candidate instead,
     so that recovering Jev cannot restart a local page (or vice versa).
     In automatic mode a confirmed 402 pins the next attempt to local only
-    if no other request owns any page of this input and candidate.
+    if no other request owns any page of this input and candidate. With
+    both active checks known, a completed audit under a different policy
+    does not own the new work. Incomplete evidence still pins the judge.
     """
     operation, _ = _quality_purpose(identity.get("purpose", "summary"))
     rows = db.execute(
-        "SELECT meta FROM artifacts WHERE project_id=? AND kind='semantic_usage' "
+        "SELECT artifact_id,meta FROM artifacts WHERE project_id=? AND kind='semantic_usage' "
         "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.quality_request.input_key')=? "
         "AND json_extract(meta,'$.quality_request.candidate_key')=? ELSE 1 END "
         "ORDER BY artifact_id DESC", (pid, identity["input_key"], identity["candidate_key"]))
-    refused = False
-    for raw, in rows:
+    refused, completed = False, {}
+    for artifact_id, raw in rows:
         meta = _quality_json(raw)
         request = _quality_bound(meta)
         if request is None or meta.get("operation") != operation:
             raise ValueError("patient_summary_request_invalid")
         if _payment_refused(meta):
-            refused = True
+            if checks is None or request["failure_key"] in checks:
+                refused = True
             continue
         if (_unasked_key(meta.get("quality_result")) == "not_sent"
                 and _quality_result_parts(meta, request) is not None):
             continue
+        if (checks and request["failure_key"] not in checks and "quality_result" in meta
+                and _unasked_key(meta["quality_result"]) != "superseded"
+                and _quality_result(db, pid, meta, request)):
+            key = request["audit_key"]
+            if key not in completed:
+                completed[key] = _finished_check(db, pid, identity, request)
+            if artifact_id < completed[key]:
+                continue
         return "local" if meta.get("judge_provider") == "local" else "jev"
     return "local" if refused and fallback_on_refusal else None
 

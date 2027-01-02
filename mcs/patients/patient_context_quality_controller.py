@@ -1040,6 +1040,7 @@ class _QualityStep:
         self.judge_local = False
         self.automatic = False
         self.started_judge = None
+        self.judge_checks = None
         self.out_of_scope = None
         self.optional_quality = None
         self.no_send = None
@@ -1499,6 +1500,20 @@ def _quality_skip(st):
     return None
 
 
+def _current_judge_checks(identity, alternate):
+    """Keys of this check under both automatic judges, without reloading the source pages."""
+    if alternate is None:
+        return None
+    # Match _quality_input and patient_source_quality_identity. If the
+    # contract changed, keep ownership until both keys can be proven.
+    prefix = ["source"] if identity.get("purpose") == "source" else []
+    basis = [*prefix, identity["input_key"], identity["candidate_key"]]
+    if patient_context_refresh_state._digest([*basis, identity["assessment"]]) != identity["failure_key"]:
+        return None
+    other = patient_context_refresh_state._quality_assessment(alternate)
+    return {identity["failure_key"], patient_context_refresh_state._digest([*basis, other])}
+
+
 def _capture_for_judge(st):
     """Select the judge before binding a new question. An existing request owns its remaining pages."""
     import semantic_policy
@@ -1516,8 +1531,13 @@ def _capture_for_judge(st):
     stopped = _quality_capture(st)
     if stopped is not None:
         return stopped
+    alternate = local
+    if st.judge_local:
+        alternate = (semantic_policy.implicit_jev_policy(external[0])
+                     if semantic_policy.local_judge(external[0]) else external[0])
+    st.judge_checks = _current_judge_checks(st.identity, alternate)
     st.started_judge = semantic_usage_receipts.patient_quality_started_judge(
-        st.ledger.db, st.pid, st.identity, fallback_on_refusal=True)
+        st.ledger.db, st.pid, st.identity, fallback_on_refusal=True, checks=st.judge_checks)
     if st.started_judge is None or st.started_judge == st.scfg["judge"]:
         return None
     # Only a change of availability midway through one assessment requires
@@ -1858,7 +1878,7 @@ def _quality_step(ledger, pid, cfg, workday_id, doc, deadline, admit, *, cloud_m
         if st.automatic:
             import semantic_usage_receipts
             started = semantic_usage_receipts.patient_quality_started_judge(
-                ledger.db, pid, st.identity, fallback_on_refusal=True)
+                ledger.db, pid, st.identity, fallback_on_refusal=True, checks=st.judge_checks)
             if started != st.started_judge:
                 _note("identity_changed")
                 return "deferred", None

@@ -16,6 +16,7 @@ if __name__ == "__main__":
     import _mcs_path  # noqa: F401
 
 import bounded_http
+import patient_context_quality_identity as quality_identity
 import patient_context_refresh as refresh
 import patient_context_refresh_readiness as readiness
 import patient_context_refresh_state as state
@@ -254,6 +255,74 @@ class ContextJevRefusal(unittest.TestCase):
             self.now += 86400
             self.run_context()
             self.assertEqual(local.call_count, 12)
+
+    def jev_send_off(self):
+        self.fixture.env.write_text(self.fixture.env.read_text().replace("MCS_JEV_ENABLED=on", "MCS_JEV_ENABLED=off"))
+        self.jev = lambda ordinal: AssertionError("Jev is not asked while its sending is off")
+
+    def test_checks_passed_under_an_earlier_assessment_do_not_keep_new_checks_with_jev(self):
+        for refusal in ("sending_off", "payment"):
+            with self.subTest(refusal=refusal), ExitStack() as stack:
+                self.open_case(stack.enter_context)
+                self.jev = lambda ordinal: 200
+                self.run_context()
+                self.assertEqual((len(self.ledger.artifacts(state.QUALITY_PASS)),
+                                  len(self.ledger.artifacts(SOURCE_PASS)), self.local_calls), (1, 1, 0))
+                stack.enter_context(patch.object(quality_identity, "QA_VERSION", quality_identity.QA_VERSION + 1))
+                posts = self.posts
+                if refusal == "sending_off":
+                    self.jev_send_off()
+                else:
+                    self.jev = lambda ordinal: 402
+                self.run_context()
+                # Nothing of the new checks had started: each goes to the local judge, after at most one refused send.
+                self.assertEqual(self.posts - posts, 0 if refusal == "sending_off" else 2)
+                self.assertTrue(self.usage(local=True, operation="patient_summary_quality"))
+                self.assertTrue(self.usage(local=True, operation="patient_source_quality"))
+                self.assertEqual((len(self.ledger.artifacts(state.QUALITY_PASS)),
+                                  len(self.ledger.artifacts(SOURCE_PASS))), (2, 2))
+                self.assertTrue(self.shown())
+
+    def test_an_unverifiable_previous_pass_cannot_release_the_judge(self):
+        for kind, operation in ((state.QUALITY_PASS, "patient_summary_quality"), (SOURCE_PASS, "patient_source_quality")):
+            with self.subTest(kind=kind), ExitStack() as stack:
+                self.open_case(stack.enter_context)
+                self.jev = lambda ordinal: 200
+                self.run_context()
+                with self.ledger.db:
+                    self.assertEqual(self.ledger.db.execute(
+                        "UPDATE artifacts SET content='{}' WHERE kind=?", (kind,)).rowcount, 1)
+                stack.enter_context(patch.object(quality_identity, "QA_VERSION", quality_identity.QA_VERSION + 1))
+                self.jev_send_off()
+                self.run_context()
+                self.assertFalse(self.usage(local=True, operation=operation))
+
+    def test_an_earlier_assessment_without_its_pass_still_keeps_the_source_with_jev(self):
+        for earlier in ("answered_in_part", "unanswered", "failed"):
+            with self.subTest(earlier=earlier), ExitStack() as stack:
+                self.open_case(stack.enter_context)
+                good = self.answers
+                if earlier == "failed":
+                    self.answers = lambda questions: (good(questions) if self.posts == 1 else {
+                        name: dict(type="choice", choice=choice, confidence=1.0,
+                                   probabilities={o: float(o == choice) for o in question["criteria"]})
+                        for name, question in questions.items()
+                        for choice in [next(o for o in ("not_supported", "missing") if o in question["criteria"])]})
+                self.jev = lambda ordinal: TimeoutError() if earlier == "unanswered" and ordinal == 3 else 200
+                for _ in range(12):
+                    if earlier == "answered_in_part" and self.posts == 2:
+                        break
+                    self.run_context(ticks=1)
+                self.answers = good
+                self.assertFalse(self.ledger.artifacts(SOURCE_PASS))
+                stack.enter_context(patch.object(quality_identity, "QA_VERSION", quality_identity.QA_VERSION + 1))
+                self.jev_send_off()
+                for _ in range(2):
+                    self.run_context()
+                    self.now += 6 * 3600
+                self.assertFalse(self.usage(local=True, operation="patient_source_quality"))
+                self.assertFalse(self.ledger.artifacts(SOURCE_PASS))
+                self.assertFalse(self.ledger.artifacts(SOURCE_SKIP))
 
     def test_fixed_jev_judge_never_uses_the_local_judge_after_a_refusal(self):
         self.cfg["semantic"]["judge"] = "jev"
