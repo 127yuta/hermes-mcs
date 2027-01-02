@@ -425,13 +425,18 @@ def fallback_judge_matches(scfg, model, meta):
             and all(meta.get(k) == v for k, v in semantic_policy.judge_meta(scfg).items()))
 
 
-def _fallback_record(db, kind, pid, mid, fp, local, *, latest=False):
+def alternate_judge(scfg):
+    """The other automatic judge for reading existing records only."""
+    return semantic_policy.implicit_jev_policy(scfg) or semantic_policy.local_fallback_candidate(scfg)
+
+
+def _judge_record(db, kind, pid, mid, fp, candidate, *, latest=False):
     """Read the deciding row, without looking past invalidated or mismatched evidence."""
     from mcs_queries import iter_artifacts
-    expected = policy_fingerprint(local)
+    expected = policy_fingerprint(candidate)
     for row in iter_artifacts(db, kind, project_id=pid, message_id=mid, descending=True):
-        meta = loads_dict(row["meta"])
-        if meta is None:
+        meta = strict_json(row["meta"])
+        if not isinstance(meta, dict):
             return None
         if kind == KIND_ASSESS and meta.get("fact_id") is not None:
             continue
@@ -443,14 +448,23 @@ def _fallback_record(db, kind, pid, mid, fp, local, *, latest=False):
             continue
         if (not is_current(meta) or meta.get("invalidated") or meta.get("stale")
                 or meta.get("schema") != SCHEMA_VERSION or "model" not in row.keys()
-                or not fallback_judge_matches(local, row["model"], meta)):
+                or row["model"] != jev.model_in_use(candidate)):
             return None
-        content = loads_dict(row["content"])
-        if kind == KIND_ASSESS:
-            if not latest and meta.get("technical_status") not in ("complete", "skipped"):
+        if semantic_policy.local_judge(candidate):
+            if not fallback_judge_matches(candidate, row["model"], meta):
                 return None
+        elif any(k in meta for k in ("judge", "judge_model", "judge_prompt", "fallback_from_policy")):
+            return None
+        content = strict_json(row["content"])
+        if not isinstance(content, dict):
+            return None
+        if kind == KIND_ASSESS:
+            if not latest and meta.get("technical_status") != "complete":
+                if (semantic_policy.local_judge(candidate) or meta.get("technical_status") != "skipped"
+                        or meta.get("jev_skip_reason") not in jev.SKIP_REASONS):
+                    return None
             prefiltered = meta.get("skipped") == "prefilter_no_signal" and _verified_prefilter_db(db, pid, mid)
-            if not _valid_primary_assessment(content, meta, row["model"], mid, fp, expected, local,
+            if not _valid_primary_assessment(content, meta, row["model"], mid, fp, expected, candidate,
                                              prefiltered=prefiltered):
                 return None
         return content
@@ -467,19 +481,19 @@ def bundle_policy(db, bundle, scfg, *, policy=None, message_id=None):
     default = scfg if policy is None else None
     if policy is not None and policy == policy_fingerprint(scfg):
         return scfg
-    local = semantic_policy.local_fallback_candidate(scfg)
-    if (local is None or not isinstance(bundle, dict)
+    candidate = alternate_judge(scfg)
+    if (candidate is None or not isinstance(bundle, dict)
             or (policy is None and message_id is None)
-            or (policy is not None and policy != policy_fingerprint(local))):
+            or (policy is not None and policy != policy_fingerprint(candidate))):
         return default
     pid, root, fp = bundle.get("project_id"), bundle.get("root_id"), bundle.get("source_fingerprint")
     if type(pid) is not int or type(root) is not int or not valid_fingerprint(fp):
         return default
-    if message_id is not None and (type(message_id) is not int or _fallback_record(
-            db, KIND_ASSESS, pid, message_id, fp, local, latest=policy is None) is None):
-        return default
-    saved = _fallback_record(db, KIND_BUNDLE, pid, root, fp, local)
     try:
+        if message_id is not None and (type(message_id) is not int or _judge_record(
+                db, KIND_ASSESS, pid, message_id, fp, candidate, latest=policy is None) is None):
+            return default
+        saved = _judge_record(db, KIND_BUNDLE, pid, root, fp, candidate)
         if (saved is None or type(saved.get("project_id")) is not int or type(saved.get("root_id")) is not int
                 or saved["project_id"] != pid or saved["root_id"] != root
                 or saved.get("source_fingerprint") != fp or bundle_fingerprint(saved["members"]) != fp
@@ -487,18 +501,22 @@ def bundle_policy(db, bundle, scfg, *, policy=None, message_id=None):
             return default
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OverflowError):
         return default
-    return local
+    return candidate
 
 
 def target_policy(db, bundle, scfg, mid):
     """Coverage follows the actual summary audit or loop receipt, even during a retry."""
-    if not scfg.get("_fallback_model") or semantic_policy.local_judge(scfg):
+    if not scfg.get("_fallback_model") or "_fallback_from_policy" in scfg:
         return scfg
     kind = KIND_LOOP_COMPLETION if scfg["summary_mode"] == "off" else KIND_AUDIT
     row = db.execute("SELECT * FROM artifacts WHERE kind=? AND project_id=? AND message_id=? "
                      "ORDER BY artifact_id DESC LIMIT 1", (kind, bundle["project_id"], mid)).fetchone()
-    meta = loads_dict(row["meta"]) if row is not None else None
-    if not meta or meta.get("fingerprint") != bundle["source_fingerprint"] or not meta.get("policy_fingerprint"):
+    try:
+        meta = strict_json(row["meta"]) if row is not None else None
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return scfg
+    if (not isinstance(meta, dict) or meta.get("fingerprint") != bundle["source_fingerprint"]
+            or not meta.get("policy_fingerprint")):
         return scfg
     actual = bundle_policy(db, bundle, scfg, policy=meta["policy_fingerprint"], message_id=mid)
     if actual is not None and "model" in row.keys() and row["model"] == jev.model_in_use(actual):

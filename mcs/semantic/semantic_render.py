@@ -465,7 +465,7 @@ def semantic_summary_block(db, r, cfg: dict) -> str:
                 db, r["project_id"], r["message_id"],
                 lambda: semantic_store.thread_bundle(db, r["project_id"], root,
                                            [r["message_id"]]),
-                semantic_policy.policy_fingerprint(scfg))
+                scfg)
         if cur is None:
             return ""
         summ = cur["content"]

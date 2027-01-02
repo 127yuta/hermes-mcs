@@ -50,7 +50,8 @@ def _record(ledger, bundle, mid, scfg):
 def _summary(ledger, bundle, mid, scfg):
     members = {m["message_id"]: m for m in bundle["members"]}
     fp, key = bundle["source_fingerprint"], policy.policy_fingerprint(scfg)
-    summary = {"claims": [{"text": "合成の要約"}], "limitations": [], "audit_status": "PASS"}
+    summary = {"claims": [{"text": "合成の要約", "section": "status", "claim_kind": "reported_fact"}],
+               "limitations": [], "audit_status": "PASS"}
     facts = [{"fact_id": "example", "statement": "合成の確認依頼"}]
     ledger.artifact_add(policy.KIND_FACTS, json.dumps({"facts": facts}), 1, mid, "synthetic-judge",
                         {VERSION_KEY: CURRENT_VERSION, "fingerprint": fp, "schema": policy.SCHEMA_VERSION})
@@ -61,6 +62,7 @@ def _summary(ledger, bundle, mid, scfg):
     with ledger.db:
         semantic_summary_stages._write_result(ledger, 1, mid, result, fp, members, "PASS", key,
                                               scfg["summary_mode"], model=jev.model_in_use(scfg))
+    return summary
 
 
 def _state(ledger, mid, scfg):
@@ -96,6 +98,9 @@ def test_projection_expiry_is_bound_to_the_recorded_judge(tmp_path):
                 VERSION_KEY: CURRENT_VERSION, "fingerprint": bundle["source_fingerprint"],
                 "policy_fingerprint": policy.policy_fingerprint(scfg)})
         assert semantic_publication.invalidate_projections(ledger.db, base) == 0
+        offline, errors = policy.semantic_config({"local_llm": {"model": "synthetic-judge"}})
+        assert not errors
+        assert semantic_publication.invalidate_projections(ledger.db, dict(offline, fact_source="canonical")) == 0
         assert semantic_publication.invalidate_projections(ledger.db, dict(base, _fallback_model="changed")) == 1
         assert semantic_publication.invalidate_projections(ledger.db, dict(base, mode="off")) == 1
 
@@ -190,3 +195,135 @@ def test_medication_answers_keep_the_judge_that_produced_them(tmp_path):
         ledger.db.execute("UPDATE artifacts SET model='wrong' WHERE kind=? AND json_extract(meta,'$.fact_id') IS NOT NULL",
                           (policy.KIND_ASSESS,))
         assert not evaluate(local)["complete"]
+
+
+def test_implicit_judge_retains_results_after_key_change(tmp_path):
+    cfg = {"local_llm": {"model": "synthetic-judge"}}
+    offline, errors = policy.semantic_config(cfg, key_present=False)
+    assert not errors
+    online, auto = _policies()
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as ledger, semantic_transport.config_model_scope(cfg):
+        bundle = _thread(ledger)
+        for mid, produced in ((1, online), (2, auto)):
+            _record(ledger, bundle, mid, produced)
+            _summary(ledger, bundle, mid, produced)
+        for active in (online, offline):
+            assert [_state(ledger, mid, active) for mid in (1, 2)] == ["current", "current"]
+            assert semantic_fact_stages.proposition_quality_report(ledger, 1, active)["messages"] == 2
+        assert _state(ledger, 1, dict(offline, _fallback_model=None)) != "current"
+        assert _state(ledger, 2, dict(online, _fallback_model=None)) != "current"
+        for kind in (policy.KIND_BUNDLE, policy.KIND_ASSESS):
+            ledger.db.execute("""UPDATE artifacts SET meta='{"fingerprint":"duplicate",' || substr(meta,2)
+                                 WHERE kind=? AND model=?""", (kind, jev.model_in_use(online)))
+            assert _state(ledger, 1, offline) != "current"
+            ledger.db.rollback()
+        ledger.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.fallback_from_policy') WHERE kind=?",
+                          (policy.KIND_BUNDLE,))
+        assert _state(ledger, 2, online) != "current"
+
+
+def test_enforce_notice_and_inline_follow_verified_fallback(tmp_path):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    import semantic_job_promotion
+    import semantic_render
+    import semantic_send_gate as gate
+
+    cfg = {"local_llm": {"model": "synthetic-judge"},
+           "semantic": {"mode": "enforce", "summary_mode": "enforce", "project_ids": [1],
+                        "threshold_mode": "calibrated", "calibration_version": "synthetic",
+                        "daily_request_budget": 0}}
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as ledger, semantic_transport.config_model_scope(cfg), \
+            patch.object(policy, "runtime_key_present", return_value=False):
+        bundle = _thread(ledger)
+        base, errors = policy.runtime_config(cfg)
+        assert not errors
+        local = policy.local_fallback_policy(cfg, base, "daily_budget")
+        _record(ledger, bundle, 1, local)
+        summary = _summary(ledger, bundle, 1, local)
+        src = ledger.outbox_add("new_messages", 1, {"message_ids": [1], "source": "unread"})
+        db = ledger.db
+        member = bundle["members"][0]
+        run = SimpleNamespace(ledger=ledger, pl={}, scfg=local, pid=1, root=1, fp=bundle["source_fingerprint"],
+                              policy=policy.policy_fingerprint(local), members={1: member}, all_targets=[1], bundle=bundle)
+        with db:
+            semantic_job_promotion._record_notice_plan(run, 1, {"summary": summary}, "PASS")
+        event = db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
+        arrival = db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (src,)).fetchone()
+        payload = json.loads(event["payload"])
+        assert payload["policy_fingerprint"] == run.policy
+        block = semantic_render.semantic_summary_block(db, member, cfg)
+        state = gate.semantic_render_state(db, arrival, cfg)
+        gate.semantic_gate(db, event, payload, cfg)
+        assert "合成の要約" in block and state == ((1, payload["summary_artifact_id"], run.fp),)
+        assert gate._degraded_summaries_ready(db, 1, bundle, [1], base)
+        gate.marker_source_gate(db, 1, payload, cfg=cfg)
+
+        def rejected(live):
+            for started in (False, True):
+                try:
+                    gate.semantic_gate(db, event, payload, live, in_progress=started)
+                except (gate.StaleSend, gate.DeferredSend):
+                    assert not started
+                except gate.FreezeSend:
+                    assert started
+                else:
+                    raise AssertionError("unverified fallback was admitted")
+            assert not semantic_render.semantic_summary_block(db, member, live)
+            assert gate.semantic_render_state(db, arrival, live) == ()
+
+        for change in ({"judge": "jev"}, {"judge": "local"}, {"project_ids": [2]}, {"summary_mode": "assist"},
+                       {"until": "2020-01-01T00:00:00+09:00"}, {"calibration_version": "changed"}):
+            rejected({**cfg, "semantic": {**cfg["semantic"], **change}})
+        rejected({**cfg, "local_llm": {"model": "other"}})
+        db.execute("UPDATE patients SET fetch_reason='access_revoked' WHERE project_id=1")
+        rejected(cfg)
+        db.rollback()
+        for kind in (policy.KIND_ASSESS, policy.KIND_BUNDLE, policy.KIND_AUDIT):
+            db.execute("UPDATE artifacts SET model='other' WHERE kind=?", (kind,))
+            rejected(cfg)
+            db.rollback()
+            db.execute("""UPDATE artifacts SET meta='{"fingerprint":"duplicate",' || substr(meta,2)
+                          WHERE kind=?""", (kind,))
+            rejected(cfg)
+            db.rollback()
+        db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.fallback_from_policy') WHERE kind=?",
+                   (policy.KIND_ASSESS,))
+        rejected(cfg)
+        db.rollback()
+        gate.semantic_gate(db, event, payload, cfg)
+
+
+def test_key_change_does_not_reseed_a_started_job(tmp_path):
+    from unittest.mock import patch
+    import semantic_reprocess as replay
+    import semantic_runtime as runtime
+
+    cfg = {"local_llm": {"model": "synthetic-judge"}}
+    offline, errors = policy.semantic_config(cfg, key_present=False)
+    assert not errors
+    online, _ = _policies()
+    with closing(Ledger(str(tmp_path / "ledger.db"))) as ledger, \
+            patch.object(semantic_transport, "llm_model", return_value="synthetic-judge"):
+        _thread(ledger)
+        ledger.semantic_seed(1, [1, 2], {"source": "synthetic", "notification_free": True})
+        row = replay._plan_row(ledger.db, 1, 1)
+        for prior, active in ((online, offline), (offline, online)):
+            with ledger.db:
+                ledger.db.execute("UPDATE fetch_jobs SET attempts=2,payload=json_set(payload,"
+                                  "'$.execution_contract',1,'$.execution_generation',?) WHERE kind=?",
+                                  (runtime.execution_generation(prior), policy.JOB_KIND))
+            query = "SELECT state,attempts,payload FROM fetch_jobs WHERE kind=?"
+            before = tuple(ledger.db.execute(query, (policy.JOB_KIND,)).fetchone())
+            with patch.object(replay, "runtime_config", return_value=(active, [])):
+                assert replay.reprocess_step(ledger, cfg)["processed"] == 2
+            assert tuple(ledger.db.execute(query, (policy.JOB_KIND,)).fetchone()) == before
+            changed = dict(active, match_threshold=0.95)
+            assert replay._reprocess_row_plan(ledger, row, changed, cfg, runtime.execution_generation(changed),
+                                              {}, True, None, 0)[2] == ["stale_execution_generation"]
+            ledger.db.execute("UPDATE fetch_jobs SET payload=json_set(payload,'$.source_generation','old') "
+                              "WHERE kind=?", (policy.JOB_KIND,))
+            reasons = replay._reprocess_row_plan(ledger, row, active, cfg, runtime.execution_generation(active),
+                                                 {}, True, None, 0)[2]
+            assert "stale_source_generation" in reasons
+            ledger.db.rollback()

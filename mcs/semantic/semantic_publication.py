@@ -28,7 +28,6 @@ from __future__ import annotations
 from inference_version import CURRENT_VERSION, VERSION_KEY, is_current, current_meta_pred
 import artifact_content
 import semantic_facts
-import semantic_policy
 import semantic_store
 import semantic_transport
 
@@ -738,8 +737,8 @@ def invalidate_projections(db, scfg: dict) -> int:
     policy = policy_fingerprint(scfg)
     off = scfg.get("mode") == "off"
     enabled = not off and scfg.get("fact_source") == "canonical"
-    local = semantic_policy.local_fallback_candidate(scfg) if enabled else None
-    local_policy = policy_fingerprint(local) if local else None
+    alternate = semantic_store.alternate_judge(scfg) if enabled else None
+    alternate_policy = policy_fingerprint(alternate) if alternate else None
     def candidate_from(kind_column):
         return f"""
       FROM artifacts a LEFT JOIN messages m ON m.message_id=a.message_id
@@ -791,7 +790,7 @@ def invalidate_projections(db, scfg: dict) -> int:
     # re-evaluate the JSON predicate for every remaining row on each page.
     upper = db.execute("SELECT MAX(artifact_id) FROM artifacts").fetchone()[0] or 0
     bundles = {}
-    local_targets = {}
+    alternate_targets = {}
     generation_cache = {}
     expired, revived, expiring_rows, adopted_projects = [], [], [], set()
     cursor = 0
@@ -813,22 +812,22 @@ def invalidate_projections(db, scfg: dict) -> int:
             input_matches = False
             expected = policy
             if (enabled and meta is not None and (meta.get("policy_fingerprint") == policy
-                    or local_policy is not None and meta.get("policy_fingerprint") == local_policy)):
+                    or alternate_policy is not None and meta.get("policy_fingerprint") == alternate_policy)):
                 if key not in bundles:
                     bundle = semantic_store.thread_bundle(db, *key)
                     bundles[key] = (bundle["source_fingerprint"],
                                     semantic_store.semantic_input_generation_from_members(
                                         bundle["members"])) if bundle else (None, None)
                 source_fingerprint, current_generation = bundles[key]
-                if (local_policy is not None and meta.get("policy_fingerprint") == local_policy
+                if (alternate_policy is not None and meta.get("policy_fingerprint") == alternate_policy
                         and source_fingerprint is not None and meta.get("fingerprint") == source_fingerprint):
                     target = (*key, row["message_id"])
-                    if target not in local_targets:
+                    if target not in alternate_targets:
                         identity = {"project_id": key[0], "root_id": key[1], "source_fingerprint": source_fingerprint}
-                        local_targets[target] = semantic_store.bundle_policy(
-                            db, identity, scfg, policy=local_policy, message_id=row["message_id"]) is not None
-                    if local_targets[target]:
-                        expected = local_policy
+                        alternate_targets[target] = semantic_store.bundle_policy(
+                            db, identity, scfg, policy=alternate_policy, message_id=row["message_id"]) is not None
+                    if alternate_targets[target]:
+                        expected = alternate_policy
                 if source_fingerprint is not None:
                     input_matches = (
                         meta.get("fingerprint") == source_fingerprint

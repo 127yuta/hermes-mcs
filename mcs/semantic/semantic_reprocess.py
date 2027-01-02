@@ -369,6 +369,15 @@ def _reprocess_row_plan(ledger, row, scfg, cfg, generation, sources, adopt, dead
             sources[key] = ledger._semantic_source_generation(*key)
         reasons = _reprocess_reasons(pl, generation, sources[key], row,
                                      had_job=old is not None)
+        # An automatic key change alone never grants a fresh attempt budget.
+        # Keep the original marker for the drain's per-job checks. Source,
+        # target, version and model changes still take the normal replay path.
+        block = cfg.get("semantic", {})
+        if (reasons == ["stale_execution_generation"] and isinstance(block, dict)
+                and "mode" not in block and "judge" not in block):
+            alternate = semantic_store.alternate_judge(scfg)
+            if alternate and pl["execution_generation"] == runtime.execution_generation(alternate):
+                return state, None, []
         if _reprocess_unbound_done(ledger, row, state, pl):
             reasons = [reason for reason in _REPROCESS_REASON_ORDER
                        if reason in set(reasons) | {'legacy_registry'}]

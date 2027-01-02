@@ -1,0 +1,9 @@
+{
+  "category": "fixed",
+  "title": "ローカル判定に切り替わった投稿の要約を通知に反映",
+  "summary": "要約の通知を有効にしている場合、Jevの利用上限などでこのMacの判定に切り替わった投稿も、保存した判定と原文が一致し、最新の監査に合格すれば要約を通知に反映します。判定先と動作モードを省略している場合は、Jevのキーの有無が変わっただけで、判定済みの投稿や処理途中のジョブをやり直しません。",
+  "upgrade": "追加操作は不要です。通知の対象や承認条件は変わりません。",
+  "details": ["自動切り替えの記録がない過去のローカル判定は、判定先を固定していた場合と区別できないため、自動切り替えの結果として扱いません。"],
+  "refs": ["mcs/semantic/semantic_send_gate.py", "mcs/semantic/semantic_store.py", "mcs/semantic/semantic_reprocess.py"],
+  "meaning_contract": "unchanged"
+}
