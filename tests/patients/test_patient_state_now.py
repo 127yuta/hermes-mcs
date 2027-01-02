@@ -75,10 +75,18 @@ TOOK = "本日8時、合成薬Aを服用しました。"
     (TOOK, "本日9時、合成薬Aを飲み忘れました。"),
     (TOOK, "本日12時、合成薬Aは飲んでいません。"),                            # noon may be when it was noticed
     ("本日朝、合成薬Aを服用しました。", "本日12時、昼の訪問時に合成薬Aは飲んでいません。"),   # a visit's time is no dose
+    ("本日朝8時、合成薬Aを服用しました。", "本日昼12時、合成薬Aは飲んでいません。"),         # a part of the time, no dose
+    ("本日朝8時、合成薬Aを服用しました。", "本日昼12:00、合成薬Aは飲んでいません。"),
+    ("本日朝、8時に合成薬Aを服用しました。", "本日昼、12時に合成薬Aは飲んでいません。"),
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、合成薬Aは飲んでいません。"),        # only one names its dose
     ("本日8時、朝の合成薬Aを服用しました。", "本日8時30分、朝食後の合成薬Aは飲んでいません。"),
-    ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。")])
-@pytest.mark.parametrize("hours", [(9, 10), (10, 9)])
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日8時30分、頓服の合成薬Aは服用していません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日12時、頓服の合成薬Aは服用していません。"),    # the time of a denial is no dose
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日13時、頓服の合成薬Aは飲んでいません。"),
+    ("本日8時、頓服の合成薬Aを服用しました。", "本日13時、頓服の合成薬Aを飲み忘れました。"),
+    ("本日10時50分、頓服の合成薬Aを服用しました。", "本日11時、頓服の合成薬Aは服用していません。"),
+    ("本日15時50分、頓服の合成薬Aを服用しました。", "本日16時、頓服の合成薬Aは服用していません。")])
+@pytest.mark.parametrize("hours", [(14, 15), (15, 14)])   # every written time is before both posts
 def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_doses(used, unused, hours):
     now = _now(_use(1, used, hours=hours[0]), _use(2, unused, hours=hours[1]))
     assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
@@ -87,10 +95,43 @@ def test_yes_and_no_of_one_day_are_not_ordered_by_the_clock_unless_they_are_two_
 @pytest.mark.parametrize("used,unused", [
     ("本日8時、朝の合成薬Aを服用しました。", "本日12時、昼の合成薬Aは服用していません。"),
     ("本日8時、朝食後に合成薬Aを服用しました。", "本日12時、昼食後の合成薬Aは服用していません。"),
-    ("本日8時、頓服の合成薬Aを服用しました。", "本日12時、頓服の合成薬Aは服用していません。")])
+    ("本日8時、朝の頓服の合成薬Aを服用しました。", "本日12時、昼の頓服の合成薬Aは服用していません。")])
 def test_two_named_doses_of_one_day_are_two_observations(used, unused):
     now = _now(_use(1, used), _use(2, unused, hours=11))
     assert _current(now) == [(("使用なし", "10-15T12:00"), "使用あり")] and now["attention"] == []
+
+
+def test_the_part_of_the_day_before_an_amount_still_names_the_dose():
+    now = _now(_amount(1, "本日8時、合成薬Aを朝1錠服用しました。", "1錠"), _amount(2, "本日12時、合成薬Aを昼2錠服用しました。", "2錠", hours=13))
+    (current, previous), = _rows_of(now, "実際の服用量")
+    assert (current["text"], previous["text"], now["attention"]) == ("2錠", "1錠", [])
+
+
+def test_a_late_hour_written_with_its_part_of_the_day_is_no_dose():
+    now = _now(_use(1, "本日朝8時、合成薬Aを服用しました。"), _use(2, "本日夜20時、合成薬Aは飲んでいません。", hours=20))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+
+
+@pytest.mark.parametrize("first,second,apart", [
+    ("10時50分", "11時", False), ("15時50分", "16時", False), ("10時", "13時30分", False), ("8時", "12時", True), ("8時", "14時", True)])
+def test_times_taken_as_needed_are_two_doses_only_hours_apart(first, second, apart):
+    now = _now(_amount(1, f"本日{first}、頓服の合成薬Aを1錠服用しました。", "1錠", hours=14),
+               _amount(2, f"本日{second}、頓服の合成薬Aを2錠服用しました。", "2錠", hours=15))
+    assert [(current["text"], previous["text"]) for current, previous in _rows_of(now, "実際の服用量")] == ([("2錠", "1錠")] if apart else [])
+    (use, before), = _rows_of(now, "使用")
+    assert (use["text"], before is not None) == ("使用あり", apart) and (_reasons(now) == []) is apart
+
+
+@pytest.mark.parametrize("retold", [
+    "本日13時、家族より。今朝は頓服の合成薬Aを{}服用しました。", "本日13時、家族より。今朝頓服の合成薬Aを{}服用しました。",
+    "本日13時、朝の頓服の合成薬Aを{}服用しました。"])
+def test_a_dose_taken_as_needed_that_is_told_again_later_is_not_another_dose(retold):
+    first = "本日8時、頓服の合成薬Aを{}服用しました。"
+    now = _now(_amount(1, first.format("1錠"), "1錠", hours=14), _amount(2, retold.format("2錠"), "2錠", hours=15))
+    assert _rows_of(now, "実際の服用量") == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    now = _now(_use(1, first.format(""), hours=14), _use(2, retold.format(""), hours=15))
+    assert _rows_of(now, "使用") == [({"text": "使用あり", "observed_at": "2026-10-15", "precision": "day", "refs": ["fact-1", "fact-2"]}, None)]
+    assert now["attention"] == []
 
 
 def test_a_disputed_dose_is_neither_the_previous_value_nor_forgotten_later():
@@ -210,6 +251,53 @@ def test_only_a_later_record_of_the_same_name_closes_an_undated_one(text, detail
     assert (("time_unknown", ["fact-1"]) in _reasons(now)) is not closed
 
 
+KNEE = (("symptom", "膝痛"),)
+
+
+@pytest.mark.parametrize("where,closed", [("右膝", True), ("左膝", False), ("膝", False), ("右肩", False)])
+def test_an_undated_pain_is_closed_only_by_the_same_place_and_side(where, closed):
+    later = _ache(2, f"本日、安静時の{where}の痛みはNRS 3。", day=1, details=KNEE if "膝" in where else ACHE)
+    now = _now(_fact(1, "symptoms", "先週、右膝の痛みあり。", details=KNEE), later)
+    assert (("time_unknown", ["fact-1"]) in _reasons(now)) is not closed
+    now = _now(later, lost=[_fact(1, "symptoms", "本日、右膝の痛みあり。", details=KNEE)])
+    assert (("invalidated", []) in _reasons(now)) is not closed
+
+
+@pytest.mark.parametrize("category,undated,later", [
+    ("nutrition", "先週、朝食は半量。", "本日、朝食は全量。"), ("excretion", "先週、排便1回。", "本日、排便1回。"),
+    ("living", "先週、夜間の睡眠は5時間。", "本日、夜間の睡眠は6時間。"), ("adl", "先週、歩行は見守りでした。", "本日、歩行は自立。")])
+def test_an_undated_record_that_names_nothing_is_closed_by_the_same_measure_of_a_later_day(category, undated, later):
+    assert _now(_fact(1, category, undated), _fact(2, category, later, day=1))["attention"] == []
+    assert _reasons(_now(_fact(1, category, undated))) == [("time_unknown", ["fact-1"])]
+
+
+@pytest.mark.parametrize("category,undated,later", [
+    ("incidents", "先週、自宅で転倒した。", "本日、歩行は杖で自立。"), ("excretion", "先週、血便あり。", "本日、排便1回。"),
+    ("nutrition", "先週、食事中にむせ込みあり。", "本日、朝食は全量。"), ("living", "先週、夜間に眠れず。", "本日、夜間の睡眠は6時間。"),
+    ("preferences", "先週、本人は自宅療養を希望。", "本日、本人は入浴を希望。"),
+    ("incidents", "先週、転倒した。", "本日、ふらつきあり。"),                     # neither gives a value
+    ("nutrition", "先週は半量。", "本日、朝食は全量。"),                         # which meal it was is not written
+    ("nutrition", "先週、朝食は半量。", "本日、昼食は全量。"),
+    ("excretion", "先週、排便1回、血便あり。", "本日、排便1回。"),                # the amount is the same, the event is not
+    ("excretion", "先週、排便1回に血が混じる。", "本日、排便1回。"),
+    ("adl", "先週、歩行中に転倒し介助。", "本日、歩行は自立。")])
+def test_an_event_or_another_measure_of_an_undated_record_stays_to_be_checked(category, undated, later):
+    later = _fact(2, "adl" if category == "incidents" else category, later, day=1)
+    now = _now(_fact(1, category, undated), later)
+    assert ("time_unknown", ["fact-1"]) in _reasons(now) and now["rows"][0]["current"]["refs"] == ["fact-2"]
+
+
+def test_a_lost_event_is_not_closed_by_another_measure():
+    later = _fact(2, "excretion", "本日、排便1回。", day=1)
+    assert _reasons(_now(later, lost=[_fact(1, "excretion", "本日、血便あり。")])) == [("invalidated", [])]
+    assert _now(later, lost=[_fact(1, "excretion", "本日、排便2回。")])["attention"] == []
+
+
+def test_two_thousand_reports_of_one_dose_are_one_observation():
+    row, = _now(*(_use(mid, TOOK) for mid in range(1, 2001)))["rows"]
+    assert len(row["current"]["refs"]) == 2000 and row["previous"] is None
+
+
 ACHE = (("symptom", "疼痛"),)   # a name that says nothing of the place
 
 
@@ -235,10 +323,92 @@ def test_a_pain_whose_exact_place_is_not_read_has_no_value_before_it(where, miss
     assert (row["current"]["text"], row["previous"], row["comparison"]) == ("2", None, "not_comparable") and missing in row["missing"]
 
 
+@pytest.mark.parametrize("one,other,missing", [
+    ("頭はしっかりされている。", "頭ははっきりしている。", "site"), ("右手で食事摂取。", "右手で杖を使用。", "site"),
+    ("右手で杖を使用し、", "右手で杖を使用し、", "site"), ("右手で杖を使用し", "右手で杖を使用し", "site"),
+    ("頭痛薬を内服。", "頭痛薬を内服。", "site"), ("頭痛はなく、", "頭痛はなく、", "site"),
+    ("右手で食事摂取、膝の", "右手で食事摂取、膝の", "side")])   # the side of the hand is not that of the knee
+def test_a_place_named_for_something_else_is_not_where_the_pain_is(one, other, missing):
+    row, = _now(_ache(1, f"本日、{one}安静時の痛みはNRS 6。"), _ache(2, f"本日、{other}安静時の痛みはNRS 3。", day=1))["rows"]
+    assert (row["current"]["text"], row["previous"], row["comparison"]) == ("3", None, "not_comparable") and missing in row["missing"]
+    assert not any(word in row["label"] for word in ("頭", "手", "右"))
+
+
+@pytest.mark.parametrize("where,label", [
+    ("腰に鈍痛あり、安静時NRS {}。", "腰"), ("腰は安静時NRS {}。", "腰"), ("痛みは腰、安静時NRS {}。", "腰"), ("腰、安静時の痛みはNRS {}。", "腰"),
+    ("右膝の強い痛み、安静時NRS {}。", "右"), ("右手で食事摂取。安静時の腰の痛みはNRS {}。", "腰"), ("疼痛（右膝）安静時NRS {}。", "右")])
+def test_a_place_tied_to_the_pain_still_reaches_its_value(where, label):
+    row, = _now(*(_ache(day + 1, "本日、" + where.format(score), day=day) for day, score in ((0, 6), (1, 3))))["rows"]
+    assert (row["previous"]["text"], row["comparison"]) == ("6", "comparable") and label in row["label"]
+
+
 def test_one_place_written_in_other_words_stays_one_series():
     now = _now(_ache(1, "本日、安静時の痛みはNRS 6。", details=(*ACHE, ("body_site", "腰部"))), _ache(2, "本日、安静時の腰の痛みはNRS 2。", day=1))
     row, = now["rows"]
     assert (row["previous"]["text"], row["comparison"], row["label"]) == ("6", "comparable", "疼痛（腰・安静時・NRS）")
+
+
+LOW_BACK, BACK_ACHE = (("symptom", "腰部痛"),), (*ACHE, ("body_site", "腰"))
+
+
+@pytest.mark.parametrize("text,details", [
+    ("本日、安静時の腰部痛はNRS 3。", LOW_BACK), ("本日、安静時の痛みはNRS 3。", BACK_ACHE), ("本日、安静時の腰の痛みはNRS 3。", ())])
+def test_the_pain_of_one_place_is_one_series_whatever_it_is_called(text, details):
+    older = _pain(1, BED + "6。", "6")
+    row, = _now(older, _ache(2, text, day=1, details=details))["rows"]
+    assert (row["current"]["text"], row["previous"]["text"], row["comparison"]) == ("3", "6", "comparable")
+    now = _now(older, _at(_ache(2, text, details=details), HOUR))   # which is the later one is not written
+    assert now["rows"] == [] and {ref for _, refs in _reasons(now) for ref in refs} == {"fact-1", "fact-2"}
+
+
+@pytest.mark.parametrize("text", ["先週、腰部痛あり。", "腰部痛の記載は誤りでした。"])
+def test_an_open_record_under_another_name_takes_back_the_current_pain(text):
+    now = _now(_pain(1, BED + "6。", "6"), _fact(2, "symptoms", text, day=1, details=LOW_BACK))
+    assert all(row["current"] is None for row in now["rows"]) and any(refs == ["fact-2"] for _, refs in _reasons(now))
+
+
+@pytest.mark.parametrize("one,other", [
+    (("腰痛", "腰痛"), ("腰背部痛", "腰背部痛")), (("右膝痛", "右膝の痛み"), ("左膝痛", "左膝の痛み")), (("右膝痛", "右膝の痛み"), ("膝関節痛", "右膝の痛み")),
+    (("疼痛", "右下肢の痛み"), ("しびれ", "右下肢のしびれと痛み"))])
+def test_pains_that_are_not_surely_the_same_stay_two_rows(one, other):
+    now = _now(*(_ache(day + 1, f"本日、安静時の{words}はNRS {score}。", day=day, details=(("symptom", name),))
+                 for day, (score, (name, words)) in enumerate(((6, one), (3, other)))))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
+
+
+@pytest.mark.parametrize("named", [True, False, None])   # by its own words, as 「疼痛」, or not at all
+@pytest.mark.parametrize("one,other", [
+    ("胸の痛み", "肋骨の痛み"), ("右ふくらはぎの痛み", "右すねの痛み"), ("腰痛", "腰椎の痛み"), ("頭痛", "こめかみの痛み"), ("首の痛み", "頸椎の痛み"),
+    ("頭の痛み", "後頭部の痛み"), ("腰痛", "腰椎圧迫骨折の痛み"), ("腰の痛み", "腰の圧迫骨折の痛み")])
+def test_a_part_of_a_place_is_another_pain_than_the_place(one, other, named):
+    now = _now(*(_ache(day + 1, f"本日、安静時の{words}はNRS {score}。", day=day,
+                       details=(("symptom", words),) if named else () if named is None else ACHE)
+                 for day, (score, words) in enumerate(((6, one), (3, other)))))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None or row["current"] is None for row in now["rows"])
+
+
+def test_the_pain_of_a_fracture_called_only_a_pain_is_not_the_low_back_pain():
+    now = _now(_pain(1, BED + "6。", "6"), _ache(2, "本日、安静時の腰椎圧迫骨折の痛みはNRS 3。", day=1))
+    assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
+    now = _now(_fact(1, "symptoms", "先週、肋骨の痛みあり。", details=ACHE), _ache(2, "本日、安静時の胸の痛みはNRS 3。", day=1))
+    assert ("time_unknown", ["fact-1"]) in _reasons(now)
+
+
+@pytest.mark.parametrize("name", ["合成薬Ａ", "合成薬 A", "合成薬a"])
+def test_a_drug_written_in_another_width_or_case_is_the_same_drug(name):
+    details = (("drug_name", name),)
+    now = _now(_use(1, TOOK), _use(2, f"本日8時30分、{name}は飲んでいません。", details=details))
+    assert now["rows"] == [] and _reasons(now) == [("conflicting", ["fact-1", "fact-2"])]
+    row, = _now(_use(1, TOOK), _use(2, f"本日8時、{name}は飲んでいません。", day=1, details=details))["rows"]
+    assert (row["current"]["text"], row["previous"]["text"]) == ("使用なし", "使用あり")
+    row, = _now(_use(1, TOOK), _use(2, f"{name}は飲んでいません。", day=1, details=details))["rows"]   # its day is not written
+    assert row["current"] is None
+
+
+def test_another_strength_or_drug_is_never_joined():
+    for name in ("合成薬A錠5mg", "合成薬B"):
+        now = _now(_use(1, TOOK), _use(2, f"本日8時30分、{name}は飲んでいません。", details=(("drug_name", name),)))
+        assert len(now["rows"]) == 2 and all(row["previous"] is None for row in now["rows"])
 
 
 def test_a_symptom_named_after_another_place_is_not_compared():
@@ -301,6 +471,19 @@ def test_an_ordered_day_stays_ordered_when_a_later_day_arrives():
     assert now["rows"][0]["comparison"] == "comparable"
 
 
+@pytest.mark.parametrize("text", ["腰痛はNRS 2ですか？", "本日、安静時の腰痛はNRS 2ですか？", "本日、安静時の腰痛はNRS 2でしょうか。", "本日、安静時の腰痛はNRS 2？"])
+@pytest.mark.parametrize("day", [0, 1])
+def test_a_question_that_gives_an_amount_is_no_observation(text, day):
+    now = _now(_pain(1, SEVEN, "6/10"), _pain(2, TEN, "3/10", hours=9), _pain(3, text, "2", day=day, hours=10))
+    assert _current(now) == [(("3/10", "10-15T10:30"), "6/10")] and [refs for _, refs in _reasons(now)] == [["fact-3"]]
+
+
+@pytest.mark.parametrize("text", ["本日、安静時の腰痛はNRS 2、様子見でよいですか？", "本日、安静時の腰痛はNRS 2ですが受診は必要ですか？"])
+def test_a_question_about_something_else_still_leaves_its_amount_to_be_checked(text):
+    now = _now(_pain(1, SEVEN, "6/10"), _pain(2, TEN, "3/10", hours=9), _pain(3, text, "2", hours=10))
+    assert now["rows"] == [] and {ref for _, refs in _reasons(now) for ref in refs} == {"fact-1", "fact-2", "fact-3"}
+
+
 def test_two_hundred_ordered_days_cite_only_the_last_two_values():
     now = _now(*(_pain(day * 4 + n + 1, f"本日{7 + n}時、{NRS}{(day + n) % 9 + 1}。", str((day + n) % 9 + 1), day=day)
                  for day in range(200) for n in range(4)))
@@ -329,6 +512,20 @@ def test_a_time_whose_source_was_withdrawn_is_neither_current_nor_previous(gone)
     text = ("6/10", "3/10")[gone]
     assert all(text not in (row[key] or {}).get("text", "") for row in now["rows"] for key in ("current", "previous"))
     assert ("source_withdrawn", [f"fact-{gone + 1}"]) in _reasons(now)
+
+
+def test_a_withdrawn_record_that_was_read_in_part_is_named_withdrawn():
+    fact = {**_amount(1, ONE + "しました。", "1錠"), "extraction_partial": True}
+    assert _reasons(_now(fact)) == [("partial_extraction", ["fact-1"])]
+    assert _reasons(_now(fact, losses=_withdrawal(fact))) == [("source_withdrawn", ["fact-1"])]
+
+
+def test_a_plan_is_shown_only_while_one_of_its_records_stands():
+    text = "明日8時に合成薬Aを1錠服用予定です。"
+    first, second = _amount(1, text, "1錠"), {**_amount(2, text, "1錠"), "content_hash": "1" * 64}
+    assert [entry["refs"] for entry in _now(first, second)["plans"]] == [["fact-1", "fact-2"]]
+    assert [entry["refs"] for entry in _now(first, second, losses=_withdrawal(first))["plans"]] == [["fact-2"]]
+    assert _now(first, losses=_withdrawal(first))["plans"] == []
 
 
 def test_a_withdrawn_correction_gives_no_value():

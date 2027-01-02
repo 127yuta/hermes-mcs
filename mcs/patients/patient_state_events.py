@@ -6,11 +6,12 @@ What the words do not settle is named in ``missing`` and is never filled in."""
 from datetime import datetime
 import re
 
+from clinical_medication_text import fold_surface
 from clinical_values import written_day
 from mcs_values import payload_hash
 import patient_context_projection
 from patient_medication_reports import _occasion
-from patient_state_items import _SCORE, FOLD, ITEMS, _masked, names
+from patient_state_items import _NAME_KEYS, _SCORE, FOLD, ITEMS, _masked, names
 
 _BREAK = re.compile(r"[、。；;\n！!？?]|(?<!\d),|,(?!\d)")
 _CLOCK = re.compile(r"(?P<part>午前|午後|早朝|朝|昼|夕方?|夜|深夜|晩)?(?<!\d)(?P<hour>\d{1,2})"
@@ -23,32 +24,49 @@ _ERRAND = re.compile(r"\s*に?(?:訪問|往診|受診|来局|電話|連絡|報�
 _DOSE_TIMES = {"朝": ("朝",), "昼": ("昼",), "夕": ("夕",), "夜": ("夕", "眠前"), "晩": ("夕", "眠前"), "眠": ("眠前",),
                "就": ("眠前",), "寝": ("眠前",)}   # 「夜の薬」 may be the one of the evening meal or of bedtime
 _NAMED_DOSE = re.compile(r"[朝昼夕夜晩](?:食(?:直?[前後]|間)|(?:の|分の?)(?:頓服|薬|分|服用|内服|定時))|眠前|就寝前|寝る前")
-_BARE_DOSE = re.compile(r"[朝昼夕夜晩]方?(?=[はもに、]|\d)")
+# 「朝8時」 and 「朝、8時」 are times of day; 「朝1錠」 is a dose.
+_BARE_DOSE = re.compile(r"[朝昼夕夜晩]方?(?=[はもに]|、(?![ 　]*\d{1,2}(?:時|:))"
+                        r"|\d[\d./]*[ 　]?(?:錠|包|カプセル|枚|個|本|袋|滴|単位|m[gl]))", re.I)
 _NOT_A_DOSE = re.compile(r"訪問|往診|受診|来局|来所|電話|連絡|報告|相談|確認|聴取|時点|現在|まだ")
 # Taking a drug at a clock time says nothing of when a pain, a meal or a sleep after it was observed.
 _INTAKE = re.compile(r"内服|服用|服薬|頓服|投与|飲(?![水食料])|貼付|塗布|吸入|点眼|注射|[坐座]薬|(?<!杖)(?<!杖を)(?<!車椅子)(?<!車椅子を)(?<!歩行器)(?<!歩行器を)使用")
 _TODAY = re.compile(r"本日|今日|今朝|昨日|明日")
 
 # The place of a pain, one word for each. The more exact word stands first (「手首」 is neither 「手」 nor 「首」), and a
-# place that is not listed stays unread: two unread places are never compared.
+# place that is not listed stays unread: two unread places are never compared. Only words for the very same place
+# share an entry: a rib is not the chest, and the calf is not the shin.
 _SITES = {
-    "頭": r"(?<![念口冒])頭部?(?!文字)|こめかみ", "首": r"頸[部椎]?|頚[部椎]?|(?<!乳)首", "肩甲部": r"肩甲骨?部?", "肩": r"肩(?!書)",
-    "胸": r"胸部?|肋骨", "背中": r"背[中部]|背(?![景負])", "腰背部": r"腰背部?|背腰部?", "腰": r"腰[部椎]?(?!掛)",
+    "こめかみ": r"こめかみ", "後頭部": r"後頭部?", "側頭部": r"側頭部?", "前頭部": r"前頭部?", "頭頂部": r"頭頂部?",
+    "頭": r"(?<![念口冒])頭部?(?!文字)", "頸椎": r"[頸頚]椎", "首": r"[頸頚]部?|(?<!乳)首", "肩甲部": r"肩甲骨?部?", "肩": r"肩(?!書)",
+    "肋骨": r"肋骨", "胸椎": r"胸椎", "胸骨": r"胸骨", "前胸部": r"前胸部?", "胸": r"胸部?", "背中": r"背[中部]|背(?![景負])", "腰背部": r"腰背部?|背腰部?", "腰椎": r"腰椎", "腰": r"腰部?(?!掛)",
     "心窩部": r"心窩部?|みぞおち", "胃": r"胃部?(?![薬腸ろ瘻酸])", "上腹部": r"上腹部?", "下腹部": r"下腹部?", "側腹部": r"側腹部?|脇腹",
     "腹": r"(?<![空満])腹部?(?!薬)", "仙骨部": r"仙骨部?", "尾骨部": r"尾骨部?", "臀部": r"[臀殿]部|尻", "股関節": r"股", "鼠径部": r"[鼠鼡][径蹊]部?",
-    "大腿": r"大腿部?|太もも", "下腿": r"下腿部?|ふくらはぎ|すね", "膝": r"膝(?!掛)", "足首": r"足首|足関節", "踵": r"踵部?|かかと",
+    "大腿": r"大腿部?|太もも", "下腿": r"下腿部?", "ふくらはぎ": r"ふくらはぎ", "すね": r"すね", "膝": r"膝(?!掛)", "足首": r"足首|足関節", "踵": r"踵部?|かかと",
     "手首": r"手首|手関節", "趾": r"足の?指|[母小]?趾", "指": r"手の?指|指(?![示導摘定標数名])", "足": r"(?<![不満補充])足部?(?![りす台踏])",
     "下肢": r"下肢", "上肢": r"上肢", "上腕": r"上腕部?", "肘": r"肘", "腕": r"腕",
     "手": r"(?<![上下相歌])手部?(?![術伝す摺段当配続帳順技動渡元引前数間洗入])", "歯": r"歯(?![科磨み])", "口": r"(?<![経入窓])口(?![頭座])(?!腔ケア)",
     "喉": r"喉|のど|咽頭", "目": r"(?<!点)眼(?![科鏡前])|(?<![\d回日番度人])目(?![標的安立覚薬途処])", "耳": r"耳(?!鼻)",
     "創部": r"創部?(?![作設])|傷(?!病)", "陰部": r"陰部", "肛門": r"肛門",
 }
-_PAIRED = frozenset({"肩甲部", "肩", "側腹部", "臀部", "股関節", "鼠径部", "大腿", "下腿", "膝", "足首", "踵", "手首", "足", "下肢", "上肢",
+_PAIRED = frozenset({"こめかみ", "側頭部", "肋骨", "ふくらはぎ", "すね", "肩甲部", "肩", "側腹部", "臀部", "股関節", "鼠径部", "大腿", "下腿", "膝", "足首", "踵", "手首", "足", "下肢", "上肢",
                      "上腕", "肘", "腕", "手", "目", "耳"})   # which of the two is meant has to be written
 _SEVERAL = frozenset({"趾", "指", "歯", "創部"})   # one word for several places, so it never shows the same one twice
 _SITE = re.compile("|".join(f"(?P<s{n}>{words})" for n, words in enumerate(_SITES.values())))
 _SITE_NAMES = tuple(_SITES)
-_ABSENT = re.compile(r"なし|ない|ません")
+_ABSENT = re.compile(r"なし|ない|ません|(?<!変わり)なく")
+# A place, or a side, is that of a pain only where nothing but these words stands between the two: 「右膝の強い痛み」,
+# 「腰は安静時NRS 6」, 「痛みは腰、」. In 「右手で食事摂取」 and 「頭はしっかり」 it is that of something else.
+_PLACE = "左右|両側|左|右|" + "|".join(_SITES.values())
+# What makes it the pain of something at the place, and not of the place: 「腰の圧迫骨折の痛み」.
+_PART = r"周囲|周辺|付近|あたり|関節|筋肉|神経|術後|骨折|圧迫骨折"
+_OF_A_PART = re.compile(rf"(?:{_PLACE})[の部側]*(?:{_PART})")
+_ACHE = r"(?:(?<!鎮)痛(?!風|薬|み?止)|NRS|VAS|FPS|ペインスケール)"
+_TO_ACHE = re.compile(rf"(?:{_PLACE}|第?\d+(?=[趾指])|[のにがはも側と・や、: 　()]|{_PART}|全体"
+                      r"|[疼鈍激圧]|(?:安静|体動|労作|動作|歩行)時|夜間|軽度|中等度|重度|軽い|強い|鋭い|鈍い|少し|やや|かなり|時々|ズキズキ)*+"
+                      + _ACHE, re.I)
+_PLAIN_ACHE = re.compile(rf"(?:{_PLACE}|[の部側])*+(?:疼痛|痛み?)")   # a name that says no more than where it hurts
+_ACHE_AT = re.compile(rf"(?<!鎮)痛み?(?:の?(?:部位|場所))?[はが:( 　]*(?P<place>(?:{_PLACE}|[のと・や側])++)"
+                      r"(?=で?(?:[ 　]*(?:NRS|VAS|FPS)|[、。)]|$)|です|に?あり)", re.I)
 
 _MARKS = {
     "site": _SITE,
@@ -102,6 +120,8 @@ _EXTENT = re.compile(r"(?:午前|午後)?\d{1,2}(?:時(?:半|\d{1,2}分)?|:\d{2}
 _SOME_DAYS = re.compile(r"\d日")
 _WINDOW = re.compile(r"1日|24時間|終日")
 _UNIT = re.compile(r"(?:ml|cc|l|mm|cm|%)", re.I)
+# Two clock times of a drug taken as needed are two doses only when they are at least this far apart (minutes).
+_DOSE_GAP = 4 * 60
 _DETAIL_VALUES = ("actual_dose", "actual_frequency", "residual_quantity", "missed_doses", "medication_manager",
                   "self_management", "supporter", "storage_place", "swallowing", "food_texture")
 # The amounts a report gives for a drug. Only the first two are of one dose of the day: how often it is taken is a
@@ -152,26 +172,56 @@ def sites(text):
     return {_site_word(hit) for hit in _SITE.finditer(text.translate(FOLD))}
 
 
-def doses(text, drugs):
-    """The doses of the day a folded text names. Empty when it names none.
+def doses(text, drugs, *, taken):
+    """(the doses of the day a folded text names, the minutes of the day at which it was ``taken`` as needed).
 
-    A clock time names one only for a drug taken as needed, and only by its part of the day: two times
-    within one morning do not show that they were two doses."""
+    The time beside a denial may be when it was noticed, so it tells no dose. Nor does one beside another
+    word of the day: 「13時、家族より。今朝頓服を…」 was told at that time."""
     as_needed = "頓服" in text
     for drug in sorted(drugs, key=len, reverse=True):
         text = text.replace(drug.translate(FOLD), "薬")
-    found = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}
+    found, times = {word for hit in _NAMED_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]]}, ()
     if not _NOT_A_DOSE.search(text):
         found.update(word for hit in _BARE_DOSE.finditer(text) for word in _DOSE_TIMES[hit.group()[0]])
-        if as_needed:
-            hours = [when[0] for hit in _CLOCK.finditer(text) if (when := _hour(hit))]
-            found.update("朝" if hour < 11 else "昼" if hour < 16 else "夕" for hour in hours)
-    return frozenset(found)
+        if as_needed and taken and not re.search(r"[朝昼夕夜晩]", _CLOCK.sub("", text)):
+            times = {when[0] * 60 + when[1] for hit in _CLOCK.finditer(text) if (when := _hour(hit))}
+    return frozenset(found), frozenset(times)
 
 
 def different_doses(one, other):
-    """Whether both reports name their dose and none is the same. Two clock times alone do not show it."""
-    return bool(one and other and not one & other)
+    """Whether both reports name their dose and none is the same.
+
+    Two clock times show it only where neither names a dose, for a drug taken as needed, in two parts of the day
+    and hours apart: 10:50 and 11:00 may be one dose, and 「13時、今朝の頓服は…」 may tell of the one of eight."""
+    (named, times), (others, other_times) = one, other
+    if named or others:
+        return bool(named and others) and not named & others
+    return bool(times and other_times) and all(
+        abs(a - b) >= _DOSE_GAP and _part_of_day(a) != _part_of_day(b) for a in times for b in other_times)
+
+
+def _part_of_day(minutes):
+    return "朝" if minutes < 11 * 60 else "昼" if minutes < 16 * 60 else "夕"
+
+
+def _known_as(item, named, conditions, missing, written):
+    """The names to compare, where only the way of writing is different: never another strength, form or kind.
+
+    A pain that is named by its place alone is the pain of that place, 「腰痛」 as 「腰部痛」 or 「疼痛」 of the back.
+    Where the name gives no place, what is ``written`` must not tell of a part of it."""
+    if (item == "pain" and conditions.get("site") and not {"site", "side"} & set(missing)
+            and all(_PLAIN_ACHE.fullmatch(name.translate(FOLD)) for name in named)
+            and (any(map(sites, named)) or not _OF_A_PART.search(written))):
+        return [(conditions.get("side") or "") + conditions["site"]]
+    return sorted({fold_surface(name) for name in named})
+
+
+def alike(report, rows=()):
+    """The report under the names that ``rows``, its observations, are compared by."""
+    fact = report["fact"]
+    known = {name for row in rows for name in row["known_as"]} or {fold_surface(name) for name in names(fact)}
+    return {**report, "fact": {**fact, "details": [
+        *(d for d in fact.get("details") or () if d.get("key") not in _NAME_KEYS), *({"key": "symptom", "value": name} for name in sorted(known))]}}
 
 
 def _clauses(text):
@@ -189,6 +239,12 @@ class _Reading:
         self.text, self.clauses = text, _clauses(text)
         self.marks = {kind: [(hit.start(), _site_word(hit) if kind == "site" else _SAME_WORD.get(hit.group(), hit.group().upper()))
                              for hit in _MARKS[kind].finditer(text)] for kind in kinds}
+        self.places = {site for _, site in self.marks.get("site", ())}   # every one named, of a pain or not
+        if "site" in kinds:
+            after = [hit.span("place") for hit in _ACHE_AT.finditer(text)]
+            for kind in ("site", "side"):
+                self.marks[kind] = [(hit.start(), word) for hit, (_, word) in zip(_MARKS[kind].finditer(text), self.marks[kind], strict=True)
+                                    if _TO_ACHE.match(text, hit.end()) or any(left <= hit.start() < right for left, right in after)]
         hits = list(_CLOCK.finditer(text))
         clocks = [(hit.start(), _clock(hit, text, planned)) for hit in hits]
         self.clock_ends = {hit.start(): hit.end() for hit in hits}
@@ -238,7 +294,7 @@ class _Reading:
         for detail in fact.get("details") or ():
             if detail.get("key") == "body_site" and detail.get("value"):
                 known |= sites(detail["value"]) or {detail["value"].translate(FOLD)}
-        if len(known) == 1 and {site for _, site in self.marks["site"]} <= known:
+        if len(known) == 1 and self.places <= known:
             return next(iter(known)), False
         word, undecided = self.read("site", clause)
         if word and clause is not None:
@@ -400,9 +456,10 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     conditions = {kind: word for kind, (word, _) in marks.items()}
     conditions.update({d["key"]: d["value"] for d in fact.get("details") or ()
                        if d.get("key") in _CONDITION_DETAILS and d.get("value")})
-    needs = _NEEDS.get(axis, ())
+    needs, written = _NEEDS.get(axis, ()), reading.text
     if item == "pain":   # its place is read as ``site``, however it was given
         place = conditions.pop("body_site", None)
+        written += f"。{(place or '').translate(FOLD)}"
         if place and not conditions.get("side") and (side := _MARKS["side"].search(place)):
             conditions["side"] = side.group()
         needs = ("site", *(("side",) if conditions.get("site") in _PAIRED else ()), *needs)
@@ -431,13 +488,17 @@ def _occurrence(report, item, axis, clause, value, reading, kinds, *, repeats):
     if early and state not in ("plan", "conflicting"):
         state = "unconfirmed"   # nothing can have been observed after it was posted
     named = names(fact)
-    series = series_key(fact.get("project_id"), report["subject"], item, axis, named, conditions)
+    known = _known_as(item, named, conditions, missing, written)
+    series = series_key(fact.get("project_id"), report["subject"], item, axis, known, conditions)
     evidence = payload_hash([patient_context_projection.dependency_assertion(fact) or fact["id"], axis, clause])
     part = reading.text if clause is None else reading.text[slice(*reading.clauses[clause])]
     dosed = axis == "use" or axis in _OF_ONE_DOSE and conditions.get("basis") != "1日量"
+    taken = (fact.get("temporal") or {}).get("negated") is False and not _DENIED.search(part)
     return {"extent": extent(reading.text),
-            "doses": doses(part, named) if dosed else frozenset() if axis in DRUG_AMOUNTS else None, "unclear": [kind for kind, (_, open_) in marks.items() if open_],
-            "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named),
+            "doses": (doses(part, named, taken=taken) if dosed
+                      else (frozenset(), frozenset()) if axis in DRUG_AMOUNTS else None),
+            "unclear": [kind for kind, (_, open_) in marks.items() if open_],
+            "series": series, "item": item, "axis": axis, "subject": report["subject"], "names": sorted(named), "known_as": known,
             "conditions": {key: word for key, word in conditions.items() if word}, **moment,
             "value": value, "assertion": _assertion({**report, "state": state}, value), "state": state, "missing": missing,
             "event_id": payload_hash([series, moment["at"] or evidence]), "evidence_id": evidence,

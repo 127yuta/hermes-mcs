@@ -8,12 +8,16 @@ import re
 
 import patient_context_projection
 import patient_state_items
-from patient_state_events import normalize_occurrences
+from patient_state_events import alike, normalize_occurrences
+from patient_state_items import names
 
 _STANDING = ("latest", "ongoing", "ended")
 # The attributes read from the quote itself as one amount. A word such as 「あり」 is not one.
 _AMOUNTS = ("score", "intake", "fluid", "count", "volume", "duration", "awakenings", "level")
 _QUESTION = re.compile(r"[?？]|か[。\s]*$")
+# 「本日、安静時の腰痛はNRS 2ですか？」: one clause that gives a single amount only to ask whether it is so.
+_LEAD = re.compile(r"(?:(?:本日|今日|今朝|昨日|現在|今)?(?:\d{1,2}時(?:半|\d{1,2}分)?|\d{1,2}:\d{2})?[はの]?[、,])?[^、，,。？?！!\n]*")
+_ASKS_AMOUNT = re.compile(r"[ 　]*(?:くらい|ぐらい|程度|ほど)?(?:(?:です|でした|でしょう)か[。\s]*[?？]?|(?:です|でした)?[?？])\s*")
 # 「…の訂正、300 mL」 「…に訂正します」 say that the value is the corrected one; 「訂正が必要」 「訂正待ち」 do not.
 _CORRECTS = re.compile(r"[、，,]?(?:同じ(?:集計|測定|記録|報告|回|時刻)の|[のをに])?訂正(?:です|(?:いた)?し(?:ます|ました))?"
                        r"(?:[、，,。:： 　]+|$)")
@@ -39,6 +43,21 @@ def _only_asks(report, body):
     return (fact.get("category") == "medications" and report["state"] in ("unconfirmed", "time_unknown")
             and not fact.get("extraction_partial")
             and _ASKS.fullmatch((before + quote + after).strip()) is not None)
+
+
+def _only_asks_amount(report, body):
+    """Whether a record other than of a drug only asks if an amount is so, and so gives none."""
+    fact = report["fact"]
+    quote, before, after = patient_state_items._sentence(fact, body)
+    text = (before + quote + after).strip()
+    if (not _QUESTION.search(text) or fact.get("category") == "medications" or report["state"] == "plan"
+            or fact.get("extraction_partial") or patient_state_items._CORRECTING.search(text)):
+        return False
+    rows = normalize_occurrences([report])
+    if len(rows) != 1 or rows[0]["axis"] not in _AMOUNTS or not rows[0]["value"]:
+        return False
+    lead, found, rest = text.rpartition(rows[0]["value"])
+    return bool(found and _LEAD.fullmatch(lead.translate(patient_state_items.FOLD)) and _ASKS_AMOUNT.fullmatch(rest))
 
 
 def _corrected_reading(report):
@@ -216,19 +235,54 @@ def _occasions(assessed, occurrences):
     return found
 
 
+def _join(judged, occurrences):
+    """(judged, occurrences), with the reports settled again where one drug or pain was written under several names.
+
+    ``assess`` compares the names as written, so a newer or an open record under another spelling left the
+    older one standing. The same checks decide here, only under the name both are known by."""
+    rows, groups = {}, {}
+    for row in occurrences:
+        rows.setdefault(row["fact_id"], []).append(row)
+    reports = [{**report} for report in judged["reports"]]
+    for report in reports:
+        mine = rows.get(report["fact"]["id"], ())
+        known = {tuple(row["known_as"]) for row in mine}
+        if len(known) == 1 and not report["apart"] and next(iter(known)):
+            groups.setdefault(next(iter(known)), []).append((report, alike(report, mine)))
+    bound = {r["source_fact_id"] for r in judged["relations"] if r["type"] in ("corrects", "retracts")}
+    respelled = {known: pairs for known, pairs in groups.items() if len({frozenset(names(report["fact"])) for report, _ in pairs}) > 1}
+    if not respelled:
+        return judged, occurrences
+    for known, pairs in respelled.items():
+        for _, other in pairs:
+            other["matter"] = known
+        others = [other for _, other in pairs]
+        patient_state_items._settle(others, bound)
+        patient_state_items._doubt(others, (), symptoms=judged["read"]["symptoms"])
+        for report, other in pairs:
+            report.update({key: other[key] for key in ("state", "doubted") if key in other})
+    return {**judged, "reports": reports}, normalize_occurrences(reports, bodies=judged["bodies"])
+
+
 def settle(assessed) -> tuple:
     """(assessed, occurrences, {id of a corrected record: its versions' ids from old to new})."""
     versions = _Versions(assessed)
     changed, omitted = versions.readings()
     changed.update(versions.strip(assessed["read"], omitted))
     bodies = assessed["bodies"]
-    asks = {r["fact"]["id"]: r["state"] for r in assessed["reports"] if _only_asks(r, bodies.get(r["fact"].get("message_id")))}
+    asks = {}
+    for report in assessed["reports"]:
+        body = bodies.get(report["fact"].get("message_id"))
+        if _only_asks(report, body):
+            asks[report["fact"]["id"]] = report["state"]
+        elif _only_asks_amount(report, body):
+            asks[report["fact"]["id"]] = "time_unknown" if report["state"] == "time_unknown" else "unconfirmed"
 
     def judge(earlier=()):
         apart = {**asks, **dict.fromkeys(earlier, "history")}
         judged = assessed if not (changed or apart) else {
             **assessed, **patient_state_items.reassess(assessed, changed=changed, omitted=omitted, apart=apart)}
-        occurrences = normalize_occurrences(judged["reports"], bodies=bodies)
+        judged, occurrences = _join(judged, normalize_occurrences(judged["reports"], bodies=bodies))
         for row in occurrences:
             if row["fact_id"] in versions.found:
                 row["value"] = versions.found[row["fact_id"]]["value"]
