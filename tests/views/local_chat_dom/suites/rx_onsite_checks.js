@@ -229,6 +229,8 @@ async function onsiteReminder() {
       reminder.click();
       assert.ok(document.activeElement === reminder, "several questions do not move to the first one");
       assert.equal(reminder.getAttribute("aria-expanded"), "true");
+      assert.ok(list.id);
+      assert.equal(reminder.getAttribute("aria-controls"), list.id);
       assert.deepEqual(list.querySelectorAll("button").map(node => node.textContent), ["寝室の予備袋", "冷蔵庫の注射薬"],
         "phone-able and undecided items stay out");
       const choice = list.querySelectorAll("button")[1];
@@ -243,6 +245,7 @@ async function onsiteReminder() {
       await settle();
       assert.equal(list.hidden, true);
       assert.equal(reminder.getAttribute("aria-expanded"), null);
+      assert.equal(reminder.getAttribute("aria-controls"), null);
       reminder.click();
       assert.match(content(document.activeElement), /冷蔵庫の注射薬/);
       // 確認できるものが無くなれば行は消え、終了の操作はそのまま進む。

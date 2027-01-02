@@ -518,6 +518,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const reminder = el("button", "", "text-button visit-onsite-reminder", {type: "button", hidden: true});
           // With several questions left, name them instead of choosing the first one for the reader.
           const choices = el("div", null, "visit-onsite-choices", {role: "group", "aria-label": "現地で確かめる用件", hidden: true});
+          choices.id = "visit-onsite-choices-" + visit.visit_id;
           const title = item => item.title || item.text || "用件";
           const open = key => {
             const move = () => onsitePanel.focusPending?.(key);
@@ -526,6 +527,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const expand = shown => {
             choices.hidden = !shown;
             reminder.setAttribute("aria-expanded", String(shown));
+            reminder.setAttribute("aria-controls", choices.id);
           };
           let listed = "";
           const updateReminder = () => {
@@ -550,6 +552,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
             else {
               choices.hidden = true;
               reminder.removeAttribute("aria-expanded");
+              reminder.removeAttribute("aria-controls");
             }
             if (focused && !reminder.hidden) reminder.focus({preventScroll: true});
           };

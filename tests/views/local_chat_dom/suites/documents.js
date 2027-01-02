@@ -7331,6 +7331,7 @@ async function checkVisitReportSetShowsUnknownRow() {
     assert.match(content(row(15)), /2026-06-11 ・ 手渡し ・ 確定 第1版 ・ 打ち消し済み/);
     assert.match(content(row(15)), /2026-06-12 ・ 手渡し ・ 確定 第1版/);
     assert.ok(document.activeElement === row(15).querySelector(".visit-report-history"));
+    assert.equal(document.activeElement.getAttribute("role"), "group");
     assert.deepEqual(reads, [15, 15]);
     assert.equal(h.posts.length, 2, "reading the history sends nothing again");
     assert.equal(box.querySelector(".visit-report-set-tools").hidden, true, "recording stays closed until the set is read again");

@@ -124,7 +124,7 @@ function visitReportSet({patientId, visitId, visitDate, visitCreatedAt, changed 
   }
   // What the ledger already holds for the unanswered recipient. It only reads: nothing is sent again from here.
   function provisionHistory(documentId, item) {
-    const holder = el("div", null, "visit-report-history", {tabIndex: -1, "aria-label": "提供の記録"});
+    const holder = el("div", null, "visit-report-history", {role: "group", tabIndex: -1, "aria-label": "提供の記録"});
     const scope = careScopeGuard(), name = item.querySelector("strong").textContent;
     const current = () => valid() && scope() && holder.isConnected;
     const load = async () => {
