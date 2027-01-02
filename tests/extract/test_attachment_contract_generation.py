@@ -135,7 +135,7 @@ REVIEWED = {
     # Generation 13: the person of a page item can leave out a provider assignment or signature field.
     'clinical_values': '38ff37b10ffd859f21de22ffeff97968baa81b120c999f6a0a22b4e5546bb4d3',
     # The dictionary binding is built by one helper. Mentions and their stored binding are unchanged.
-    'drug_mentions': 'c5e11b72e142464ef48a993393eb79f3559f6102a13657b4b659cec7f895dfef',
+    'drug_mentions': '2be8916e503630decf0168d14ea30b78d8d542c2a6616721bfd4897f03cd699c',
     'extract': 'f3fe32977e776aeabaea2e2283768ae9c415a6b32b612a4e520109c5f429791c',
     # Generation 13: subject, status and negation are checked under the generation-13 axes, and a
     # claim whose own wording does not settle them stays unconfirmed. A removed dose, frequency,
