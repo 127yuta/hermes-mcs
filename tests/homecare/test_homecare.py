@@ -971,15 +971,23 @@ def _stamp_snapshot(path):
     db.execute("CREATE TABLE snapshot_meta (singleton INTEGER PRIMARY KEY, generation_id TEXT, generated_at REAL)")
     db.execute("INSERT INTO snapshot_meta VALUES (1, 'published-1', 1700000000.0)")
     db.execute("CREATE TABLE messages (message_id INTEGER PRIMARY KEY, project_id INTEGER, "
-               "content_hash TEXT, body_state TEXT)")
-    db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER)")
+               "content_hash TEXT, body_state TEXT, body_text TEXT, posted_at_ts REAL)")
+    db.execute("CREATE TABLE patients (project_id INTEGER PRIMARY KEY, is_archived INTEGER, "
+               "patient_name TEXT, project_type TEXT)")
     db.execute("CREATE TABLE message_metadata (message_id INTEGER, source TEXT, content TEXT, "
                "checked_at REAL, last_error TEXT)")
-    db.execute("INSERT INTO messages VALUES (100, 1, ?, 'full')", ("ab" * 32,))
-    db.execute("INSERT INTO patients VALUES (1, 0)")
+    db.execute("CREATE TABLE followup_items (item_id TEXT, project_id INTEGER, message_id INTEGER, kind TEXT, closed_at REAL)")
+    db.execute("CREATE TABLE artifacts (artifact_id INTEGER PRIMARY KEY, project_id INTEGER, message_id INTEGER, kind TEXT, "
+               "content TEXT, meta TEXT, created_at REAL)")
+    db.execute("INSERT INTO messages VALUES (100, 1, ?, 'full', '合成投稿100', 1700000000.0)", ("ab" * 32,))
+    db.execute("INSERT INTO messages VALUES (101, 1, ?, 'full', '合成投稿101', 1700000000.0)", ("cd" * 32,))
+    db.execute("INSERT INTO patients VALUES (1, 0, '合成 花子', 'patient')")
+    db.execute("INSERT INTO followup_items VALUES ('item-100', 1, 100, 'mention', NULL)")
+    db.execute("INSERT INTO followup_items VALUES ('item-101', 1, 101, 'mention', NULL)")
     observed = json.dumps({"reactions": {"value": [{"type": "viewed", "count": 2, "self_reacted": False}],
                                          "observed_at": 1700000000.0}})
     db.execute("INSERT INTO message_metadata VALUES (100, 'capture', ?, 1700000000.0, NULL)", (observed,))
+    db.execute("INSERT INTO message_metadata VALUES (101, 'capture', ?, 1700000000.0, NULL)", (observed,))
     db.commit()
     db.close()
 
@@ -1074,6 +1082,113 @@ def test_resident_stamp_endpoint_queues_only_server_verified_operations(server, 
     status, data = resident_request(server, "POST", "/api/hc/stamp", body, cookie=cookie)
     assert status == 503 and json.loads(data)["error"] == "access_log_unavailable"
     assert set(intake.iterdir()) == before
+
+
+def test_resident_stamp_batch_endpoint_queues_server_verified_entries(server, tmp_path, monkeypatch):
+    import mcs_util
+    snapshot = tmp_path / "ledger-snapshot.db"
+    _stamp_snapshot(snapshot)
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    server.snapshot = snapshot
+    server.cmd_int = intake
+    server.allowed = None
+    server.access_log_dir = tmp_path
+    server.tailnet_host = TAILNET
+    cookie, staff = enroll_session(server)
+    actor = f"homecare:{staff['staff_id']}"
+    cfg = {"mcs_account_user_id": 77, "stamps": {"enabled": True, "operators": [actor]}}
+    conf = tmp_path / "config.json"
+    conf.write_text(json.dumps(cfg))
+    monkeypatch.setattr(mcs_util, "CONF_PATH", conf)
+    body = {"items": [{"project_id": 1, "message_id": 100}, {"project_id": 1, "message_id": 101}],
+            "reason": "巡回で確認しました", "generation_id": "published-1"}
+    assert resident_request(server, "POST", "/api/hc/stamp-batch", body)[0] == 403
+    assert resident_request(server, "POST", "/api/hc/stamp-batch", {**body, "actor": staff["staff_id"]},
+                            cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp-batch",
+                            {**body, "items": body["items"] * 11}, cookie=cookie)[0] == 400
+    assert resident_request(server, "POST", "/api/hc/stamp-batch",
+                            {**body, "items": [body["items"][0], body["items"][0]]}, cookie=cookie)[0] == 400
+    guard_db = sqlite3.connect(snapshot)
+    guard_db.execute("INSERT INTO followup_items VALUES ('item-100-urgent', 1, 100, 'urgent', NULL)")
+    guard_db.commit()
+    forbidden, forbidden_body = resident_request(server, "POST", "/api/hc/stamp-batch", body, cookie=cookie)
+    assert (forbidden, json.loads(forbidden_body)["error"]) == (400, "batch_forbidden_kind")
+    guard_db.execute("DELETE FROM followup_items WHERE item_id='item-100-urgent'")
+    guard_db.commit()
+    guard_db.close()
+    assert resident_request(server, "POST", "/api/hc/stamp-batch", {**body, "generation_id": "published-0"},
+                            cookie=cookie)[0] == 400
+    assert list(intake.iterdir()) == []
+    status, data = resident_request(server, "POST", "/api/hc/stamp-batch", body, cookie=cookie)
+    assert status == 200, data
+    answer = json.loads(data)
+    assert answer["outcome"] == "queued" and len(answer["entries"]) == 2
+    published = list(intake.iterdir())
+    assert len(published) == 1 and published[0].name == answer["command_id"] + ".json"
+    req = json.loads(published[0].read_text())
+    assert req["cmd"] == "ops.mcs_reaction_local_batch" and req["actor"] == actor
+    assert "project_id" not in req and req["mcs_user_id"] == 77
+    assert req["op"] == "add" and req["reaction_type"] == "accepted"
+    assert [entry["message_id"] for entry in req["entries"]] == [100, 101]
+    assert [entry["entry_command_id"] for entry in req["entries"]] == [
+        entry["entry_command_id"] for entry in answer["entries"]]
+    assert req["entries"][0]["source_hash"] == "ab" * 32
+    assert req["entries"][1]["source_hash"] == "cd" * 32
+    assert all(entry["expected_own"] == {"type": None, "observed_at": 1700000000.0}
+               for entry in req["entries"])
+    import access_log
+    entries = [entry for entry in access_log.read(tmp_path) if entry.get("op") == "stamp"]
+    assert len(entries) == 1 and entries[0]["outcome"] == "submit"
+
+
+def test_resident_stamp_batch_cancel_and_status_read_only_published_receipts(server, tmp_path):
+    import uuid
+    server.tailnet_host = TAILNET
+    server.access_log_dir = tmp_path
+    intake = tmp_path / "cmd_int"
+    intake.mkdir()
+    results = tmp_path / "cmd_results"
+    results.mkdir()
+    server.cmd_int = intake
+    cookie, staff = enroll_session(server)
+    batch_id = str(uuid.uuid4())
+    status, data = resident_request(server, "POST", "/api/hc/stamp-batch-cancel",
+                                    {"batch_command_id": batch_id, "reason": "送信を止めます"}, cookie=cookie)
+    assert status == 200, data
+    cancel_answer = json.loads(data)
+    assert cancel_answer["outcome"] == "queued" and cancel_answer["batch_command_id"] == batch_id
+    published = list(intake.iterdir())
+    assert len(published) == 1
+    cancel = json.loads(published[0].read_text())
+    assert cancel["cmd"] == "ops.mcs_reaction_local_batch_cancel"
+    assert cancel["actor"] == f"homecare:{staff['staff_id']}"
+    assert resident_request(server, "POST", "/api/hc/stamp-batch-cancel",
+                            {"batch_command_id": batch_id, "reason": ""}, cookie=cookie)[0] == 400
+
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-batch-status?id={batch_id}", cookie=cookie)
+    assert status == 200 and json.loads(data) == {"state": "queued", "entries": []}
+    first, second = str(uuid.uuid4()), str(uuid.uuid4())
+    (results / (batch_id + ".json")).write_text(json.dumps({
+        "outcome": "applied", "actor": f"homecare:{staff['staff_id']}",
+        "cmd": "ops.mcs_reaction_local_batch",
+        "entries": [{"entry_command_id": first, "project_id": 1, "message_id": 100},
+                    {"entry_command_id": second, "project_id": 1, "message_id": 101}]}))
+    (results / (first + ".json")).write_text(json.dumps({"stamp_state": "confirmed"}))
+    (results / (second + ".json")).write_text(json.dumps(
+        {"outcome": "applied", "stamp_state": "rejected", "stamp_error": "stamp_target_changed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-batch-status?id={batch_id}", cookie=cookie)
+    answer = json.loads(data)
+    assert status == 200 and answer["state"] == "partial"
+    assert [(entry["message_id"], entry["state"]) for entry in answer["entries"]] == [
+        (100, "confirmed"), (101, "rejected")]
+    assert answer["entries"][1]["error"] == "stamp_target_changed"
+    (results / (second + ".json")).write_text(json.dumps({"stamp_state": "confirmed"}))
+    status, data = resident_request(server, "GET", f"/api/hc/stamp-batch-status?id={batch_id}", cookie=cookie)
+    assert json.loads(data)["state"] == "confirmed"
+    assert resident_request(server, "GET", "/api/hc/stamp-batch-status?id=../secret", cookie=cookie)[0] == 400
+    assert resident_request(server, "GET", f"/api/hc/stamp-batch-status?id={batch_id}", cookie=None)[0] == 403
 
 
 def test_resident_stamp_after_rename_error_keeps_one_checkable_command(server, tmp_path, monkeypatch):

@@ -1714,8 +1714,11 @@ async function checkTodayScreen() {
   closingMenu.ontoggle();
   assert.equal(closingDetails.open, false, "closing the menu releases the hidden history's hold");
   assert.equal(byId("panel-view").querySelectorAll("button").some(node => node.textContent === "巡回をはじめる"), true);
+  const stampBatch = button(byId("panel-view"), "了解スタンプをまとめて送る…");
+  assert.equal(stampBatch.hidden, false);
+  assert.equal(stampBatch.disabled, true, "依頼・緊急などの確認項目は一括了解の対象にしない");
   // The full-screen round is one item at a time, with progress at the top, actions at the bottom and one-step undo.
-  const first = {...item}, second = {...item, item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};
+  const first = {...item, kind: "mention"}, second = {...item, kind: "mention", item_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", message_id: 101};
   sandbox.api = async (kind, params) => {
     if (kind === "followups") return {items: [first, second], next_cursor: null, not_counted: [], snapshot: {generated_at: 0}};
     if (kind === "hc/followup-marks") return {items: []};
@@ -1732,6 +1735,8 @@ async function checkTodayScreen() {
     ? {payload: {...body, source_hash: revision, command_id: `cmd-${++command}`}, payload_hash: "hash"}
     : {receipt: {command_id: body.payload.command_id, payload_hash: body.payload_hash}, write: ++writesDuringRound};
   await run("showToday()");
+  assert.equal(button(byId("panel-view"), "了解スタンプをまとめて送る…").disabled, false,
+    "情報共有だけの未確認投稿は一括了解へ進める");
   button(byId("panel-view"), "巡回をはじめる").onclick();
   await tick(); await tick();
   let round = document.body.querySelector(".round-screen");

@@ -761,6 +761,18 @@ body[data-mode="today"]:has(.page-title > #scope-outside:not([hidden])) {
 .closing-entry { border-top: 1px solid var(--line); }
 .closing-entry > summary { font-weight: 600; color: var(--ink); }
 .closing-entry .kv { margin: 0 0 var(--space-12); }
+.stamp-batch-status:empty { display: none; }
+.stamp-batch-status:not(:empty) { flex-basis: 100%; min-width: 0; padding: var(--space-10) var(--space-12); background: var(--bg-soft); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.stamp-batch-summary { margin-block: 0 var(--space-6); color: var(--ink); }
+.stamp-batch-controls { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-10); margin-bottom: var(--space-6); }
+.stamp-batch-controls:empty { display: none; }
+.stamp-batch-stop-note { color: var(--muted); font-size: var(--fs-xs); }
+.stamp-batch-results > summary { min-height: var(--size-44); cursor: pointer; color: var(--accent-ink); font-size: var(--fs-sm); }
+.stamp-batch-results ol, .stamp-batch-targets { margin-block: var(--space-4); padding-inline-start: var(--space-24); }
+.stamp-batch-results li, .stamp-batch-targets li { margin-block: var(--space-4); }
+.stamp-batch-results li::marker, .stamp-batch-targets li::marker { color: var(--muted); }
+.stamp-batch-targets li > span { display: block; }
+.stamp-batch-reason { font-size: var(--fs-xs); }
 .today-result:empty { display: none; }
 .today-result:not(:empty), .today-controls [role="status"]:not(:empty), .round-status:not(:empty) {
   display: flex; gap: var(--space-4) var(--space-10); align-items: center; flex-wrap: wrap; overflow-wrap: anywhere;

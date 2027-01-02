@@ -1,7 +1,7 @@
 "use strict";
 // Review keyboard, drafts, memos, badges, reports, admin screens, rounds and notification operations.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, listeners, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
+const {Element, document, listeners, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply, timers
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
@@ -2538,6 +2538,85 @@ function roundFixture(run, payload, digest, outcome, evidence) {
   };
 }
 
+
+async function checkStampBatchUx() {
+  const run = code => vm.runInContext(code, sandbox);
+  const saved = {api: sandbox.api, csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction};
+  residentSession();
+  run('hc.enabled = true; state.generation = "synthetic-generation"');
+  const targets = [
+    {item_id: "a".repeat(32), kind: "mention", project_id: 1, message_id: 100, patient_name: "合成 花子",
+      reason: "宛先の確認が必要です", first_seen_at: 1793491200, last_seen_at: 1793491200},
+    {item_id: "b".repeat(32), kind: "mention", project_id: 2, message_id: 101, patient_name: "合成 太郎",
+      reason: "宛先の確認が必要です", first_seen_at: 1793491300, last_seen_at: 1793491300},
+  ];
+  const sendButton = run('el("button", "了解スタンプをまとめて送る…", "button", {type: "button"})');
+  const output = run('el("div")');
+  document.body.append(sendButton, output);
+  run('__stampTargets = null; __stampButton = null; __stampBox = null');
+  sandbox.__stampTargets = targets;
+  sandbox.__stampButton = sendButton;
+  sandbox.__stampBox = output;
+  const posts = [], reviews = [];
+  const batchId = "12345678-1234-1234-1234-123456789abc";
+  sandbox.reviewAction = async options => {
+    reviews.push(options);
+    return options.title.includes("止め") ? "誤って始めました" : "巡回で確認しました";
+  };
+  sandbox.csrfPost = async (route, body) => {
+    posts.push([route, structuredClone(body)]);
+    if (route === "api/hc/stamp-batch") return {ok: true, unknown: false, status: 200, data: {command_id: batchId, outcome: "queued"}};
+    if (route === "api/hc/stamp-batch-cancel") return {ok: true, unknown: false, status: 200, data: {command_id: "cancel-command", outcome: "queued"}};
+    throw new Error(`unexpected ${route}`);
+  };
+  sandbox.api = async (kind, params = {}) => {
+    if (kind === "evidence") {
+      const project = Number(params.project);
+      const row = message_id => ({project_id: project, message_id, body_state: "full", body_complete: true,
+        posted_at_ts: 1793491200 + message_id, body_text: `合成の共有本文 ${message_id}`, source_hash: "a".repeat(64)});
+      return {project_id: project, items: String(params.messages).split(",").map(value => row(Number(value)))};
+    }
+    if (kind === "hc/stamp-batch-status") return {state: "queued", entries: [
+      {command_id: "entry-1", project_id: 1, message_id: 100, state: "queued"},
+      {command_id: "entry-2", project_id: 2, message_id: 101, state: "queued"},
+    ]};
+    throw new Error(`unexpected ${kind}`);
+  };
+  try {
+    assert.equal(await run("submitStampBatch(__stampTargets, __stampButton, __stampBox)"), true);
+    await settle();
+    assert.equal(posts.length, 1);
+    assert.deepEqual(posts[0][1], {items: [{project_id: 1, message_id: 100}, {project_id: 2, message_id: 101}],
+      reason: "巡回で確認しました", generation_id: "synthetic-generation"});
+    assert.equal(reviews.length, 1);
+    assert.equal(reviews[0].accept, "2件に了解を送る");
+    assert.match(content(reviews[0].controls[0]), /合成 花子[\s\S]*投稿 #100　合成の共有本文 100[\s\S]*合成 太郎[\s\S]*投稿 #101　合成の共有本文 101/);
+    assert.match(reviews[0].description, /患者確認の記録の代わりにはなりません/);
+    assert.match(content(output), /未送信 2件/);
+    const stop = button(output, "送信を止める");
+    await stop.onclick();
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts[1], ["api/hc/stamp-batch-cancel", {batch_command_id: batchId, reason: "誤って始めました"}]);
+    assert.equal(stop.disabled, true);
+    assert.match(content(output), /停止を受理しました/);
+    assert.equal(sendButton.disabled, true);
+    sendButton.disabled = false;
+    output.replaceChildren();
+    sandbox.reviewAction = async () => null;
+    assert.equal(await run("submitStampBatch(__stampTargets, __stampButton, __stampBox)"), false);
+    assert.equal(content(output), "");
+    assert.equal(sendButton.disabled, false);
+  } finally {
+    sendButton.remove();
+    output.remove();
+    timers.splice(0);
+    delete sandbox.__stampTargets;
+    delete sandbox.__stampButton;
+    delete sandbox.__stampBox;
+    Object.assign(sandbox, saved);
+  }
+}
+
 async function checkRoundBatches() {
   const run = code => vm.runInContext(code, sandbox);
   const group = run("roundBatch"), send = run("submitRoundBatch");
@@ -3570,6 +3649,7 @@ module.exports = [
   direct(checkPeriodReport),
   direct(checkAdminUx),
   direct(checkRoundFailures),
+  direct(checkStampBatchUx),
   direct(checkTodayApprovalAndReceipt),
   direct(checkDailyWorkUx),
   whenPharmacy(direct(checkSheetPrescriptionPanels)),

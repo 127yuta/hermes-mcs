@@ -1529,6 +1529,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             stamp_operators.read(self, query)
         elif route == "api/hc/stamp-status":
             local_chat_stamps.status(self, query)
+        elif route == "api/hc/stamp-batch-status":
+            local_chat_stamps.batch_status(self, query)
         elif route == "api/ops/receipt":
             local_chat_requests.receipt(self, query)
         elif route == "api/ops/notification-holds":
@@ -1760,6 +1762,10 @@ class ChatHandler(BaseHTTPRequestHandler):
             stamp_operators.change(self, _query, body)
         elif route == "api/hc/stamp":
             local_chat_stamps.queue(self, body)
+        elif route == "api/hc/stamp-batch":
+            local_chat_stamps.queue_batch(self, body)
+        elif route == "api/hc/stamp-batch-cancel":
+            local_chat_stamps.cancel_batch(self, body)
         elif not self._csrf_ok():
             self._send(403)
         elif route == local_chat_drafts.ROUTE:

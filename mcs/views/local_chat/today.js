@@ -1924,6 +1924,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const roundStart = el("button", "巡回をはじめる", "button");
   roundStart.hidden = !opsAvailable();
   roundStart.disabled = true;
+  const stampBatchStart = el("button", "了解スタンプをまとめて送る…", "button");
+  stampBatchStart.hidden = !opsAvailable() || hc.stamps !== true;
+  stampBatchStart.disabled = true;
+  const stampBatchStatus = el("div", null, "stamp-batch-status");
   const closeButton = el("button", "今日を締める", "button");
   closeButton.hidden = !opsAvailable();
   const closeStatus = el("span", null, "hc-quiet", {role: "status"});
@@ -1983,7 +1987,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     controls.append(jump, band);
     host.append(notices);
   }
-  if (opsAvailable()) controls.append(el("div", null, "today-round", roundStart, remaining), closeStatus);
+  if (opsAvailable()) controls.append(el("div", null, "today-round", roundStart, stampBatchStart, remaining), stampBatchStatus, closeStatus);
   const list = el("div", null, "hc-card-list today-items");
   const loading = el("p", "確認項目を読み込んでいます…", "hc-quiet is-loading", {role: "status"});
   const paging = el("div", null, "hc-more");
@@ -2226,9 +2230,25 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const readingQueue = () => readingMore || loading.isConnected;
   const pendingRound = () => roundItems.filter(item => item.item_id && item.message_id &&
     !confirmedItems.has(item) && !postFor(item).uncertain);
+  const stampAttentionKinds = new Set(["urgent", "signal", "task", "rx_period"]);
+  function stampBatchCandidates() {
+    const blocked = new Set(), chosen = [], seen = new Set();
+    for (const item of roundItems) {
+      if (item.message_id && stampAttentionKinds.has(item.kind)) blocked.add(`${item.project_id}:${item.message_id}`);
+    }
+    for (const item of pendingRound()) {
+      const key = `${item.project_id}:${item.message_id}`;
+      if (item.kind !== "mention" || blocked.has(key) || seen.has(key)) continue;
+      seen.add(key);
+      chosen.push(item);
+      if (chosen.length === 20) break;
+    }
+    return chosen;
+  }
   function updateRound() {
     const count = pendingRound().length;
     roundStart.disabled = readingQueue() || !count;
+    stampBatchStart.disabled = readingQueue() || !stampBatchCandidates().length;
     if (missingRecords.size) {
       remaining.textContent = count ? `照合できた項目のうち巡回対象 ${count}件` : "巡回対象の件数を確定できません";
       return;
@@ -2241,6 +2261,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       cancelAdoption();
       return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"}, outside);
     });
+  };
+  stampBatchStart.onclick = () => {
+    if (readingQueue() || stampBatchStart.disabled) return;
+    cancelAdoption();
+    return submitStampBatch(stampBatchCandidates(), stampBatchStart, stampBatchStatus);
   };
 
   function showOverview(data) {

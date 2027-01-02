@@ -13,7 +13,7 @@ import pytest
 from mcs_payload import normalize_message
 from mcs_requests import apply_command, validate
 from notify_testkit import (
-    CFG, CLICKER, NOW, _attach, _card, _dispatch, _intent, _seed_thread, _spec,
+    CFG, CLICKER, NOW, _attach, _card, _dispatch, _intent, _msg, _seed_thread, _spec,
     _token_for, _uuid, led, pinned_clock,
 )
 import maintenance
@@ -607,12 +607,12 @@ def test_unsaveable_rows_rotate_behind_valid_queued_work(scene):
     request = _command(scene)
     assert _apply(scene, request)["stamp_state"] == "queued"
     ledger = scene[0]
-    for n in range(4):
+    for n in range(stamp_write.MAX_BATCH_ENTRIES):
         ledger.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
                           "VALUES(?,1,100,?,'{}',?)", (stamp_write.KIND, json.dumps(
                               {"state": "queued", "request": {"command_id": f"bogus-{n}"}}), NOW - 100))
     ledger.db.commit()
-    _drain(scene)                                  # the four stale rows fill the first window
+    _drain(scene)                                  # the stale rows fill the first batch-sized window
     assert _drain(scene)["confirmed"] == 1         # rotated behind, the approved one runs next
 
 
@@ -1067,7 +1067,8 @@ def test_allowed_user_ids_alone_never_enable_stamps(scene):
 def _local_req(**over):
     req = {"version": 1, "cmd": "ops.mcs_reaction_local", "command_id": _uuid(901), "actor": "homecare:7",
            "human_confirmed": True, "project_id": 1, "message_id": 100, "mcs_user_id": 77,
-           "source_hash": "ab" * 32, "reason": "確認しました", "op": "add", "reaction_type": "accepted",
+           "source_hash": hashlib.sha256(b"synthetic post 100").hexdigest(),
+           "reason": "確認しました", "op": "add", "reaction_type": "accepted",
            "confirmed_at": time.time(),
            "expected_own": {"type": None, "observed_at": time.time() - 10}}
     req.update(over)
@@ -1367,6 +1368,201 @@ def test_local_timeout_reconciles_without_a_second_write(scene):
     assert stamp_read.instance_metadata(scene[0].db.execute)[1][stamp_read.LOCAL_CONFIRMATION] > 0
     assert _receipt(scene, req)["stamp_state"] == "confirmed"
     assert api.posts == [(100, "accepted", False)]
+
+
+def _post_hash(scene, mid):
+    row = scene[0].db.execute("SELECT content_hash FROM messages WHERE message_id=?", (mid,)).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def _batch_req(scene, mids=(100, 101), serial=910, **over):
+    entries = [{"entry_command_id": _uuid(serial + index + 1), "project_id": 1, "message_id": mid,
+                "source_hash": _post_hash(scene, mid),
+                "expected_own": {"type": None, "observed_at": NOW - 10}}
+               for index, mid in enumerate(mids)]
+    req = {"version": 1, "cmd": stamp_write.BATCH_CMD, "command_id": _uuid(serial),
+           "actor": "homecare:7", "human_confirmed": True, "mcs_user_id": 77,
+           "op": "add", "reaction_type": "accepted", "reason": "巡回で確認しました",
+           "confirmed_at": NOW, "entries": entries}
+    req.update(over)
+    return req
+
+
+def _batch_cancel_req(batch_command_id, serial=960, **over):
+    req = {"version": 1, "cmd": stamp_write.BATCH_CANCEL_CMD, "command_id": _uuid(serial),
+           "actor": "homecare:7", "human_confirmed": True, "batch_command_id": batch_command_id,
+           "reason": "送信を止めます", "confirmed_at": NOW}
+    req.update(over)
+    return req
+
+
+def test_validate_batch_operation_enforces_shape_limit_and_duplicates(scene):
+    req = _batch_req(scene)
+    assert validate(req) is None
+    many = dict(req, entries=[req["entries"][0]] * stamp_write.MAX_BATCH_ENTRIES)
+    assert validate(many) == "duplicate_entry"
+    too_many = dict(req, entries=req["entries"] * (stamp_write.MAX_BATCH_ENTRIES + 1))
+    assert validate(too_many) == "stamp_batch_invalid"
+    assert validate(dict(req, project_id=1)) == "bad_project_id"
+    assert validate(dict(req, reaction_type="viewed")) == "stamp_operation_invalid"
+    assert validate(dict(req, entries=[dict(req["entries"][0], source_hash="bad")])) == "stamp_batch_entry_invalid"
+    assert validate(_batch_cancel_req(req["command_id"])) is None
+    assert validate(_batch_cancel_req("not-a-uuid")) == "stamp_batch_invalid"
+
+
+def _per_post_fake(api, monkeypatch, *, corrections=(), failures=()):
+    """The real service tracks an own stamp per post; the simple fixture's single value cannot."""
+    owns = {}
+
+    def fetch(pid, mid, *, parent_id):
+        own = owns.get(mid)
+        comment = "synthetic correction" if mid in corrections else f"synthetic post {mid}"
+        raw = {"id": mid, "comment": comment, "created_at": "2026-09-24T08:00:00+09:00",
+               "user": {"id": 8}, "reactions": ([] if own is None else
+                                                [{"type": own, "count": 1, "self_reacted": True}])}
+        return normalize_message(raw, pid, parent_id=parent_id)
+
+    def write(mid, reaction_type=None, *, cancel=False):
+        api.posts.append((mid, reaction_type, cancel))
+        if mid in failures:
+            raise TimeoutError("synthetic ambiguous response")
+        owns[mid] = None if cancel else reaction_type
+
+    monkeypatch.setattr(api, "fetch_message_metadata", fetch)
+    monkeypatch.setattr(api, "write_reaction", write)
+
+
+def test_batch_enqueue_expands_atomically_and_posts_each_receipt_once(scene, monkeypatch):
+    monkeypatch.setattr(stamp_write, "MIN_WIRE_INTERVAL_S", 0)
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    req = _batch_req(scene)
+    out = apply_command(ledger, req, cfg=cfg, data_dir=root)
+    assert (out["outcome"], out["stamp_state"], out["entry_count"]) == ("applied", "queued", 2)
+    assert api.posts == []
+    rows = ledger.db.execute("SELECT content,meta FROM artifacts WHERE kind=?", (stamp_write.KIND,)).fetchall()
+    assert len(rows) == 2
+    _per_post_fake(api, monkeypatch)
+    counts = stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert counts["confirmed"] == 2
+    assert api.posts == [(100, "accepted", False), (101, "accepted", False)]
+    for entry in req["entries"]:
+        child = ledger.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                                  (entry["entry_command_id"],)).fetchone()
+        assert child is not None and json.loads(child[0])["stamp_state"] == "confirmed"
+        published = json.loads((root / "cmd_results" / (entry["entry_command_id"] + ".json")).read_text())
+        assert published["stamp_state"] == "confirmed"
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert len(api.posts) == 2
+
+
+def test_batch_entry_failure_leaves_a_per_post_refusal_without_stopping_valid_posts(scene):
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    entries = [{"entry_command_id": _uuid(921), "project_id": 1, "message_id": 100,
+                "source_hash": _post_hash(scene, 100), "expected_own": {"type": None, "observed_at": NOW - 10}},
+               {"entry_command_id": _uuid(922), "project_id": 1, "message_id": 999,
+                "source_hash": "cd" * 32, "expected_own": {"type": None, "observed_at": NOW - 10}}]
+    req = _batch_req(scene, entries=entries)
+    out = apply_command(ledger, req, cfg=cfg, data_dir=root)
+    assert (out["outcome"], out["stamp_state"], out["entry_count"]) == ("applied", "queued", 2)
+    assert ledger.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind=?", (stamp_write.KIND,)).fetchone()[0] == 2
+    assert ledger.db.execute("SELECT COUNT(*) FROM command_receipts WHERE command_id IN (?,?)",
+                             (_uuid(921), _uuid(922))).fetchone()[0] == 2
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert api.posts == [(100, "accepted", False)]
+    receipts = {}
+    for entry in entries:
+        outcome, receipt_json = ledger.db.execute("SELECT outcome,receipt_json FROM command_receipts WHERE command_id=?",
+                                                  (entry["entry_command_id"],)).fetchone()
+        receipt = json.loads(receipt_json)
+        receipts[entry["message_id"]] = (outcome, receipt["stamp_state"], receipt.get("stamp_error"))
+    assert receipts[100] == ("applied", "confirmed", None)
+    assert receipts[999] == ("applied", "rejected", "stamp_target_invalid")
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    published = json.loads((root / "cmd_results" / (_uuid(922) + ".json")).read_text())
+    assert (published["outcome"], published["stamp_state"], published["error"]) == (
+        "rejected", "rejected", "stamp_target_invalid")
+
+
+def test_batch_correction_and_unknown_stay_separate_and_confirmed_success_is_not_resent(scene, monkeypatch):
+    monkeypatch.setattr(stamp_write, "MIN_WIRE_INTERVAL_S", 0)
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    _msg(ledger, 102, 1, parent=100)
+    message = api.message(102)
+    ledger.db.execute("UPDATE messages SET content_hash=? WHERE message_id=102",
+                      (hashlib.sha256(message.body_html.encode()).hexdigest(),))
+    ledger.save_metadata_shadow(message, publish=True)
+    ledger.db.commit()
+    req = _batch_req(scene, mids=(100, 101, 102))
+    assert apply_command(ledger, req, cfg=cfg, data_dir=root)["outcome"] == "applied"
+
+    _per_post_fake(api, monkeypatch, corrections={101}, failures={102})
+    counts = stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert (counts["confirmed"], counts["rejected"], counts["unknown"]) == (1, 1, 1)
+    assert api.posts == [(100, "accepted", False), (102, "accepted", False)]
+    states = {}
+    for entry in req["entries"]:
+        receipt = json.loads(ledger.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                                               (entry["entry_command_id"],)).fetchone()[0])
+        states[entry["message_id"]] = (receipt["stamp_state"], receipt.get("stamp_error"))
+    assert states[100] == ("confirmed", None)
+    assert states[101] == ("rejected", "stamp_target_changed")
+    assert states[102] == ("unknown", None)
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert api.posts == [(100, "accepted", False), (102, "accepted", False)]
+
+
+def test_batch_stop_file_pauses_unsent_entries_until_the_cancel_command_applies(scene, monkeypatch):
+    monkeypatch.setattr(stamp_write, "MIN_WIRE_INTERVAL_S", 0)
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    req = _batch_req(scene)
+    assert apply_command(ledger, req, cfg=cfg, data_dir=root)["outcome"] == "applied"
+    cancel = _batch_cancel_req(req["command_id"])
+    import notify_spool
+    notify_spool.ensure_dirs(str(root))
+    notify_spool.publish_file(str(root / "cmd_int"), cancel["command_id"] + ".json",
+                              json.dumps(cancel, ensure_ascii=False).encode())
+    held = stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert held["held"] == 2 and api.posts == []
+    (root / "cmd_int" / (cancel["command_id"] + ".json")).unlink()
+    out = apply_command(ledger, cancel, cfg=cfg, data_dir=root)
+    assert out["outcome"] == "applied" and out["stopped_entries"] == 2
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert api.posts == []
+    for entry in req["entries"]:
+        receipt = json.loads(ledger.db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                                               (entry["entry_command_id"],)).fetchone()[0])
+        assert (receipt["stamp_state"], receipt["stamp_error"]) == ("rejected", "stamp_batch_stopped")
+
+
+def test_a_stop_recorded_before_the_batch_applies_still_prevents_expansion(scene):
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    req = _batch_req(scene)
+    cancel = _batch_cancel_req(req["command_id"])
+    assert apply_command(ledger, cancel, cfg=cfg, data_dir=root)["outcome"] == "applied"
+    out = apply_command(ledger, req, cfg=cfg, data_dir=root)
+    assert (out["outcome"], out["error"]) == ("rejected", "stamp_batch_stopped")
+    assert ledger.db.execute("SELECT COUNT(*) FROM artifacts WHERE kind=?", (stamp_write.KIND,)).fetchone()[0] == 0
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert api.posts == []
+
+
+def test_batch_posts_are_spaced_at_the_owner_defined_wire_rate(scene, monkeypatch):
+    ledger, cfg, root, api, _ = scene
+    cfg = _local_cfg(cfg)
+    req = _batch_req(scene)
+    assert apply_command(ledger, req, cfg=cfg, data_dir=root)["outcome"] == "applied"
+    waits = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    _per_post_fake(api, monkeypatch)
+    stamp_write.drain(ledger, api, cfg, root, time.monotonic() + 60)
+    assert len(waits) == 1 and 0 < waits[0] <= stamp_write.MIN_WIRE_INTERVAL_S
+    assert len(api.posts) == 2
 
 
 def test_conflicting_operator_config_authorizes_nobody():

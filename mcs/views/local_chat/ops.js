@@ -22,7 +22,12 @@ const stampErrors = {screen_changed: screenChanged, stamp_not_allowed: "スタ�
   stamp_server_rejected: "MCSが操作を受け付けませんでした。元の投稿を確認してください",
   stamp_reconcile_expired: "1時間以上経っても操作どおりの状態を確認できませんでした。再送していません",
   stamp_own_changed: "自分のスタンプが変わりました",
-  stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした"};
+  stamp_unavailable: "スタンプ送信は現在使えません", bad_request: "送信内容を確認できませんでした",
+  batch_forbidden_kind: "情報共有だけの投稿ではないため、まとめて送信できません",
+  stamp_batch_invalid: "まとめて送信する投稿を確認できませんでした",
+  stamp_batch_entry_invalid: "まとめて送信する投稿の内容を確認できませんでした",
+  stamp_batch_stopped: "送信を止めました",
+  duplicate_entry: "同じ投稿が重なっています"};
 
 const stampProblem = code => Object.hasOwn(stampErrors, code) ? stampErrors[code] : null;
 
@@ -399,6 +404,195 @@ function pollStampStatus(commandId, update, user) {
     }
     return await read() === "done";
   });
+}
+
+
+const stampBatchStates = {confirmed: "送信確認済み", rejected: "拒否", unknown: "結果不明", queued: "未送信"};
+function stampBatchTargetLine(entry) {
+  const item = entry.item || entry, post = entry.post;
+  if (post) {
+    const text = (post.body_text || "").split(/\s+/).filter(Boolean).join(" ").slice(0, 120) || "本文を取得できません";
+    return `${todayPatient(item)}　${postTime(post.posted_at_ts)}　投稿 #${item.message_id}　${text}`;
+  }
+  return `${todayPatient(item)}　検出 ${postTime(item.first_seen_at)}　投稿 #${item.message_id}`;
+}
+
+async function readStampBatchPosts(targets) {
+  const groups = new Map();
+  for (const item of targets) {
+    const key = item.project_id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const pages = await Promise.all([...groups.entries()].map(async ([project, items]) => {
+    const data = await api("evidence", {project, messages: items.map(item => item.message_id).join(",")});
+    if (data?.project_id !== project || !Array.isArray(data?.items)) throw new Error("item_not_found");
+    return data.items;
+  }));
+  const posts = new Map();
+  for (const row of pages.flat()) {
+    if (row && row.message_id) posts.set(`${row.project_id}:${row.message_id}`, row);
+  }
+  return targets.map(item => {
+    const post = posts.get(`${item.project_id}:${item.message_id}`);
+    if (!post || post.project_id !== item.project_id || post.body_state !== "full" || post.body_complete === false
+        || typeof post.body_text !== "string" || !Number.isFinite(post.posted_at_ts)) throw new Error("item_not_found");
+    return {...item, post};
+  });
+}
+
+async function reviewStampBatch(targets) {
+  const list = el("ol", null, "stamp-batch-targets", targets.map(entry => {
+    const item = entry.item || entry;
+    return el("li", null, "", el("span", stampBatchTargetLine(entry)),
+      el("span", item.reason, "hc-quiet stamp-batch-reason"));
+  }));
+  return reviewAction({title: "了解スタンプをまとめて送りますか",
+    fields: [["対象", `${targets.length}件（1回20件まで）`]],
+    description: "患者確認の記録の代わりにはなりません。一覧の投稿にMCSの「了解」スタンプを、1分に10件までの間隔で送ります。送れなかった投稿は自動で送り直しません。",
+    controls: [list], reason: {label: "理由（必須・記録に残ります）", limit: 200},
+    accept: `${targets.length}件に了解を送る`});
+}
+
+function stampBatchCounts(entries) {
+  const counts = {confirmed: 0, rejected: 0, unknown: 0, queued: 0};
+  for (const entry of entries) if (Object.hasOwn(counts, entry.state)) counts[entry.state] += 1;
+  return counts;
+}
+
+function stampBatchSummary(entries) {
+  const counts = stampBatchCounts(entries);
+  return [`送信確認済み ${counts.confirmed}件`, `未送信 ${counts.queued}件`,
+    `結果不明 ${counts.unknown}件`, `拒否 ${counts.rejected}件`].join("　");
+}
+
+async function stopStampBatch(commandId, button, note) {
+  if (button.disabled) return;
+  const reason = await reviewAction({title: "了解スタンプの送信を止めますか",
+    fields: [["対象", "まだ送信されていない投稿"]],
+    description: "送信済み・結果不明の投稿は元に戻せません。結果不明の投稿は自動で送り直されません。",
+    reason: {label: "停止の理由（必須・記録に残ります）", limit: 200}, accept: "送信を止める"});
+  if (!reason || !button.isConnected) return;
+  button.disabled = true;
+  note.textContent = "停止を受理しています…";
+  const answer = await csrfPost("api/hc/stamp-batch-cancel", {batch_command_id: commandId, reason}, hc.csrf);
+  if (!button.isConnected) return;
+  if (answer.ok) {
+    note.textContent = "停止を受理しました。未送信の投稿を止めています。";
+    return;
+  }
+  if (answer.unknown) {
+    note.textContent = "停止の受付結果が不明です。停止操作は自動で送り直しません。";
+    return;
+  }
+  note.textContent = `停止を受理できませんでした。${stampProblem(answer.data.error) || "画面を更新して確認してください。"}`;
+  button.disabled = false;
+}
+
+function renderStampBatchResult(box, entries, targets, activeStop) {
+  const byMessage = new Map(targets.map(entry => [entry.message_id, entry]));
+  const summary = el("p", entries.length ? stampBatchSummary(entries) : "送信の受理を確認しています…",
+    "hc-quiet stamp-batch-summary", {role: "status"});
+  const note = el("span", null, "stamp-batch-stop-note");
+  const controls = el("div", null, "stamp-batch-controls");
+  if (activeStop) {
+    const stop = el("button", "送信を止める", "button stamp-batch-stop", {type: "button"});
+    stop.onclick = () => stopStampBatch(activeStop.commandId, stop, note);
+    controls.append(stop, note);
+  }
+  const rows = entries.map(entry => {
+    const target = byMessage.get(entry.message_id);
+    const label = target ? stampBatchTargetLine(target) : `投稿 #${entry.message_id}`;
+    const problem = entry.state === "rejected" && stampProblem(entry.error) ? `（${stampProblem(entry.error)}）` : "";
+    return el("li", `${label}　${stampBatchStates[entry.state] || "結果不明"}${problem}`);
+  });
+  const detail = el("details", null, "stamp-batch-results",
+    el("summary", "投稿ごとの送信結果"), el("ol", null, "", rows));
+  box.replaceChildren(summary, controls, detail);
+}
+
+function pollStampBatchStatus(commandId, box, targets, user) {
+  const read = async () => {
+    if (hc.user !== user || !hc.resident || closingSession || !box.isConnected) return "done";
+    try {
+      const data = await api("hc/stamp-batch-status", {id: commandId});
+      const entries = Array.isArray(data.entries) ? data.entries : [];
+      const terminal = entries.length > 0 && entries.every(entry => ["confirmed", "rejected", "unknown"].includes(entry.state));
+      const batchRefused = !entries.length && data.state === "rejected";
+      renderStampBatchResult(box, entries, targets, terminal || batchRefused ? null : {commandId});
+      if (batchRefused) {
+        box.prepend(el("p", `まとめて送信は拒否されました。${stampProblem(data.error) || "対象を確認してください。"}`, "state-note"));
+        return "done";
+      }
+      return terminal ? "done" : "queued";
+    } catch {
+      return "failed";
+    }
+  };
+  pollUntil(async attempt => {
+    if (attempt > 120) {
+      if (box.isConnected) box.prepend(el("p", "送信結果の自動確認を終了しました。再送せず、画面を更新して結果を確認してください。", "state-note"));
+      return true;
+    }
+    const state = await read();
+    if (state === "failed" && box.isConnected) {
+      renderStampBatchResult(box, [], targets, {commandId});
+      box.prepend(el("p", "送信結果を取得できません。再送せず、しばらくしてから確認してください。", "state-note"));
+      return true;
+    }
+    return state === "done";
+  });
+}
+
+async function submitStampBatch(targets, button, box) {
+  if (button.disabled || !targets.length) return false;
+  const user = hc.user;
+  let queued = false;
+  button.disabled = true;
+  try {
+    if (hc.stamps !== true) {
+      box.textContent = stampRestriction()?.message || "スタンプを送信できません。";
+      return false;
+    }
+    if (!state.generation) {
+      box.textContent = "最新の表示を読み込んでから操作してください。";
+      return false;
+    }
+    box.textContent = "対象の投稿を確認しています…";
+    const posts = await readStampBatchPosts(targets);
+    if (!box.isConnected || hc.user !== user) return false;
+    const reason = await reviewStampBatch(posts);
+    if (!reason || hc.user !== user || !button.isConnected) {
+      if (!reason && box.isConnected) box.textContent = "";
+      return false;
+    }
+    box.textContent = "まとめて送信を受理しています…";
+    const body = {items: targets.map(item => ({project_id: item.project_id, message_id: item.message_id})),
+      reason, generation_id: state.generation};
+    const answer = await csrfPost("api/hc/stamp-batch", body, hc.csrf);
+    if (!box.isConnected || hc.user !== user) return false;
+    const commandId = answer.data.command_id;
+    const checkable = typeof commandId === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(commandId);
+    if (answer.unknown && checkable) {
+      box.textContent = "受付結果を確認しています。再送しないでください。";
+      queued = true;
+      pollStampBatchStatus(commandId, box, posts, user);
+      return true;
+    }
+    if (!answer.ok || !checkable) {
+      box.textContent = `まとめて送信できませんでした。${stampProblem(answer.data.error) || "対象と送信設定を確認してください。"}`;
+      return false;
+    }
+    queued = true;
+    renderStampBatchResult(box, [], posts, {commandId});
+    pollStampBatchStatus(commandId, box, posts, user);
+    return true;
+  } catch (error) {
+    box.textContent = `まとめて送信できませんでした。${error?.message || "通信状態を確認してください。"}`;
+    return false;
+  } finally {
+    button.disabled = queued;
+  }
 }
 
 // Servers started before api/session carried the vocabulary use this copy; the source is

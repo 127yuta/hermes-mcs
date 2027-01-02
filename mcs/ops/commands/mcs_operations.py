@@ -1204,6 +1204,12 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] in ("ops.mcs_reaction", "ops.mcs_reaction_local"):
         from stamp_write import enqueue_tx
         return enqueue_tx(db, req, cfg, data_dir, current)
+    if req["cmd"] == "ops.mcs_reaction_local_batch":
+        from stamp_write import apply_batch_tx
+        return apply_batch_tx(db, req, cfg, data_dir, current)
+    if req["cmd"] == "ops.mcs_reaction_local_batch_cancel":
+        from stamp_write import apply_batch_cancel_tx
+        return apply_batch_cancel_tx(db, req, current)
     if req["cmd"] in ("ops.drug_alias_apply", "ops.drug_alias_rollback"):
         from drug_alias import apply_tx as apply_alias_tx
         return apply_alias_tx(db, req, filesystem_changes)

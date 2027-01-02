@@ -172,6 +172,7 @@ def validate(req):
                           "ops.external_transfer_acknowledge", "ops.slack_setup_discard",
                           "ops.provider_pending_finalize", "ops.jev_model_set",
                           "ops.settings_apply",
+                          "ops.mcs_reaction_local_batch", "ops.mcs_reaction_local_batch_cancel",
                           "ops.daily_close", "ops.log_review"):
         # System-wide lifecycle ops are projectless — they govern the
         # whole install, not one patient. The shared identity fields
@@ -317,6 +318,7 @@ def apply_command(ledger, req, *, cfg=None, data_dir=None):
                                    filesystem_changes=filesystem_changes,
                                    **({"cfg": cfg, "data_dir": data_dir}
                                       if req["cmd"] in ("ops.mcs_reaction", "ops.mcs_reaction_local",
+                                                        "ops.mcs_reaction_local_batch",
                                                         "ops.retry", "ops.extract_feedback",
                                                         "ops.patient_context_recheck") else {}))
         elif not error:

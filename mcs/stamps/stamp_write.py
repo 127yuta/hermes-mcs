@@ -7,6 +7,7 @@ under the collector's run lock. External attempt witnesses survive DB restoratio
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ import time
 import uuid
 
 from mcs_contract import MCSError
-from mcs_util import canonical, payload_hash, positive, valid_hash, valid_text
+from mcs_util import canonical, payload_hash, positive, valid_hash, valid_text, valid_uuid
 from message_observations import decode_metadata, get_message_metadata
 import notify_scope
 from safe_io import (STAGING_PREFIXES, STAGING_SUFFIX, atomic_write, fsync_dir,
@@ -30,8 +31,16 @@ import mcs_account
 
 KIND = "mcs_stamp_operation_v1"
 INSTANCE_KIND = stamp_read.INSTANCE_KIND
+BATCH_CMD = "ops.mcs_reaction_local_batch"
+BATCH_CANCEL_CMD = "ops.mcs_reaction_local_batch_cancel"
+BATCH_CANCEL_KIND = "mcs_stamp_batch_cancel_v1"
+RATE_KIND = "mcs_stamp_rate_v1"
 MAX_SCOPE_OPERATIONS = 512
 MAX_FORM_POSTS = 20
+MAX_BATCH_ENTRIES = 20
+# 10 posts per minute, spaced evenly. The durable reservation is conservative:
+# a crash after reserving a slot can delay later writes, never multiply them.
+MIN_WIRE_INTERVAL_S = 6.0
 INTENT_MAX_AGE_S = 1200  # One 10-minute collection interval plus bounded collection time.
 TERMINAL = frozenset({"confirmed", "rejected"})
 _TOKEN = re.compile(r"[0-9a-f]{32}")
@@ -133,7 +142,7 @@ _INTENT_FIELDS = frozenset({"message_id", "source_hash", "expected_own", "reason
 
 def validate_local_operation(req, base):
     """The resident-screen stamp command: server-resolved homecare actor, no card or token."""
-    if req.keys() - (base | _INTENT_FIELDS):
+    if req.keys() - (base | _INTENT_FIELDS | {"batch_id"}):
         return "unknown_field"
     if any(not positive(req.get(k)) for k in ("project_id", "message_id", "mcs_user_id")):
         return "stamp_target_invalid"
@@ -142,7 +151,66 @@ def validate_local_operation(req, base):
         return "stamp_not_allowed"
     if not valid_hash(req.get("source_hash")):
         return "stamp_target_invalid"
+    if "batch_id" in req and not valid_uuid(req.get("batch_id")):
+        return "stamp_batch_invalid"
     return _validate_intent(req)
+
+
+def validate_batch_operation(req, base):
+    """One projectless approval for up to 20 resident-screen accepted stamps."""
+    if req.get("project_id") is not None:
+        return "bad_project_id"
+    if req.keys() - (base | {"mcs_user_id", "op", "reaction_type", "reason", "confirmed_at", "entries"}):
+        return "unknown_field"
+    if not positive(req.get("mcs_user_id")) or req.get("op") != "add" or req.get("reaction_type") != "accepted":
+        return "stamp_operation_invalid"
+    if not isinstance(req.get("actor"), str) or not stamp_contract.valid_actor(req["actor"]) \
+            or not req["actor"].startswith("homecare:"):
+        return "stamp_not_allowed"
+    if not valid_text(req.get("reason"), 200):
+        return "reason_required"
+    if observation_timestamp(req.get("confirmed_at")) is None:
+        return "stamp_target_invalid"
+    entries = req.get("entries")
+    if not isinstance(entries, list) or not entries or len(entries) > MAX_BATCH_ENTRIES:
+        return "stamp_batch_invalid"
+    commands, targets = set(), set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {
+                "entry_command_id", "project_id", "message_id", "source_hash", "expected_own"}:
+            return "stamp_batch_entry_invalid"
+        if not valid_uuid(entry.get("entry_command_id")) \
+                or any(not positive(entry.get(k)) for k in ("project_id", "message_id")) \
+                or not valid_hash(entry.get("source_hash")):
+            return "stamp_batch_entry_invalid"
+        own = entry.get("expected_own")
+        if (not isinstance(own, dict) or set(own) != {"type", "observed_at"}
+                or (own["type"] is not None and (not isinstance(own["type"], str)
+                                                 or own["type"] not in REACTION_LABELS))
+                or observation_timestamp(own["observed_at"]) is None):
+            return "stamp_observation_required"
+        key = (entry["project_id"], entry["message_id"])
+        if entry["entry_command_id"] in commands or key in targets:
+            return "duplicate_entry"
+        commands.add(entry["entry_command_id"])
+        targets.add(key)
+    return None
+
+
+def validate_batch_cancel_operation(req, base):
+    """A projectless stop for one batch, pinned to its batch command."""
+    if req.get("project_id") is not None:
+        return "bad_project_id"
+    if req.keys() - (base | {"batch_command_id", "reason", "confirmed_at"}):
+        return "unknown_field"
+    if not valid_uuid(req.get("batch_command_id")):
+        return "stamp_batch_invalid"
+    if not isinstance(req.get("actor"), str) or not stamp_contract.valid_actor(req["actor"]) \
+            or not req["actor"].startswith("homecare:"):
+        return "stamp_not_allowed"
+    if not valid_text(req.get("reason"), 200):
+        return "reason_required"
+    return None if observation_timestamp(req.get("confirmed_at")) is not None else "stamp_target_invalid"
 
 
 def validate_operation(req, base):
@@ -445,6 +513,150 @@ def _queue_intent_tx(db, req, root, now):
     return None, {"cmd": req["cmd"], "stamp_state": "queued", "scheduled": True, "stamp_op": req["op"]}
 
 
+def _batch_child(req, entry):
+    return {"version": 1, "cmd": "ops.mcs_reaction_local",
+            "command_id": entry["entry_command_id"], "actor": req["actor"], "human_confirmed": True,
+            "project_id": entry["project_id"], "message_id": entry["message_id"],
+            "mcs_user_id": req["mcs_user_id"], "source_hash": entry["source_hash"],
+            "reason": req["reason"], "op": "add", "reaction_type": "accepted",
+            "confirmed_at": req["confirmed_at"], "expected_own": dict(entry["expected_own"]),
+            "batch_id": req["command_id"]}
+
+
+def _insert_child_receipt_tx(db, req, extra, now):
+    digest = payload_hash(req)
+    receipt = {"command_id": req["command_id"], "payload_hash": digest,
+               "project_id": req["project_id"], "request_id": None,
+               "outcome": "applied", "error": None, "actor": req["actor"], "reason": None,
+               "loop_ref": None, "revision": None, "before": None, "after": None,
+               "processed_at": now, **extra}
+    db.execute("INSERT INTO command_receipts VALUES(?,?,?,?,?,?,?)",
+               (req["command_id"], digest, req["project_id"], None, "applied",
+                canonical(receipt).decode(), now))
+
+
+def _batch_receipt_row(db, batch_id):
+    row = db.execute("SELECT outcome,receipt_json FROM command_receipts WHERE command_id=?",
+                     (batch_id,)).fetchone()
+    if row is None or row["outcome"] != "applied":
+        return None
+    try:
+        receipt = json.loads(row["receipt_json"])
+    except (TypeError, ValueError):
+        return None
+    return receipt if isinstance(receipt, dict) and receipt.get("cmd") == BATCH_CMD else None
+
+
+def _batch_cancellation(db, batch_id, actor=None):
+    rows = db.execute("SELECT content FROM artifacts WHERE kind=? "
+                      "AND json_extract(meta,'$.batch_command_id')=? ORDER BY artifact_id",
+                      (BATCH_CANCEL_KIND, batch_id)).fetchall()
+    for row in rows:
+        try:
+            value = json.loads(row[0])
+        except (TypeError, ValueError):
+            continue
+        if (isinstance(value, dict) and value.get("batch_command_id") == batch_id
+                and valid_uuid(value.get("cancel_command_id"))
+                and (actor is None or value.get("actor") == actor)):
+            return value
+    return None
+
+
+def _reject_child_tx(db, req, now, error):
+    """Record one post's pre-send refusal as its own receipt; other approved posts still proceed."""
+    value = {"request": req, "state": "rejected", "error": error, "updated_at": now,
+             "result_published": False, "publish_attempts": 0, "publish_next_at": now}
+    linked = db.execute("SELECT 1 FROM messages WHERE message_id=? AND project_id=?",
+                        (req["message_id"], req["project_id"])).fetchone() is not None
+    db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+               "VALUES(?,?,?,?,?,?)", (KIND, req["project_id"], req["message_id"] if linked else None,
+               canonical(value).decode(), canonical({"command_id": req["command_id"]}).decode(), now))
+    _insert_child_receipt_tx(db, req, {"cmd": req["cmd"], "stamp_state": "rejected", "stamp_error": error,
+                                       "scheduled": True, "stamp_op": req["op"]}, now)
+
+
+def apply_batch_tx(db, req, cfg, root, now):
+    """Expand one approved batch into per-post commands inside the batch receipt transaction."""
+    if root is None or not _local_account_matches(req, cfg):
+        return "stamp_not_allowed", {}
+    if _batch_cancellation(db, req["command_id"], req["actor"]):
+        return "stamp_batch_stopped", {}
+    entries = [_batch_child(req, entry) for entry in req["entries"]]
+    ids = [child["command_id"] for child in entries]
+    marks = ",".join("?" for _ in ids)
+    if db.execute(f"SELECT 1 FROM command_receipts WHERE command_id IN ({marks}) LIMIT 1", ids).fetchone() \
+            or db.execute(f"SELECT 1 FROM artifacts WHERE kind=? AND json_extract(meta,'$.command_id') IN ({marks}) LIMIT 1",
+                          (KIND, *ids)).fetchone():
+        return "command_id_conflict", {}
+    db.execute("SAVEPOINT mcs_stamp_batch")
+    error = None
+    try:
+        for child in entries:
+            error, extra = _enqueue_local_tx(db, child, cfg, root, now)
+            if error is not None:
+                _reject_child_tx(db, child, now, error)
+            else:
+                _insert_child_receipt_tx(db, child, extra, now)
+    except Exception:
+        db.execute("ROLLBACK TO mcs_stamp_batch")
+        db.execute("RELEASE mcs_stamp_batch")
+        raise
+    db.execute("RELEASE mcs_stamp_batch")
+    return None, {"cmd": BATCH_CMD, "stamp_state": "queued", "scheduled": True, "stamp_op": "add",
+                  "entry_count": len(entries),
+                  "entries": [{"entry_command_id": child["command_id"], "project_id": child["project_id"],
+                               "message_id": child["message_id"]} for child in entries]}
+
+
+def _stop_batch_entry_tx(db, row, now):
+    value = json.loads(row["content"])
+    req = value.get("request") if isinstance(value, dict) else None
+    if not isinstance(req, dict) or value.get("state") != "queued":
+        return False
+    value = {**value, "state": "rejected", "error": "stamp_batch_stopped", "updated_at": now,
+             "result_published": False, "publish_attempts": 0, "publish_next_at": now}
+    db.execute("UPDATE artifacts SET content=? WHERE artifact_id=? AND kind=?",
+               (canonical(value).decode(), row["artifact_id"], KIND))
+    receipt_row = db.execute("SELECT receipt_json FROM command_receipts WHERE command_id=?",
+                             (req["command_id"],)).fetchone()
+    if receipt_row is not None:
+        receipt = json.loads(receipt_row[0])
+        receipt.update(stamp_state="rejected", stamp_error="stamp_batch_stopped")
+        db.execute("UPDATE command_receipts SET receipt_json=? WHERE command_id=?",
+                   (canonical(receipt).decode(), req["command_id"]))
+    _mark_local_confirmation(db, row["artifact_id"])
+    return True
+
+
+def apply_batch_cancel_tx(db, req, now):
+    """Record a stop independently of command order, then stop only still-queued entries."""
+    batch = _batch_receipt_row(db, req["batch_command_id"])
+    if batch is not None and batch.get("actor") != req["actor"]:
+        return "actor_mismatch", {}
+    existing = _batch_cancellation(db, req["batch_command_id"], req["actor"])
+    if existing is None:
+        value = {"batch_command_id": req["batch_command_id"], "cancel_command_id": req["command_id"],
+                 "actor": req["actor"], "cancelled_at": now}
+        db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES(?,?,?,?)",
+                   (BATCH_CANCEL_KIND, canonical(value).decode(),
+                    canonical({"batch_command_id": req["batch_command_id"]}).decode(), now))
+    rows = db.execute("SELECT artifact_id,content FROM artifacts WHERE kind=? "
+                      "AND json_extract(content,'$.request.batch_id')=? "
+                      "AND json_extract(content,'$.state')='queued' ORDER BY artifact_id",
+                      (KIND, req["batch_command_id"])).fetchall()
+    stopped = 0
+    for row in rows:
+        try:
+            child = json.loads(row["content"]).get("request", {})
+        except (TypeError, ValueError, AttributeError):
+            child = {}
+        if child.get("actor") == req["actor"] and _stop_batch_entry_tx(db, row, now):
+            stopped += 1
+    return None, {"cmd": BATCH_CANCEL_CMD, "batch_command_id": req["batch_command_id"],
+                  "stopped_entries": stopped}
+
+
 def _scope_witnesses(directory, req, namespace):
     scope = _private_dir(directory / f"{req['project_id']}-{req['message_id']}-{req['mcs_user_id']}")
     found = {}
@@ -664,6 +876,9 @@ def _fresh_post(adapter, ledger, req):
     if (post.message_id != req["message_id"] or post.project_id != req["project_id"]
             or post.parent_id != row[0] or post.body_state != "full"):
         raise StampRefused("stamp_target_invalid")
+    if req["cmd"] == "ops.mcs_reaction_local" and valid_hash(req.get("source_hash")) \
+            and hashlib.sha256((post.body_html or "").encode()).hexdigest() != req["source_hash"]:
+        raise StampRefused("stamp_target_changed")
     now = time.time()
     captured = {key: {"value": value, "observed_at": now} for key, value in post.metadata.items()}
     own = _own(decode_metadata((canonical(captured).decode(), now,
@@ -728,6 +943,63 @@ def _check_reconciliation(db, req, cfg, root):
         raise StampRefused("scope_mismatch")
 
 
+def _wire_slot_wait(db, now):
+    row = db.execute("SELECT content FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+                     (RATE_KIND,)).fetchone()
+    if row is None:
+        return 0.0
+    try:
+        last = observation_timestamp(json.loads(row[0]).get("last_wire_at"))
+    except (TypeError, ValueError, AttributeError):
+        last = None
+    return 0.0 if last is None else max(0.0, last + MIN_WIRE_INTERVAL_S - now)
+
+
+def _reserve_wire_slot(db, at):
+    value = canonical({"last_wire_at": at}).decode()
+
+    def write():
+        row = db.execute("SELECT artifact_id FROM artifacts WHERE kind=? ORDER BY artifact_id DESC LIMIT 1",
+                         (RATE_KIND,)).fetchone()
+        if row is None:
+            db.execute("INSERT INTO artifacts(kind,content,meta,created_at) VALUES(?,?,'{}',?)",
+                       (RATE_KIND, value, at))
+        else:
+            db.execute("UPDATE artifacts SET content=? WHERE artifact_id=? AND kind=?",
+                       (value, row["artifact_id"], RATE_KIND))
+
+    # Never commit a caller-owned transaction from inside the wire path. Outside one,
+    # the reservation itself is durable before the POST; inside one it follows that transaction.
+    if db.in_transaction:
+        write()
+    else:
+        with db:
+            write()
+
+
+def _batch_stop_requested(root, batch_id, actor):
+    """A validated stop file waiting in cmd_int pauses later wire posts until the command pass applies it."""
+    if not valid_uuid(batch_id):
+        return False
+    try:
+        import notify_spool
+        from mcs_requests import read_command, validate
+        directory = notify_spool.notify_dirs(root)["cmd_int"]
+        names = sorted(name for name in os.listdir(directory) if name.endswith(".json"))
+    except (OSError, TypeError):
+        return False
+    for name in names[:512]:
+        try:
+            req = read_command(os.path.join(directory, name))
+            if (isinstance(req, dict) and req.get("cmd") == BATCH_CANCEL_CMD
+                    and req.get("batch_command_id") == batch_id and req.get("actor") == actor
+                    and validate(req) is None):
+                return True
+        except (OSError, ValueError, TypeError, RecursionError):
+            continue
+    return False
+
+
 def _execute(ledger, adapter, cfg, root, row, now, deadline):
     value = json.loads(row["content"])
     req = value["request"]
@@ -773,6 +1045,15 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
             # no identifiers and never alters the approved request or its hash.
             value = {**value, "stamp_account_check": "unverified" if account is None else "mismatch"}
             raise StampRefused("stamp_account_mismatch")
+        if prior is None and valid_uuid(req.get("batch_id", "")):
+            if _batch_stop_requested(root, req["batch_id"], req["actor"]):
+                return "held"
+            wait = _wire_slot_wait(ledger.db, time.time())
+            if wait:
+                if time.monotonic() + wait + 2 >= deadline:
+                    return "held"
+                time.sleep(wait)
+                _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
         actual = _fresh_post(adapter, ledger, req)
         if prior is None:
             _check_live_intent(ledger.db, req, cfg, root, time.time(), value)
@@ -813,6 +1094,7 @@ def _execute(ledger, adapter, cfg, root, row, now, deadline):
         refused = False
         try:
             try:
+                _reserve_wire_slot(ledger.db, time.time())
                 adapter.write_reaction(req["message_id"], req.get("reaction_type"), cancel=req["op"] == "cancel")
             except MCSError as error:
                 # A definite client refusal; session, throttling and server errors stay unknown.
@@ -872,7 +1154,7 @@ def drain(ledger, adapter, cfg, root, deadline):
             rows = ledger.db.execute("SELECT artifact_id,project_id,message_id,content FROM artifacts WHERE kind=? "
                                      "AND json_valid(content) AND json_extract(content,'$.state')=? "
                                      "ORDER BY COALESCE(json_extract(content,'$.updated_at'),created_at),artifact_id "
-                                     "LIMIT 4", (KIND, state)).fetchall()
+                                     "LIMIT ?", (KIND, state, MAX_BATCH_ENTRIES if state == "queued" else 4)).fetchall()
         for row in rows:
             if row["artifact_id"] in seen:
                 continue
