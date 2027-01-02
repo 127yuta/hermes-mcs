@@ -6,7 +6,6 @@
 - 取消は行を残したままの印で、実施の記録は訪問の記録と混ぜない"""
 from __future__ import annotations
 
-import sqlite3
 
 
 def record(db, patient_id, day, start_time=None, end_time=None, link=None, note=None, now=0):
@@ -32,6 +31,14 @@ def of_day(db, day, patient_id=None):
         args.append(patient_id)
     sql += " ORDER BY start_time, meeting_id"
     return [dict(row) for row in db.execute(sql, args)]
+
+
+def upcoming(db, patient_id, from_day):
+    """これからの面談（from_day 以降・取消されていないもの）。読取りだけ。"""
+    return [dict(row) for row in db.execute(
+        "SELECT meeting_id, patient_id, day, start_time, end_time, link, note, cancelled, version"
+        " FROM online_meetings WHERE patient_id=? AND day>=? AND cancelled=0 ORDER BY day, start_time, meeting_id",
+        (patient_id, from_day))]
 
 
 def overlaps(db, day):
