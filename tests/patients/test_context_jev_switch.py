@@ -153,11 +153,11 @@ class ContextJevSwitch(unittest.TestCase):
         self.run_context(3, admit_local=True)
         first = self.now
         with patch.object(semantic_transport, "llm_chat", side_effect=TimeoutError) as request:
-            self.assertEqual(self.run_context(1, admit_local=True)["reason"], "source_quality_unknown")
-            self.now = first + 21599
+            self.assertEqual(self.run_context(1, admit_local=True)["reason"], "source_quality_deferred")
+            self.now = first + 299
             self.assertEqual(self.run_context(1, admit_local=True)["done"], 0)
             request.assert_called_once()
-        self.now = first + 21600
+        self.now = first + 299 + 120  # the early visit doubled the lane wait
         self.assertEqual(self.run_context(1, admit_local=True).get("lane"), "C")
         self.run_context(admit_local=True)
         self.assertEqual((self.posts, self.local_calls), (0, 3))

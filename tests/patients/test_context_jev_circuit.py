@@ -171,7 +171,7 @@ def test_unsent_and_unanswered_replay_leave_the_circuit_alone(tmp_path):
 def test_local_failure_and_unverified_response_do_not_change_health(tmp_path):
     with closing(Ledger(str(tmp_path / 'ledger.db'))) as ledger:
         cloud_circuit.record_circuit_result(ledger, semantic_jev.JevError('payment_required', status=402))
-        assert _step(ledger, 1, _success, local=True) == 'unknown'
+        assert _step(ledger, 1, _success, local=True) == 'deferred'
         assert _step(ledger, 2, lambda *_: (200, {}, b'bad json')) == 'deferred'
         assert len(ledger.artifacts('semantic_circuit')) == 1
         ledger.artifact_add('semantic_circuit', '{')
@@ -272,7 +272,7 @@ def test_circuit_opened_during_a_malformed_answer_blocks_only_the_reask(tmp_path
         usage, = ledger.artifacts('semantic_usage')
         assert json.loads(usage['meta'])['quality_result']['invalid'] == ['a' * 64]
         assert cloud_circuit.circuit_open(ledger)
-        assert _step(ledger, 2, _success, local=True) == 'unknown'
+        assert _step(ledger, 2, _success, local=True) == 'deferred'
         assert len(ledger.artifacts('semantic_circuit')) == 6
 
 

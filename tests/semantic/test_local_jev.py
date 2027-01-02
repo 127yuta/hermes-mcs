@@ -433,6 +433,7 @@ def test_local_switch_never_overrides_an_existing_hold(tmp_path, monkeypatch, ho
 @pytest.mark.parametrize("later_reservation", [False, True])
 def test_requeued_qc_distinguishes_closed_skips_from_a_later_reservation(tmp_path, monkeypatch, later_reservation):
     """An unavailable service may have closed several attempts on the same extraction."""
+    import patient_context_refresh_readiness as readiness
     import semantic_qc
     from semantic_testkit import _ReservingJev, _patient
 
@@ -470,11 +471,15 @@ def test_requeued_qc_distinguishes_closed_skips_from_a_later_reservation(tmp_pat
 
         before = evidence()
         client = _ReservingJev()
-        cfg = _cfg("assist", extract_qc="annotate", budget=0)
+        cfg = _cfg("assist", extract_qc="annotate", budget=0, summary_mode="off", loop_mode="off")
+        policy, errors = semantic_policy.semantic_config(cfg)
+        assert not errors and not readiness._extraction_qc_ready(db.db, 1, policy, message_id=1)
         out = run(cfg, client)
+        assert readiness._extraction_qc_ready(db.db, 1, policy, message_id=1) == (not later_reservation)
         assert out.get("local_judge_done", 0) == int(not later_reservation)
         assert out["done"] == len(db.artifacts("extract_qc")) == int(not later_reservation)
         assert run(cfg, client)["done"] == 0
+        assert readiness._extraction_qc_ready(db.db, 1, policy) == (not later_reservation)
         assert not client.requests_made and evidence() == before
     finally:
         db.close()
